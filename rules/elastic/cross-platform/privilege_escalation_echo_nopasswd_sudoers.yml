@@ -1,0 +1,17 @@
+title: "Potential Privilege Escalation via Sudoers File Modification"
+id: "76152ca1-71d0-4003-9e37-0983e12832da"
+status: "test"
+description: "A sudoers file specifies the commands users or groups can run and from which terminals. Adversaries can take advantage\nof these configurations to execute commands as other users or spawn processes with higher privileges."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/privilege_escalation_echo_nopasswd_sudoers.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2021-01-26"
+modified: "2026-09-18"
+tags: ["attack.t1548.003"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.args|contains|cased": ["\u0000echo\u0000"]}
+  s2: {"process.args|re": ["(?s)\\x00[^\\x00]*NOPASSWD[^\\x00]*ALL[^\\x00]*\\x00"]}
+  condition: "(s1 and s2)"
+level: "high"
+elastic: {"rule_id": "76152ca1-71d0-4003-9e37-0983e12832da", "severity": "high", "risk_score": 73, "query_sha256": "7cf2cd0a082880815404ad016260f4ebc495ddf3904777498de84dea093e07c4", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}

@@ -12,7 +12,7 @@ A finding is what Immunity Core decides a person should look at, listed by [`imm
 
 ## What is watched
 
-Immunity Core watches persistence places, the programs startup items run, installed software for in-place changes, files that make developer tools run code by themselves, project lockfiles against OSV and CISA KEV, this user's running programs and internet connections, user-supplied indicators, and, with the optional collector, program starts and file events against 259 published macOS rules (224 evaluated in full, 35 in part). See [readers.md](readers.md) for what each reader inspects, when it runs, what it records, and what it leaves out.
+Immunity Core watches persistence places, the programs startup items run, installed software for in-place changes, files that make developer tools run code by themselves, project lockfiles against OSV and CISA KEV, this user's running programs and internet connections, user-supplied indicators, and, with the optional collector, program starts and file events against 286 published macOS rules (261 evaluated in full, 25 in part). See [readers.md](readers.md) for what each reader inspects, when it runs, what it records, and what it leaves out.
 
 ## Commands
 
@@ -104,7 +104,7 @@ In text mode, errors print to standard error with nothing on standard output: `e
 
 ## The contract
 
-Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.66.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
+Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.69.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
 
 Every contract command answers with one message in one of three forms: binary protobuf (`--proto`), one line of Immunity Core's serde JSON (`--json`), or human text rendered from that message alone (neither flag). Programs should always pass `--proto` or `--json`; passing both fails with JSON `Failure`, and `immunity verdict` refuses calls without either.
 
@@ -258,17 +258,17 @@ Per-user files live under `~/Library/Application Support/ai.nuanu.immunity.core/
 
 The optional event collector keeps its files under `/Library/Application Support/ai.nuanu.immunity.core/event-level`.
 
-The store uses format 14 (`src/store.rs`). Only `immunity run`, `immunity sample`, and a newly starting `immunity watch` create a store when none exists (`immunity on` starts the watcher). `status`, `vulnerabilities`, `vulnerability`, `rules`, `rules --over-log`, `history`, `servers`, and `off` answer without creating a store. All other commands (including finding answers, `owner`, `verdict`, and an already-running watcher) refuse a missing store.
+The store uses format 15 (`src/store.rs`). Only `immunity run`, `immunity sample`, and a newly starting `immunity watch` create a store when none exists (`immunity on` starts the watcher). `status`, `vulnerabilities`, `vulnerability`, `rules`, `rules --over-log`, `history`, `servers`, and `off` answer without creating a store. All other commands (including finding answers, `owner`, `verdict`, and an already-running watcher) refuse a missing store.
 
 Creation builds `.store.db.making-…` beside the path in WAL mode with its schema, format, and `store_id` in one transaction, links it into place with `link(2)`, and opens it once to create `-wal` and `-shm`. When the last writer closes with no readers open, SQLite checkpoints the WAL and keeps empty `-wal` and `-shm` files so read-only callers can open the store in an unwritable folder. Orphan `-wal` or `-shm` files with no `store.db` fail with `not_a_store` (exit 3); a `store.db-journal` rollback file fails with `unknown_format` (exit 3).
 
-Every open validates format `14`, WAL mode, `store_id` (32 lowercase hex chars), and exact `sqlite_master` objects (tables, indexes, views, triggers, and normalized SQL text). Only a published older format or registered pre-release draft is migrated; any other mismatch, empty file, or non-SQLite file is refused unchanged.
+Every open validates format `15`, WAL mode, `store_id` (32 lowercase hex chars), and exact `sqlite_master` objects (tables, indexes, views, triggers, and normalized SQL text). Only a published older format or registered pre-release draft is migrated; any other mismatch, empty file, or non-SQLite file is refused unchanged.
 
 The store keeps every reading of the last 20 runs and of the latest finished run, folding older runs of unchanged readings to their first and last entries ([how-it-works.md](how-it-works.md#coverage)). Watcher partial readings keep `watched-places-touched.txt` separately from full-place readings.
 
 ## Updating and removing
 
-Stores of published older formats (format 11, format 12, the pre-release draft of format 12, and format 13) migrate automatically in place to format 14 on the first command that opens them, including read-only commands such as `immunity status` and watcher startup. Migration runs in one transaction under the run lock, commits only when the schema matches format 14 with no broken foreign keys, writes `migrated` to the journal, and keeps all findings, answers, owner statements, verdicts, and history. Failures roll back untouched; lacking write permission fails with `not_writable`. Stores of a newer format fail with `newer_format`: a build of that format reads them. Without one, `immunity reset --refused newer_format` sets the store aside, where that build still reads it, and starts a new store with no history.
+Stores of published older formats (format 11, format 12, the pre-release draft of format 12, format 13, and format 14) migrate automatically in place to format 15 on the first command that opens them, including read-only commands such as `immunity status` and watcher startup. Migration runs in one transaction under the run lock, commits only when the schema matches format 15 with no broken foreign keys, writes `migrated` to the journal, and keeps all findings, answers, owner statements, verdicts, and history. Failures roll back untouched; lacking write permission fails with `not_writable`. Stores of a newer format fail with `newer_format`: a build of that format reads them. Without one, `immunity reset --refused newer_format` sets the store aside, where that build still reads it, and starts a new store with no history.
 
 Stores of format 10 or earlier fail with `older_format`. Run `immunity reset --refused older_format` to set the old files aside and start a fresh store. Starting fresh leaves prior answers, owner statements, verdicts, and journal history in the set-aside file:
 
@@ -291,7 +291,7 @@ To remove Immunity Core:
 - Connections at connection time and hostnames: sockets are sampled every 30 seconds and record IP addresses only (`eslogger` has no network event).
 - Files modified in place, opened, closed, or removed: the collector records `create` and `rename`, plus `deleteextattr` and `gatekeeper_user_override` where macOS gives them.
 - `fork` and `exit` events: the collector does not record them; rules that upstream evaluates on `fork` run here on `exec` alone.
-- Partial and excluded published rules: of 259 shipped rules, 35 evaluate in part (1 SigmaHQ, 17 Elastic detection, 17 Elastic behaviour), while 98 Elastic detection rules and 181 Elastic behaviour rules are not evaluated at all. Run `immunity rules` or see [event-level.md](event-level.md#what-published-rules-need-that-the-level-does-not-give).
+- Partial and excluded published rules: of 286 shipped rules, 25 evaluate in part (1 SigmaHQ, 12 Elastic detection, 12 Elastic behaviour), while 89 Elastic detection rules and 163 Elastic behaviour rules are not evaluated at all. Run `immunity rules` or see [event-level.md](event-level.md#what-published-rules-need-that-the-level-does-not-give).
 - Program starts and file creators without the collector: command lines at start, parent processes, file creators, and all published rules require the collector.
 - Parent start times and deleted log-file line counts: `eslogger` omits parent start time in `exec`, and `evaluated.gone` in `immunity matches` reports only that lines were lost.
 - Which process modified a watched file in place.

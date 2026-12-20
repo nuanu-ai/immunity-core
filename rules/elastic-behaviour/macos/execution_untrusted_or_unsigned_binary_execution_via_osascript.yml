@@ -1,0 +1,20 @@
+title: "Untrusted or Unsigned binary Execution via Osascript"
+id: "8d320f09-1887-4390-905b-6cad0df36653"
+status: "test"
+description: "Detects when Osascript is used to execute an unsigned or untrusted binary. This is highly un-common and has been\nobserved in several malware campaigns in order to execute second-stage payloads."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_untrusted_or_unsigned_binary_execution_via_osascript.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.002"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.name|cased": ["osascript"]}
+  s2: {"process.code_signature.trusted": false}
+  s3: {"process.code_signature.exists": false}
+  s4: {"process.executable|cased": ["/opt/homebrew/*"]}
+  s5: {"process.Ext.effective_parent.executable|cased": ["/Applications/Alfred 5.app/Contents/MacOS/Alfred"]}
+  s6: {"process.Ext.effective_parent.executable|exists": true}
+  s7: {"process.executable|cased": ["/Users/*/.hermes/tools/python-*/bin/python*"]}
+  s8: {"process.args|re": ["(?s)\\x00/Users/[^\\x00]*/\\.hermes/hermes\\-agent/\\.hermes/bin/hermes\\x00"]}
+  s9: {"process.args|exists": true}
+  condition: "(s1 and (s2 or s3) and not s4 and (s6 and not s5) and (not s7 or (s9 and not s8)))"
+elastic: {"rule_id": "8d320f09-1887-4390-905b-6cad0df36653", "severity": null, "risk_score": null, "query_sha256": "f0121ccee6851339d7f62585255fc4f18afe1e84a803d312eec0b36f640b6cf8", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable", "process.args"], "folded_fields": [], "version": "1.0.6", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": []}

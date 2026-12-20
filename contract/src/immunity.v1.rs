@@ -531,6 +531,19 @@ pub struct ParentSeen {
         deserialize_with = "crate::optional_enum_from_name::<ParentCause, _>"
     )]
     pub cause: ::core::option::Option<i32>,
+    /// Who signed its program: `signing_id`, `team_id` and `is_platform_binary`. These and
+    /// the flags are given only when the parent's own start is read again for `args_text`
+    /// and keeps the signature. Absent in stored findings. Since 1.69.0.
+    #[prost(string, optional, tag = "6")]
+    pub signing_id_text: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "7")]
+    pub team_id_text: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(bool, optional, tag = "8")]
+    pub platform_binary: ::core::option::Option<bool>,
+    /// Its code-signing flags, eslogger's `codesigning_flags`, as the kernel's `CS_*` bits.
+    /// Absent unless given as a whole number that fits in 32 bits. Since 1.69.0.
+    #[prost(uint32, optional, tag = "9")]
+    pub codesigning_flags: ::core::option::Option<u32>,
 }
 /// A piece of an argument cut out because it holds a secret, or an argument withheld whole.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1432,10 +1445,11 @@ pub struct Matches {
     #[prost(message, repeated, tag = "12")]
     pub not_judged: ::prost::alloc::vec::Vec<NotJudged>,
 }
-/// A program start a rule could not judge: it could match, and either a field of the start's parent
-/// it reads is not known, or the responsible process standing in for Elastic's effective parent did
-/// not settle it. Named by its `position` and its rule's `name`, as a match is, and a verdict about
-/// it is taken as about a match. Since 1.43.0.
+/// An event a rule could not judge: it could match, and a field of a program start's parent it
+/// reads is not known, the responsible process standing in for Elastic's effective parent did not
+/// settle it, or whether the process of a program start or a file event is signed or trusted is
+/// not known. Named by its `position` and its rule's `name`, as a match is, and a verdict about it
+/// is taken as about a match. Since 1.43.0; a file event since 1.68.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1444,9 +1458,9 @@ pub struct NotJudged {
     pub position: ::prost::alloc::string::String,
     #[prost(message, optional, tag = "2")]
     pub rule: ::core::option::Option<Rule>,
-    /// The start on the line, read again from the log, with the parent the evaluator found in
-    /// `parent_seen` and the responsible process's program in `responsible_program_text`. Absent when
-    /// the line could not be read again; `Evaluated.gone` then says so.
+    /// The event on the line, read again from the log: a program start with the parent the evaluator
+    /// found in `parent_seen` and the responsible process's program in `responsible_program_text`,
+    /// or a file event. Absent when the line could not be read again; `Evaluated.gone` then says so.
     #[prost(message, optional, tag = "3")]
     pub event: ::core::option::Option<Event>,
     /// Why it was not judged.
@@ -1457,7 +1471,8 @@ pub struct NotJudged {
     )]
     pub reason: i32,
     /// For `parent_not_known`, why what the rule reads of the parent is not known, as the record kept
-    /// it: the parent's cause. Absent for `effective_parent_not_known`, where the parent is not why.
+    /// it: the parent's cause. Absent for `effective_parent_not_known` and `signer_not_known`, where
+    /// the parent is not why.
     #[prost(enumeration = "ParentCause", optional, tag = "5")]
     #[serde(
         serialize_with = "crate::optional_enum_name::<ParentCause, _>",
@@ -1796,6 +1811,10 @@ pub struct Unevaluated {
     /// `effective_parent_not_known` since 1.48.0.
     #[prost(uint64, optional, tag = "11")]
     pub starts: ::core::option::Option<u64>,
+    /// For `signer_not_known`, how many events after `after`, program starts and file events
+    /// together, it could not judge for that reason. Since 1.68.0.
+    #[prost(uint64, optional, tag = "12")]
+    pub events: ::core::option::Option<u64>,
 }
 /// Why a rule could not judge a start. Values are added within version 1; one the reader does not
 /// know is read as not judged for a reason it cannot judge.
@@ -1814,6 +1833,14 @@ pub enum NotJudgedReason {
     /// rule excludes it. Since 1.48.0.
     #[serde(rename = "effective_parent_not_known")]
     EffectiveParentNotKnown = 2,
+    /// The rule reads whether the process is signed or trusted, Elastic's
+    /// `process.code_signature.exists` and `.trusted`, and its code-signing flags do not settle it:
+    /// a team's signature, whose chain the log does not say is trusted, flags that contradict each
+    /// other, or flags not given. What it reads of the rest does not settle it either. Since 1.68.0.
+    /// Since 1.69.0 also when the parent's own start keeps no signer or the rule needs to
+    /// know whether the parent's team signature is trusted.
+    #[serde(rename = "signer_not_known")]
+    SignerNotKnown = 3,
 }
 impl NotJudgedReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -1827,6 +1854,7 @@ impl NotJudgedReason {
             Self::EffectiveParentNotKnown => {
                 "NOT_JUDGED_REASON_EFFECTIVE_PARENT_NOT_KNOWN"
             }
+            Self::SignerNotKnown => "NOT_JUDGED_REASON_SIGNER_NOT_KNOWN",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1837,6 +1865,7 @@ impl NotJudgedReason {
             "NOT_JUDGED_REASON_EFFECTIVE_PARENT_NOT_KNOWN" => {
                 Some(Self::EffectiveParentNotKnown)
             }
+            "NOT_JUDGED_REASON_SIGNER_NOT_KNOWN" => Some(Self::SignerNotKnown),
             _ => None,
         }
     }
@@ -2092,7 +2121,7 @@ pub enum UnevaluatedReason {
     /// Sigma. It correlates several events in a sequence.
     #[serde(rename = "sequence")]
     Sequence = 7,
-    /// It is written in a query language other than EQL, the one translated.
+    /// It is written in a query language, or is a rule of a type, that is not translated.
     #[serde(rename = "not_eql")]
     NotEql = 8,
     /// A part it cannot do without holds a backslash in a wildcard pattern, whose meaning in
@@ -2126,6 +2155,12 @@ pub enum UnevaluatedReason {
     /// `Matches.not_judged`. Since 1.48.0.
     #[serde(rename = "effective_parent_not_known")]
     EffectiveParentNotKnown = 16,
+    /// It could not judge the events counted in `events` because the process's flags did not
+    /// settle whether it is signed or trusted. See `Matches.not_judged`. Since 1.68.0.
+    /// Since 1.69.0 also when the parent's own start keeps no signer or the rule needs to
+    /// know whether the parent's team signature is trusted.
+    #[serde(rename = "signer_not_known")]
+    SignerNotKnown = 17,
 }
 impl UnevaluatedReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2153,6 +2188,7 @@ impl UnevaluatedReason {
             Self::EffectiveParentNotKnown => {
                 "UNEVALUATED_REASON_EFFECTIVE_PARENT_NOT_KNOWN"
             }
+            Self::SignerNotKnown => "UNEVALUATED_REASON_SIGNER_NOT_KNOWN",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2177,6 +2213,7 @@ impl UnevaluatedReason {
             "UNEVALUATED_REASON_EFFECTIVE_PARENT_NOT_KNOWN" => {
                 Some(Self::EffectiveParentNotKnown)
             }
+            "UNEVALUATED_REASON_SIGNER_NOT_KNOWN" => Some(Self::SignerNotKnown),
             _ => None,
         }
     }
@@ -6386,6 +6423,10 @@ pub struct ShippedRule {
     /// judged, and `immunity matches` gives it in `not_judged`. Since 1.43.0.
     #[prost(bool, tag = "16")]
     pub reads_parent_args: bool,
+    /// It reads the signer of a program start's parent, known only where the parent's own
+    /// start is in the log and keeps the signer. Since 1.69.0.
+    #[prost(bool, tag = "19")]
+    pub reads_parent_signer: bool,
     /// It reads Elastic's effective parent (`process.Ext.effective_parent.executable` or `.name`),
     /// which the log does not give. macOS's responsible process stands in for it and never produces
     /// no match: a start it could match where the responsible process is not found or is excluded is
@@ -6668,12 +6709,12 @@ pub struct Replay {
     /// The most severe first, then by count; the rules of a set that states no level after them.
     #[prost(message, repeated, tag = "13")]
     pub matched: ::prost::alloc::vec::Vec<ReplayMatch>,
-    /// How many rows were not judged in the log read, one for each start and rule. Absent unless
-    /// `outcome` is `read`. Since 1.48.0.
+    /// How many rows were not judged in the log read, one for each event and rule: a program start,
+    /// or since 1.68.0 a file event too. Absent unless `outcome` is `read`. Since 1.48.0.
     #[prost(uint64, optional, tag = "14")]
     pub not_judged_total: ::core::option::Option<u64>,
-    /// The rules that could not judge some program start, in the same order as `matched`. Since
-    /// 1.48.0.
+    /// The rules that could not judge some program start, or since 1.68.0 some file event, in the
+    /// same order as `matched`. Since 1.48.0.
     #[prost(message, repeated, tag = "15")]
     pub not_judged: ::prost::alloc::vec::Vec<ReplayNotJudged>,
 }
@@ -6688,7 +6729,8 @@ pub struct ReplayMatch {
     #[prost(uint64, tag = "3")]
     pub matches: u64,
 }
-/// One rule that could not judge some program starts in the log replayed. Since 1.48.0.
+/// One rule that could not judge some program starts or file events in the log replayed. Since
+/// 1.48.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -6700,6 +6742,9 @@ pub struct ReplayNotJudged {
     /// How many program starts it could not judge.
     #[prost(uint64, tag = "3")]
     pub starts: u64,
+    /// How many file events it could not judge. Since 1.68.0.
+    #[prost(uint64, tag = "4")]
+    pub file_events: u64,
 }
 /// `UNSPECIFIED`, or a value the reader does not know, is read as a replay that did not happen.
 #[derive(serde::Serialize, serde::Deserialize)]

@@ -1517,6 +1517,7 @@ fn rehydrate_start_attaches_parent_and_responsible_and_event_vs_event_cut_keep_r
             offset: 0,
         }),
         args: None,
+        signer: None,
     };
     let resp: Arc<str> = Arc::from("/Applications/Terminal.app/Contents/MacOS/Terminal");
     let len = rehydrate_start(&dir.0, &mut child, Some(&parent), Some(&resp)).unwrap();
@@ -1978,4 +1979,5 @@ fn a_rule_for_a_file_kind_dropped_from_the_collector_since_the_last_reading_is_n
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+mod signer;
 mod status;

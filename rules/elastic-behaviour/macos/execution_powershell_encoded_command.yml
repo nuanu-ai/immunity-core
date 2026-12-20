@@ -1,0 +1,31 @@
+title: "Powershell Encoded Command"
+id: "4abb4f46-2066-4769-b073-dca491067e1b"
+status: "test"
+description: "Detects process events where the process is Powershell (pwsh) or a shell interpreter (sh, bash, zsh) with the encoded\ncommand flag set in the process arguments. Powershell usage on macOS is extremely rare but usage of Powershell with the\nencoded command flag, used for executing base64 encoded command strings, is almost always inherently malicious."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_powershell_encoded_command.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.001"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.args|contains": ["\u0000-EncodedCommand\u0000", "\u0000-enc\u0000"]}
+  s2: {"process.name|cased": ["sh", "bash", "zsh", "pwsh", "dash", "csh", "tcsh", "ksh", "tclsh", "fish"]}
+  s3: {"process.name|cased": ["tclsh*"]}
+  s4: {"process.args|contains|cased": ["\u0000/Applications/Visual Studio Code.app/"]}
+  s5: {"process.args|exists": true}
+  s6: {"process.args|contains|cased": ["\u0000/usr/local/bin/prlctl\u0000"]}
+  s7: {"process.executable|cased": ["/Applications/Docker.app/Contents/Resources/bin/docker"]}
+  s8: {"process.parent.executable|cased": ["/Applications/Docker.app/Contents/Resources/bin/com.docker.cli", "/Applications/VSCodium.app/Contents/Frameworks/VSCodium Helper.app/Contents/MacOS/VSCodium Helper", "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper.app/Contents/MacOS/Cursor Helper", "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper", "/Applications/Docker.app/Contents/Resources/bin/docker"]}
+  s9: {"process.parent.executable|exists": true}
+  s10: {"process.parent.code_signature.team_id|cased": ["UBF8T346G9", "83Z2LHX6XW"]}
+  s11: {"process.parent.code_signature.team_id|exists": true}
+  s12: {"process.Ext.effective_parent.name|cased": ["electron"]}
+  s13: {"process.Ext.effective_parent.name|exists": true}
+  s14: {"process.name|cased": ["zsh"]}
+  s15: {"process.parent.name|cased": ["zsh"]}
+  s16: {"process.parent.name|exists": true}
+  s17: {"process.name|cased": ["pwsh"]}
+  s18: {"process.parent.name|cased": ["pwsh"]}
+  s19: {"process.parent.name|cased": ["Code Helper"]}
+  s20: {"process.command_line": ["*pdftotext*-enc*"]}
+  condition: "(s1 and (s2 or s3) and (s5 and not s4) and (s5 and not s6) and not s7 and (s9 and not s8) and (s11 and not s10) and (s13 and not s12) and ((not s14 or (s16 and not s15)) and (not s17 or (s16 and not s18)) and (not s17 or (s16 and not s19))) and not s20)"
+elastic: {"rule_id": "4abb4f46-2066-4769-b073-dca491067e1b", "severity": null, "risk_score": null, "query_sha256": "c0b0f6e4e60c0f1eef999513914b094fc1866f27675e93a547cfdd27ce01c2cd", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.name", "process.args", "process.parent.code_signature.team_id", "process.parent.executable", "process.parent.name"], "folded_fields": [], "version": "1.0.24", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": ["fork"]}

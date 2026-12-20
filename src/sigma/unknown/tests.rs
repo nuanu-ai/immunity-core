@@ -1,7 +1,7 @@
 use super::super::tests::{
     Sample, documents, high_samples, invented, own_start, start, translated,
 };
-use super::super::{CATEGORY, ELASTIC, Judgement, Kind, Loaded, Match, Rules, Subject};
+use super::super::{CATEGORY, ELASTIC, Judgement, Kind, Layout, Loaded, Match, Rules, Subject};
 use super::*;
 use crate::parents::{Cause, Found, LinePlace, Parent};
 use serde_json::Value as Json;
@@ -27,6 +27,7 @@ fn with_parent(
         cause,
         at: None,
         args,
+        signer: None,
     }));
     s
 }
@@ -203,9 +204,10 @@ fn every_sigmahq_sample_answers_alike_with_its_parent_found_at_its_fork_or_by_it
 
 #[test]
 fn with_nothing_unknown_three_values_are_the_plain_evaluator() {
-    // A start whose parent is known whole, program and arguments, is asked once per rule, as
-    // before: the matches are exactly the evaluator's, and nothing is not judged but a rule that
-    // reads the effective parent, for every rule shipped or invented and every sample.
+    // A start whose parent is known whole, program and arguments, and whose signer is known, is
+    // asked once per rule, as before: the matches are exactly the evaluator's, and nothing is not
+    // judged but a rule that reads the effective parent, for every rule shipped or invented and
+    // every sample.
     let sets = invented_rules();
     let shipped = Rules::shipped();
     let mut checked = 0;
@@ -213,15 +215,21 @@ fn with_nothing_unknown_three_values_are_the_plain_evaluator() {
         let Some(program) = s.parent_executable.clone() else {
             continue;
         };
-        for args in [
-            texts(&["sh", "-c", "x"]),
-            texts(&["InstallerTool", "--login"]),
+        for (args, signer) in [
+            (texts(&["sh", "-c", "x"]), APPLE),
+            (texts(&["InstallerTool", "--login"]), NOT_SIGNED),
         ] {
             let known = with_parent(&s, Found::OwnStart, Some(&program), Some(args));
             // The responsible process is known too: the sample's own stand-in, or an app's.
             let responsible = (s.responsible_program.as_deref())
                 .unwrap_or("/Applications/Example.app/Contents/MacOS/Example");
-            let known = with_responsible(&known, Some(responsible));
+            let mut known = with_responsible(&known, Some(responsible));
+            // And the signer: the sample's own where it is known, else one signed by Apple or none.
+            let own = known.signature();
+            if own.exists.is_none() || own.trusted.is_none() {
+                known = with_signer(&known, signer);
+            }
+            known.parent_seen.as_mut().unwrap().signer = Some(parent_signer(signer));
             assert_eq!(of(&known).sure, 0);
             for rules in std::iter::once(shipped).chain(&sets) {
                 let j = rules.judge(&known);
@@ -249,9 +257,16 @@ fn with_nothing_unknown_three_values_are_the_plain_evaluator() {
     assert!(checked > 0);
 }
 
-/// The values a completion tries for the parent's program and arguments under rule `l`: absent,
-/// each value the rule names for one of its fields, and one that no rule names.
-fn completions(l: &Loaded) -> (Vec<Option<String>>, Vec<Option<Vec<String>>>) {
+/// The possible values of the fields the rule reads, with each combination of the
+/// signer's fields that are not known, by their place in the layout.
+struct Completions {
+    programs: Vec<Option<String>>,
+    args: Vec<Option<Vec<String>>>,
+    signers: Vec<Vec<(usize, Option<String>)>>,
+}
+
+fn completions(l: &Loaded, layout: &Layout, unknown: Unknown) -> Completions {
+    let mut fields = BTreeMap::new();
     let none = "immunity-matches-none";
     let mut programs = vec![None, Some(format!("/x/{none}"))];
     let mut args = vec![None, Some(vec![none.to_string()])];
@@ -264,16 +279,41 @@ fn completions(l: &Loaded) -> (Vec<Option<String>>, Vec<Option<Vec<String>>>) {
         .flat_map(|(_, selection)| maps(selection).unwrap_or_default())
         .flatten()
     {
-        let Some(key) = key.as_str().filter(|k| group(schema, k) != 0) else {
+        let Some(key) = key.as_str() else {
             continue;
         };
-        let base = key.split('|').next().unwrap();
+        let field = group(schema, key);
+        if field & (PROGRAM | ARGS | (unknown & PARENT_SIGNER)) == 0 {
+            continue;
+        }
+        let base = key
+            .split('|')
+            .next()
+            .unwrap()
+            .trim_start_matches("immunity.folded.");
         let values: Vec<String> = match value {
             Value::Sequence(items) => items.iter().filter_map(text).collect(),
             v => text(v).into_iter().collect(),
         };
+        if field & PARENT_SIGNER != 0 {
+            let i = layout.field(Kind::Process, base).unwrap();
+            let choices = fields.entry(i).or_insert_with(|| BTreeSet::from([None]));
+            if field == PARENT_IDS {
+                choices.extend([Some(String::new()), Some(none.into())]);
+                if !key.ends_with("|exists") {
+                    for v in values {
+                        choices.extend([Some(v.to_uppercase()), Some(v.clone())]);
+                        let value = v.replace('*', "x");
+                        choices.extend([Some(value.to_uppercase()), Some(value)]);
+                    }
+                }
+            } else {
+                choices.extend([Some("true".into()), Some("false".into())]);
+            }
+            continue;
+        }
         for v in values.iter().map(|v| v.replace('*', "x")) {
-            match base.trim_start_matches("immunity.folded.") {
+            match base {
                 "process.parent.name" => programs.push(Some(format!("/x/{v}"))),
                 "process.parent.args" => args.push(Some(
                     v.split('\0')
@@ -291,7 +331,24 @@ fn completions(l: &Loaded) -> (Vec<Option<String>>, Vec<Option<Vec<String>>>) {
             }
         }
     }
-    (programs, args)
+    // Combinations differing only in a field the rule never reads give the same event.
+    let mut signers = vec![vec![]];
+    for (i, choices) in fields {
+        let mut next = Vec::new();
+        for signer in signers {
+            for value in &choices {
+                let mut completed = signer.clone();
+                completed.push((i, value.clone()));
+                next.push(completed);
+            }
+        }
+        signers = next;
+    }
+    Completions {
+        programs,
+        args,
+        signers,
+    }
 }
 
 fn text(v: &Value) -> Option<String> {
@@ -305,14 +362,25 @@ fn text(v: &Value) -> Option<String> {
 
 #[test]
 fn an_answer_holds_for_every_value_a_field_not_known_could_take() {
-    // No false calm. For each rule that reads a parent and each sample start whose parent is
-    // not found, or whose arguments are not known, the rule is tried with the field absent, as
-    // each value the rule names for it, and as a value no rule names. A match must match on
-    // every completion and a no match on none; where they differ the answer is not judged. Where
-    // every completion agrees and the answer is still not judged, precision is lost, and that
-    // is counted.
+    // A match must hold on every completion and a no match on none. Where all
+    // agree but the rule is not judged, count the loss of precision.
     let shipped = Rules::shipped();
-    let sets = invented_rules();
+    let mut sets = invented_rules();
+    for detection in [
+        "  a: {process.parent.code_signature.team_id|cased: [EXAMPLE123, example456]}\n  condition: not a",
+        "  a: {process.parent.code_signature.signing_id|cased: 'com.example.*'}\n  condition: a",
+        "  a: {process.parent.code_signature.signing_id: com.example.tool, process.parent.code_signature.trusted: true}\n  condition: not a",
+        "  a: [{process.code_signature.team_id: ABCDE12345}, {process.parent.code_signature.team_id: EXAMPLE123}]\n  condition: a",
+        "  a: {process.parent.code_signature.team_id|exists: false}\n  condition: a",
+        "  a: {process.parent.code_signature.exists: true}\n  b: {process.parent.code_signature.trusted: true}\n  condition: not a or not b",
+        "  a: {process.parent.code_signature.team_id: EXAMPLE123}\n  condition: a or not a",
+        "  a: {process.parent.code_signature.team_id: null}\n  condition: a",
+    ] {
+        let rule = elastic_rule(&format!("{detection}\n"));
+        assert!(rule.rules[0].asked_of(Kind::Process));
+        assert!(rule.rules[0].reads() & PARENT_SIGNER != 0, "{detection}");
+        sets.push(rule);
+    }
     let (mut judged, mut lost, mut open) = (0, 0, 0);
     let mut wrong = Vec::new();
     // The possible parent values come from the rule, independent of the sample start.
@@ -322,39 +390,80 @@ fn an_answer_holds_for_every_value_a_field_not_known_could_take() {
             .parent_executable
             .clone()
             .unwrap_or("/bin/zsh".to_string());
-        let variants = [
+        let mut variants = vec![
             with_parent(&s, Found::Nothing, None, None),
             with_parent(&s, Found::ImageAtFork, Some(&image), None),
         ];
+        let args = s
+            .parent_seen
+            .as_ref()
+            .unwrap()
+            .args
+            .clone()
+            .unwrap_or_default();
+        for signer in [
+            None,
+            Some(NOT_SIGNED),
+            Some(AD_HOC),
+            Some(APPLE),
+            Some(TEAM),
+            Some((Some("UBF8T346G9"), false, TEAM.2)),
+            Some((Some("OTHER12345"), false, TEAM.2)),
+        ] {
+            let mut own = with_parent(&s, Found::OwnStart, Some(&image), Some(args.clone()));
+            own.parent_seen.as_mut().unwrap().signer = signer.map(parent_signer);
+            variants.push(own);
+        }
         for variant in variants {
             let unknown = of(&variant).possible;
+            // Keep the original cases for an unknown program or arguments. With
+            // the line read, try every signer rule even when its fields are known.
+            let check = if unknown & ARGS != 0 {
+                unknown
+            } else {
+                PARENT_SIGNER
+            };
             for rules in std::iter::once(shipped).chain(&sets) {
                 let j = rules.judge(&variant);
-                for l in rules.rules.iter().filter(|l| l.open.reads & unknown != 0) {
+                let each = rules.judge_each(&variant);
+                assert_eq!(names(&j.matched), names(&each.matched));
+                assert_eq!(names(&j.not_judged), names(&each.not_judged));
+                assert_eq!(j.steps, each.steps);
+                for l in rules.rules.iter().filter(|l| l.open.reads & check != 0) {
                     if l.meta.is_none() || !l.asked_about(Subject::Start(&variant)) {
                         continue;
                     }
-                    let (programs, args) = by_rule
-                        .entry((l.source.name, l.open.text))
-                        .or_insert_with(|| completions(l));
-                    let programs = match unknown & l.open.reads & PROGRAM {
-                        0 => &[Some(image.clone())][..],
-                        _ => programs.as_slice(),
+                    let layout = &rules.layouts[l.layout];
+                    let missing = unknown & l.open.reads;
+                    let choices = by_rule
+                        .entry((l.source.name, l.open.text, missing & PARENT_SIGNER))
+                        .or_insert_with(|| completions(l, layout, missing));
+                    let parent = variant.parent_seen.as_ref().unwrap();
+                    let programs = match missing & PROGRAM {
+                        0 => &[parent.program.as_deref().map(String::from)][..],
+                        _ => choices.programs.as_slice(),
                     };
-                    let args = match unknown & l.open.reads & ARGS {
-                        0 => &[None][..],
-                        _ => args.as_slice(),
+                    let args = match missing & ARGS {
+                        0 => std::slice::from_ref(&parent.args),
+                        _ => choices.args.as_slice(),
                     };
                     let mut seen = BTreeSet::new();
+                    let mut c = variant.clone();
                     for program in programs {
                         for a in args {
-                            let c = with_parent(
-                                &variant,
-                                Found::OwnStart,
-                                program.as_deref(),
-                                a.clone(),
-                            );
-                            seen.insert(plain(rules, l, &c));
+                            let p = c.parent_seen.as_mut().unwrap();
+                            p.program = program.as_deref().map(Into::into);
+                            p.args.clone_from(a);
+                            // Complete the fields directly: flags cannot express independent
+                            // values of exists and trusted. The layout also fills folded copies.
+                            let mut form = layout.eval_start(&c);
+                            for signer in &choices.signers {
+                                for (i, value) in signer {
+                                    form.base[*i] = Some(value.clone());
+                                }
+                                let event = layout.event_for(Kind::Process, &mut form, l.fields);
+                                seen.insert(l.rule.as_ref().unwrap().is_match(&event));
+                            }
                         }
                     }
                     let answer = answer_of(&j, name(l));
@@ -377,7 +486,8 @@ fn an_answer_holds_for_every_value_a_field_not_known_could_take() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     println!(
-        "judged {judged}, not judged where completions differ {open}, where they agree {lost}"
+        "{} answers: judged {judged}, not judged where completions differ {open}, where they agree {lost}",
+        judged + open + lost
     );
     assert!(judged > 0 && open > 0);
 }
@@ -513,13 +623,13 @@ fn bounds_are_made_at_first_use_and_only_for_the_fields_a_start_does_not_know() 
     let rules = sel_a_and_sel_p("sel_a and not sel_p");
     let bounds = &rules.rules[0].open.bounds;
     let s = start("/bin/x", &["x"], "/bin/zsh");
-    assert!(bounds.iter().all(|b| b.get().is_none()));
+    assert!(bounds.values().all(|b| b.get().is_none()));
     assert_eq!(rules.judge(&s).matched.len(), 0);
-    assert!(bounds.iter().all(|b| b.get().is_none()));
+    assert!(bounds.values().all(|b| b.get().is_none()));
     let not_found = with_parent(&s, Found::Nothing, None, None);
     assert_eq!(rules.judge(&not_found).not_judged.len(), 1);
-    assert!(bounds[usize::from(PROGRAM) - 1].get().is_some());
-    assert!(bounds[usize::from(ARGS) - 1].get().is_none());
+    assert!(bounds[&PROGRAM].get().is_some());
+    assert!(!bounds.contains_key(&ARGS));
 }
 
 #[test]
@@ -699,7 +809,7 @@ fn every_shipped_rule_that_reads_the_parent_s_arguments_is_marked_so_and_no_othe
     }
     assert_eq!(
         read,
-        BTreeMap::from([("elastic", 12), ("elastic-behaviour", 6)])
+        BTreeMap::from([("elastic", 12), ("elastic-behaviour", 7)])
     );
     assert_eq!(
         marked(&touch_rule()).into_values().collect::<Vec<_>>(),
@@ -748,35 +858,29 @@ fn every_shipped_rule_that_reads_the_effective_parent_is_marked_so_and_no_other(
     }
     assert_eq!(
         read,
-        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 19)])
+        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 25)])
     );
 }
 
 #[test]
 fn not_judged_cause_is_parent_when_a_parent_field_the_rule_reads_is_unknown_and_effective_parent_otherwise()
  {
-    assert_eq!(why(EFFECTIVE_PARENT, 0), Why::EffectiveParentNotKnown);
+    assert_eq!(why(EFFECTIVE_PARENT, 0), Why::EffectiveParent);
     assert_eq!(
         why(EFFECTIVE_PARENT, EFFECTIVE_PARENT),
-        Why::EffectiveParentNotKnown
+        Why::EffectiveParent
     );
-    assert_eq!(
-        why(EFFECTIVE_PARENT, PROGRAM | ARGS),
-        Why::EffectiveParentNotKnown
-    );
-    assert_eq!(why(ARGS, ARGS), Why::ParentNotKnown);
-    assert_eq!(why(PROGRAM, PROGRAM), Why::ParentNotKnown);
-    assert_eq!(
-        why(PROGRAM | EFFECTIVE_PARENT, PROGRAM),
-        Why::ParentNotKnown
-    );
-    assert_eq!(why(ARGS | EFFECTIVE_PARENT, ARGS), Why::ParentNotKnown);
+    assert_eq!(why(EFFECTIVE_PARENT, PROGRAM | ARGS), Why::EffectiveParent);
+    assert_eq!(why(ARGS, ARGS), Why::Parent);
+    assert_eq!(why(PROGRAM, PROGRAM), Why::Parent);
+    assert_eq!(why(PROGRAM | EFFECTIVE_PARENT, PROGRAM), Why::Parent);
+    assert_eq!(why(ARGS | EFFECTIVE_PARENT, ARGS), Why::Parent);
     assert_eq!(
         why(PROGRAM | ARGS | EFFECTIVE_PARENT, EFFECTIVE_PARENT),
-        Why::EffectiveParentNotKnown
+        Why::EffectiveParent
     );
     // A rule that does not read the effective parent never gets `effective_parent_not_known`.
-    assert_eq!(why(0, 0), Why::ParentNotKnown);
+    assert_eq!(why(0, 0), Why::Parent);
 }
 
 #[test]
@@ -860,7 +964,7 @@ fn every_shipped_rule_that_reads_the_effective_parent_reads_it_only_to_exclude()
     }
     assert_eq!(
         read,
-        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 19)])
+        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 25)])
     );
 }
 
@@ -1085,4 +1189,255 @@ fn a_rule_reading_effective_parent_requires_identity_and_wants_parent_args_when_
     old.kept = 0;
     let j = rules.judge(&old);
     assert!(j.matched.is_empty() && j.not_judged.is_empty());
+}
+
+/// The signers a process can have, as the kernel and Endpoint Security give them: its team id,
+/// whether it is a platform binary, and its code-signing flags (`kern/cs_blobs.h`).
+const NOT_SIGNED: (Option<&str>, bool, i64) = (None, false, 0x300);
+const AD_HOC: (Option<&str>, bool, i64) = (None, false, 0x2000_0303);
+const APPLE: (Option<&str>, bool, i64) = (None, true, 0x2400_0301);
+const TEAM: (Option<&str>, bool, i64) = (Some("EXAMPLE123"), false, 0x2000_0301);
+
+fn parent_signer(
+    (team, platform, flags): (Option<&str>, bool, i64),
+) -> crate::event_log::parent::Signer {
+    crate::event_log::parent::Signer {
+        signing_id: (flags != NOT_SIGNED.2).then(|| "com.example.tool".into()),
+        team_id: team.map(Into::into),
+        platform_binary: Some(platform),
+        codesigning_flags: Some(flags),
+    }
+}
+
+/// A start of `/Users/example/bin/tool` whose program has the signer `signer`.
+fn signed_start(signer: (Option<&str>, bool, i64)) -> ProcessStart {
+    with_signer(
+        &start("/Users/example/bin/tool", &["tool"], "/bin/zsh"),
+        signer,
+    )
+}
+
+/// `s` whose program has the signer `signer`; a program with no signature has no signing id.
+fn with_signer(s: &ProcessStart, signer: (Option<&str>, bool, i64)) -> ProcessStart {
+    let mut s = s.clone();
+    s.team_id = signer.0.map(Into::into);
+    s.platform_binary = Some(signer.1);
+    s.who.codesigning_flags = Some(signer.2);
+    if signer == NOT_SIGNED {
+        s.signing_id = None;
+    }
+    s
+}
+
+/// A file created by `/Users/example/bin/tool` signed as `signing_id` with the signer `signer`,
+/// as a collector that keeps who acted and its signer writes it.
+fn signed_file(signing_id: &str, signer: (Option<&str>, bool, i64)) -> FileEvent {
+    FileEvent {
+        timestamp: "2026-10-04T00:00:03.000003Z".into(),
+        action: "create",
+        path: "/Users/example/Library/LaunchAgents/com.example.tool.plist".into(),
+        executable: "/Users/example/bin/tool".into(),
+        // A process with no signature has no signing id.
+        signing_id: (signer != NOT_SIGNED).then(|| signing_id.into()),
+        team_id: signer.0.map(Into::into),
+        platform_binary: Some(signer.1),
+        codesigning_flags: Some(signer.2),
+        kept: crate::events::ALL_KEPT,
+        ..FileEvent::default()
+    }
+}
+
+/// An invented rule of Elastic's set about `category`.
+fn elastic_about(category: &str, detection: &str) -> Rules {
+    Rules::load_as(
+        &ELASTIC,
+        &[("invented.yml", translated(detection, category, ""))],
+    )
+}
+
+/// What the one rule of `rules` answers of `subject`, and why where it does not judge it.
+fn answered<'e>(rules: &Rules, subject: impl Into<Subject<'e>>) -> (Answer, Option<Why>) {
+    let subject = subject.into();
+    let j = rules.judge(subject);
+    let answer = answer_of(&j, name(&rules.rules[0]));
+    let sure = match subject {
+        Subject::Start(s) => of(s).sure,
+        Subject::File(f) => of_file(f).sure,
+    };
+    let why = (answer == Answer::NotJudged).then(|| why(rules.rules[0].reads(), sure));
+    (answer, why)
+}
+
+#[test]
+fn an_unsigned_or_untrusted_process_is_judged_and_a_team_s_signature_is_not_judged_for_its_signer()
+{
+    // `trusted == false or exists == false`, Elastic's "unsigned or untrusted": a match for code
+    // not signed and for code signed ad hoc, no match for Apple's own, and not judged for a team's
+    // signature, whose chain the log does not give, never no match. On a program start and on the
+    // process that wrote a file alike.
+    let detection = "  s1: {\"process.code_signature.trusted\": [false]}\n  \
+                     s2: {\"process.code_signature.exists\": [false]}\n  \
+                     condition: \"s1 or s2\"\n";
+    let starts = elastic_about(CATEGORY, detection);
+    let files = elastic_about(crate::sigma::FILE_CATEGORY, detection);
+    assert_eq!(starts.rules[0].reads(), SIGNER);
+    let not_judged = (Answer::NotJudged, Some(Why::Signer));
+    for (signer, expected) in [
+        (NOT_SIGNED, (Answer::Match, None)),
+        (AD_HOC, (Answer::Match, None)),
+        (APPLE, (Answer::No, None)),
+        (TEAM, not_judged),
+    ] {
+        assert_eq!(
+            answered(&starts, &signed_start(signer)),
+            expected,
+            "{signer:?}"
+        );
+        assert_eq!(
+            answered(&files, &signed_file("com.example.tool", signer)),
+            expected,
+            "{signer:?}"
+        );
+    }
+}
+
+#[test]
+fn an_exclusion_by_a_signing_id_and_trust_is_settled_by_the_signing_id_where_it_differs() {
+    // `not (signing_id == X and trusted == true)`: the exclusion is false for any other signing
+    // id whatever `trusted` is, so a team's writer signed otherwise is judged and fires; signed as
+    // X it is not judged; Apple's own signed as X is excluded. `true` written as text reads as the
+    // boolean does.
+    let rules = elastic_about(
+        crate::sigma::FILE_CATEGORY,
+        "  s1: {\"process.name|cased\": [\"tool\"]}\n  \
+         s2: {\"process.code_signature.signing_id|cased\": [\"com.example.updater\"], \"process.code_signature.trusted\": [\"true\"]}\n  \
+         condition: \"s1 and not s2\"\n",
+    );
+    assert_eq!(rules.rules[0].reads(), TRUSTED);
+    assert_eq!(
+        answered(&rules, &signed_file("com.example.tool", TEAM)),
+        (Answer::Match, None)
+    );
+    assert_eq!(
+        answered(&rules, &signed_file("com.example.updater", TEAM)),
+        (Answer::NotJudged, Some(Why::Signer))
+    );
+    assert_eq!(
+        answered(&rules, &signed_file("com.example.updater", APPLE)),
+        (Answer::No, None)
+    );
+}
+
+#[test]
+fn a_signer_without_flags_leaves_a_rule_that_reads_whether_it_is_signed_not_judged() {
+    // A line that keeps the signer and gives no flags: neither field is known, so a rule that
+    // reads only `exists` is not judged where it could match, and judged where the rest settles it.
+    let rules = elastic_about(
+        CATEGORY,
+        "  s1: {\"process.name|cased\": [\"tool\"]}\n  \
+         s2: {\"process.code_signature.exists\": [true]}\n  \
+         condition: \"s1 and not s2\"\n",
+    );
+    assert_eq!(rules.rules[0].reads(), SIGNED);
+    let mut s = signed_start(AD_HOC);
+    s.who.codesigning_flags = None;
+    assert_eq!(answered(&rules, &s), (Answer::NotJudged, Some(Why::Signer)));
+    s.executable = "/usr/bin/other".into();
+    assert_eq!(answered(&rules, &s), (Answer::No, None));
+    // A team's signature is known to exist, so the rule that reads only `exists` judges it.
+    assert_eq!(answered(&rules, &signed_start(TEAM)), (Answer::No, None));
+}
+
+#[test]
+fn not_judged_for_the_signer_is_told_unless_a_parent_field_the_rule_reads_is_not_known() {
+    assert_eq!(why(TRUSTED, TRUSTED | EFFECTIVE_PARENT), Why::Signer);
+    assert_eq!(
+        why(TRUSTED | EFFECTIVE_PARENT, TRUSTED | EFFECTIVE_PARENT),
+        Why::Signer
+    );
+    assert_eq!(why(SIGNED | ARGS, SIGNED | ARGS), Why::Parent);
+    // A signer the event knows is not why.
+    assert_eq!(
+        why(TRUSTED | EFFECTIVE_PARENT, EFFECTIVE_PARENT),
+        Why::EffectiveParent
+    );
+}
+
+#[test]
+fn a_parent_s_trust_is_judged_from_its_own_signer_or_left_open_with_the_cause() {
+    let rules = elastic_about(
+        CATEGORY,
+        "  s1: {\"process.parent.code_signature.trusted\": [false]}\n  \
+         s2: {\"process.parent.code_signature.exists\": [false]}\n  \
+         condition: s1 or s2\n",
+    );
+    let child = signed_start(APPLE);
+    assert_eq!(
+        answered(&rules, &child),
+        (Answer::NotJudged, Some(Why::Parent))
+    );
+    // A parent that was not found at all has a signer as little known as its program.
+    let lost = with_parent(&child, Found::Nothing, None, None);
+    assert_eq!(
+        answered(&rules, &lost),
+        (Answer::NotJudged, Some(Why::Parent))
+    );
+    let mut child = own_start(&child, &["tool"]);
+    let unknown = (Answer::NotJudged, Some(Why::Signer));
+    assert_eq!(answered(&rules, &child), unknown);
+    for (signer, expected) in [
+        (NOT_SIGNED, (Answer::Match, None)),
+        (AD_HOC, (Answer::Match, None)),
+        (APPLE, (Answer::No, None)),
+        (TEAM, unknown),
+    ] {
+        child.parent_seen.as_mut().unwrap().signer = Some(parent_signer(signer));
+        assert_eq!(answered(&rules, &child), expected, "{signer:?}");
+    }
+}
+
+#[test]
+fn an_exclusion_by_parent_team_distinguishes_no_team_from_an_unknown_signer() {
+    let rules = elastic_about(
+        CATEGORY,
+        "  s1: {\"process.name|cased\": [\"tool\"]}\n  \
+         s2: {\"process.parent.code_signature.team_id|cased\": [\"EXAMPLE123\"]}\n  \
+         condition: s1 and not s2\n",
+    );
+    let mut child = signed_start(TEAM);
+    assert_eq!(
+        answered(&rules, &child),
+        (Answer::NotJudged, Some(Why::Parent))
+    );
+    child = own_start(&child, &["tool"]);
+    assert_eq!(
+        answered(&rules, &child),
+        (Answer::NotJudged, Some(Why::Signer))
+    );
+    for (signer, expected) in [
+        (TEAM, Answer::No),
+        ((Some("EXAMPLE456"), false, TEAM.2), Answer::Match),
+        (NOT_SIGNED, Answer::Match),
+    ] {
+        child.parent_seen.as_mut().unwrap().signer = Some(parent_signer(signer));
+        assert_eq!(answered(&rules, &child), (expected, None));
+    }
+}
+
+#[test]
+fn a_team_id_matches_on_starts_and_file_events_and_an_absent_one_does_not() {
+    let detection =
+        "  s1: {\"process.code_signature.team_id|cased\": [\"EXAMPLE123\"]}\n  condition: s1\n";
+    let starts = elastic_about(CATEGORY, detection);
+    let files = elastic_about(crate::sigma::FILE_CATEGORY, detection);
+    let mut s = signed_start(TEAM);
+    let mut f = signed_file("com.example.tool", TEAM);
+    let check = |s: &ProcessStart, f: &FileEvent, expected| {
+        assert_eq!(answered(&starts, s), expected);
+        assert_eq!(answered(&files, f), expected);
+    };
+    check(&s, &f, (Answer::Match, None));
+    s.team_id = None;
+    f.team_id = None;
+    check(&s, &f, (Answer::No, None));
 }

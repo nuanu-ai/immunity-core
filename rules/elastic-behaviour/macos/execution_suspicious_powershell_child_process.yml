@@ -1,0 +1,21 @@
+title: "Suspicious Powershell Child Process"
+id: "72f9191c-f099-4349-8c73-794b4ee8c4ea"
+status: "test"
+description: "Detects when Powershell (pwsh) spawns a highly abnormal or suspicious child process. Powershell usage on macOS is\nextremely rare but usage of Powershell to spawn a process like curl or osascript is almost always indicative of\nmalicious behavior."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_powershell_child_process.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.001"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.name|cased": ["pwsh"]}
+  s2: {"process.name": ["curl", "nscurl", "osascript"]}
+  s3: {"process.args|contains": ["\u0000http://localhost", "\u0000https://localhost", "\u0000http://127.0.0.1", "\u0000https://127.0.0.1"]}
+  s4: {"process.args|exists": true}
+  s5: {"process.parent.code_signature.team_id|cased": ["UBF8T346G9"]}
+  s6: {"process.parent.code_signature.team_id|exists": true}
+  s7: {"process.parent.code_signature.trusted": true}
+  s8: {"process.parent.code_signature.trusted|exists": true}
+  s9: {"process.args|contains|cased": ["\u0000--aws-sigv4\u0000"]}
+  s10: {"immunity.folded.process.args|re": ["(?s)\\x00aws:amz:[^\\x00]*:monitoring\\x00", "(?s)\\x00aws:amz:[^\\x00]*:aps\\x00"]}
+  condition: "(s1 and s2 and (s4 and not s3) and ((s6 and not s5) or (s8 and not s7) or (s4 and not s9) or (s4 and not s10)))"
+elastic: {"rule_id": "72f9191c-f099-4349-8c73-794b4ee8c4ea", "severity": null, "risk_score": null, "query_sha256": "cc1c518dd57a48b7455fd5ffe78ff9b4e0e539beee2756c993c391d34d5188b8", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.Ext.effective_parent.name"], "also_asks_events": [], "null_sensitive": ["process.args", "process.parent.code_signature.team_id", "process.parent.code_signature.trusted"], "folded_fields": ["process.args"], "version": "1.0.17", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": ["fork"]}

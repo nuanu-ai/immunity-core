@@ -8,8 +8,8 @@
 //! number never given twice, each with its line's place and the finding it went to. The event is
 //! read again from the log at that place (`events::at_line`), and given only when it is the line
 //! judged. With a program start goes the parent its reader found and the record kept with the
-//! match, and the parent's arguments read again from its own line while that line is still its
-//! start (`parents::arguments`). The caller's place is the store's id, the number of the last row
+//! match, and the parent's arguments and signer read again while its own line is still its
+//! start (`parents::read_args`). The caller's place is the store's id, the number of the last row
 //! it was given and the
 //! running totals of the counts its answer reached (`events::totals`), printed as an opaque token
 //! (`Place`); a place from another store, or one this version cannot read, is refused with what to
@@ -737,7 +737,7 @@ fn event_with(
 }
 
 /// Rehydrates a program start read from the log with the parent and responsible program kept on
-/// its recorded match, reading the parent's arguments again from its own log line when that line
+/// its recorded match, reading the parent's arguments and signer again when its own log line
 /// is still the start of the process the child's parent token names (`parents::read_args`).
 /// Returns the length of the parent's line read from the log, or `0` when none was read. A
 /// failure to read the log is the reason, in the program's words.
@@ -760,15 +760,20 @@ pub(crate) fn rehydrate_start(
     Ok(len)
 }
 
-/// A parent as the contract gives it: how it was found, its program, its arguments as given,
+/// A parent as the contract gives it: how it was found, its program, its signer, its arguments
 /// already cut, and why they are not given.
 fn seen(p: &crate::parents::Parent, args: &Args) -> v1::ParentSeen {
+    let signer = p.signer.as_ref();
     v1::ParentSeen {
         found: value_of::<v1::ParentFound>(p.found.word()),
         executable_text: p.program.as_deref().map(whole),
         args_text: args.shown(whole),
         cuts: cuts(args),
         cause: p.cause.map(|c| value_of::<v1::ParentCause>(c.word())),
+        signing_id_text: signer.and_then(|s| s.signing_id.as_deref()).map(whole),
+        team_id_text: signer.and_then(|s| s.team_id.as_deref()).map(whole),
+        platform_binary: signer.and_then(|s| s.platform_binary),
+        codesigning_flags: codesign::flags(signer.and_then(|s| s.codesigning_flags)),
     }
 }
 
@@ -969,7 +974,7 @@ fn listed(l: &Loaded, why: v1::UnevaluatedReason) -> v1::Unevaluated {
     }
 }
 
-/// The rules that could not judge program starts after the caller's place, by the count of rows
+/// The rules that could not judge events after the caller's place, by the count of rows
 /// of each rule and reason (`events::not_judged_after`), in the order they are shipped, then any
 /// this build does not ship, by name, as the record names them. A rule can appear once for each
 /// reason.
@@ -986,28 +991,38 @@ fn not_judged_unevaluated(
             events::EFFECTIVE_PARENT_NOT_KNOWN,
             v1::UnevaluatedReason::EffectiveParentNotKnown,
         ),
+        (
+            events::SIGNER_NOT_KNOWN,
+            v1::UnevaluatedReason::SignerNotKnown,
+        ),
     ];
-    let starts = |c: &i64| Some(c.max(&0).unsigned_abs());
+    // The signer's reason counts starts and file events together, which the record does not
+    // tell apart; the parent's reasons are of starts alone.
+    let counted = |word: &str, c: &i64, mut u: v1::Unevaluated| {
+        let count = Some(c.max(&0).unsigned_abs());
+        match word == events::SIGNER_NOT_KNOWN {
+            true => u.events = count,
+            false => u.starts = count,
+        }
+        u
+    };
     let mut out = Vec::new();
     for l in &rules.rules {
         let Some(meta) = &l.meta else { continue };
         for (word, why) in reasons {
             if let Some(c) = counts.get(&(meta.name.clone(), word.to_string())) {
-                out.push(v1::Unevaluated {
-                    starts: starts(c),
-                    ..listed(l, why)
-                });
+                out.push(counted(word, c, listed(l, why)));
             }
         }
     }
     for ((name, word), c) in counts {
         if rules.by_name(name).is_none() {
-            out.push(v1::Unevaluated {
+            let named = v1::Unevaluated {
                 name: Some(name.clone()),
                 reason: value_of::<v1::UnevaluatedReason>(word),
-                starts: starts(c),
                 ..Default::default()
-            });
+            };
+            out.push(counted(word, c, named));
         }
     }
     out

@@ -12,8 +12,10 @@ logsource: {"product": "macos", "category": "process_creation"}
 detection:
   s1: {"process.name|cased": ["curl", "nscurl"]}
   s2: {"process.command_line|cased": ["*https://jamf.*"]}
-  s3: {"process.parent.name|cased": ["osascript", "node", "perl", "ruby"]}
-  s4: {"process.parent.name|cased": ["python*"]}
-  condition: "(s1 and s2 and (s3 or s4))"
+  s3: {"process.parent.code_signature.exists": false}
+  s4: {"process.parent.code_signature.trusted": false}
+  s5: {"process.parent.name|cased": ["osascript", "node", "perl", "ruby"]}
+  s6: {"process.parent.name|cased": ["python*"]}
+  condition: "(s1 and s2 and ((s3 or s4) or s5 or s6))"
 level: "high"
-elastic: {"rule_id": "a8256685-9736-465b-b159-f25a172d08e8", "severity": "high", "risk_score": 73, "query_sha256": "0cadf0c7f4fcda1eddaaf75b62ffa379abd10ac6560cc3e40b9e0b5cfb390211", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.parent.code_signature.exists", "needs_fields process.parent.code_signature.trusted"], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}
+elastic: {"rule_id": "a8256685-9736-465b-b159-f25a172d08e8", "severity": "high", "risk_score": 73, "query_sha256": "0cadf0c7f4fcda1eddaaf75b62ffa379abd10ac6560cc3e40b9e0b5cfb390211", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}

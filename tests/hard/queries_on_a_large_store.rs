@@ -12,19 +12,25 @@
 //! explained (`EXPLAIN QUERY PLAN`) on the same store. Nothing is read from this Mac, and nothing
 //! here holds a figure to a limit: the table is the result.
 //!
+//! The check meets what went away since the check before, in the two shapes a Mac has: files
+//! gone from places still read, `IMMUNITY_STAND_QUERIES_GONE_FILES` git hooks of one checkout and
+//! as many agents in `~/Library/LaunchAgents` (500), and whole checkouts gone,
+//! `IMMUNITY_STAND_QUERIES_GONE_CHECKOUTS` of them with four hooks each (100). All are there for
+//! every earlier check and removed just before it.
+//!
 //! The profile's times come from SQLite's own clock for a statement, which counts whole
 //! milliseconds: a statement shorter than one counts as 0 or 1 ms.
 
 use crate::env::{StandMac, StandWatcher};
-use crate::measure::{Figures, is_small, mode_name, store_sizes};
+use crate::measure::{Figures, is_small, mode_name, param, store_sizes};
 use crate::status_on_a_large_store::{Size, check_again, checked_mac, grow_history};
-use crate::watcher_on_a_large_store::{grow_live, target_mib};
+use crate::watcher_on_a_large_store::{grow_live, live_facts, target_mib};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -53,6 +59,7 @@ fn queries_on_a_large_store() {
         r#"{"formulae": [{"full_name": "example-tool", "tap": "homebrew/core", "installed": [{"version": "1.0"}]}], "casks": []}"#,
     )
     .unwrap();
+    let gone = Gone::make(&mac);
     let t0 = Instant::now();
     let (feeds, tailscale) = checked_mac(&mac, &size);
     let days = grow_history(&mac.store(), size.target_mib << 20, size.checks);
@@ -66,6 +73,9 @@ fn queries_on_a_large_store() {
     let profile = |group: &str| profiles.join(format!("{group}.tsv"));
 
     let commands = read_everything(&mac, &profile("reads"), &tailscale);
+    let live = live_facts(&mac.store());
+    gone.remove();
+    let t0 = Instant::now();
     check_again(
         &mac,
         &size,
@@ -74,6 +84,7 @@ fn queries_on_a_large_store() {
         size.rounds,
         Some((PROFILE, &profile("check"))),
     );
+    let check_ms = t0.elapsed().as_millis() as u64;
     let limit = Duration::from_secs(if is_small() { 120 } else { 900 });
     let mut cmd = mac.watch_cmd(&mac.store(), &mac.sys(), 10, false);
     cmd.env(PROFILE, profile("watcher"));
@@ -110,8 +121,16 @@ fn queries_on_a_large_store() {
     let mut found: Vec<Statement> = statements
         .into_iter()
         .map(|(sql, groups)| {
-            let plan = explain(&conn, &sql, &rows);
-            Statement { sql, groups, plan }
+            let (lines, plan) = match explain(&conn, &sql, &rows) {
+                Ok((lines, walks)) => (lines, Ok(walks)),
+                Err(why) => (Vec::new(), Err(why)),
+            };
+            Statement {
+                sql,
+                groups,
+                lines,
+                plan,
+            }
         })
         .collect();
     found.sort_by_key(|s| std::cmp::Reverse(s.total_ns()));
@@ -131,8 +150,11 @@ fn queries_on_a_large_store() {
         "note": format!(
             "{} statements, {marked} walk a table of over {MANY_ROWS} rows whole, \
              {not_explained} not explained; history copied {days} days back, live facts {copies} \
-             times",
-            found.len()
+             times; the check ({check_ms} ms on {live} live facts) met {n} hooks and {n} agents \
+             gone and {k} checkouts gone",
+            found.len(),
+            n = gone.files,
+            k = gone.checkouts,
         ),
     }));
     for s in &found {
@@ -143,6 +165,66 @@ fn queries_on_a_large_store() {
     let mut out = std::io::stdout().lock();
     out.write_all(table(&found).as_bytes()).unwrap();
     out.flush().unwrap();
+}
+
+/// What the profiled check meets gone: `files` hooks of one checkout and as many agents, and
+/// `checkouts` whole checkouts of four hooks each.
+struct Gone {
+    files: u64,
+    checkouts: u64,
+    paths: Vec<PathBuf>,
+}
+
+impl Gone {
+    /// Makes them on the invented Mac, for the first checks to read.
+    fn make(mac: &StandMac) -> Gone {
+        let files = param("IMMUNITY_STAND_QUERIES_GONE_FILES", 500, 500);
+        let checkouts = param("IMMUNITY_STAND_QUERIES_GONE_CHECKOUTS", 100, 100);
+        let checkout = |rel: &str| {
+            let git = mac.home().join(rel).join(".git");
+            fs::create_dir_all(git.join("hooks")).unwrap();
+            fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            fs::write(git.join("config"), "[core]\n\tbare = false\n").unwrap();
+            git.join("hooks")
+        };
+        let hooks = checkout("dev/hooks-kept");
+        let agents = mac.home().join("Library/LaunchAgents");
+        fs::create_dir_all(&agents).unwrap();
+        let mut paths = Vec::new();
+        for i in 0..files {
+            let hook = hooks.join(format!("hook-{i:05}"));
+            fs::write(&hook, "#!/bin/sh\n").unwrap();
+            let plist = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+                 <key>Label</key><string>org.example.gone-{i:05}</string></dict></plist>\n"
+            );
+            let agent = agents.join(format!("org.example.gone-{i:05}.plist"));
+            fs::write(&agent, plist).unwrap();
+            paths.extend([hook, agent]);
+        }
+        for i in 0..checkouts {
+            let hooks = checkout(&format!("dev/gone-{i:04}"));
+            for name in ["pre-commit", "pre-push", "post-checkout", "commit-msg"] {
+                fs::write(hooks.join(name), "#!/bin/sh\n").unwrap();
+            }
+            paths.push(hooks.parent().unwrap().parent().unwrap().to_path_buf());
+        }
+        Gone {
+            files,
+            checkouts,
+            paths,
+        }
+    }
+
+    fn remove(&self) {
+        for path in &self.paths {
+            if path.is_dir() {
+                fs::remove_dir_all(path).unwrap();
+            } else {
+                fs::remove_file(path).unwrap();
+            }
+        }
+    }
 }
 
 /// Runs every command of `immunity help` that reads the store, with `--json` where it has it,
@@ -243,6 +325,8 @@ struct Tally {
 struct Statement {
     sql: String,
     groups: BTreeMap<&'static str, Tally>,
+    /// Every line of the plan, as `EXPLAIN QUERY PLAN` words it.
+    lines: Vec<String>,
     /// The plan's lines that walk a table whole, or why the statement was not explained.
     plan: Result<Vec<Walk>, String>,
 }
@@ -291,6 +375,7 @@ impl Statement {
             "total_ns": self.total_ns(),
             "explained": explained,
             "not_explained_because": why,
+            "plan": self.lines,
             "whole_walks": walks,
             "walks_over_many_rows": self.walks_many(),
         })
@@ -355,7 +440,7 @@ fn explain(
     conn: &Connection,
     sql: &str,
     rows: &BTreeMap<String, i64>,
-) -> Result<Vec<Walk>, String> {
+) -> Result<(Vec<String>, Vec<Walk>), String> {
     let first = sql
         .split_whitespace()
         .next()
@@ -382,8 +467,7 @@ fn explain(
         details.push(row.get::<_, String>(3).map_err(|e| e.to_string())?);
     }
     let names = Names::of(sql);
-    Ok(details
-        .into_iter()
+    let walks = (details.iter().cloned())
         .filter_map(|detail| {
             let name = detail.strip_prefix("SCAN ")?.split(' ').next()?;
             let name = name.to_lowercase();
@@ -406,7 +490,8 @@ fn explain(
                 rows,
             })
         })
-        .collect())
+        .collect();
+    Ok((details, walks))
 }
 
 /// What a name on a line of a plan stands for.
@@ -544,7 +629,8 @@ impl Names {
 }
 
 /// The table printed for a person: the statements by time in all, the most first, each with its
-/// count, time in all and longest time in each group, and the tables it walks whole. `!` marks a
+/// count, time in all and longest time in each group, the tables it walks whole and the other lines
+/// of its plan that read a table by a key. `!` marks a
 /// whole walk of a table of over `MANY_ROWS` rows, `?` a statement not explained.
 fn table(found: &[Statement]) -> String {
     let ms = |ns: u64| format!("{:.0}", ns as f64 / 1e6);
@@ -584,6 +670,9 @@ fn table(found: &[Statement]) -> String {
                         .rows
                         .map_or("table not known".to_string(), |r| format!("{r} rows"));
                     out.push_str(&format!("{:>96}  walks: {} ({rows})\n", "", w.detail));
+                }
+                for line in s.lines.iter().filter(|l| l.starts_with("SEARCH ")) {
+                    out.push_str(&format!("{:>96}  plan: {line}\n", ""));
                 }
             }
             Err(why) => out.push_str(&format!("{:>96}  not explained: {why}\n", "")),

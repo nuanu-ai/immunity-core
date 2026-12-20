@@ -77,9 +77,7 @@ pub fn same(conn: &Connection, r: &Reading, files: &[File]) -> rusqlite::Result<
     Ok(recorded == now)
 }
 
-/// Lets go of the record of every reading of `scope`, whose facts were just retracted. The
-/// record is small, one row for each file of each project's latest reading, so it is looked
-/// through whole rather than through every reading of the store.
+/// Lets go of the record of every reading of `scope`, whose facts were just retracted.
 pub fn forget(conn: &Connection, scope: &str) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM coverage_file WHERE coverage IN

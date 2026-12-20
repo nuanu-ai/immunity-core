@@ -398,7 +398,7 @@ impl Code {
 }
 
 /// Code-signing flags as the contract gives them: the kernel's 32 bits, or absent.
-fn flags(f: Option<i64>) -> Option<u32> {
+pub(crate) fn flags(f: Option<i64>) -> Option<u32> {
     f.and_then(|f| u32::try_from(f).ok())
 }
 
