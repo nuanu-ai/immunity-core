@@ -6,26 +6,25 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+## 0.4.9 (2026-12-19)
+
+`main` at `662c99b`. Contract 1.66.0, store format 14.
+
 ### Added
 
 - The accounts of this Mac are read at every full check by the new reader `accounts`, through `/usr/bin/dscl -plist .` (or `--dscl <path>`) and `GuestEnabled` in the login window's preferences, as the coverage kind `local accounts`, shown in `ThisMac.watched` and on the page of what is watched as `local accounts`. Five new rules raise on what changed since the latest whole reading: `accounts.new` (T1136.001, medium, low), `accounts.hidden` (T1564.002, high, low), `accounts.administrator` (T1078.003, high, low), `accounts.root` (T1078.003, high, low) and `accounts.guest` (T1078.001, medium, low). An account is the entity `account:<machine>/<name>`, tied to its machine by `account_on`; an identifier in the administrators' group that no local account has, and a nested group, is the entity `admin_entry:<machine>/<identifier>` with a finding of its own. A finding of an `accounts.*` rule carries the new evidence body `AccountChanged` (`entry_text`, `lists`), shown in `immunity finding` and on the findings page. The count of accounts is shown only from a whole reading of the latest check. The contract crate is 1.67.0. The first reading is the baseline and raises nothing; a reading that fails in any part is `none` with its reason and keeps what was known. What this version does not tell about accounts is a sentence of `cannot_judge` and the item `accounts-not-read`.
-
-### Fixed
-
-- `immunity on` and `immunity off` could answer that the recording's state is not known when the collector's switch had answered: on a busy Mac the switch could close its end before the command set the time limit for reading the reply, and macOS refuses to set one then. Both limits are now set before the request is sent.
-
-## 0.4.9 (2026-12-19)
-
-`main` at `9cc08c0`. Contract 1.66.0, store format 14.
-
-### Added
-
 - `immunity history` reads the event log on disk without opening the store and answers with `History` (`contract/immunity/v1/history.proto`) in text, `--json`, or `--proto`. Given one process by `--instance <word>` (from an event's `Process.instance`) or by `--pid <n> --started <microseconds>` (taken only when one process of one collector run fits), it runs two passes from the process's first recorded image (settling tree membership including each forked child's pre-`exec` instigator, then listing events in log order) and returns every recorded image of the process, its ancestors nearest first with `Process.instance` and `AncestorsCause`, and every descendant's `ProgramStart` and every `FileEvent` whose actor is in the tree, without crossing a collector restart. Each answer lists in `gaps` (with no counts) what is known to be lost or unplaced inside what was read: `program_starts_lost`, `file_events_lost`, `lines_not_read`, `log_begins_after_start`, `collector_restarted`, `earlier_images_not_known`, `membership_not_known`, `file_events_not_collected`, and `log_files_removed`. Reading stops at 1,000 events, 4 MiB of raw log lines, or 10 seconds, checked while the log is read (`HistoryCut`), and sets `HistoryEmpty` when the process could not be read. The contract crate is `1.66.0`.
 - The sudo policy is a watched place: `/etc/sudoers` and every entry in `/etc/sudoers.d` are read as the new kind `sudo policy file` (coverage kind `the sudo policy`, shown as `sudo policy files`), and a change raises the new rule `watched.sudo-policy` (T1548.003, high, low). A watched regular file that another account keeps closed to this one and that was never read here, as these two are on every Mac and as a launch daemon only root can read, is now read by its size, mode, owner, group and modification time (`has_content` `attributes: ...`), where before its content reading was `none` under `other-accounts-files`; a change that keeps all five is not seen. The first such reading of an entry a store already holds raises nothing of itself; adding the two places to an existing store raises one `watched.first-read` as any new place does. `immunity status` counts such files per kind in `WatchedKind.attributes_only` with `attributes_only_note`, and counts them in `WatchedPlaces.content_not_read` too, both from the latest reading of each file's content; a finding about one has `PlaceChanged.attributes_only` true and `presence_only` absent. That the content of a watched file only root can open is not read, as `/etc/sudoers` on every Mac, and that files the sudo policy includes from beyond `/etc/sudoers.d` cannot be known, is a limit of this version: a sentence of `cannot_judge` and the item `closed-files-not-read`, left out of the short text of `immunity run` and `immunity status`. The page of what is watched says `content closed` for such a file until a change of it is seen. The contract crate is 1.65.0.
+
+### Changed
+
+- A place that a new version starts to watch is taken as it is, without a word, as at an install: after an update that adds one, as this release adds the sudo policy, the first reading no longer opens the item "Places read for the first time" (`watched.first-read`) for it, and a change there after that reading is raised as before. The item stays for a place that one Mac could not read before or found later: a folder or file that became readable, and a project reached later.
 
 ### Fixed
 
 - `immunity watch` on a large store under load no longer stops itself before it is ready and starts again from nothing. Its limit of three minutes is now the time since its latest mark of progress, and every loop over checkouts, places, folders, their entries and the facts of the store, every wait for the store's lock and every statement SQLite runs for it marks progress, where a whole start had no mark. A watcher that stops on a stall says so in one line on standard error, with where its latest mark was made. `immunity status` and `immunity matches` take a watcher as gone when its lock file is four minutes old, where it was three, and during a long start say that it is starting. An evaluator silent while another writer holds the run lock is catching up for up to 30 minutes while the watcher makes its first reading and for four minutes after it, where it was three. The checkouts the store holds are read through the index: 0.09 s where it took 2.2 s, on an invented store of 1 GiB. `immunity watch` takes `--stall-limit <seconds>`.
+- `immunity on` and `immunity off` could answer that the recording's state is not known when the collector's switch had answered: on a busy Mac the switch could close its end before the command set the time limit for reading the reply, and macOS refuses to set one then. Both limits are now set before the request is sent.
+- The collector's check that runs every minute could not read the state of its own jobs on macOS 26, which prints a state for each of a job's coalitions too, so it wrote a line to the collector's error file each minute. `immunity status` then said for some seconds that the event level had stopped with an error (`event_level.state` `failing`) while events were being recorded, and the check never stopped a sensor left running without its filter. It now reads the job's own state.
 
 ## 0.4.8 (2026-12-18)
 

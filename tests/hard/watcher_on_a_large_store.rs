@@ -36,14 +36,7 @@ const MANY: usize = 10_000;
 #[ignore]
 fn watcher_on_a_large_store_becomes_ready() {
     let small = is_small();
-    let target_mib = if small {
-        32
-    } else {
-        std::env::var("IMMUNITY_STAND_WATCHER_MIB")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(1024u64)
-    };
+    let target_mib = target_mib();
     let mac = StandMac::new("stand-watcher-large");
     mac.install_event_level();
     fs::File::create(mac.log_dir().join("exec-20261207T00.jsonl")).unwrap();
@@ -189,6 +182,18 @@ fn watcher_on_a_large_store_becomes_ready() {
     let _ = watcher.stop(Duration::from_secs(30));
 }
 
+/// The size the copies of live facts grow the store to, in MiB.
+pub(crate) fn target_mib() -> u64 {
+    if is_small() {
+        32
+    } else {
+        std::env::var("IMMUNITY_STAND_WATCHER_MIB")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1024u64)
+    }
+}
+
 /// How many checkouts the store holds live on the invented Mac, the machine `mac`.
 fn held_checkouts(store: &Path) -> i64 {
     Connection::open(store)
@@ -217,7 +222,7 @@ fn live_facts(store: &Path) -> i64 {
 /// Copies the live facts the check left, but where a thing is, under a scope and a subject of
 /// their own (`~<copy>` after each), below every id the store holds, each copy in a transaction
 /// of its own, until the store holds `target` bytes. Returns how many copies were made.
-fn grow_live(store: &Path, target: u64) -> i64 {
+pub(crate) fn grow_live(store: &Path, target: u64) -> i64 {
     let conn = Connection::open(store).unwrap();
     let (low, high): (i64, i64) = conn
         .query_row("SELECT MIN(id), MAX(id) FROM assertion", [], |r| {

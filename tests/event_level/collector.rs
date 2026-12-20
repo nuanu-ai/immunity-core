@@ -410,7 +410,8 @@ launchctl_() {{
         esac
         case $state in
         running)
-            printf '%s\n' "$2 = {{" '	state = running' '}}'
+            # As macOS 26 prints a running job: its own state, then a state in each coalition.
+            printf '%s\n' "$2 = {{" '	state = running' '	resource coalition = {{' '		state = active' '	}}' '	jetsam coalition = {{' '		state = active' '	}}' '}}'
             ;;
         not_running)
             printf '%s\n' "$2 = {{" '	state = not running' '}}'

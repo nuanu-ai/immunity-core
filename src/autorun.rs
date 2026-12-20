@@ -20,8 +20,9 @@
 //! the folder a `*` or `Folders` row lists. An entry whose unit an earlier run read, or that
 //! is new to a listing an earlier run made, or that is in a checkout that arrived later, is a
 //! change and a finding of the rule of its trigger and scope; so is a part that changes, and a
-//! file read before that can no longer be read. What is found in the store's first full check
-//! is the baseline; anything else read for the first time is told once by `watched.first-read`.
+//! file read before that can no longer be read. What is found in the store's first full check,
+//! or in the first reading of a row of this Mac's own places that no earlier build read, is the
+//! baseline; anything else read for the first time is told once by `watched.first-read`.
 //! A project row is not read before checkouts were ever looked for on this Mac, as when the
 //! watcher reads while the first full run is still asking for its data: it would look into no
 //! checkout and say it read every one. A reading speaks only for the units it read: what the
@@ -652,8 +653,9 @@ const AUTH_PLUGINS: &str =
 /// next to the categories Objective-See's KnockKnock enumerates and MITRE ATT&CK's persistence
 /// techniques for macOS, keeping what a program running as the user can read without a
 /// permission dialog, what current macOS still acts on, and what has a normal state. A place
-/// added later is read for the first time on a store that already exists: what it holds is
-/// told once, never raised by its kind's rule (`baseline.rs`).
+/// added later is never raised by its kind's rule at its first reading on a store that already
+/// exists: what it holds is the baseline, as at an install, and in checkouts it is told once
+/// (`baseline.rs`).
 #[rustfmt::skip]
 pub static POINTS: [Point; 108] = [
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::Home, &["Library/LaunchAgents"], Entries, LAUNCHD) },
@@ -916,7 +918,9 @@ impl Point {
 
     /// The coverage kind of the reading of this row: of its kind of place, or of this row in
     /// every checkout or in the home folder. It holds every name, never the shortened one, so
-    /// that a store keeps the history of a row read by content under the kind it had.
+    /// that a store keeps the history of a row read by content under the kind it had. A row
+    /// that gains or loses a name keeps its kind through `kept`: under another kind its first
+    /// reading on this Mac's own places is taken as a baseline (`baseline.rs`).
     pub fn kind(&self) -> String {
         let all = self.names().join(", ");
         match (self.kept, self.part, self.scope) {

@@ -3410,8 +3410,10 @@ fn an_autorun_row_s_kind_not_read_in_full_is_named_in_the_run_line_and_in_the_wa
 }
 
 #[test]
-fn a_hook_managers_files_read_for_the_first_time_on_a_store_that_exists_are_told_once_and_raise_nothing()
+fn a_hook_managers_files_first_read_on_a_store_that_exists_raise_nothing_and_are_told_only_in_a_checkout()
  {
+    // The home folder's file is this Mac's own place, which no earlier build read on any Mac:
+    // its baseline, without a word. A checkout's may have been reached later: told once.
     let e = Estate::new("hook-managers-upgrade");
     managed(&e, "dev/app");
     put(
@@ -3434,13 +3436,7 @@ fn a_hook_managers_files_read_for_the_first_time_on_a_store_that_exists_are_told
     drop(db);
     e.full();
     assert_eq!(e.rules(), [FIRST_READ], "{:?}", e.findings(false));
-    assert_eq!(
-        e.told(),
-        [
-            "file:machine:mac/.huskyrc (1)",
-            "checkout:machine:mac/dev/app (3)"
-        ]
-    );
+    assert_eq!(e.told(), ["checkout:machine:mac/dev/app (3)"]);
 }
 
 #[test]
@@ -4569,9 +4565,11 @@ fn an_extensions_new_version_is_not_a_finding_and_a_new_extension_or_a_new_publi
 }
 
 #[test]
-fn a_place_in_the_home_folder_read_for_the_first_time_on_an_existing_store_is_told_once() {
+fn a_place_in_the_home_folder_a_new_version_starts_to_read_on_an_existing_store_is_its_silent_baseline()
+ {
     // A store of an earlier build never read the home folder's settings: what they hold the
-    // first time is told once, not a finding about every server and extension.
+    // first time is the baseline, as at an install, not a finding about every server and
+    // extension; what is added after is found.
     let e = Estate::new("home-upgrade");
     state(&e, 1, "\"helper\": {\"command\": \"node\"}");
     put(
@@ -4580,6 +4578,10 @@ fn a_place_in_the_home_folder_read_for_the_first_time_on_an_existing_store_is_to
     );
     extension(&e, "esbenp.prettier-vscode-10.1.0");
     e.run();
+    let kinds = "SELECT DISTINCT kind FROM assertion WHERE layer = 'live' AND kind LIKE '~/%'
+                 ORDER BY kind";
+    let read = e.rows(kinds);
+    assert!(read.len() > 1, "{read:?}");
     // As an earlier build left it: no reading of these kinds, nothing they asserted.
     let db = Connection::open(e.store()).unwrap();
     db.execute_batch(
@@ -4594,17 +4596,11 @@ fn a_place_in_the_home_folder_read_for_the_first_time_on_an_existing_store_is_to
     )
     .unwrap();
     drop(db);
+    assert!(e.rows(kinds).is_empty());
     e.run();
-    assert_eq!(e.rules(), [FIRST_READ], "{:?}", e.findings(false));
-    assert_eq!(
-        e.told(),
-        [
-            "file:machine:mac/.claude.json (1)",
-            "file:machine:mac/.gemini/settings.json (1)",
-            "file:machine:mac/.vscode/extensions (1)"
-        ]
-    );
-    e.seen();
+    assert!(e.rules().is_empty(), "{:?}", e.findings(false));
+    // The silent reading is a reading: what each kind holds is in the store again.
+    assert_eq!(e.rows(kinds), read);
     extension(&e, "invented.helper-0.0.1");
     e.run();
     assert_eq!(
@@ -8580,7 +8576,8 @@ fn a_program_that_cannot_be_read_is_said_with_why_and_raises_the_rule_once_read_
 }
 
 #[test]
-fn the_first_reading_of_programs_on_a_store_with_a_baseline_is_one_item_read_for_the_first_time() {
+fn the_first_reading_of_programs_by_a_version_that_adds_it_on_a_store_with_a_baseline_raises_nothing()
+ {
     let e = Estate::new("target-upgrade");
     e.shipped("usr/local/bin/runner");
     e.shipped("usr/local/bin/other");
@@ -8600,7 +8597,14 @@ fn the_first_reading_of_programs_on_a_store_with_a_baseline_is_one_item_read_for
     .unwrap();
     drop(db);
     e.run();
-    assert_eq!(e.rules(), [FIRST_READ]);
+    assert!(e.rules().is_empty(), "{:?}", e.findings(false));
+    assert_eq!(
+        e.rows(&format!(
+            "SELECT subject FROM assertion WHERE layer = 'live' AND predicate = 'started_by'
+               AND kind = '{TARGET_KIND}' ORDER BY subject"
+        )),
+        ["file:machine:mac//usr/local/bin/other", RUNNER]
+    );
 }
 
 #[test]

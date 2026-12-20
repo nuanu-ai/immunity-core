@@ -13,8 +13,9 @@ cd "$(dirname "$0")"
 lint() {
   rust_prerequisites
   cargo fmt --check
-  # The workspace: the core and the contract's crate with its example.
-  cargo clippy --workspace --all-targets -- -D warnings
+  # The workspace: the core and the contract's crate with its example, with every feature, so
+  # the code of the stand's query profile is linted too.
+  cargo clippy --workspace --all-targets --all-features -- -D warnings
   # The rules of CLAUDE.md that a grep holds.
   scripts/lint.sh
 }

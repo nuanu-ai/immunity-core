@@ -381,7 +381,7 @@ fn read_watched(
         let file_id = |unit: &Unit| format!("file:{machine}/{unit}");
         let tg = targets.as_ref().filter(|_| p.kind == targets::KIND);
         // A program newly named after its kind was first read is a change, which its item's
-        // rule tells; before, what is named is read for the first time.
+        // rule tells; before, what is named is judged as any first reading (`baseline.rs`).
         let targets_read = tg.is_some()
             && store::read_before(tx, watched::READER, &machine, targets::KIND, &run_id)?;
         let hooks = p
@@ -1029,36 +1029,36 @@ mod tests {
         let mut conn = store::open_or_make(&store_path).unwrap();
         let tx = conn.transaction().unwrap();
         store::put_entity(&tx, "machine:mac").unwrap();
-        // Mark a prior check so new places are judged FirstRead rather than Baseline.
-        store::put_coverage(
-            &tx,
-            &Reading {
-                reader: checkouts::READER,
-                scope: "machine:mac",
-                kind: checkouts::KIND,
-                run_id: "run-0",
-                at: 1,
-                observed_at: 1,
-            },
-            "full",
-            None,
-            &Gap::default(),
-        )
-        .unwrap();
+        let kind_of = |path: &str| {
+            let found = autorun::places().find(|(p, _)| p.paths.contains(&path));
+            found.unwrap().1.1.to_string()
+        };
+        // A prior check that read both kinds, so that what they hold is judged FirstRead
+        // rather than as the silent first reading of a kind.
+        let (zshrc_kind, agents_kind) = (kind_of(".zshrc"), kind_of("Library/LaunchAgents"));
+        let (w, prior) = (watched::READER, [(checkouts::READER, checkouts::KIND)]);
+        for (reader, kind) in prior
+            .into_iter()
+            .chain([(w, &*zshrc_kind), (w, &*agents_kind)])
+        {
+            let (scope, run_id) = ("machine:mac", "run-0");
+            let (at, observed_at) = (1, 1);
+            let r = Reading {
+                reader,
+                scope,
+                kind,
+                run_id,
+                at,
+                observed_at,
+            };
+            store::put_coverage(&tx, &r, "full", None, &Gap::default()).unwrap();
+        }
         tx.commit().unwrap();
 
         let args = args_at(store_path.clone(), home.clone(), sys);
-        let kind_of = |path: &str| {
-            autorun::places()
-                .find(|(p, _)| p.paths.contains(&path))
-                .unwrap()
-                .1
-                .1
-                .to_string()
-        };
         let only = BTreeSet::from([
-            ("machine:mac".to_string(), kind_of(".zshrc")),
-            ("machine:mac".to_string(), kind_of("Library/LaunchAgents")),
+            ("machine:mac".to_string(), zshrc_kind),
+            ("machine:mac".to_string(), agents_kind),
         ]);
         let pass = |conn: &mut rusqlite::Connection, run_id: &str, at: i64| {
             let tx = conn.transaction().unwrap();
