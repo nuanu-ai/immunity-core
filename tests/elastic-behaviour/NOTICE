@@ -5,10 +5,10 @@ The program that translated those rules made the events (see `rules/elastic-beha
 For each rule it built events that match it, then near misses: one value changed, a field taken
 away, or every text in another case. Nothing in them comes from a real Mac. Each translation was
 checked against a reference that follows Elasticsearch's documented meaning of the upstream
-query, over 21,247 such events, and the two disagreed on none. No event matched a rule other
+query, over 28,450 such events, and the two disagreed on none. No event matched a rule other
 than the one it was made for.
 
-`samples.jsonl` keeps 504 of them and two more, one per line, with keys sorted. `event` is the event as the
+`samples.jsonl` keeps 613 of them and two more, one per line, with keys sorted. `event` is the event as the
 translator wrote it; where it has `parent_args`, those are the arguments of its parent, as read
 from the parent's own start; where it has
 `effective_parent`, that is the program of the process macOS holds responsible for it, the
@@ -16,7 +16,7 @@ stand-in for Elastic's effective parent, and where it has none that program is n
 it matches; the translator named them `elastic:<rule_id>`, and here they carry this set's name,
 `elastic-behaviour:<rule_id>`.
 
-Of the events made for each of the 81 rules, three it matches and three it does not are kept,
+Of the events made for each of the 94 rules, three it matches and three it does not are kept,
 spread over the order they were made in. The three it does not match are each one field away
 from an event made for it that it matches. One rule, Potential Privilege Escalation via Root
 Crontab File Modification, matched only 2 of the events made for it when its samples were
@@ -36,6 +36,16 @@ judged. Those lines also have `not_judged`, every translated rule the reference 
 the event: the reference answered a rule over every value the signer it does not know could take,
 a match where every value matches, no match where none does, and not judged otherwise. A line
 without `not_judged` was kept before the signer was given.
+
+The lines added when the parent's signer was given, for the 13 rules it opened and the 6 whose
+translation it changed (whose earlier lines stay), were chosen the same way, less 11 events that
+were already here, and have `not_judged` too. For the 6 of those rules that read the parent's
+signer and that none of their chosen events left not judged, one event more is kept that the
+reference left not judged by it. Where such a start has `parent_signer`, that is its parent's
+signer as read with `parent_args` from the parent's own start (`signing_id`, `team_id`,
+`platform_binary`, `codesigning_flags`); where it has none, the parent's signer is not known.
+`parent_ids_may_be` is the translator's own: the texts the reference held the parent's ids to
+when they were not known. The core does not read it.
 
 `sequences.jsonl` holds what the translator made for the 20 sequences, one object per line. A
 line with `step` is an event for one step of the sequence `rule`, with `matches` naming the steps

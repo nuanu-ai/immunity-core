@@ -1,0 +1,18 @@
+title: "Network File Unzipped via Unsigned or Untrusted Binary"
+id: "28611239-08e6-47d5-a88b-76136670788c"
+status: "test"
+description: "Detects the decompression of a file into a specified folder directly from a network download using unzip via an unsigned\nor untrusted binary."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_network_file_unzipped_via_unsigned_or_untrusted_binary.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1027", "attack.t1059.004", "attack.t1140"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["unzip"]}
+  s2: {"immunity.folded.process.args|re": ["(?s)\\x00/[^\\x00]*/cfnetworkdownload[^\\x00]*\\x00"]}
+  s3: {"process.args|contains|cased": ["\u0000-d\u0000"]}
+  s4: {"process.parent.code_signature.trusted": false}
+  s5: {"process.parent.code_signature.exists": false}
+  s6: {"process.parent.name|cased": ["figma_agent"]}
+  s7: {"process.parent.name|exists": true}
+  condition: "(s1 and s2 and s3 and (s4 or s5) and (s7 and not s6))"
+elastic: {"rule_id": "28611239-08e6-47d5-a88b-76136670788c", "severity": null, "risk_score": null, "query_sha256": "1768640a310463164ba9ea0580dcab2aba09c6503a823f4fa2dddff8a9cc4a99", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.parent.name"], "folded_fields": ["process.args"], "version": "1.0.6", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": []}

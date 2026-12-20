@@ -1866,8 +1866,8 @@ fn no_collector_and_no_log_is_an_answer_that_says_so_and_names_the_rules_that_ju
         .iter()
         .filter(|u| u["reason"] == "not_collected")
         .collect();
-    // 22 rules over file events and 7 sequences with a step over them.
-    assert_eq!(not_collected.len(), 29, "{m:#}");
+    // 23 rules over file events and 7 sequences with a step over them.
+    assert_eq!(not_collected.len(), 30, "{m:#}");
     assert!(not_collected.iter().all(|u| {
         let d = u["detail_text"].as_str().unwrap_or("");
         d == "the event level is not installed" || d.ends_with(": the event level is not installed")
@@ -2282,7 +2282,7 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
                 "the lines the collector installed here writes do not carry it: it is an earlier collector, and installing the event level again adds it"
             ),
         ),
-        (29 + 120, 11, 15, 2, 1, 120),
+        (30 + 135, 11, 16, 2, 1, 135),
         "{not_collected:#?}"
     );
     // Installed as today, the rules for file events judge, and only the rules in part, the
@@ -2302,14 +2302,14 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
         [
             ("backslash_in_wildcard", 5),
             ("function", 1),
-            ("in_part", 11),
+            ("in_part", 10),
             ("needs_events", 22 + 41),
-            ("needs_fields", 4 + 33),
+            ("needs_fields", 2 + 19),
             ("never_true", 4),
-            ("not_collected", 129),
+            ("not_collected", 145),
             ("not_eql", 33),
             ("parent_not_known", 1),
-            ("regex", 1 + 3),
+            ("regex", 1 + 4),
             ("sequence", 23 + 89),
             ("spans_kinds", 1 + 1),
             ("unsupported", 2 + 4),
@@ -2749,20 +2749,20 @@ fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_i
         .unwrap()
         .iter()
         .map(flat)
-        .find(|r| r["id_text"] == "10a500bb-a28f-418e-ba29-ca4c8d1a9f2f")
+        .find(|r| r["id_text"] == "6e9b351e-a531-4bdc-b73e-7034d6eed7ff")
         .unwrap();
     assert_eq!(
         in_part["never_matches"],
         json!([
             {
                 "selection_text": null,
-                "fields_text": ["process.parent.code_signature.exists"],
-                "left_out_text": "needs_fields process.parent.code_signature.exists",
+                "fields_text": ["process.Ext.effective_parent.executable"],
+                "left_out_text": "needs_fields process.Ext.effective_parent.executable",
             },
             {
                 "selection_text": null,
-                "fields_text": ["process.parent.code_signature.trusted"],
-                "left_out_text": "needs_fields process.parent.code_signature.trusted",
+                "fields_text": ["process.Ext.effective_parent.name"],
+                "left_out_text": "needs_fields process.Ext.effective_parent.name",
             },
         ])
     );
@@ -2864,7 +2864,7 @@ fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_i
             "events": null,
         })
     );
-    let fields = by_name("elastic:7453e19e-3dbf-4e4e-9ae0-33d6c6ed15e1");
+    let fields = by_name("elastic-behaviour:c851df2d-2400-4d11-8bc1-55a26b41263f");
     assert_eq!(
         (
             &fields["reason"],
@@ -2874,15 +2874,15 @@ fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_i
         (
             &json!("needs_fields"),
             &json!([
-                "process.parent.code_signature.exists",
-                "process.parent.code_signature.trusted"
+                "process.Ext.effective_parent.executable",
+                "process.Ext.effective_parent.name"
             ]),
             &json!(
-                "needs_fields process.parent.code_signature.exists; needs_fields process.parent.code_signature.trusted"
+                "needs_fields process.Ext.effective_parent.executable; needs_fields process.Ext.effective_parent.name"
             )
         )
     );
-    let in_part = by_name("elastic:10a500bb-a28f-418e-ba29-ca4c8d1a9f2f");
+    let in_part = by_name("elastic:6e9b351e-a531-4bdc-b73e-7034d6eed7ff");
     assert_eq!(
         (
             &in_part["reason"],
@@ -2892,8 +2892,8 @@ fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_i
         (
             &json!("in_part"),
             &json!([
-                "process.parent.code_signature.exists",
-                "process.parent.code_signature.trusted"
+                "process.Ext.effective_parent.executable",
+                "process.Ext.effective_parent.name"
             ]),
             &Value::Null
         )

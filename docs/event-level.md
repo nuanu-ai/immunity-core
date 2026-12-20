@@ -208,12 +208,12 @@ Immunity Core compiles three published Sigma rule sets into the binary and evalu
 | Set | Source and licence | Shipped | Full | In part | Not taken | Events and levels |
 |---|---|---:|---:|---:|---:|---|
 | SigmaHQ (`rules/sigma/`) | `SigmaHQ/sigma` `d7c9da1`, DRL 1.1 | 75 | 74 | 1 | 0 | 70 process, 5 file (13 high, 41 medium, 14 low, 7 informational) |
-| Elastic detection (`rules/elastic/`) | `elastic/detection-rules` `032ac5e`, Elastic 2.0 (from EQL and KQL) | 94 of 185 | 76 | 18 | 91 | 75 process, 12 file, 7 sequences (1 critical, 33 high, 51 medium, 9 low) |
-| Elastic behaviour (`rules/elastic-behaviour/`) | `elastic/protections-artifacts` `a87715d`, Elastic 2.0 (from EQL) | 102 of 278 | 87 | 15 | 176 | 77 process, 5 file, 20 sequences (no level; kill actions ignored) |
+| Elastic detection (`rules/elastic/`) | `elastic/detection-rules` `032ac5e`, Elastic 2.0 (from EQL and KQL) | 96 of 185 | 84 | 12 | 89 | 77 process, 12 file, 7 sequences (1 critical, 33 high, 53 medium, 9 low) |
+| Elastic behaviour (`rules/elastic-behaviour/`) | `elastic/protections-artifacts` `a87715d`, Elastic 2.0 (from EQL) | 115 of 278 | 103 | 12 | 163 | 89 process, 6 file, 20 sequences (no level; kill actions ignored) |
 
-With file events collected, 237 rules evaluate in full, 34 in part, and 267 are not taken (`rules/elastic/not-taken.tsv`, `rules/elastic-behaviour/not-taken.tsv`). Run `immunity rules --all` or `immunity rules --json` for every rule ID, title, status, and reason.
+With file events collected, 261 rules evaluate in full, 25 in part, and 252 are not taken (`rules/elastic/not-taken.tsv`, `rules/elastic-behaviour/not-taken.tsv`). Run `immunity rules --all` or `immunity rules --json` for every rule ID, title, status, and reason.
 
-Rules are named `sigma:<id>`, `elastic:<id>`, or `elastic-behaviour:<id>`. Ten titles overlap across sets among evaluated rules (14 across all listed); matches count in each set and listings name the set. Process rules run on `exec`; file rules run on their declared `kinds` (`create` and `rename` for SigmaHQ). A literal prefilter skips rules that cannot match.
+Rules are named `sigma:<id>`, `elastic:<id>`, or `elastic-behaviour:<id>`. Eleven titles overlap across sets among evaluated rules (14 across all listed); matches count in each set and listings name the set. Process rules run on `exec`; file rules run on their declared `kinds` (`create` and `rename` for SigmaHQ). A literal prefilter skips rules that cannot match.
 
 SigmaHQ rules receive four fields, with `/private/etc`, `/private/tmp`, and `/private/var` also offered without `/private`:
 
@@ -242,7 +242,7 @@ Translated Elastic rules receive ECS fields (no `/private` aliasing; case-folded
 | `process.parent.code_signature.team_id`, `process.parent.code_signature.signing_id`, `process.parent.code_signature.exists`, `process.parent.code_signature.trusted` | On starts, the same identifiers and booleans as for the program started, from the parent's own start line |
 | `process.code_signature.exists`, `process.code_signature.trusted` | Booleans from the signer's `codesigning_flags`, `signing_id`, `team_id` and `is_platform_binary` (requires `signature`): of the program started, and on `create`, `rename` and `deleteextattr` of the acting process; absent on `gatekeeper_user_override`. Not signed (`CS_SIGNED` off): `false`, `false`. Ad hoc or linker-signed (`CS_ADHOC`), no team, not a platform binary: `true`, `false`. A platform binary the kernel holds valid (`CS_PLATFORM_BINARY`, `CS_VALID`), no team, not ad hoc: `true`, `true`. A team's signature, a certificate with no team, a platform binary not valid, or values that contradict each other: `trusted` not known, and `exists` too where `CS_SIGNED` is off. Flags not given: both not known ([When a field is not known](#when-a-field-is-not-known)) |
 
-Why 34 rules evaluate in part: 1 SigmaHQ rule reads Windows-only `OriginalFileName` in an OR branch; 18 Elastic detection and 15 Elastic behaviour rules omit branches for fields left out of the translation (`process.parent.code_signature.*`, `process.code_signature.signing_id` on starts, `process.Ext.effective_parent.*`, `file.Ext.header_bytes`), unrecorded events (file modify/open/overwrite, `fork`), wildcard backslashes, EQL regexes, or `descendant of` (4 of them sequences).
+Why 25 rules evaluate in part: 1 SigmaHQ rule reads Windows-only `OriginalFileName` in an OR branch; 12 Elastic detection and 12 Elastic behaviour rules omit branches for fields left out of the translation (`process.Ext.effective_parent.*`, `process.pe.original_file_name`, `file.Ext.header_bytes`, and `process.parent.code_signature.*` in a sequence's step), unrecorded events (file modify/open/overwrite, `fork`), wildcard backslashes, EQL regexes, or `descendant of` (4 of them sequences).
 
 What a match does:
 
@@ -270,9 +270,9 @@ A missing parent line leaves the parent's signer unknown for the same reason as 
 
 Rules reading unknown fields evaluate under three-valued Kleene logic (matching Elasticsearch for missing fields): match only if true for every value, no match only if false for every value, and `not_judged` otherwise. Immunity Core keeps `sigma-rust` unchanged by building a lower-bound rule (pruning branches with unknown fields) and an upper-bound rule (dropping unknown-field constraints), swapped under `not`.
 
-`process.Ext.effective_parent.executable` and `.name` use macOS's responsible process as a one-sided stand-in: the lower rule reads it while the upper rule treats it as unknown, so an excluded or missing stand-in yields `not_judged` instead of "no match". Shipped rules read effective parent only in exclusions (4 detection, 20 behaviour, 4 of them sequences).
+`process.Ext.effective_parent.executable` and `.name` use macOS's responsible process as a one-sided stand-in: the lower rule reads it while the upper rule treats it as unknown, so an excluded or missing stand-in yields `not_judged` instead of "no match". Shipped rules read effective parent only in exclusions (4 detection, 25 behaviour, 4 of them sequences).
 
-`process.code_signature.trusted` and `process.parent.code_signature.trusted` use Elastic's verified signing chain, which `eslogger` does not give. It is taken only from the kernel's flags, true only for Apple's platform code, and not known for a team's signature, so a rule that reads it and is not settled by the rest yields `not_judged` for such a process, on a start or a file event. `exists` and `trusted` are both not known on a line that keeps `signature` without flags. 12 shipped rules read them: 5 Elastic detection rules and 7 behaviour rules. A sequence a step of which reads either is not taken, since the sequence matcher holds no step that is not judged (`signer_not_judged` in the detail of `rules/elastic-behaviour/not-taken.tsv`).
+`process.code_signature.trusted` and `process.parent.code_signature.trusted` use Elastic's verified signing chain, which `eslogger` does not give. It is taken only from the kernel's flags, true only for Apple's platform code, and not known for a team's signature, so a rule that reads it and is not settled by the rest yields `not_judged` for such a process, on a start or a file event. `exists` and `trusted` are both not known on a line that keeps `signature` without flags. 13 shipped rules read them for the process itself: 5 Elastic detection rules and 8 behaviour rules. 26 read the parent's signer, none of them a sequence: 10 Elastic detection rules and 16 behaviour rules. A sequence a step of which reads either is not taken, since the sequence matcher holds no step that is not judged (`signer_not_judged` in the detail of `rules/elastic-behaviour/not-taken.tsv`).
 
 Unjudged events raise no finding, never count as matches, and are recorded with `parent_not_known`, `effective_parent_not_known` or `signer_not_known`. See `contract/immunity/v1/matches.proto` (`NotJudged`, `NotJudgedReason`) and `contract/immunity/v1/rules.proto` (`reads_parent_args`, `reads_effective_parent`).
 
@@ -298,26 +298,26 @@ Main gaps across SigmaHQ (`d7c9da1`), Elastic detection (`032ac5e`), and Elastic
 
 Upstream Elastic rules not taken (`rules/elastic/not-taken.tsv`, `rules/elastic-behaviour/not-taken.tsv`, `immunity rules --json`):
 
-| Reason | Elastic detection (91) | Elastic behaviour (176) |
+| Reason | Elastic detection (89) | Elastic behaviour (163) |
 |---|---:|---:|
 | `sequence` | 23 | 89 |
 | `needs_events` | 22 | 41 |
-| `needs_fields` | 4 | 33 |
+| `needs_fields` | 2 | 19 |
 | `not_eql` (ES\|QL, or KQL of the type `new_terms` or `threshold`) | 33 | 0 |
 | `backslash_in_wildcard` | 5 | 0 |
 | `never_true` | 0 | 4 |
 | `unsupported` (EQL function, type mismatch, `descendant of`, a KQL value read otherwise, `kql_departs`) | 2 | 4 |
-| `regex` | 1 | 3 |
+| `regex` | 1 | 4 |
 | `spans_kinds` | 1 | 1 |
 | `function` | 0 | 1 |
 
-The 4 `needs_fields` detection rules list `process.Ext.effective_parent.executable` outside exclusions (2), `process.parent.code_signature.exists` and `.trusted` (2), or `process.env_vars` (1).
+The 2 `needs_fields` detection rules list `process.Ext.effective_parent.executable` outside exclusions (1) and `process.env_vars` (1).
 
-Assumptions the 196 translated Elastic rules rely on beyond verified translation:
+Assumptions the 211 translated Elastic rules rely on beyond verified translation:
 
 - Elastic Defend's macOS formatting for `process.name`, `process.command_line`, `process.parent.*`, and `user.name` is undocumented; Immunity Core derives them as in [The rules](#the-rules).
-- Rules omitting `event.action == "exec"` (41 detection, 15 behaviour) see only `exec`, not `fork`; 4 of the 5 behaviour file rules see only the kinds the log holds, not files modified or opened.
-- Negated nullable fields (28 detection rules and 3 sequences; 26 behaviour rules and 8 sequences) require presence, matching Elasticsearch's null semantics.
+- Rules omitting `event.action == "exec"` (41 detection, 18 behaviour) see only `exec`, not `fork`; 5 of the 6 behaviour file rules see only the kinds the log holds, not files modified or opened.
+- Negated nullable fields (28 detection rules and 3 sequences; 37 behaviour rules and 8 sequences) require presence, matching Elasticsearch's null semantics.
 - `effective_parent` exclusions use macOS's responsible process as a one-sided stand-in.
 - Behaviour rules carry no severity and their process-kill actions are ignored.
 

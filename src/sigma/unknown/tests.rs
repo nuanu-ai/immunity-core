@@ -756,7 +756,7 @@ fn every_shipped_rule_that_reads_the_effective_parent_is_marked_so_and_no_other(
     }
     assert_eq!(
         read,
-        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 20)])
+        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 25)])
     );
 }
 
@@ -862,7 +862,7 @@ fn every_shipped_rule_that_reads_the_effective_parent_reads_it_only_to_exclude()
     }
     assert_eq!(
         read,
-        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 20)])
+        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 25)])
     );
 }
 

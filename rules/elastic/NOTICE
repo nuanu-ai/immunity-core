@@ -1,14 +1,14 @@
 Detection rules for macOS from Elastic's rule set, https://github.com/elastic/detection-rules,
 at commit 032ac5ecb0b4035a12b03dd25164e2fbcfae9fad, translated into Sigma.
 
-Of the 185 rules there that apply to macOS, 94 are here as Sigma files, at the path their
+Of the 185 rules there that apply to macOS, 96 are here as Sigma files, at the path their
 upstream rule has under that repository's `rules/` folder (`macos/` or `cross-platform/`),
-with `.yml` for `.toml`: 87 rules of one event and 7 sequences. Each file is a mechanical translation of the upstream rule it names,
+with `.yml` for `.toml`: 89 rules of one event and 7 sequences. Each file is a mechanical translation of the upstream rule it names,
 and is not the upstream file. Its `references` link to the upstream file at that commit, and
 its `elastic` block gives the upstream rule's `rule_id`, severity and risk score, the sha256 of
 its query, the kinds of event it is evaluated over, what the translation left out of it, and
 the fields it negates that may be absent. A rule written in EQL is read with Elastic's `eql`
-library, and one written in KQL, of the type `query`, with Elastic's KQL library; 91 of the
+library, and one written in KQL, of the type `query`, with Elastic's KQL library; 93 of the
 files come from EQL and 3 from KQL. The translator is kept outside this
 repository. Its case-folded field keys use the core’s current prefix, `immunity.folded.`; only
 that prefix was substituted after translation. `SHA256SUMS` holds the sha256 of each shipped file
@@ -25,7 +25,7 @@ Suspicious File Creation via Pkg Install Script, is evaluated in part: an altern
 step 2 reads `file.Ext.header_bytes`, which the log does not give, and never matches.
 
 Each translation was checked against a reference that follows Elasticsearch's documented
-meaning of the upstream query, on 63,878 invented events evaluated by `sigma-rust` 0.7.0, the
+meaning of the upstream query, on 66,801 invented events evaluated by `sigma-rust` 0.7.0, the
 evaluator this program uses, over events built as this program builds them. They disagreed on
 none. For a rule written in KQL, the reference is the KQL library's own evaluator. The 7 sequences were checked against a reference that follows Elasticsearch's documented
 matching of a sequence (the newest partial match of a step for each key, `maxspan` from the
@@ -41,7 +41,7 @@ assumption about how Elasticsearch treats a missing field: that a comparison wit
 event does not have is neither true nor false, so its negation does not hold either. The
 translation asks for the field to be present wherever it is negated.
 
-`not-taken.tsv` lists the other 91 rules, each with its upstream path, rule id, name,
+`not-taken.tsv` lists the other 89 rules, each with its upstream path, rule id, name,
 severity, the reason it was not taken and the translation's detail: `sequence` (a sequence a step
 of which cannot be evaluated here, with what stops each such step in the detail), `not_eql` (it is written in ES|QL, or in KQL as a rule of the type `new_terms` or
 `threshold`), `needs_events` (it is about events
