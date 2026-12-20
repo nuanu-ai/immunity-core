@@ -41,13 +41,11 @@ pub struct Beyond {
 type Said = (Option<String>, Option<String>);
 
 /// What the tailnet alone says of each machine no other trace names and nothing was read
-/// on: whose it is and its system, where it says. That nothing was read on a machine is that no
-/// reader, scope and kind of `store::LATEST`'s `reading` has it as its scope: those are found
-/// once, a step for each, where a look for each machine went through every reading.
+/// on: whose it is and its system, where it says. The index on coverage scopes tells
+/// whether anything was ever read on the machine.
 fn tailnet_only(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Said>> {
-    conn.prepare(&format!(
-        "{}
-         SELECT a.subject,
+    conn.prepare(
+        "SELECT a.subject,
                 (SELECT r.object FROM assertion r WHERE r.layer = 'live' AND r.reader = ?1
                    AND r.subject = a.subject AND r.predicate = 'relation_to_owner' LIMIT 1),
                 (SELECT p.object FROM assertion p WHERE p.layer = 'live' AND p.reader = ?1
@@ -55,11 +53,10 @@ fn tailnet_only(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Said>> {
          FROM (SELECT DISTINCT subject FROM assertion
                WHERE layer = 'live' AND reader = ?1) a
          WHERE NOT EXISTS (SELECT 1 FROM assertion o
-                           WHERE o.layer = 'live' AND o.subject = a.subject
+                           WHERE +o.layer = 'live' AND o.subject = a.subject
                              AND o.reader NOT IN (?1, ?2))
-           AND a.subject NOT IN (SELECT scope FROM reading)",
-        store::LATEST
-    ))?
+           AND NOT EXISTS (SELECT 1 FROM coverage WHERE scope = a.subject)",
+    )?
     .query_map([tailnet::READER, resolver::READER], |r| {
         Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
     })?
@@ -70,16 +67,17 @@ fn tailnet_only(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Said>> {
 /// only one that names them, besides the resolver, and nothing was ever read on them
 /// (`tailnet_only`).
 fn other_users_devices(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
-    conn.prepare(&format!(
-        "{}
-         SELECT DISTINCT a.subject FROM assertion a
-         WHERE a.layer = 'live' AND a.predicate = 'relation_to_owner' AND a.object = ?1
+    conn.prepare(
+        // `relation_to_owner` is said of a machine: the range of ids of that type in
+        // `assertion_subject`, where the predicate alone would read every live fact.
+        "SELECT DISTINCT a.subject FROM assertion a
+         WHERE a.subject >= 'machine:' AND a.subject < 'machine;'
+           AND +a.layer = 'live' AND a.predicate = 'relation_to_owner' AND a.object = ?1
            AND NOT EXISTS (SELECT 1 FROM assertion o
-                           WHERE o.layer = 'live' AND o.subject = a.subject
+                           WHERE +o.layer = 'live' AND o.subject = a.subject
                              AND o.reader NOT IN (a.reader, ?2))
-           AND a.subject NOT IN (SELECT scope FROM reading)",
-        store::LATEST
-    ))?
+           AND NOT EXISTS (SELECT 1 FROM coverage WHERE scope = a.subject)",
+    )?
     .query_map(params![tailnet::OTHER_USER, resolver::READER], |r| r.get(0))?
     .collect()
 }
@@ -172,25 +170,22 @@ pub fn server_counts(
     skip: &BTreeSet<String>,
     groups: &[Vec<String>],
     standing: &[owner::Standing],
+    latest: &[store::Latest],
 ) -> rusqlite::Result<ServerCounts> {
     let aliases = store::live_subjects(conn, ssh_config::READER)?;
-    let read = store::scopes_read(conn, servers::READER)?;
+    // Visits and the scopes counted here are machines. Only a checkout, container or file
+    // can be gone and therefore absent from the latest readings.
+    let read = store::scopes_read(latest, servers::READER);
     let offered = |id: &String| {
         aliases.contains(id)
             && sweep::not_offered(id.strip_prefix("machine:").unwrap_or(id), skip).is_none()
     };
     // The latest visit of each server, whether it read the server, and when it was.
-    let visits: BTreeMap<String, (bool, i64)> = conn
-        .prepare(
-            "SELECT scope, completeness = 'full', observed_at FROM coverage
-             WHERE reader = ?1 AND kind = ?2
-               AND id IN (SELECT MAX(id) FROM coverage WHERE reader = ?1 AND kind = ?2
-                          GROUP BY scope)",
-        )?
-        .query_map([servers::READER, servers::VISIT], |r| {
-            Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let visits: BTreeMap<_, _> = latest
+        .iter()
+        .filter(|r| r.reader == servers::READER && r.kind == servers::VISIT)
+        .map(|r| (r.scope.as_str(), (r.completeness == "full", r.at)))
+        .collect();
     let beyond = split(conn, machine, groups, standing)?;
     let mut counts = ServerCounts {
         known: beyond.servers.len(),
@@ -216,7 +211,7 @@ pub fn server_counts(
         counts.read += usize::from(group.iter().any(|m| read.contains(m)));
         // A server under several names was read when the newest of its names' complete latest
         // visits was.
-        let visited = || group.iter().filter_map(|m| visits.get(m));
+        let visited = || group.iter().filter_map(|m| visits.get(m.as_str()));
         let full_at = (visited().filter(|(full, _)| *full).map(|(_, at)| *at)).max();
         counts.in_last_check += usize::from(visited().next().is_some());
         counts.checked_in_last_check += usize::from(full_at.is_some());

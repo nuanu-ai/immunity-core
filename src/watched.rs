@@ -23,6 +23,7 @@ use crate::guarded::{self, Real};
 use crate::look::{Absent, Look};
 use crate::open::{self, Reach, Refused};
 use crate::unit::Unit;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
@@ -158,44 +159,67 @@ pub const NOT_READ_NOW: &str = "not read at the last check";
 /// Why, when the entry's kind was read in full and its content was not read with it.
 pub const CONTENT_NOT_READ: &str = "its content was not read";
 
-/// How many live watched entries of each kind, by `watched_as`, are watched only for presence.
-pub fn presence_only_by_kind(
-    conn: &rusqlite::Connection,
-) -> rusqlite::Result<std::collections::BTreeMap<String, i64>> {
-    conn.prepare(
-        "SELECT w.object, COUNT(DISTINCT w.subject) FROM assertion w
-         WHERE w.layer = 'live' AND w.reader = ?1 AND w.predicate = 'watched_as'
-           AND EXISTS (SELECT 1 FROM assertion c
-                       WHERE c.layer = 'live' AND c.reader = ?1 AND c.subject = w.subject
-                         AND c.predicate = 'has_content' AND substr(c.object, 1, ?2) = ?3)
-         GROUP BY w.object",
-    )?
-    .query_map(
-        rusqlite::params![READER, NOT_A_FILE.len() as i64, NOT_A_FILE],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?
-    .collect()
+/// One reading of the watched places for the status and the report of a run.
+#[derive(Default)]
+pub struct Counts {
+    pub files: i64,
+    pub by_kind: BTreeMap<String, i64>,
+    pub presence_only: BTreeMap<String, i64>,
+    pub attributes_only: BTreeMap<String, i64>,
+    /// For changes in the journal, the latest kind of each file, even one now gone.
+    pub kind_of: HashMap<String, String>,
 }
 
-/// How many live watched entries of each kind, by `watched_as`, were read by their attributes
-/// alone at the latest reading of their content: told by that reading, as `content_not_read` is
-/// (`covered::watched_message`), so that a later reading that failed takes the file out of this
-/// count while the fact it left stays live.
-pub fn attributes_only_by_kind(
-    conn: &rusqlite::Connection,
-) -> rusqlite::Result<std::collections::BTreeMap<String, i64>> {
-    conn.prepare(&format!(
-        "SELECT w.object, COUNT(DISTINCT w.subject) FROM assertion w
-         JOIN coverage c ON c.id = {}
-         WHERE w.layer = 'live' AND w.reader = ?1 AND w.predicate = 'watched_as'
-           AND c.reason = ?3
-         GROUP BY w.object",
-        crate::store::latest_id_of("?1", "w.subject", "?2")
-    ))?
-    .query_map(rusqlite::params![READER, CONTENT, ATTRIBUTES_ONLY], |r| {
-        Ok((r.get(0)?, r.get(1)?))
-    })?
-    .collect()
+pub fn counts(conn: &rusqlite::Connection) -> rusqlite::Result<Counts> {
+    // One row per file and kind, even when several checkouts watch the same hook. Count a
+    // file once across kinds and once in each live kind. The last kind by id wins for the
+    // journal. Presence is a fact, but attributes alone must be the latest content reading:
+    // a failed reading leaves the fact live and takes the file out of that count.
+    // Both are asked only of a kind that is live: a store with a long history holds many
+    // more kinds that were withdrawn, which need neither.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT w.subject, w.object, MAX(w.layer = 'live'),
+                CASE WHEN MAX(w.layer = 'live') THEN
+                EXISTS (SELECT 1 FROM assertion c
+                        WHERE c.subject = w.subject AND c.predicate = 'has_content'
+                          AND +c.layer = 'live' AND c.reader = ?1 AND substr(c.object, 1, ?2) = ?3)
+                END,
+                CASE WHEN MAX(w.layer = 'live') THEN
+                EXISTS (SELECT 1 FROM coverage c WHERE c.id = {} AND c.reason = ?5)
+                END
+         FROM assertion w
+         WHERE w.layer IN ('live', 'retracted') AND w.reader = ?1 AND w.predicate = 'watched_as'
+         GROUP BY w.subject, w.object ORDER BY w.subject, MAX(w.id)",
+        crate::store::latest_id_of("?1", "w.subject", "?4")
+    ))?;
+    let mut rows = stmt.query(rusqlite::params![
+        READER,
+        NOT_A_FILE.len() as i64,
+        NOT_A_FILE,
+        CONTENT,
+        ATTRIBUTES_ONLY
+    ])?;
+    let mut counts = Counts::default();
+    let mut last = None;
+    while let Some(row) = rows.next()? {
+        let subject: String = row.get(0)?;
+        let kind: String = row.get(1)?;
+        if row.get::<_, bool>(2)? {
+            if last.as_ref() != Some(&subject) {
+                counts.files += 1;
+                last = Some(subject.clone());
+            }
+            *counts.by_kind.entry(kind.clone()).or_default() += 1;
+            if row.get::<_, Option<bool>>(3)? == Some(true) {
+                *counts.presence_only.entry(kind.clone()).or_default() += 1;
+            }
+            if row.get::<_, Option<bool>>(4)? == Some(true) {
+                *counts.attributes_only.entry(kind.clone()).or_default() += 1;
+            }
+        }
+        counts.kind_of.insert(subject, kind);
+    }
+    Ok(counts)
 }
 
 /// What the last retained observation of an entry could see.
@@ -830,6 +854,36 @@ pub fn field(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_file_counts_once_in_each_live_kind_and_its_latest_kind_names_past_changes() {
+        let dir = crate::common::Scratch::new("watched-kinds");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let file = "file:machine:mac/bin/tool";
+        crate::store::put_entity(&tx, file).unwrap();
+        for (kind, layer, end) in [
+            ("hook", "live", None),
+            ("hook", "live", None),
+            ("target", "live", None),
+            ("agent", "retracted", Some(2)),
+        ] {
+            tx.execute(
+                "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                        source_ref, basis, observed_at, run_id, retracted_at)
+                 VALUES (?1, ?2, 'watched_as', ?3, ?4, ?2, ?5, 's', 'observed', 1, 'run', ?6)",
+                rusqlite::params![layer, file, kind, READER, HOOK_KIND, end],
+            )
+            .unwrap();
+        }
+        let c = counts(&tx).unwrap();
+        assert_eq!(c.files, 1);
+        assert_eq!(
+            c.by_kind,
+            BTreeMap::from([("hook".into(), 1), ("target".into(), 1)])
+        );
+        assert_eq!(c.kind_of[file], "agent");
+    }
 
     #[test]
     fn a_closed_file_is_said_failed_with_the_systems_number_and_whose_it_is_and_nothing_of_it_read()

@@ -38,6 +38,9 @@ pub fn totals(
     Ok(Totals {
         machines: groups.len() as i64,
         checkouts: store::checkouts(tx)?,
+        // Read through the live facts, which are as many as the Mac holds things. The range of
+        // component ids in `assertion_subject` reads every `part_of` the history keeps, which
+        // grows with each check: 2.5 s on a store of 1 GiB that is mostly history.
         components: all("SELECT COUNT(DISTINCT subject) FROM assertion
              WHERE layer = 'live' AND predicate = 'part_of'")?,
         // A partial reading that never made an assertion has nothing that could be removed.
