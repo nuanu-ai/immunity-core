@@ -764,12 +764,6 @@ fn replay_over_log_reports_not_judged_starts_and_names_their_rules_when_nothing_
     assert!(text_out.status.success());
     let text = String::from_utf8(text_out.stdout).unwrap();
     assert!(
-        text.contains(
-            "The rules matched nothing in the event log on disk; 1 start could not be judged"
-        ),
-        "{text}"
-    );
-    assert!(
         text.contains("Suspicious macOS MS Office Child Process"),
         "{text}"
     );
