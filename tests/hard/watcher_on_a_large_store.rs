@@ -16,7 +16,9 @@
 //! `IMMUNITY_STAND_WATCHER_KEEP`, a folder, keeps the store there to be read again by hand.
 //!
 //! While the watcher starts, `immunity status --json` says it is starting or watching, never
-//! that no watcher runs.
+//! that no watcher runs. Its time is read against the same command at rest: the copies make this
+//! store's watched files thirty times those of the invented Mac, which the status counts, so
+//! the status is slow here with no watcher at all.
 
 use crate::env::{FeedInputs, StandMac, StandWatcher};
 use crate::measure::{Figures, is_small, store_sizes};
@@ -102,6 +104,11 @@ fn watcher_on_a_large_store_becomes_ready() {
         fs::copy(mac.store(), keep.join("store.db")).unwrap();
     }
 
+    // The second of two asks, as the one asked while the watcher starts finds the store read.
+    mac.status_json(&mac.store());
+    let (ok, rest_ms, _) = mac.status_json(&mac.store());
+    assert!(ok, "status answered at rest");
+
     let limit = Duration::from_secs(if small { 120 } else { 900 });
     let t0 = Instant::now();
     // The stall limit is ten seconds, where a watcher's own is 180: a step of the start or of
@@ -166,6 +173,11 @@ fn watcher_on_a_large_store_becomes_ready() {
             "ready",
             ready_ms,
             "from its launch to `ready` in its lock file",
+        ),
+        (
+            "status at rest",
+            rest_ms,
+            "`immunity status --json` before the watcher is started",
         ),
         (
             "status while starting",
