@@ -131,9 +131,7 @@ pub use crate::event_log::{SCRIPT, SIGNATURE};
 pub use arrivals::{Arrival, Arrivals, Lacked, names};
 #[cfg(test)]
 pub use collector::Looked;
-pub use collector::{
-    COLLECTOR_NAME, Source, TidyJob, collector_job, own_collector_daemon, source_now, tidy_job,
-};
+pub use collector::{Source, TidyJob, collector_job, own_collector_daemon, source_now, tidy_job};
 pub use counts::{Counted, FileTally, TOTALS, Tally, basis, counted_between, totals};
 pub(crate) use evaluate::{Walk, scan};
 pub use fields::{

@@ -920,7 +920,7 @@ impl Mac {
 }
 
 #[test]
-fn only_the_pending_program_changes_when_the_single_daemon_is_installed_alongside() {
+fn the_earlier_collector_answers_as_before_with_the_new_property_list_beside_it() {
     let mut mac = Mac::running("collector-alongside");
     std::fs::write(mac.root.join(RECORDING), "unknown").unwrap();
     std::fs::write(mac.root.join(SWITCH_PLIST), SWITCH_TEMPLATE).unwrap();
@@ -929,10 +929,7 @@ fn only_the_pending_program_changes_when_the_single_daemon_is_installed_alongsid
         let before = mac.status();
         let path = mac.root.join(COLLECTOR_PLIST);
         std::fs::write(&path, collector("7")).unwrap();
-        let mut after = mac.status();
-        let level = after.event_level.as_mut().unwrap();
-        assert_eq!(level.pending_collector.take().unwrap(), "Immunity Events");
-        assert_eq!(after, before);
+        assert_eq!(mac.status(), before);
         if remove == 0 {
             mac.read();
             assert_eq!(
@@ -958,12 +955,10 @@ fn a_leftover_switch_preserves_a_pause_and_does_not_hide_recording() {
     mac.remove(0b100);
     let level = mac.status().event_level.unwrap();
     assert_eq!(level.state(), CollectorState::Paused);
-    assert!(level.pending_collector.is_none());
     std::fs::remove_file(mac.root.join(RECORDING)).unwrap();
     let level = mac.status().event_level.unwrap();
     assert_eq!(level.state(), CollectorState::Running);
     assert_eq!(level.log_cap_bytes, Some(7 << 30));
-    assert!(level.pending_collector.is_none());
 }
 
 #[test]
@@ -976,7 +971,6 @@ fn the_single_daemon_reads_a_pause_or_off_and_fails_closed_on_an_unknown_or_unre
     mac.read();
     let level = mac.status().event_level.unwrap();
     assert_eq!(level.state(), CollectorState::Running);
-    assert!(level.pending_collector.is_none());
     assert!(level.file_events.unwrap().collected);
     let path = mac.root.join(RECORDING);
     for (word, state) in [
@@ -1102,7 +1096,7 @@ fn the_first_reading_keeps_the_sensor_refusal_ahead_of_the_daemons_error() {
 #[test]
 fn a_full_log_volume_explains_only_silence_or_failure_and_keeps_the_diagnostic() {
     for mac in [Mac::single("collector-full"), Mac::running("earlier-full")] {
-        assert!(log_free_bytes(&mac.root).is_some());
+        assert!(log_free_bytes(&mac.root).is_some_and(|free| free > 0));
         let status = |space| {
             crate::status_read(
                 &mac.conn,

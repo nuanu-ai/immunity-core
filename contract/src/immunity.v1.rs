@@ -4797,13 +4797,9 @@ pub struct EventLevel {
     /// Equal to `program_starts_by_minute` where no file event was recorded in that time. Since 1.56.0.
     #[prost(message, optional, tag = "33")]
     pub events_by_minute: ::core::option::Option<Series>,
-    /// The program to enable in Full Disk Access while Immunity Events is installed beside
-    /// the earlier collector. Takeover also needs the earlier recording on. Since 1.70.0.
-    #[prost(string, optional, tag = "34")]
-    pub pending_collector: ::core::option::Option<::prost::alloc::string::String>,
     /// Free bytes on the log volume, only when silent or failing and fewer than 64 KiB
     /// remain for one buffered write. Absent if the volume query fails. Since 1.70.0.
-    #[prost(uint64, optional, tag = "35")]
+    #[prost(uint64, optional, tag = "34")]
     pub log_free_bytes: ::core::option::Option<u64>,
 }
 /// A count since the latest finished full check, and over the last day. `last_day` is summed from

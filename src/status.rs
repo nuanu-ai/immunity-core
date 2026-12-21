@@ -691,7 +691,6 @@ pub struct State {
     pub not_covered: Vec<crate::covered::Uncovered>,
     /// The event level as it is served (`events::served`); `None` before any reading of it.
     pub event_level: Option<crate::events::Level>,
-    pending_collector: bool,
     /// Whether the watcher's evaluator has read the log up to about now (`matches::evaluator`),
     /// over the system root the live watcher's lock file names (or `behind` with `no_watcher`
     /// without reading any log while no live watcher holds the lock); `None` before any reading of
@@ -870,8 +869,6 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
         standing,
         this_mac,
         not_covered,
-        pending_collector: event_level.is_some()
-            && crate::event_log::files::pending_collector(root),
         event_level,
         evaluator,
         groups,
@@ -1103,9 +1100,6 @@ pub fn message(
     match &st.event_level {
         Some(l) => {
             let mut msg = crate::events::message(l);
-            msg.pending_collector = st
-                .pending_collector
-                .then(|| crate::events::COLLECTOR_NAME.into());
             if let Some((state, behind, reason)) = &st.evaluator {
                 msg.evaluator_state = Some(*state as i32);
                 msg.evaluator_behind =

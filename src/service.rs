@@ -922,7 +922,7 @@ fn absent_socket(root: &Path, verb: Verb) -> v1::Recording {
         [true, ..] => v1::Recording::NotKnown,
         [false, false, false, false] => match exists(crate::event_log::files::COLLECTOR_PLIST) {
             Ok(false) => v1::Recording::NoCollector,
-            Err(io::ErrorKind::PermissionDenied) => v1::Recording::NotPermitted,
+            // A folder that refuses a look was met above, at the earlier lists.
             _ => v1::Recording::NotKnown,
         },
         [false, false, false, true] => match verb {

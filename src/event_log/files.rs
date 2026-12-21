@@ -477,11 +477,10 @@ pub(crate) fn file_log(root: &Path) -> Option<Vec<LogFile>> {
     // Earlier installations need only the sensor list here, even during a switch.
     let daemon = match std::fs::metadata(root.join(PLIST)) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match presence(root).ok()? {
+        Err(_) => match presence(root).ok()? {
             Presence::Installed(m) => m,
             _ => return None,
         },
-        Err(_) => return None,
     };
     collects(root, &daemon).create_rename().ok()?;
     list(&root.join(LOG)).ok().map(|(files, _)| files)
@@ -921,7 +920,6 @@ pub(crate) fn log_free_bytes(root: &Path) -> Option<u64> {
 
 enum Collector {
     Earlier(Result<Presence, (String, Option<i32>)>),
-    Pending(Result<Presence, (String, Option<i32>)>),
     Single(std::fs::Metadata),
 }
 
@@ -938,13 +936,8 @@ fn collector(root: &Path) -> Collector {
                 e.raw_os_error(),
             )))
         }
-        (earlier, Ok(_)) => Collector::Pending(earlier),
-        (earlier, Err(_)) => Collector::Earlier(earlier),
+        (earlier, _) => Collector::Earlier(earlier),
     }
-}
-
-pub(crate) fn pending_collector(root: &Path) -> bool {
-    matches!(collector(root), Collector::Pending(_))
 }
 
 pub(crate) fn single_daemon(root: &Path) -> bool {
@@ -953,7 +946,7 @@ pub(crate) fn single_daemon(root: &Path) -> bool {
 
 pub(crate) fn presence(root: &Path) -> Result<Presence, (String, Option<i32>)> {
     let daemon = match collector(root) {
-        Collector::Earlier(earlier) | Collector::Pending(earlier) => return earlier,
+        Collector::Earlier(earlier) => return earlier,
         Collector::Single(daemon) => daemon,
     };
     use crate::open::{CAP, Reach, Refused, read};

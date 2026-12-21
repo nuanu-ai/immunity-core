@@ -48,7 +48,7 @@ Grant Full Disk Access to `/usr/bin/eslogger` in System Settings, Privacy & Secu
 
 `scripts/collector/install` installs Immunity Events as one root daemon, `ai.nuanu.immunity.core.collector`. It starts `eslogger`, filters events, rotates and trims the same log and answers the same switch socket. Its `--log-gib` argument sets the cap in GiB. In `event-level/`, `recording` holds `off` or `paused` when stopped and is absent when recording.
 
-While an earlier recording or cleanup property list remains, the core reads the earlier jobs. Status names Immunity Events in `pending_collector` if installed alongside them. To take over it needs Full Disk Access, the earlier recording on and a successful sensor check.
+The install stops and removes an earlier collector before it loads this one. While an earlier recording or cleanup property list remains, the core reads the earlier jobs.
 
 The earlier four launch daemons run as root under `/Library/LaunchDaemons`, invoking macOS binaries and the core's own filter, `immunity-filter`, by absolute path. `immunity` never runs as root; it reads the log and talks to the switch socket as the unprivileged user. `immunity-filter` is a separate program of the same crate: it shares no module with `immunity`, parses with `serde` and `serde_json`, reads standard input and writes standard output, and asks macOS how much memory `eslogger` holds, one call through `libc`. It opens no file and no connection.
 

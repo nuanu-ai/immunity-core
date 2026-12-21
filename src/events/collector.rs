@@ -27,7 +27,7 @@ const RUNS: i64 = 3;
 /// Every minute the daemon starts a program whose line must pass the sensor, filter
 /// and log. Allow three such starts while awake, regardless of the plist's contents.
 const COLLECTOR_SILENT_AFTER: i64 = 180;
-pub const COLLECTOR_NAME: &str = "Immunity Events";
+const COLLECTOR_NAME: &str = "Immunity Events";
 
 /// Settings from the active collector or its cleanup job (`tidy_job`).
 pub struct TidyJob {
