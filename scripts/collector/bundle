@@ -1,0 +1,24 @@
+#!/bin/sh
+# Run before signing. The output folder must not already hold the app.
+set -eu
+umask 022
+[ "$#" = 2 ] && [ -f "$1" ] && [ -x "$1" ] && [ -d "$2" ] || {
+    echo 'usage: bundle <built immunity-collector> <output folder>' >&2
+    exit 64
+}
+app="$2/Immunity Events.app"
+echo "Building $app"
+/bin/mkdir -- "$app"
+/bin/mkdir -p -- "$app/Contents/MacOS"
+/usr/bin/install -m 755 -- "$1" "$app/Contents/MacOS/immunity-collector"
+cat >"$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>ai.nuanu.immunity.core.collector</string>
+<key>CFBundleExecutable</key><string>immunity-collector</string>
+<key>CFBundleName</key><string>Immunity Events</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+</dict></plist>
+PLIST
+/usr/bin/plutil -lint -s "$app/Contents/Info.plist"

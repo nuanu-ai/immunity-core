@@ -52,6 +52,7 @@ impl Tools {
             "scripts/long-files.txt",
             "scripts/probe.sh",
             "scripts/event-level/install",
+            "scripts/collector/install",
             "Cargo.toml",
             ".github/workflows/check.yml",
             "contract/src/immunity.v1.rs",

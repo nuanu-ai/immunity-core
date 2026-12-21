@@ -6,6 +6,8 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+- `scripts/collector/install` installs Immunity Events alongside an earlier recording. After Full Disk Access and a successful sensor check it takes over the same log. `scripts/collector/uninstall` removes both collectors and the log.
+
 ## 0.4.9 (2026-12-20)
 
 `main` at `bedd2cb`. Contract 1.69.0, store format 15.

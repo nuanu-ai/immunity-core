@@ -1,0 +1,18 @@
+#!/bin/sh
+[ "$#" = 0 ] || { echo 'usage: uninstall' >&2; exit 64; }
+unset CDPATH
+here=$(cd "$(/usr/bin/dirname "$0")" && pwd -P) || exit 1
+. "$here/jobs.sh" || exit 1
+
+echo "Removing Immunity Events, any earlier jobs and the entire log in $LIB."
+lock 65
+left="Recording may still be running. No files removed. Run uninstall again"
+stop "$LABEL"
+stop_earlier
+left="Recording stopped. Removal incomplete. Run scripts/collector/uninstall again"
+step /bin/rm -f "$PLIST"
+remove_lists
+step /bin/rm -rf "$LIB" "$APP" "$TOP/.collector-stage" "$TOP/.collector-previous.app"
+step /bin/rm -f "$TOP/collector.err" "$TOP/collector.new" "$TOP/collector.probe" "$TOP/uninstall" "$TOP/jobs.sh"
+if [ -d "$TOP" ]; then /bin/rmdir "$TOP" 2>/dev/null || true; fi
+echo "Removed."
