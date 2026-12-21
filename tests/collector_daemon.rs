@@ -18,7 +18,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 // Adapt the event-level stand's file emitter to a child with stdout already
 // connected. Record each start after setting the signal disposition. In EOF
@@ -219,6 +219,33 @@ fn repeated_failed_starts_never_make_a_log() {
     stand.start(&["--restart-ms", "50"]);
     stand.pid(2);
     assert!(stand.logs().is_empty());
+}
+
+#[test]
+fn the_log_is_kept_under_the_cap_given_and_under_two_gib_without_one() {
+    let two_gib: &[&str] = &["--log-gib", "2"];
+    for extra in [two_gib, &[]] {
+        let mut stand = Stand::new();
+        let log = stand.dir.join("log");
+        fs::create_dir(&log).unwrap();
+        fs::set_permissions(&log, Permissions::from_mode(0o700)).unwrap();
+        // Three closed files of an earlier run, oldest first: 2.5 GiB together, none of it on
+        // disk. The oldest alone has to go.
+        let names =
+            ["00", "01", "02"].map(|h| format!("exec-20260101T000000-20260101T{h}0000.jsonl"));
+        for (i, mib) in [1024u64, 1024, 512].into_iter().enumerate() {
+            let file = fs::File::create(log.join(&names[i])).unwrap();
+            file.set_len(mib << 20).unwrap();
+            let written = SystemTime::now() - Duration::from_secs(30 - 10 * i as u64);
+            file.set_modified(written).unwrap();
+        }
+        stand.start(extra);
+        until(|| log.join("removed").exists());
+        // A pass that took more would have taken it by now.
+        std::thread::sleep(Duration::from_millis(200));
+        let left = names.each_ref().map(|name| log.join(name).exists());
+        assert_eq!(left, [false, true, true], "{extra:?}");
+    }
 }
 
 #[test]
@@ -842,6 +869,44 @@ fn refusals_retry_and_only_both_kinds_from_one_sensor_can_begin_the_stops() {
     assert_eq!(fs::read_dir(lib.join("switch")).unwrap().count(), 0);
     assert_old_log(&lib);
     assert!(root.join("top/collector.err").metadata().unwrap().len() > 0);
+}
+
+#[test]
+fn a_sensor_refused_while_it_waits_is_tried_again_only_after_the_restart_delay() {
+    let mut stand = Stand::new();
+    let scripts = fixture(&stand.dir, "on");
+    assert!(install(&stand.dir, &[]).status.success());
+    fs::write(stand.dir.join("fail"), []).unwrap();
+    let lib = scripts.lib();
+    stand.child = Some(stand.spawn(&["--dir", lib.to_str().unwrap()]));
+    stand.pid(0);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(stand.starts().lines().count(), 1);
+}
+
+#[test]
+fn nothing_is_run_from_an_install_folder_others_can_write_or_a_link_in_its_place() {
+    for case in ["mode", "link"] {
+        let stand = Stand::new();
+        let scripts = fixture(&stand.dir, "on");
+        assert!(install(&stand.dir, &[]).status.success());
+        let lib = scripts.lib();
+        let top = lib.parent().unwrap().to_path_buf();
+        if case == "mode" {
+            fs::set_permissions(&top, Permissions::from_mode(0o777)).unwrap();
+        } else {
+            let real = top.with_extension("real");
+            fs::rename(&top, &real).unwrap();
+            std::os::unix::fs::symlink(&real, &top).unwrap();
+        }
+        let status = stand
+            .spawn(&["--dir", lib.to_str().unwrap()])
+            .wait()
+            .unwrap();
+        assert!(!status.success(), "{case}");
+        assert!(!stand.dir.join("stops").exists(), "{case}");
+        assert!(!stand.dir.join("sensors-started").exists(), "{case}");
+    }
 }
 
 #[test]

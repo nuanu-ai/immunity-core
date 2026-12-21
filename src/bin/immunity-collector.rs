@@ -610,13 +610,11 @@ fn evidence(input: &mut BufReader<ChildStdout>) -> io::Result<()> {
         if !filter::filter_line(&line, false, &mut kept) {
             continue;
         }
+        // The sensor is asked for program starts and kinds of file event, nothing else.
         let msg: serde_json::Value = serde_json::from_slice(&kept)?;
-        let event = &msg["event"];
-        start |= event["exec"]["target"]["executable"]["path"].is_string();
-        file |= event["create"]["destination"].is_string()
-            || event["rename"]["destination"].is_string()
-            || event["deleteextattr"]["target"].is_string()
-            || event["gatekeeper_user_override"]["file"].is_string();
+        let exec = msg["event"]["exec"].is_object();
+        start |= exec;
+        file |= !exec;
     }
     Ok(())
 }
@@ -632,9 +630,6 @@ fn probe(settings: &Settings, top: &Path) -> io::Result<Sensor> {
         if sensor.child.try_wait()?.is_some() {
             state.pid = None;
             return Err(io::Error::other("probe sensor exited"));
-        }
-        if !state.enabled || state.ending {
-            return Err(io::ErrorKind::Interrupted.into());
         }
     }
     handover(top, "ready")?;
