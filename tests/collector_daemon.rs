@@ -687,7 +687,7 @@ fn lifting_a_new_or_carried_pause_starts_the_sensor() {
 }
 
 #[test]
-fn a_pause_without_a_listener_keeps_the_sensor_off_at_startup() {
+fn a_pause_and_a_lift_without_a_listener_are_what_the_collector_starts_with() {
     let mut stand = Stand::new();
     let lib = fixture(&stand.dir, "none").lib();
     assert!(install(&stand.dir, &[]).status.success());
@@ -697,6 +697,11 @@ fn a_pause_without_a_listener_keeps_the_sensor_off_at_startup() {
     assert_eq!(stand.switch(b"1"), "left_paused");
     std::thread::sleep(Duration::from_millis(400));
     assert!(stand.starts().is_empty());
+    stand.end("-TERM");
+    stand.pause(&["--lift"]);
+    assert!(!lib.join("recording").exists());
+    stand.start(&["--dir", lib.to_str().unwrap()]);
+    stand.pid(0);
 }
 
 #[test]

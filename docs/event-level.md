@@ -8,7 +8,7 @@ The collector requires macOS 15 or later, as the core does, and runs under `ai.n
 
 `scripts/collector/install` replaces the four jobs described below with Immunity Events. It keeps the log and, unless you give `--log-gib`, its cap. Recording stops during installation. To resume, give Immunity Events Full Disk Access in System Settings. The install ends once macOS has refused the collector or its first line is in the log, and says which. If recording was off or paused, it stays that way. While Immunity Events is installed, `scripts/event-level/install` and `scripts/event-level/uninstall` refuse to run.
 
-A person's pause stops the recording and keeps the log until the same person lifts it: `immunity on`, an install over the installed collector and a restart of the Mac leave it. The first command sets it, the second lifts it, also when the pause was carried over from the earlier jobs. With no collector running both still save the state, which the collector reads when it starts.
+A person's pause stops the recording and keeps the log until the same person lifts it: `immunity on`, an install over the installed collector and a restart of the Mac leave it. The first command sets it. The second turns the recording on: it lifts the pause, also one carried over from the earlier jobs, and a stop by `immunity off`. With no collector running both still save the state, which the collector reads when it starts.
 
 ```sh
 sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/pause"
