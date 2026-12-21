@@ -13,9 +13,17 @@ SENSOR=ai.nuanu.immunity.core.eslogger
 TIDY=ai.nuanu.immunity.core.event-tidy
 SWITCH=ai.nuanu.immunity.core.event-switch
 left=
+restore=
+taking_over=
 
 fail() {
     echo "$*${left:+. $left}" >&2
+    for job in $restore; do
+        /bin/launchctl print "system/$job" >/dev/null 2>&1 && continue
+        /bin/launchctl bootstrap system "$DAEMONS/$job.plist"
+        /bin/launchctl print "system/$job" >/dev/null 2>&1 ||
+            echo "Cannot confirm reloading $job" >&2
+    done
     exit 1
 }
 
@@ -62,6 +70,9 @@ loaded() {
 stop() {
     loaded "$1" || return 0
     start=$(/bin/date +%s) || fail "Cannot time the stop"
+    # A failed confirmation can follow a successful bootout. Reverse the
+    # stops on failure so the sensor loads before the filter.
+    if [ -n "$taking_over" ]; then restore="$1 $restore"; fi
     code=0
     /bin/launchctl bootout "system/$1" || code=$?
     while loaded "$1"; do
@@ -93,12 +104,13 @@ earlier_state() {
 }
 
 stop_earlier() {
-    for label in "$FILTER" "$SENSOR" "$TIDY" "$SWITCH"; do stop "$label"; done
+    for label in "$SWITCH" "$TIDY" "$FILTER" "$SENSOR"; do stop "$label"; done
 }
 
 remove_lists() {
     for label in "$TIDY" "$SWITCH" "$FILTER" "$SENSOR"; do
         step /bin/rm -f "$DAEMONS/$label.plist"
+        restore=
     done
 }
 
@@ -122,5 +134,8 @@ handover() {
     [ "$state" = on ] || fail "Earlier recording is $state"
     printf x >"$TOP/collector.probe" || fail "Cannot write beside the log"
     step /bin/rm -f "$TOP/collector.probe"
-    if [ "$1" = ready ]; then remove_earlier; fi
+    if [ "$1" = ready ]; then
+        taking_over=yes
+        remove_earlier
+    fi
 }

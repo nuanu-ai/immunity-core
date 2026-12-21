@@ -626,27 +626,7 @@ fn probe(settings: &Settings, top: &Path) -> io::Result<Sensor> {
     trim(&errors)?;
     handover(top, "check")?;
     let mut sensor = Sensor::start(settings, &errors)?;
-    // The check itself starts programs and creates a file even on a quiet Mac.
-    // It can also wake a blocking read when the earlier switch turns off.
-    thread::scope(|scope| {
-        let (done, rx) = mpsc::channel::<()>();
-        scope.spawn(move || {
-            while let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(Duration::from_secs(1)) {
-                if handover(top, "check").is_err() {
-                    // The owner will reap the child after this scope joins.
-                    let mut state = CONTROL.lock().unwrap();
-                    state.enabled = false;
-                    if let Some(pid) = state.pid {
-                        stop_sensor(pid);
-                    }
-                    break;
-                }
-            }
-        });
-        let result = evidence(&mut sensor.input);
-        drop(done);
-        result
-    })?;
+    evidence(&mut sensor.input)?;
     {
         let mut state = CONTROL.lock().unwrap();
         if sensor.child.try_wait()?.is_some() {

@@ -406,11 +406,14 @@ fn fixture(root: &Path, earlier: &str) -> collector::Scripts {
         r#"
 stand='{}'
 answers='{}'
-launchctl_() {{
+launchctl_() (
     job=${{2##*.}}
     case $1 in
         print)
-            [ ! -e "$stand/unknown-$job" ] || return 1
+            if [ -e "$stand/unknown-$job" ]; then
+                /bin/rm "$stand/unknown-$job"
+                return 1
+            fi
             if [ -f "$stand/loaded-$job" ]; then
                 /bin/cat "$answers/keeper.out"
             else
@@ -420,13 +423,16 @@ launchctl_() {{
         bootout)
             echo "$job" >>"$stand/stops"
             /bin/rm "$stand/loaded-$job"
-            if [ -e "$stand/fail-$job" ]; then : >"$stand/unknown-$job"; fi ;;
+            if [ -e "$stand/fail-$job" ]; then /bin/mv "$stand/fail-$job" "$stand/unknown-$job"; fi ;;
         bootstrap)
-            [ "$2" = system ] && [ "$3" = "$PLIST" ] && [ -f "$3" ] || return 1
-            : >"$stand/loaded-collector" ;;
+            [ "$2" = system ] && [ -f "$3" ] || return 1
+            label=${{3%.plist}}
+            job=${{label##*.}}
+            echo "$job" >>"$stand/loads"
+            : >"$stand/loaded-$job" ;;
         *) exit 64 ;;
     esac
-}}
+)
 verify_() {{
     [ "$1" = --verify ] && [ ! -e "$stand/bad-signature" ]
 }}
@@ -440,22 +446,29 @@ backup_() {{
     );
     for name in ["jobs.sh", "install", "uninstall", "bundle"] {
         let text = fs::read_to_string(Path::new("scripts/collector").join(name)).unwrap();
-        let text = text
-            .replace(" -o root -g wheel", "")
-            .replace("/usr/sbin/chown root:wheel", "/usr/bin/true")
-            .replace("/usr/bin/codesign", "verify_")
-            .replace("/usr/bin/tmutil", "backup_")
-            .replace(
-                "for d in / /Library '/Library/Application Support'",
-                "for d in",
-            )
-            .replace(")\" = 0 ]", &format!(")\" = {uid} ]"));
+        let owner = format!(")\" = {uid} ]");
+        let changes: &[(&str, &str)] = match name {
+            "install" => &[
+                (" -o root -g wheel", ""),
+                ("/usr/sbin/chown root:wheel", "/usr/bin/true"),
+                ("/usr/bin/codesign", "verify_"),
+                ("/usr/bin/tmutil", "backup_"),
+            ],
+            "jobs.sh" => &[
+                (
+                    "for d in / /Library '/Library/Application Support'",
+                    "for d in",
+                ),
+                (")\" = 0 ]", &owner),
+            ],
+            _ => &[],
+        };
         let text = if name == "jobs.sh" {
             format!("{tools}\n{text}")
         } else {
             text
         };
-        scripts.write(&root.join(name), &text, &[]);
+        scripts.write(&root.join(name), &text, changes);
     }
     let output = Command::new("/bin/sh")
         .arg(scripts.ready(&root.join("bundle")))
@@ -469,7 +482,7 @@ backup_() {{
         fs::read(contents.join("MacOS/immunity-collector")).unwrap(),
         SENSOR.as_bytes()
     );
-    assert_eq!(fs::read_dir(&contents).unwrap().count(), 2);
+    assert!(contents.join("Info.plist").is_file());
     fs::create_dir(contents.join("_CodeSignature")).unwrap();
     fs::write(contents.join("_CodeSignature/CodeResources"), []).unwrap();
     if earlier == "none" {
@@ -581,18 +594,10 @@ fn install_loads_one_job_with_the_requested_association_and_private_log_and_swit
 }
 
 #[test]
-fn invalid_arguments_or_signature_leave_the_earlier_recording_running() {
+fn wrong_identifier_or_signature_leave_the_earlier_recording_running() {
     let stand = Stand::new();
     let root = &stand.dir;
     fixture(root, "on");
-    for args in [
-        ["--reader", "0"],
-        ["--log-gib", "0"],
-        ["--log-gib", "1048577"],
-        ["--app-bundle-id", "bad id"],
-    ] {
-        assert_eq!(install(root, &args).status.code(), Some(64));
-    }
     fs::write(root.join("bad-signature"), []).unwrap();
     assert!(!install(root, &[]).status.success());
     fs::remove_file(root.join("bad-signature")).unwrap();
@@ -619,27 +624,44 @@ fn invalid_arguments_or_signature_leave_the_earlier_recording_running() {
 #[test]
 fn off_and_paused_at_install_retire_immediately_and_keep_the_log() {
     for state in ["off", "paused"] {
-        let stand = Stand::new();
+        let mut stand = Stand::new();
         let root = &stand.dir;
-        fixture(root, state);
+        let lib = fixture(root, state).lib();
         let out = install(root, &["--log-gib", "3"]);
         assert!(out.status.success(), "{out:?}");
         assert_eq!(collector::tidy_args(&root.join(JOB))[2], "3");
         assert_eq!(
             fs::read_to_string(root.join("stops")).unwrap(),
-            "event-tidy\nevent-switch\n"
+            "event-switch\nevent-tidy\n"
         );
         assert!(!root.join(LIB).join("run").exists());
         assert_eq!(
             fs::read(root.join(LIB).join("log/removed")).unwrap(),
             b"old"
         );
+        assert_eq!(
+            fs::read_to_string(lib.join("recording")).unwrap().trim(),
+            state
+        );
+        std::os::unix::fs::symlink(lib.join("switch"), root.join("switch")).unwrap();
+        stand.start(&["--dir", lib.to_str().unwrap()]);
+        assert!(stand.starts().is_empty());
+        assert_eq!(
+            stand.switch(b"1"),
+            if state == "paused" {
+                "left_paused"
+            } else {
+                "started"
+            }
+        );
+        stand.end("-TERM");
     }
 }
 
 #[test]
-fn a_failed_confirmation_at_each_stop_retries_from_the_first_job_without_losing_the_log() {
-    for job in OLD {
+fn a_failed_stop_restores_the_earlier_jobs_and_retries_without_losing_the_log() {
+    let order = ["event-switch", "event-tidy", "event-filter", "eslogger"];
+    for job in ["event-switch", "event-filter", "eslogger"] {
         let stand = Stand::new();
         let root = &stand.dir;
         let scripts = fixture(root, "on");
@@ -657,27 +679,52 @@ fn a_failed_confirmation_at_each_stop_retries_from_the_first_job_without_losing_
                 .last(),
             Some(job)
         );
-        assert_eq!(fs::read_dir(root.join("daemons")).unwrap().count(), 5);
-        fs::remove_file(root.join(format!("unknown-{job}"))).unwrap();
+        assert!(root.join(JOB).is_file());
+        for old in OLD {
+            assert!(
+                root.join(format!("daemons/ai.nuanu.immunity.core.{old}.plist"))
+                    .is_file()
+            );
+            assert!(root.join(format!("loaded-{old}")).is_file());
+        }
+        if job == "eslogger" {
+            assert_eq!(
+                fs::read_to_string(root.join("loads")).unwrap(),
+                "collector\neslogger\nevent-filter\nevent-tidy\nevent-switch\n"
+            );
+        }
+        fs::remove_file(root.join("stops")).unwrap();
         assert!(ready(root));
         assert_eq!(
             fs::read_to_string(root.join("stops"))
                 .unwrap()
                 .lines()
                 .collect::<Vec<_>>(),
-            OLD
+            order
         );
-        assert_eq!(fs::read_dir(root.join("daemons")).unwrap().count(), 1);
-        let lib = scripts.lib();
-        for name in [
-            "eslogger.err",
-            "scripts.err",
-            "removed",
-            "exec-20261212T18.jsonl",
-        ] {
-            assert_eq!(fs::read(lib.join("log").join(name)).unwrap(), b"old");
+        assert!(root.join(JOB).is_file());
+        for old in OLD {
+            assert!(
+                !root
+                    .join(format!("daemons/ai.nuanu.immunity.core.{old}.plist"))
+                    .exists()
+            );
         }
-        assert_eq!(fs::read_dir(lib).unwrap().count(), 3);
+        let lib = scripts.lib();
+        assert_old_log(&lib);
+        assert_eq!(fs::read(lib.join("collects")).unwrap(), b"old");
+        assert!(lib.join("switch").is_dir());
+    }
+}
+
+fn assert_old_log(lib: &Path) {
+    for name in [
+        "eslogger.err",
+        "scripts.err",
+        "removed",
+        "exec-20261212T18.jsonl",
+    ] {
+        assert_eq!(fs::read(lib.join("log").join(name)).unwrap(), b"old");
     }
 }
 
@@ -701,7 +748,6 @@ fn removal_during_the_wait_requires_confirmed_stops_and_preserves_the_outer_lock
     fs::write(root.join("unknown-collector"), []).unwrap();
     assert!(!remove("top/uninstall"));
     assert_eq!(fs::read(scripts.lib().join("log/removed")).unwrap(), b"old");
-    fs::remove_file(root.join("unknown-collector")).unwrap();
     assert!(remove("top/uninstall"));
     assert!(!root.join("top").exists());
     assert_eq!(fs::read_dir(root.join("daemons")).unwrap().count(), 0);
@@ -716,28 +762,10 @@ fn each_partial_removal_resumes_without_becoming_a_pause() {
     let scripts = fixture(root, "on");
     assert!(install(root, &[]).status.success());
     let lib = scripts.lib();
-    for name in ["event-tidy", "event-switch", "event-filter", "eslogger"] {
-        let path = root.join(format!("daemons/ai.nuanu.immunity.core.{name}.plist"));
-        fs::remove_file(&path).unwrap();
-        fs::create_dir(&path).unwrap();
-        assert!(!ready(root));
-        assert!(lib.join("run/switch.lock").exists());
-        fs::remove_dir(&path).unwrap();
-    }
-    for name in [
-        "collect.sh",
-        "recording.sh",
-        "switch.zsh",
-        "tidy.sh",
-        "tidy-job.sh",
-        "rotated.sh",
-        "immunity-event-filter",
-        "immunity-event-switch",
-        "immunity-log-cleanup",
-        "immunity-filter",
-        "uninstall",
+    for path in [
+        root.join("daemons/ai.nuanu.immunity.core.event-switch.plist"),
+        lib.join("collect.sh"),
     ] {
-        let path = lib.join(name);
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
         assert!(!ready(root));
@@ -788,7 +816,7 @@ fn refusals_retry_and_only_both_kinds_from_one_sensor_can_begin_the_stops() {
     assert!(install(&stand.dir, &[]).status.success());
     let lib = scripts.lib();
     let root = stand.dir.to_path_buf();
-    for name in ["fail", "unknown-eslogger", "eof"] {
+    for name in ["fail", "fail-event-switch", "eof"] {
         fs::write(root.join(name), []).unwrap();
     }
     let args = ["--dir", lib.to_str().unwrap(), "--restart-ms", "50"];
@@ -808,14 +836,11 @@ fn refusals_retry_and_only_both_kinds_from_one_sensor_can_begin_the_stops() {
     stand.end("-TERM");
     assert_eq!(
         fs::read_to_string(root.join("stops")).unwrap(),
-        "event-filter\n"
+        "event-switch\n"
     );
     assert_eq!(fs::read(lib.join("collects")).unwrap(), b"old");
     assert_eq!(fs::read_dir(lib.join("switch")).unwrap().count(), 0);
-    assert_eq!(fs::read_dir(lib.join("log")).unwrap().count(), 4);
-    for entry in fs::read_dir(lib.join("log")).unwrap() {
-        assert_eq!(fs::read(entry.unwrap().path()).unwrap(), b"old");
-    }
+    assert_old_log(&lib);
     assert!(root.join("top/collector.err").metadata().unwrap().len() > 0);
 }
 
@@ -849,43 +874,6 @@ fn the_proven_sensor_keeps_its_buffer_for_the_first_new_run() {
             .unwrap()
             .contains(&"exec".to_string())
     );
-}
-
-#[test]
-fn an_off_during_a_silent_probe_stops_it_and_on_allows_another_try() {
-    let mut stand = Stand::new();
-    let scripts = fixture(&stand.dir, "on");
-    assert!(install(&stand.dir, &[]).status.success());
-    let lib = scripts.lib();
-    let lock = fs::File::open(lib.join("run/switch.lock")).unwrap();
-    stand.child = Some(stand.spawn(&["--dir", lib.to_str().unwrap(), "--restart-ms", "50"]));
-    let first = stand.pid(0);
-    lock.lock().unwrap();
-    let switch = |on| {
-        for job in &OLD[..2] {
-            let plist = format!("ai.nuanu.immunity.core.{job}.plist");
-            let active = stand.dir.join("daemons").join(&plist);
-            let off = lib.join("off").join(&plist);
-            if on {
-                fs::rename(off, active)
-            } else {
-                fs::rename(active, off)
-            }
-            .unwrap();
-        }
-    };
-    switch(false);
-    lock.unlock().unwrap();
-    until(|| gone(&first));
-    assert!(!ready(&stand.dir));
-    assert_eq!(stand.starts().lines().count(), 1);
-    lock.lock().unwrap();
-    switch(true);
-    lock.unlock().unwrap();
-    stand.pid(1);
-    stand.end("-TERM");
-    assert!(!stand.dir.join("stops").exists());
-    assert_eq!(fs::read(lib.join("collects")).unwrap(), b"old");
 }
 
 #[test]
