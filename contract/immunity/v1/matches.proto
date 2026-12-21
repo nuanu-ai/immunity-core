@@ -424,7 +424,7 @@ enum CollectorState {
   // lift, not a failure.
   COLLECTOR_STATE_NOT_INSTALLED = 1;
   COLLECTOR_STATE_RUNNING = 2;
-  // macOS denies Full Disk Access to Immunity Events or, with the earlier jobs, /usr/bin/eslogger.
+  // macOS refuses eslogger Full Disk Access. Enable Immunity Events or, for earlier jobs, eslogger.
   COLLECTOR_STATE_REFUSED = 3;
   // Nothing was written for as long as makes it silent, and `eslogger` or its scripts printed
   // something after the last write; or it has written nothing yet and they printed something. A

@@ -686,18 +686,15 @@ pub fn status(s: &v1::Status, screen: &Screen, coverage: bool) -> String {
     }
     if let Some(level) = &s.event_level {
         if let Some(pending) = &level.pending_collector {
-            let line = format!(
-                "{} is installed and has not taken over recording.",
-                pending.program
-            );
+            let line = format!("{pending} is installed and has not taken over recording.");
             out.extend(screen.para(0, &line, PLAIN));
         }
-        if matches!(
-            level.state(),
-            v1::CollectorState::Silent | v1::CollectorState::Failing
-        ) && let Some(reason) = &level.reason_text
-        {
-            out.extend(screen.para(0, &Name::given(reason).bare(), PLAIN));
+        if level.log_free_bytes.is_some() {
+            out.extend(screen.para(
+                0,
+                "The event log volume has less than 64 KiB free for a buffered write.",
+                PLAIN,
+            ));
         }
     }
     joined(&out)

@@ -2030,7 +2030,7 @@ pub enum CollectorState {
     NotInstalled = 1,
     #[serde(rename = "running")]
     Running = 2,
-    /// macOS denies Full Disk Access to Immunity Events or, with the earlier jobs, /usr/bin/eslogger.
+    /// macOS refuses eslogger Full Disk Access. Enable Immunity Events or, for earlier jobs, eslogger.
     #[serde(rename = "refused")]
     Refused = 3,
     /// Nothing was written for as long as makes it silent, and `eslogger` or its scripts printed
@@ -4709,8 +4709,8 @@ pub struct EventLevel {
     pub said_by: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(string, optional, tag = "14")]
     pub said_text: ::core::option::Option<::prost::alloc::string::String>,
-    /// Why the core's reading failed, cut as in `ProgramStart.args_text`. Also reports too little
-    /// space on the log volume for a buffered write when silent or failing (since 1.70.0).
+    /// Why the core's reading failed, with the secrets the core recognises cut out, each a mark as in
+    /// `ProgramStart.args_text`.
     #[prost(string, optional, tag = "15")]
     pub reason_text: ::core::option::Option<::prost::alloc::string::String>,
     /// After how many seconds of time the Mac was awake without a line the level is `silent`. Time
@@ -4797,20 +4797,14 @@ pub struct EventLevel {
     /// Equal to `program_starts_by_minute` where no file event was recorded in that time. Since 1.56.0.
     #[prost(message, optional, tag = "33")]
     pub events_by_minute: ::core::option::Option<Series>,
-    /// Present only while Immunity Events is installed beside the earlier collector and has not
-    /// taken over. Takeover needs Full Disk Access for this program and the earlier recording on.
-    /// Since 1.70.0.
-    #[prost(message, optional, tag = "34")]
-    pub pending_collector: ::core::option::Option<PendingCollector>,
-}
-/// A collector installed alongside the one whose state EventLevel reports.
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct PendingCollector {
-    /// The name to look for in Full Disk Access.
-    #[prost(string, tag = "1")]
-    pub program: ::prost::alloc::string::String,
+    /// The program to enable in Full Disk Access while Immunity Events is installed beside
+    /// the earlier collector. Takeover also needs the earlier recording on. Since 1.70.0.
+    #[prost(string, optional, tag = "34")]
+    pub pending_collector: ::core::option::Option<::prost::alloc::string::String>,
+    /// Free bytes on the log volume, only when silent or failing and fewer than 64 KiB
+    /// remain for one buffered write. Absent if the volume query fails. Since 1.70.0.
+    #[prost(uint64, optional, tag = "35")]
+    pub log_free_bytes: ::core::option::Option<u64>,
 }
 /// A count since the latest finished full check, and over the last day. `last_day` is summed from
 /// rows that each hold what was read in ten seconds, so it may also hold what was read up to ten

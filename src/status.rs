@@ -1103,11 +1103,9 @@ pub fn message(
     match &st.event_level {
         Some(l) => {
             let mut msg = crate::events::message(l);
-            msg.pending_collector =
-                st.pending_collector
-                    .then(|| crate::contract::v1::PendingCollector {
-                        program: crate::events::COLLECTOR_NAME.into(),
-                    });
+            msg.pending_collector = st
+                .pending_collector
+                .then(|| crate::events::COLLECTOR_NAME.into());
             if let Some((state, behind, reason)) = &st.evaluator {
                 msg.evaluator_state = Some(*state as i32);
                 msg.evaluator_behind =

@@ -727,14 +727,14 @@ pub const EVENTS_REFUSED: Cause = Cause {
     who: YOU,
     class: store::Cause::Failed,
     scope: "this_mac",
-    kind: "collector refused Full Disk Access",
+    kind: "eslogger refused Full Disk Access",
     title: [
-        "Events are not seen: macOS refuses the collector Full Disk Access.",
-        "Events are not seen: macOS refuses the collector Full Disk Access.",
+        "Events are not seen: macOS refuses eslogger Full Disk Access.",
+        "Events are not seen: macOS refuses eslogger Full Disk Access.",
     ],
-    meaning: "The collector is installed but cannot record events. What eslogger said is listed with it.",
+    meaning: "The event level is installed, but macOS does not let Apple's eslogger run, so no event is recorded. What eslogger said is listed with it.",
     meaning_none: None,
-    advice: "Open System Settings, Privacy & Security, Full Disk Access, and turn on Immunity Events. On a Mac with the earlier collector the entry is eslogger: if it is not in the list, add /usr/bin/eslogger with the plus button and Command-Shift-G.",
+    advice: "Open System Settings, Privacy & Security, Full Disk Access, and turn on eslogger. If it is not in the list, add /usr/bin/eslogger with the plus button and Command-Shift-G. If the collector is Immunity Events, the entry to turn on is Immunity Events.",
 };
 
 pub const EVENTS_FAILING: Cause = Cause {

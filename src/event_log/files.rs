@@ -909,39 +909,52 @@ pub(crate) fn open_hook(step: OpenStep) {
 /// Free bytes on the log volume. The collector writes as root, so count even
 /// blocks reserved for root. A failed query gives no evidence of a full disk.
 pub(crate) fn log_free_bytes(root: &Path) -> Option<u64> {
-    let path = std::ffi::CString::new(root.join(LOG).as_os_str().as_encoded_bytes()).ok()?;
-    let mut volume = std::mem::MaybeUninit::uninit();
-    // SAFETY: path is NUL-terminated and statvfs fills volume on success.
-    unsafe {
-        if libc::statvfs(path.as_ptr(), volume.as_mut_ptr()) != 0 {
-            return None;
-        }
-        let volume = volume.assume_init();
-        u64::from(volume.f_bfree).checked_mul(volume.f_frsize)
-    }
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root.join(LOG))
+        .ok()?;
+    let volume = crate::open::statfs(&dir)?;
+    volume.f_bfree.checked_mul(u64::from(volume.f_bsize))
 }
 
-/// The new daemon's presence is informative even during a partial switch.
-pub(crate) fn pending_collector(root: &Path) -> bool {
-    EARLIER_PLISTS.iter().any(|p| root.join(p).exists()) && root.join(COLLECTOR_PLIST).exists()
+enum Collector {
+    Earlier(Result<Presence, (String, Option<i32>)>),
+    Pending(Result<Presence, (String, Option<i32>)>),
+    Single(std::fs::Metadata),
 }
 
-/// Only a confirmed removal of the earlier jobs lets the single daemon take over.
-/// A switch list alone still means Removed, as it did before the single daemon.
-pub(crate) fn presence(root: &Path) -> Result<Presence, (String, Option<i32>)> {
-    let earlier = earlier_presence(root)?;
-    if !earlier.gone(root) {
-        return Ok(earlier);
-    }
-    let daemon = match std::fs::metadata(root.join(COLLECTOR_PLIST)) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Presence::Removed),
-        Err(e) => {
-            return Err((
+/// Only the recording and cleanup lists count. A switch left behind cannot record.
+fn collector(root: &Path) -> Collector {
+    match (
+        earlier_presence(root),
+        std::fs::metadata(root.join(COLLECTOR_PLIST)),
+    ) {
+        (Ok(Presence::Removed), Ok(daemon)) => Collector::Single(daemon),
+        (Ok(Presence::Removed), Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+            Collector::Earlier(Err((
                 format!("the collector's launch daemon: {e}"),
                 e.raw_os_error(),
-            ));
+            )))
         }
+        (earlier, Ok(_)) => Collector::Pending(earlier),
+        (earlier, Err(_)) => Collector::Earlier(earlier),
+    }
+}
+
+pub(crate) fn pending_collector(root: &Path) -> bool {
+    matches!(collector(root), Collector::Pending(_))
+}
+
+pub(crate) fn single_daemon(root: &Path) -> bool {
+    matches!(collector(root), Collector::Single(_))
+}
+
+pub(crate) fn presence(root: &Path) -> Result<Presence, (String, Option<i32>)> {
+    let daemon = match collector(root) {
+        Collector::Earlier(earlier) | Collector::Pending(earlier) => return earlier,
+        Collector::Single(daemon) => daemon,
     };
     use crate::open::{CAP, Reach, Refused, read};
     match read(&root.join(RECORDING), Reach::Own, CAP) {
@@ -957,21 +970,6 @@ pub(crate) fn presence(root: &Path) -> Result<Presence, (String, Option<i32>)> {
             )),
         },
     }
-}
-
-impl Presence {
-    fn gone(&self, root: &Path) -> bool {
-        matches!(self, Self::Removed)
-            && root
-                .join(SWITCH_PLIST)
-                .symlink_metadata()
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-    }
-}
-
-pub(crate) fn single_daemon(root: &Path) -> bool {
-    earlier_presence(root).is_ok_and(|earlier| earlier.gone(root))
-        && root.join(COLLECTOR_PLIST).exists()
 }
 
 /// Tells installed, paused and removed apart for the earlier jobs under `root`.

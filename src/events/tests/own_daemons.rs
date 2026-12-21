@@ -924,17 +924,14 @@ fn only_the_pending_program_changes_when_the_single_daemon_is_installed_alongsid
     let mut mac = Mac::running("collector-alongside");
     std::fs::write(mac.root.join(RECORDING), "unknown").unwrap();
     std::fs::write(mac.root.join(SWITCH_PLIST), SWITCH_TEMPLATE).unwrap();
-    for remove in [0, 1, 2, 4] {
+    for remove in [0, 1, 2] {
         mac.remove(remove);
         let before = mac.status();
         let path = mac.root.join(COLLECTOR_PLIST);
         std::fs::write(&path, collector("7")).unwrap();
         let mut after = mac.status();
         let level = after.event_level.as_mut().unwrap();
-        assert_eq!(
-            level.pending_collector.take().unwrap().program,
-            "Immunity Events"
-        );
+        assert_eq!(level.pending_collector.take().unwrap(), "Immunity Events");
         assert_eq!(after, before);
         if remove == 0 {
             mac.read();
@@ -945,6 +942,28 @@ fn only_the_pending_program_changes_when_the_single_daemon_is_installed_alongsid
         }
         std::fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn a_leftover_switch_preserves_a_pause_and_does_not_hide_recording() {
+    let mac = Mac::running("collector-switch-left");
+    mac.remove(0b011);
+    std::fs::write(mac.root.join(SWITCH_PLIST), SWITCH_TEMPLATE).unwrap();
+    std::fs::write(mac.root.join(COLLECTOR_PLIST), collector("7")).unwrap();
+    std::fs::write(mac.root.join(RECORDING), "paused").unwrap();
+    assert_eq!(
+        mac.status().event_level.unwrap().state(),
+        CollectorState::Paused
+    );
+    mac.remove(0b100);
+    let level = mac.status().event_level.unwrap();
+    assert_eq!(level.state(), CollectorState::Paused);
+    assert!(level.pending_collector.is_none());
+    std::fs::remove_file(mac.root.join(RECORDING)).unwrap();
+    let level = mac.status().event_level.unwrap();
+    assert_eq!(level.state(), CollectorState::Running);
+    assert_eq!(level.log_cap_bytes, Some(7 << 30));
+    assert!(level.pending_collector.is_none());
 }
 
 #[test]
@@ -1097,7 +1116,7 @@ fn a_full_log_volume_explains_only_silence_or_failure_and_keeps_the_diagnostic()
             .event_level
             .unwrap()
         };
-        assert!(status(Some(0)).reason_text.is_none());
+        assert!(status(Some(0)).log_free_bytes.is_none());
         let log = mac.root.join(LOG);
         mac.conn
             .execute("DELETE FROM meta WHERE key = 'event_level_awake'", [])
@@ -1109,10 +1128,12 @@ fn a_full_log_volume_explains_only_silence_or_failure_and_keeps_the_diagnostic()
         for state in [CollectorState::Silent, CollectorState::Failing] {
             let level = status(Some(65535));
             assert_eq!(level.state(), state);
-            assert!(level.reason_text.is_some());
+            assert_eq!(level.log_free_bytes, Some(65535));
+            assert_eq!(status(Some(0)).log_free_bytes, Some(0));
+            assert!(level.reason_text.is_none());
             assert_eq!(level.said_text.is_some(), state == CollectorState::Failing);
-            assert!(status(Some(65536)).reason_text.is_none());
-            assert!(status(None).reason_text.is_none());
+            assert!(status(Some(65536)).log_free_bytes.is_none());
+            assert!(status(None).log_free_bytes.is_none());
             std::fs::write(log.join(SCRIPTS_SAID), "immunity-collector: write error").unwrap();
         }
     }

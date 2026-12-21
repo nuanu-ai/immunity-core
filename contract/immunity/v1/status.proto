@@ -489,8 +489,8 @@ message EventLevel {
   // What made it `refused` or `failing`: who printed it, `eslogger` or `scripts`, and the line.
   optional string said_by = 13;
   optional string said_text = 14;
-  // Why the core's reading failed, cut as in `ProgramStart.args_text`. Also reports too little
-  // space on the log volume for a buffered write when silent or failing (since 1.70.0).
+  // Why the core's reading failed, with the secrets the core recognises cut out, each a mark as in
+  // `ProgramStart.args_text`.
   optional string reason_text = 15;
   // After how many seconds of time the Mac was awake without a line the level is `silent`. Time
   // the Mac was asleep or off is not counted. Immunity Events starts a program every minute
@@ -550,16 +550,12 @@ message EventLevel {
   // Events read (program starts plus file events) in each minute of the last hour, oldest first.
   // Equal to `program_starts_by_minute` where no file event was recorded in that time. Since 1.56.0.
   Series events_by_minute = 33;
-  // Present only while Immunity Events is installed beside the earlier collector and has not
-  // taken over. Takeover needs Full Disk Access for this program and the earlier recording on.
-  // Since 1.70.0.
-  PendingCollector pending_collector = 34;
-}
-
-// A collector installed alongside the one whose state EventLevel reports.
-message PendingCollector {
-  // The name to look for in Full Disk Access.
-  string program = 1;
+  // The program to enable in Full Disk Access while Immunity Events is installed beside
+  // the earlier collector. Takeover also needs the earlier recording on. Since 1.70.0.
+  optional string pending_collector = 34;
+  // Free bytes on the log volume, only when silent or failing and fewer than 64 KiB
+  // remain for one buffered write. Absent if the volume query fails. Since 1.70.0.
+  optional uint64 log_free_bytes = 35;
 }
 
 // A count since the latest finished full check, and over the last day. `last_day` is summed from

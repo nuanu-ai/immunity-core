@@ -1450,22 +1450,23 @@ fn status_read_with(
     free: Option<&str>,
 ) -> Result<(status::State, contract::v1::Status), Box<dyn Error>> {
     let path = std::path::absolute(store).unwrap_or_else(|_| store.to_path_buf());
-    let mut st = status::state(tx, &home(store), root, now)?;
-    // Both collectors buffer up to immunity-filter's BUFFER bytes per ordinary write.
-    const LOG_WRITE: u64 = 64 << 10;
-    if let Some(l) = &mut st.event_level
-        && matches!(l.state.as_str(), events::SILENT | events::FAILING)
-        && space.is_some_and(|bytes| bytes < LOG_WRITE)
-    {
-        l.reason =
-            Some("the event log volume has less than 64 KiB free for a buffered write".into());
-    }
+    let st = status::state(tx, &home(store), root, now)?;
     // Running is said only of the latest start this state of the store holds, by its own lock.
     let running = match &st.last {
         Some(l) => in_progress(&l.id)?,
         None => false,
     };
     let mut m = status::message(Some(tx), Some(&st), running, &path, now)?;
+    // Both collectors buffer up to immunity-filter's BUFFER bytes per ordinary write.
+    const LOG_WRITE: u64 = 64 << 10;
+    if let Some(level) = &mut m.event_level
+        && matches!(
+            level.state(),
+            contract::v1::CollectorState::Silent | contract::v1::CollectorState::Failing
+        )
+    {
+        level.log_free_bytes = space.filter(|&bytes| bytes < LOG_WRITE);
+    }
     // The stage is read only of the check its lock says runs, and changes nothing else.
     if let Some((stage, at)) = st
         .last

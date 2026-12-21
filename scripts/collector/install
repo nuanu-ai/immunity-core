@@ -147,7 +147,6 @@ step /bin/mv "$stage/jobs.sh" "$stage/uninstall" "$TOP/"
 step /usr/bin/install -o root -g wheel -m 644 "$plist" "$PLIST"
 if [ "$state" != on ]; then
     printf '%s\n' "$state" >"$stage/recording" || fail "Cannot save recording state"
-    step /bin/chmod 644 "$stage/recording"
     step /bin/mv "$stage/recording" "$LIB/recording"
     remove_earlier
 fi
