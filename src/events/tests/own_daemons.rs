@@ -990,6 +990,13 @@ fn the_single_daemon_reads_a_pause_or_off_and_fails_closed_on_an_unknown_or_unre
             assert_eq!(level.reason_text.is_some(), state == CollectorState::Failed);
         }
     }
+    // There and closed to the reader is not absent: never recording.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let closed = mac.status().event_level.unwrap();
+        assert_eq!(closed.state(), CollectorState::Failed);
+    }
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(path).unwrap();
     let failed = mac.status().event_level.unwrap();
@@ -1096,7 +1103,8 @@ fn the_first_reading_keeps_the_sensor_refusal_ahead_of_the_daemons_error() {
 #[test]
 fn a_full_log_volume_explains_only_silence_or_failure_and_keeps_the_diagnostic() {
     for mac in [Mac::single("collector-full"), Mac::running("earlier-full")] {
-        assert!(log_free_bytes(&mac.root).is_some_and(|free| free > 0));
+        // The volume the tests run on has room for more than one write.
+        assert!(log_free_bytes(&mac.root).is_some_and(|free| free > 64 << 10));
         let status = |space| {
             crate::status_read(
                 &mac.conn,

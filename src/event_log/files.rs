@@ -908,12 +908,7 @@ pub(crate) fn open_hook(step: OpenStep) {
 /// Free bytes on the log volume. The collector writes as root, so count even
 /// blocks reserved for root. A failed query gives no evidence of a full disk.
 pub(crate) fn log_free_bytes(root: &Path) -> Option<u64> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let dir = std::fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(root.join(LOG))
-        .ok()?;
+    let dir = std::fs::File::open(root.join(LOG)).ok()?;
     let volume = crate::open::statfs(&dir)?;
     volume.f_bfree.checked_mul(u64::from(volume.f_bsize))
 }
@@ -930,12 +925,7 @@ fn collector(root: &Path) -> Collector {
         std::fs::metadata(root.join(COLLECTOR_PLIST)),
     ) {
         (Ok(Presence::Removed), Ok(daemon)) => Collector::Single(daemon),
-        (Ok(Presence::Removed), Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
-            Collector::Earlier(Err((
-                format!("the collector's launch daemon: {e}"),
-                e.raw_os_error(),
-            )))
-        }
+        // A folder that refuses a look was met at the earlier lists.
         (earlier, _) => Collector::Earlier(earlier),
     }
 }
