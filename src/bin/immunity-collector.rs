@@ -396,7 +396,8 @@ fn run_name(log: &Path, at: u64, last: &mut u64) -> io::Result<String> {
 const SEGMENT: u64 = 128 << 20;
 
 // Hold this across creation so retention cannot see a new segment before its
-// name is published. Only one Log writes at a time.
+// name is published. Only one Log writes at a time. The name stays after the
+// file is closed, so the last file of a stopped recording is spared as well.
 static OPEN_LOG: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 struct Log<'a> {
@@ -441,13 +442,6 @@ impl Log<'_> {
         // A pass already queued will see this file too.
         let _ = self.rotated.try_send(());
         Ok(())
-    }
-}
-
-impl Drop for Log<'_> {
-    fn drop(&mut self) {
-        drop(self.file.take());
-        *OPEN_LOG.lock().unwrap() = None;
     }
 }
 
