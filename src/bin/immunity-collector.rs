@@ -538,10 +538,10 @@ fn tidy(dir: PathBuf, cap: u64, rotated: Receiver<()>) {
     }
 }
 
-fn heartbeat(log: PathBuf) {
+fn heartbeat(log: PathBuf, every: Duration, mark: &str) {
     loop {
         let (state, _) = CHANGED
-            .wait_timeout_while(CONTROL.lock().unwrap(), MINUTE, |s| !s.ending)
+            .wait_timeout_while(CONTROL.lock().unwrap(), every, |s| !s.ending)
             .unwrap();
         if state.ending {
             return;
@@ -551,7 +551,7 @@ fn heartbeat(log: PathBuf) {
         }
         drop(state);
         // A line that has to pass the sensor, the filter and the log.
-        let beat = Command::new("/usr/bin/true").status();
+        let beat = Command::new(mark).status();
         if let Err(e) = beat {
             report(&log, e);
         }
@@ -613,7 +613,7 @@ fn main() -> io::Result<()> {
     let log = settings.log.clone();
     let cleanup = thread::spawn(move || tidy(log, CAP, rx));
     let log = settings.log.clone();
-    let pulse = thread::spawn(move || heartbeat(log));
+    let pulse = thread::spawn(move || heartbeat(log, MINUTE, "/usr/bin/true"));
 
     let mut last = 0;
     let mut delay = Duration::ZERO;
@@ -655,6 +655,35 @@ mod common;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mark_is_started_at_each_interval_while_a_sensor_runs_and_never_without_one() {
+        let dir = common::Scratch::new("mark");
+        let mark = dir.join("mark");
+        fs::write(&mark, "#!/bin/sh\necho >> \"$0.ran\"\n").unwrap();
+        fs::set_permissions(&mark, Permissions::from_mode(0o700)).unwrap();
+        let ran = dir.join("mark.ran");
+        let marks = || fs::read(&ran).map_or(0, |b| b.len());
+        let (log, program) = (dir.to_path_buf(), mark.to_str().unwrap().to_owned());
+        let pulse = thread::spawn(move || heartbeat(log, Duration::from_millis(10), &program));
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(marks(), 0);
+        // No test signals this pid: only `stop` and the main loop do, and neither runs here.
+        CONTROL.lock().unwrap().pid = Some(libc::pid_t::MAX);
+        let since = Instant::now();
+        while marks() < 2 {
+            assert!(since.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(5));
+        }
+        CONTROL.lock().unwrap().ending = true;
+        CHANGED.notify_all();
+        pulse.join().unwrap();
+        *CONTROL.lock().unwrap() = Control {
+            enabled: false,
+            ending: false,
+            pid: None,
+        };
+    }
 
     #[test]
     fn a_restart_in_the_same_second_skips_a_run_with_only_a_later_segment_left() {
