@@ -719,7 +719,7 @@ pub const EVENTS_OFF: Cause = Cause {
     ],
     meaning: "Seeing events as they happen, a program starting with its command line or a file created or renamed, needs the event level: Apple's eslogger, run as administrator. Without it, running programs are looked at only in samples while the watcher runs, and a program that starts and ends between two samples goes unseen.",
     meaning_none: None,
-    advice: "If you want it, give /usr/bin/eslogger Full Disk Access in System Settings, Privacy & Security, and run the event level's install command once with your administrator password; your agent can prepare it. A recording stopped with immunity off starts again with immunity on.",
+    advice: "A recording stopped with immunity off starts again with immunity on. If no collector is installed and you want one, run its install command once with your administrator password (your agent can prepare it), then turn on Immunity Events under Full Disk Access in System Settings, Privacy & Security.",
 };
 
 pub const EVENTS_REFUSED: Cause = Cause {
@@ -729,12 +729,12 @@ pub const EVENTS_REFUSED: Cause = Cause {
     scope: "this_mac",
     kind: "eslogger refused Full Disk Access",
     title: [
-        "Events are not seen: macOS refuses eslogger Full Disk Access.",
-        "Events are not seen: macOS refuses eslogger Full Disk Access.",
+        "Events are not seen: the collector has no Full Disk Access.",
+        "Events are not seen: the collector has no Full Disk Access.",
     ],
-    meaning: "The event level is installed, but macOS does not let Apple's eslogger run, so no event is recorded. What eslogger said is listed with it.",
+    meaning: "The event level is installed, but macOS does not let it run Apple's eslogger, so no event is recorded. What eslogger said is listed with it.",
     meaning_none: None,
-    advice: "Open System Settings, Privacy & Security, Full Disk Access, and turn on eslogger. If it is not in the list, add /usr/bin/eslogger with the plus button and Command-Shift-G. If the collector is Immunity Events, the entry to turn on is Immunity Events.",
+    advice: "Open System Settings, Privacy & Security, Full Disk Access, and turn on Immunity Events. With the earlier collector of four jobs the entry is eslogger; if it is not in the list, add /usr/bin/eslogger with the plus button and Command-Shift-G.",
 };
 
 pub const EVENTS_FAILING: Cause = Cause {
