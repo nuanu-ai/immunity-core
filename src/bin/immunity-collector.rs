@@ -575,7 +575,11 @@ fn heartbeat(log: PathBuf, every: Duration, mark: &str) {
     }
 }
 
-fn collect(settings: &Settings, rotated: &SyncSender<()>, last: &mut u64) -> io::Result<()> {
+fn collect(
+    settings: &Settings,
+    rotated: &SyncSender<()>,
+    last: &mut u64,
+) -> io::Result<filter::End> {
     let kinds = Sensor::kinds(settings)?;
     let mut sensor = Sensor::start(settings, &kinds)?;
     let args: Vec<_> = std::iter::once(settings.eslogger.as_str())
@@ -650,12 +654,16 @@ fn main() -> io::Result<()> {
             break;
         }
         drop(state);
-        if let Err(e) = collect(&settings, &rotated, &mut last)
-            && CONTROL.lock().unwrap().enabled
-        {
-            report(&settings.log, e);
-        }
-        delay = settings.restart;
+        delay = match collect(&settings, &rotated, &mut last) {
+            Ok(filter::End::Bound) => Duration::ZERO,
+            Ok(filter::End::Eof) => settings.restart,
+            Err(e) => {
+                if CONTROL.lock().unwrap().enabled {
+                    report(&settings.log, e);
+                }
+                settings.restart
+            }
+        };
     }
     drop(rotated);
     let _ = pulse.join();

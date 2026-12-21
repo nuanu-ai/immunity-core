@@ -233,8 +233,10 @@ fn file_events_without_exec_are_reported_before_any_sensor_starts() {
 fn repeated_failed_starts_never_make_a_log() {
     let mut stand = Stand::new();
     fs::write(stand.dir.join("fail"), []).unwrap();
-    stand.start(&["--restart-ms", "50"]);
+    let start = Instant::now();
+    stand.start(&["--restart-ms", "400"]);
     stand.pid(2);
+    assert!(start.elapsed() >= Duration::from_millis(800));
     assert!(stand.logs().is_empty());
 }
 
@@ -266,7 +268,7 @@ fn the_log_is_kept_under_the_cap_given_and_under_two_gib_without_one() {
 }
 
 #[test]
-fn eof_bound_log_failure_and_the_switch_stop_the_child_before_the_restart_delay() {
+fn each_end_stops_the_child_and_only_the_bound_restarts_it_at_once() {
     for cause in ["eof", "bound", "log", "switch"] {
         let mut stand = Stand::new();
         fs::write(stand.dir.join("wait"), []).unwrap();
@@ -278,12 +280,12 @@ fn eof_bound_log_failure_and_the_switch_stop_the_child_before_the_restart_delay(
         if cause == "eof" {
             fs::write(stand.dir.join("eof"), []).unwrap();
         }
-        let bound = if cause == "bound" {
-            "0"
+        let (bound, restart) = if cause == "bound" {
+            ("0", "60000")
         } else {
-            common::UNBOUNDED
+            (common::UNBOUNDED, "400")
         };
-        stand.start(&["--restart-ms", "400", "--bound", bound]);
+        stand.start(&["--restart-ms", restart, "--bound", bound]);
         let pid = stand.pid(0);
         assert!(!gone(&pid));
         let log = stand.dir.join("log");
@@ -306,7 +308,11 @@ fn eof_bound_log_failure_and_the_switch_stop_the_child_before_the_restart_delay(
             }
         }
         stand.pid(1);
-        assert!(release.elapsed() >= Duration::from_millis(400), "{cause}");
+        if cause == "bound" {
+            assert!(release.elapsed() < Duration::from_secs(10));
+        } else {
+            assert!(release.elapsed() >= Duration::from_millis(400), "{cause}");
+        }
     }
 }
 

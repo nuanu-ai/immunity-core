@@ -28,6 +28,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
+- When Immunity Events stops `eslogger` for holding more than 1 GiB of memory, recording starts again at once, where it waited 10 seconds.
 - `immunity run` finishes faster when many watched files or whole checkouts have disappeared since the last check. The first command that opens the store after the update brings it to format 15 once, which makes it 6 to 7% larger.
 - A watcher whose reading of events waited for a long full check to end no longer says `events_stalled` for a moment once the check is over.
 - `immunity status` withdraws file rules as soon as their event kinds can no longer be confirmed. A failed inspection of the collector leaves the Mac watched in part. A change in collection no longer hides earlier losses. An empty log no longer counts as a new event.
