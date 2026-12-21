@@ -1,0 +1,13 @@
+macOS 26.6.2 (25G83), a disposable guest, 21 December 2026
+Each file holds the whole of what the command printed, both streams. Exit statuses in parentheses.
+
+team.out      (0)    /usr/bin/codesign -dv <an application signed by a developer team> 2>&1
+apple.out     (0)    /usr/bin/codesign -dv /System/Applications/Calculator.app 2>&1
+adhoc.out     (0)    /usr/bin/codesign -dv /tmp/Orchard.app 2>&1
+unsigned.out  (1)    /usr/bin/codesign -dv /tmp/Orchard.app 2>&1
+
+In team.out the team identifier is replaced by EXAMPLE123, the application's and its program's name by
+Orchard and its identifier by com.example.orchard; nothing else is changed.
+
+Orchard.app is a folder with an Info.plist and a copy of /usr/bin/true: for unsigned.out with the
+copy's signature removed, for adhoc.out signed with `codesign -s - /tmp/Orchard.app`.

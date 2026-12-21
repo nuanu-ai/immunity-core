@@ -253,8 +253,8 @@ impl Sensor {
             .into_iter()
             .filter(|k| list.lines().any(|line| line == *k))
             .collect();
-        if kinds.is_empty() {
-            return Err(io::Error::other("eslogger listed no usable events"));
+        if !kinds.contains(&"exec") {
+            return Err(io::Error::other("eslogger did not list exec"));
         }
         Ok(kinds)
     }
@@ -285,17 +285,13 @@ fn recording(path: &Path) -> io::Result<&'static str> {
     }
 }
 
-fn change(path: &Path, log: &Path, byte: u8) -> io::Result<&'static str> {
+fn change(path: &Path, byte: u8) -> io::Result<&'static str> {
     if byte == b'0' {
         stop(false);
-        let saved = match recording(path) {
-            Ok("on") => replace(path, b"off\n", 0o600),
-            Ok(_) => return Ok("not_recording"),
-            Err(e) => Err(e),
-        };
-        if let Err(e) = saved {
-            report(log, e);
+        if recording(path)? != "on" {
+            return Ok("not_recording");
         }
+        replace(path, b"off\n", 0o644)?;
         return Ok("stopped");
     }
     match recording(path)? {
@@ -326,7 +322,7 @@ fn serve(listener: UnixListener, path: PathBuf, log: PathBuf) {
         {
             "refused"
         } else {
-            change(&path, &log, byte[0]).unwrap_or_else(|e| {
+            change(&path, byte[0]).unwrap_or_else(|e| {
                 report(&log, e);
                 "failed"
             })
@@ -399,6 +395,11 @@ fn run_name(log: &Path, at: u64, last: &mut u64) -> io::Result<String> {
 
 const SEGMENT: u64 = 128 << 20;
 
+// Hold this across creation so retention cannot see a new segment before its
+// name is published. Only one Log writes at a time. The name stays after the
+// file is closed, so the last file of a stopped recording is spared as well.
+static OPEN_LOG: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 struct Log<'a> {
     dir: &'a Path,
     run: String,
@@ -424,6 +425,7 @@ impl Log<'_> {
         let path = self
             .dir
             .join(format!("exec-{}-{}.jsonl", self.run, stamp(start)));
+        let mut open = OPEN_LOG.lock().unwrap();
         let mut file = OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -434,6 +436,7 @@ impl Log<'_> {
             return Err(e);
         }
         self.file = Some(file);
+        *open = Some(path);
         self.start = start;
         self.bytes = line.len() as u64;
         // A pass already queued will see this file too.
@@ -527,9 +530,9 @@ fn retain(dir: &Path, cap: u64) -> io::Result<()> {
         }
     }
     files.sort_unstable();
-    // In last-write order all expired files come before any taken by the cap. The last written
-    // is the one being written, and is never taken.
-    for (written, _, name, size) in files.iter().take(files.len().saturating_sub(1)) {
+    // Sample after the scan. Later rotations create new names outside this list.
+    let open = OPEN_LOG.lock().unwrap().clone();
+    for (written, _, name, size) in &files {
         let why = if (at as i64).saturating_sub(*written) > 86_400 {
             "age"
         } else if total > cap {
@@ -537,7 +540,11 @@ fn retain(dir: &Path, cap: u64) -> io::Result<()> {
         } else {
             break;
         };
-        fs::remove_file(dir.join(name))?;
+        let path = dir.join(name);
+        if open.as_ref() == Some(&path) {
+            continue;
+        }
+        fs::remove_file(path)?;
         total -= size;
         writeln!(append(&dir.join("removed"))?, "{at} {name} {size} {why}")?;
     }
@@ -843,10 +850,20 @@ mod tests {
         assert_eq!(fs::read(path(second - 3598)).unwrap(), b"first\nlast\n");
         assert_eq!(fs::read(path(second + 1)).unwrap(), b"size\n");
         assert_eq!(fs::read(path(second + 2)).unwrap(), b"hour\n");
+
+        // The clock went back after the first two segments closed.
+        for s in [second - 3598, second + 1] {
+            let ahead = SystemTime::now() + Duration::from_secs(3600);
+            let file = OpenOptions::new().write(true).open(path(s)).unwrap();
+            file.set_modified(ahead).unwrap();
+        }
+        retain(&dir, 4).unwrap();
+        log.line(second as u64 + 3, b"next\n").unwrap();
+        assert_eq!(fs::read(path(second + 2)).unwrap(), b"hour\nnext\n");
     }
 
     #[test]
-    fn retention_notes_age_before_cap_and_keeps_the_last_written_even_above_cap() {
+    fn retention_notes_age_before_cap_even_when_all_segments_are_closed() {
         let dir = common::Scratch::new("retention");
         let old = "exec-20261212T18.jsonl";
         let large = "exec-20261212T180000-20261212T180000.jsonl";
@@ -870,7 +887,6 @@ mod tests {
         for name in [short, other] {
             assert_eq!(dir.join(name).metadata().unwrap().len(), 3);
         }
-        assert_eq!(dir.join(newest).metadata().unwrap().len(), 7);
         let notes = fs::read_to_string(dir.join("removed")).unwrap();
         let notes: Vec<_> = notes
             .lines()
@@ -880,7 +896,14 @@ mod tests {
                 rest
             })
             .collect();
-        assert_eq!(notes, [format!("{old} 2 age"), format!("{large} 5 cap")]);
+        assert_eq!(
+            notes,
+            [
+                format!("{old} 2 age"),
+                format!("{large} 5 cap"),
+                format!("{newest} 7 cap")
+            ]
+        );
     }
 
     #[test]

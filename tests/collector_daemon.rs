@@ -30,6 +30,7 @@ $SIG{TERM} = 'IGNORE';
 if ($ARGV[0] eq '--list-events') {
     open my $list, '<', 'list' or die $!;
     while (<$list>) {
+        next if -e 'no-exec' && /^exec$/;
         next if -e 'subset' && /^gatekeeper_user_override$/;
         print;
     }
@@ -178,6 +179,11 @@ fn off_waits_for_the_child_survives_restart_and_on_respects_a_persons_pause() {
     assert_eq!(stand.switch(b"x"), "refused");
     assert_eq!(stand.switch(b"1"), "already_recording");
     assert_eq!(stand.switch(b"0"), "stopped");
+    let state_file = stand.dir.join("recording");
+    assert_eq!(
+        state_file.metadata().unwrap().permissions().mode() & 0o777,
+        0o644
+    );
     assert!(gone(&first));
     stand.end("-TERM");
     stand.start(&[]);
@@ -210,6 +216,21 @@ fn termination_reaps_the_sensor_even_with_a_silent_pipe() {
         stand.end(signal);
         assert!(gone(&pid));
     }
+}
+
+#[test]
+fn file_events_without_exec_are_reported_before_any_sensor_starts() {
+    let mut stand = Stand::new();
+    fs::write(stand.dir.join("no-exec"), []).unwrap();
+    stand.start(&[]);
+    until(|| {
+        stand
+            .dir
+            .join("log/scripts.err")
+            .metadata()
+            .is_ok_and(|m| m.len() > 0)
+    });
+    assert!(stand.starts().is_empty());
 }
 
 #[test]
@@ -413,7 +434,7 @@ fn off_stops_and_reports_a_failure_to_read_or_save_the_recording_state() {
         stand.start(&[]);
         let pid = stand.pid(0);
         fs::create_dir(stand.dir.join(blocked)).unwrap();
-        assert_eq!(stand.switch(b"0"), "stopped");
+        assert_eq!(stand.switch(b"0"), "failed");
         assert!(gone(&pid));
         assert!(stand.dir.join("log/scripts.err").metadata().unwrap().len() > 0);
     }
@@ -433,6 +454,7 @@ fn fixture(root: &Path, earlier: &str) -> collector::Scripts {
         r#"
 stand='{}'
 answers='{}'
+codesign='{}'
 launchctl_() (
     job=${{2##*.}}
     case $1 in
@@ -461,7 +483,24 @@ launchctl_() (
     esac
 )
 verify_() {{
-    [ "$1" = --verify ] && [ ! -e "$stand/bad-signature" ]
+    case $1 in
+        --verify) [ ! -e "$stand/bad-signature" ] ;;
+        -dv)
+            # The installed app is of the sample's team. The one coming in answers as the
+            # test chose: a sample by its name, or the team's sample under another team.
+            answer=team.out
+            case $2 in
+                */.collector-stage/*)
+                    if [ -e "$stand/incoming" ]; then answer=$(/bin/cat "$stand/incoming"); fi ;;
+            esac
+            if [ "$answer" = another-team ]; then
+                /usr/bin/sed s/EXAMPLE123/EXAMPLE456/ "$codesign/team.out" >&2
+            else
+                /bin/cat "$codesign/$answer" >&2
+            fi
+            [ "$answer" != unsigned.out ] ;;
+        *) return 64 ;;
+    esac
 }}
 backup_() {{
     echo "$*" >>"$stand/backup"
@@ -469,7 +508,8 @@ backup_() {{
 }}
 "#,
         root.display(),
-        answers.display()
+        answers.display(),
+        common::answer("codesign").display()
     );
     let template = "ai.nuanu.immunity.core.collector.plist";
     let plist = fs::read_to_string(Path::new("scripts/collector").join(template)).unwrap();
@@ -631,6 +671,26 @@ fn install_loads_one_job_with_the_requested_association_and_private_log_and_swit
 }
 
 #[test]
+fn an_installed_app_is_replaced_only_by_one_of_its_own_team() {
+    let stand = Stand::new();
+    let root = &stand.dir;
+    fixture(root, "none");
+    assert!(install(root, &[]).status.success());
+    let exe = root.join("top/Immunity Events.app/Contents/MacOS/immunity-collector");
+    fs::write(&exe, "installed").unwrap();
+    for answer in ["another-team", "apple.out", "adhoc.out", "unsigned.out"] {
+        fs::write(root.join("incoming"), answer).unwrap();
+        assert!(!install(root, &[]).status.success(), "{answer}");
+        assert_eq!(fs::read(&exe).unwrap(), b"installed", "{answer}");
+        assert!(root.join("loaded-collector").exists(), "{answer}");
+    }
+    fs::write(root.join("incoming"), "team.out").unwrap();
+    assert!(install(root, &[]).status.success());
+    assert_ne!(fs::read(&exe).unwrap(), b"installed");
+    assert!(root.join("loaded-collector").exists());
+}
+
+#[test]
 fn wrong_identifier_or_signature_leave_the_earlier_recording_running() {
     let stand = Stand::new();
     let root = &stand.dir;
@@ -679,6 +739,11 @@ fn off_and_paused_at_install_retire_immediately_and_keep_the_log() {
         assert_eq!(
             fs::read_to_string(lib.join("recording")).unwrap().trim(),
             state
+        );
+        let state_file = lib.join("recording");
+        assert_eq!(
+            state_file.metadata().unwrap().permissions().mode() & 0o777,
+            0o644
         );
         std::os::unix::fs::symlink(lib.join("switch"), root.join("switch")).unwrap();
         stand.start(&["--dir", lib.to_str().unwrap()]);
