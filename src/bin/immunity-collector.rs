@@ -8,13 +8,13 @@
 mod filter;
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, IntoRawFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Condvar, Mutex};
@@ -202,16 +202,11 @@ fn on_signals() -> io::Result<()> {
     Ok(())
 }
 
-struct Sensor {
-    child: Child,
-    input: BufReader<ChildStdout>,
-    kinds: Vec<&'static str>,
-}
+struct Sensor(Child);
 
 impl Sensor {
-    fn start(settings: &Settings, errors: &Path) -> io::Result<Self> {
-        let kinds = Self::kinds(settings, errors)?;
-        let errors = append(errors)?;
+    fn start(settings: &Settings, kinds: &[&str]) -> io::Result<Self> {
+        let errors = append(&settings.log.join("eslogger.err"))?;
         let mut state = CONTROL.lock().unwrap();
         if !state.enabled || state.ending {
             return Err(io::ErrorKind::Interrupted.into());
@@ -221,26 +216,21 @@ impl Sensor {
         // out (macOS 26.6.2), and every reader counts a gap in a kind's numbers as events
         // lost. So it has a group of its own: this daemon's few events (a log file made,
         // the mark of the minute) are recorded like anybody's and no number goes missing.
-        let mut child = Command::new(&settings.eslogger)
-            .args(&kinds)
+        let child = Command::new(&settings.eslogger)
+            .args(kinds)
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(errors)
             .spawn()?;
         state.pid = Some(child.id() as libc::pid_t);
-        let input = BufReader::with_capacity(filter::BUFFER, child.stdout.take().unwrap());
-        Ok(Self {
-            child,
-            input,
-            kinds,
-        })
+        Ok(Self(child))
     }
 
-    fn kinds(settings: &Settings, errors: &Path) -> io::Result<Vec<&'static str>> {
+    fn kinds(settings: &Settings) -> io::Result<Vec<&'static str>> {
         let output = Command::new(&settings.eslogger)
             .arg("--list-events")
-            .stderr(append(errors)?)
+            .stderr(append(&settings.log.join("eslogger.err"))?)
             .output()?;
         if !output.status.success() {
             return Err(io::Error::other(format!(
@@ -263,10 +253,8 @@ impl Sensor {
 impl Drop for Sensor {
     fn drop(&mut self) {
         let mut state = CONTROL.lock().unwrap();
-        if let Some(pid) = state.pid {
-            stop_sensor(pid);
-            let _ = self.child.wait();
-        }
+        stop_sensor(self.0.id() as libc::pid_t);
+        let _ = self.0.wait();
         state.pid = None;
         CHANGED.notify_all();
         // Only now does Child drop the pipe, including on a filter or log error.
@@ -587,70 +575,11 @@ fn heartbeat(log: PathBuf, every: Duration, mark: &str) {
     }
 }
 
-// The old installation alone has run/. Until it goes, even sensor diagnostics
-// stay outside event-level. Check again under both locks after the probe, so
-// an off or a pause during the probe wins.
-fn handover(top: &Path, phase: &str) -> io::Result<()> {
-    let status = Command::new("/bin/sh")
-        .env_clear()
-        .args(["-c", r#". "$1" && handover "$2""#, "collector"])
-        .arg(top.join("jobs.sh"))
-        .arg(phase)
-        .stderr(append(&top.join("collector.err"))?)
-        .status()?;
-    if !status.success() {
-        return Err(io::Error::other(format!("handover {phase}: {status}")));
-    }
-    Ok(())
-}
-
-fn evidence(input: &mut BufReader<ChildStdout>) -> io::Result<()> {
-    let (mut start, mut file) = (false, false);
-    let mut line = Vec::new();
-    let mut kept = Vec::new();
-    while !start || !file {
-        line.clear();
-        kept.clear();
-        if input.read_until(b'\n', &mut line)? == 0 {
-            return Err(io::Error::other("sensor ended before both events arrived"));
-        }
-        if !filter::filter_line(&line, false, &mut kept) {
-            continue;
-        }
-        // The sensor is asked for program starts and kinds of file event, nothing else.
-        let msg: serde_json::Value = serde_json::from_slice(&kept)?;
-        let exec = msg["event"]["exec"].is_object();
-        start |= exec;
-        file |= !exec;
-    }
-    Ok(())
-}
-
-fn probe(settings: &Settings, top: &Path) -> io::Result<Sensor> {
-    let errors = top.join("collector.err");
-    trim(&errors)?;
-    handover(top, "check")?;
-    let mut sensor = Sensor::start(settings, &errors)?;
-    evidence(&mut sensor.input)?;
-    {
-        let mut state = CONTROL.lock().unwrap();
-        if sensor.child.try_wait()?.is_some() {
-            state.pid = None;
-            return Err(io::Error::other("probe sensor exited"));
-        }
-    }
-    handover(top, "ready")?;
-    Ok(sensor)
-}
-
-fn collect(
-    settings: &Settings,
-    mut sensor: Sensor,
-    rotated: &SyncSender<()>,
-    last: &mut u64,
-) -> io::Result<()> {
+fn collect(settings: &Settings, rotated: &SyncSender<()>, last: &mut u64) -> io::Result<()> {
+    let kinds = Sensor::kinds(settings)?;
+    let mut sensor = Sensor::start(settings, &kinds)?;
     let args: Vec<_> = std::iter::once(settings.eslogger.as_str())
-        .chain(sensor.kinds.iter().copied())
+        .chain(kinds)
         .collect();
     replace(
         &settings.dir.join("collects"),
@@ -665,11 +594,12 @@ fn collect(
         start: 0,
         bytes: 0,
     };
-    let pid = sensor.child.id() as libc::pid_t;
+    let pid = sensor.0.id() as libc::pid_t;
+    let mut input = BufReader::with_capacity(filter::BUFFER, sensor.0.stdout.as_mut().unwrap());
     // run gives write_all one whole line. BufWriter flushes before a line
     // that won't fit, and Log accepts the whole batch or returns an error.
     let mut output = BufWriter::with_capacity(filter::BUFFER, log);
-    filter::run(&mut sensor.input, &mut output, settings.bound, || {
+    filter::run(&mut input, &mut output, settings.bound, || {
         filter::footprint(pid)
     })
     .map_err(|e| match e {
@@ -688,35 +618,6 @@ fn main() -> io::Result<()> {
         return Err(io::Error::other("expected a trusted collector folder"));
     }
     on_signals().map_err(|e| io::Error::other(format!("setting up signals: {e}")))?;
-    let mut first = None;
-    while settings.dir.join("run").try_exists()? {
-        let top = settings
-            .dir
-            .parent()
-            .ok_or_else(|| io::Error::other("missing parent"))?;
-        let meta = top.symlink_metadata()?;
-        if !meta.is_dir() || meta.uid() != owner || meta.mode() & 0o022 != 0 {
-            return Err(io::Error::other("expected a trusted install folder"));
-        }
-        CONTROL.lock().unwrap().enabled = true;
-        match probe(&settings, top) {
-            Ok(sensor) => {
-                first = Some(sensor);
-                break;
-            }
-            Err(e) => {
-                if let Ok(mut errors) = append(&top.join("collector.err")) {
-                    let _ = writeln!(errors, "{e}");
-                }
-                let (state, _) = CHANGED
-                    .wait_timeout_while(CONTROL.lock().unwrap(), settings.restart, |s| !s.ending)
-                    .unwrap();
-                if state.ending {
-                    return Ok(());
-                }
-            }
-        }
-    }
     private(&settings.log, owner)?;
     private(&settings.switch, owner)?;
     let path = settings.dir.join("recording");
@@ -737,11 +638,7 @@ fn main() -> io::Result<()> {
         let since = Instant::now();
         let mut state = CONTROL.lock().unwrap();
         while !state.ending {
-            if !state.enabled && first.is_some() {
-                drop(state);
-                drop(first.take());
-                state = CONTROL.lock().unwrap();
-            } else if !state.enabled {
+            if !state.enabled {
                 state = CHANGED.wait(state).unwrap();
             } else if let Some(left) = delay.checked_sub(since.elapsed()) {
                 state = CHANGED.wait_timeout(state, left).unwrap().0;
@@ -753,14 +650,7 @@ fn main() -> io::Result<()> {
             break;
         }
         drop(state);
-        let result = first
-            .take()
-            .map_or_else(
-                || Sensor::start(&settings, &settings.log.join("eslogger.err")),
-                Ok,
-            )
-            .and_then(|sensor| collect(&settings, sensor, &rotated, &mut last));
-        if let Err(e) = result
+        if let Err(e) = collect(&settings, &rotated, &mut last)
             && CONTROL.lock().unwrap().enabled
         {
             report(&settings.log, e);

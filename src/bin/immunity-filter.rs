@@ -895,7 +895,7 @@ fn write_kept(m: &Msg<'_>, letting: bool, out: &mut Vec<u8>) -> bool {
 
 /// Writes the line kept of one line read into `out`, the short line when `letting`. False when
 /// the marker is to be written in its place.
-pub(crate) fn filter_line(line: &[u8], letting: bool, out: &mut Vec<u8>) -> bool {
+fn filter_line(line: &[u8], letting: bool, out: &mut Vec<u8>) -> bool {
     // Bytes that are not UTF-8 are read as U+FFFD. The lossy reading goes a byte at a time, so
     // it is taken only for a line that is not UTF-8.
     let line = match std::str::from_utf8(line) {

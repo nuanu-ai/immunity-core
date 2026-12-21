@@ -13,6 +13,6 @@ left="Recording stopped. Removal incomplete. Run sudo /bin/sh '$TOP/uninstall' a
 step /bin/rm -f "$PLIST"
 remove_lists
 step /bin/rm -rf "$LIB" "$APP" "$TOP/.collector-stage" "$TOP/.collector-previous.app"
-step /bin/rm -f "$TOP/collector.err" "$TOP/collector.new" "$TOP/collector.probe" "$TOP/uninstall" "$TOP/jobs.sh"
+step /bin/rm -f "$TOP/uninstall" "$TOP/jobs.sh"
 if [ -d "$TOP" ]; then /bin/rmdir "$TOP" 2>/dev/null || true; fi
 echo "Removed. One empty lock file remains at $TOP.collector.lock."

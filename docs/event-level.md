@@ -6,7 +6,9 @@ The collector requires macOS 15 or later, as the core does, and runs under `ai.n
 
 ## Install and remove
 
-For the four jobs, run the installer from a checkout you trust, after building it:
+`scripts/collector/install` replaces the four jobs described below with Immunity Events. It keeps the log and, unless you give `--log-gib`, its cap. Recording stops during installation. To resume, give Immunity Events Full Disk Access in System Settings. If recording was off or paused, it stays that way. While Immunity Events is installed, `scripts/event-level/install` and `scripts/event-level/uninstall` refuse to run. To remove Immunity Events and its log, run `sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/uninstall"`.
+
+To install the four jobs from a checkout you trust, build the filter first.
 
 ```sh
 cargo build --release
