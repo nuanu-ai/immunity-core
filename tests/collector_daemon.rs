@@ -454,6 +454,7 @@ fn fixture(root: &Path, earlier: &str) -> collector::Scripts {
         r#"
 stand='{}'
 answers='{}'
+codesign='{}'
 launchctl_() (
     job=${{2##*.}}
     case $1 in
@@ -482,7 +483,24 @@ launchctl_() (
     esac
 )
 verify_() {{
-    [ "$1" = --verify ] && [ ! -e "$stand/bad-signature" ]
+    case $1 in
+        --verify) [ ! -e "$stand/bad-signature" ] ;;
+        -dv)
+            # The installed app is of the sample's team. The one coming in answers as the
+            # test chose: a sample by its name, or the team's sample under another team.
+            answer=team.out
+            case $2 in
+                */.collector-stage/*)
+                    if [ -e "$stand/incoming" ]; then answer=$(/bin/cat "$stand/incoming"); fi ;;
+            esac
+            if [ "$answer" = another-team ]; then
+                /usr/bin/sed s/EXAMPLE123/EXAMPLE456/ "$codesign/team.out" >&2
+            else
+                /bin/cat "$codesign/$answer" >&2
+            fi
+            [ "$answer" != unsigned.out ] ;;
+        *) return 64 ;;
+    esac
 }}
 backup_() {{
     echo "$*" >>"$stand/backup"
@@ -490,7 +508,8 @@ backup_() {{
 }}
 "#,
         root.display(),
-        answers.display()
+        answers.display(),
+        common::answer("codesign").display()
     );
     for name in ["jobs.sh", "install", "uninstall", "bundle"] {
         let text = fs::read_to_string(Path::new("scripts/collector").join(name)).unwrap();
@@ -639,6 +658,26 @@ fn install_loads_one_job_with_the_requested_association_and_private_log_and_swit
         fs::read_to_string(root.join("backup")).unwrap(),
         format!("addexclusion {}/log\n", root.join(LIB).display())
     );
+}
+
+#[test]
+fn an_installed_app_is_replaced_only_by_one_of_its_own_team() {
+    let stand = Stand::new();
+    let root = &stand.dir;
+    fixture(root, "none");
+    assert!(install(root, &[]).status.success());
+    let exe = root.join("top/Immunity Events.app/Contents/MacOS/immunity-collector");
+    fs::write(&exe, "installed").unwrap();
+    for answer in ["another-team", "apple.out", "adhoc.out", "unsigned.out"] {
+        fs::write(root.join("incoming"), answer).unwrap();
+        assert!(!install(root, &[]).status.success(), "{answer}");
+        assert_eq!(fs::read(&exe).unwrap(), b"installed", "{answer}");
+        assert!(root.join("loaded-collector").exists(), "{answer}");
+    }
+    fs::write(root.join("incoming"), "team.out").unwrap();
+    assert!(install(root, &[]).status.success());
+    assert_ne!(fs::read(&exe).unwrap(), b"installed");
+    assert!(root.join("loaded-collector").exists());
 }
 
 #[test]
