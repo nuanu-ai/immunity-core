@@ -7094,6 +7094,46 @@ cat() {{ /bin/cat; }}
 }
 
 #[test]
+fn earlier_install_refuses_the_collector_before_changing_anything() {
+    let dir = Dir::new("collector-install");
+    let (here, _) = every_file_here(&dir);
+    let daemons = dir.0.join("steps/daemons");
+    std::fs::create_dir_all(&daemons).unwrap();
+    std::fs::write(daemons.join("ai.nuanu.immunity.core.collector.plist"), []).unwrap();
+    let args = format!("--filter '{FILTER}'");
+    let (code, _, log) = install_from(&dir, &here, &args, "ls/acl.out");
+    assert_eq!(code, 1);
+    assert!(log.is_empty(), "{log}");
+}
+
+#[test]
+fn earlier_uninstall_refuses_the_collector_before_changing_anything() {
+    let dir = Dir::new("collector-uninstall");
+    let top = dir.0.join("top");
+    let daemons = dir.0.join("daemons");
+    std::fs::create_dir_all(&daemons).unwrap();
+    std::fs::write(daemons.join("ai.nuanu.immunity.core.collector.plist"), []).unwrap();
+    std::fs::create_dir_all(top.join("event-level/log")).unwrap();
+    std::fs::write(top.join("event-level/log/removed"), "old").unwrap();
+    let script = uninstall_script(
+        &dir.0,
+        &top,
+        &daemons,
+        &dir.0.join("calls"),
+        &dir.0.join("loaded"),
+        &dir.0.join("uninstall"),
+    );
+    let before = tree_snapshot(&dir.0);
+    let out = Command::new("/bin/sh")
+        .arg(script)
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(tree_snapshot(&dir.0), before);
+}
+
+#[test]
 fn the_install_accepts_deny_entries_and_refuses_everyone_write_access_before_stopping_jobs() {
     let dir = Dir::new("install-acl");
     let (here, _) = every_file_here(&dir);

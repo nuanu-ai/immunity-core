@@ -82,6 +82,8 @@ if [ "$(/usr/bin/id -u)" -ne 0 ]; then
     exit 1
 fi
 
+[ ! -e "$DAEMONS/ai.nuanu.immunity.core.collector.plist" ] ||
+    fail "Immunity Events is installed. Run sudo /bin/sh '$TOP/uninstall'"
 [ -f "$here/recording.sh" ] || fail "$here/recording.sh is missing"
 RECORDING_LIB=1
 # shellcheck source=scripts/event-level/recording.sh

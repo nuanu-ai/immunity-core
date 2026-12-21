@@ -369,6 +369,8 @@ name_ok() {
         ;;
     esac
 }
+[ ! -e "$DAEMONS/ai.nuanu.immunity.core.collector.plist" ] ||
+    fail "Immunity Events is installed. Use scripts/collector/install"
 if [ -n "$reader" ]; then
     uid=$reader
     user=$(/usr/bin/id -un "$uid" 2>/dev/null) && [ -n "$user" ] ||

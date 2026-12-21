@@ -1,0 +1,164 @@
+#!/bin/sh
+# From a trusted checkout, after signing the app outside this repository.
+unset CDPATH
+here=$(cd "$(/usr/bin/dirname "$0")" && pwd -P) || exit 1
+. "$here/jobs.sh" || exit 1
+
+usage() {
+    echo 'usage: install <Immunity Events.app> [--reader uid] [--log-gib n] [--app-bundle-id id]' >&2
+    exit 64
+}
+
+number() {
+    case $1 in '' | 0* | *[!0-9]*) return 1 ;; esac
+    [ "${#1}" -le 10 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+
+[ "$#" -gt 0 ] && [ -n "$1" ] || usage
+source=$1
+case $source in /*) ;; *) source="./$source" ;; esac
+shift
+cap= reader= app_id=
+while [ "$#" -gt 0 ]; do
+    [ "$#" -ge 2 ] || usage
+    case $1 in
+        --reader) number "$2" 500 2147483647 || usage; reader=$2 ;;
+        --log-gib) number "$2" 1 1048576 || usage; cap=$2 ;;
+        --app-bundle-id)
+            case $2 in '' | *[!a-zA-Z0-9.-]*) usage ;; esac
+            [ "${#2}" -le 155 ] || usage
+            app_id=$2 ;;
+        *) usage ;;
+    esac
+    shift 2
+done
+if [ -n "$reader" ]; then
+    user=$(/usr/bin/id -un "$reader") || fail "Unknown reader"
+else
+    reader=${SUDO_UID:-}
+    user=${SUDO_USER:-}
+    [ -n "$reader" ] && [ "$reader" != 0 ] || fail "Use sudo from the reader's account or give --reader"
+fi
+case $user in '' | root | -* | *[!A-Za-z0-9._-]*) fail "Invalid reader name" ;; esac
+[ "$(/usr/bin/id -u "$user")" = "$reader" ] || fail "Reader name and uid disagree"
+[ -x /usr/bin/eslogger ] && [ -x /usr/bin/lockf ] || fail "Missing eslogger or lockf"
+[ -x "$source/Contents/MacOS/immunity-collector" ] || fail "Missing collector in $source"
+
+echo "Installing $APP and $PLIST for $user. An earlier recording continues until handoff."
+lock 65
+earlier_state
+if [ "$state" != on ]; then
+    for label in "$FILTER" "$SENSOR"; do
+        if loaded "$label"; then fail "Recording job $label still loaded, finish the earlier switch first"; fi
+    done
+fi
+if [ -z "$cap" ]; then
+    if [ -f "$PLIST" ]; then
+        cap=$(/usr/bin/plutil -extract ProgramArguments.2 raw -o - "$PLIST") || fail "Cannot read collector cap"
+    elif [ -f "$DAEMONS/$TIDY.plist" ]; then
+        bytes=$(/usr/bin/plutil -extract ProgramArguments.3 raw -o - "$DAEMONS/$TIDY.plist") || fail "Cannot read earlier cap"
+        case $bytes in '' | 0* | *[!0-9]*) fail "Invalid earlier cap" ;; esac
+        [ "${#bytes}" -le 16 ] && [ $((bytes % 1073741824)) = 0 ] || fail "Give --log-gib in whole GiB"
+        cap=$((bytes / 1073741824))
+    else cap=2
+    fi
+    number "$cap" 1 1048576 || fail "Invalid saved cap, give --log-gib"
+fi
+echo "Recording all accounts' program starts, arguments and file events in $LIB/log for up to a day ($cap GiB cap)."
+
+# Stage only the signed bundle's three files, under a private parent.
+stage="$TOP/.collector-stage"
+new="$stage/Immunity Events.app"
+previous="$TOP/.collector-previous.app"
+step /usr/bin/install -d -o root -g wheel -m 755 "$TOP"
+step /bin/rm -rf "$stage"
+step /bin/mkdir "$stage"
+trap '/bin/rm -rf "$stage"' EXIT
+step /bin/mkdir -p "$new/Contents/MacOS" "$new/Contents/_CodeSignature"
+step /bin/chmod 755 "$new" "$new/Contents" "$new/Contents/MacOS" "$new/Contents/_CodeSignature"
+for file in Info.plist _CodeSignature/CodeResources MacOS/immunity-collector; do
+    mode=644
+    [ "$file" != MacOS/immunity-collector ] || mode=755
+    step /usr/bin/install -o root -g wheel -m "$mode" "$source/Contents/$file" "$new/Contents/$file"
+done
+info="$new/Contents/Info.plist"
+[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$info")" = "$LABEL" ] &&
+    [ "$(/usr/bin/plutil -extract CFBundleName raw -o - "$info")" = 'Immunity Events' ] &&
+    [ "$(/usr/bin/plutil -extract CFBundleExecutable raw -o - "$info")" = immunity-collector ] ||
+    fail "Unexpected bundle identifier, name or program"
+step /usr/bin/codesign --verify --strict -R "=identifier \"$LABEL\" and anchor apple generic" "$new"
+# A previous app can be here after an interruption between the two renames.
+old=$APP
+if [ ! -e "$old" ]; then old=$previous; fi
+if [ -e "$old" ]; then
+    team() {
+        details=$(/usr/bin/codesign -dv "$1" 2>&1) || return 1
+        id=$(printf '%s\n' "$details" | /usr/bin/sed -n 's/^TeamIdentifier=//p')
+        case $id in '' | *[!A-Z0-9]*) return 1 ;; esac
+        echo "$id"
+    }
+    installed=$(team "$old") && incoming=$(team "$new") && [ "$installed" = "$incoming" ] ||
+        fail "Cannot confirm the same signing team"
+fi
+
+plist="$stage/$LABEL.plist"
+put() { step /usr/bin/plutil -insert "$@" "$plist"; }
+step /usr/bin/plutil -create xml1 "$plist"
+put Label -string "$LABEL"
+put ProgramArguments -array
+put ProgramArguments.0 -string "$APP/Contents/MacOS/immunity-collector"
+put ProgramArguments.1 -string --log-gib
+put ProgramArguments.2 -string "$cap"
+put KeepAlive -bool YES
+put Umask -integer 63
+if [ -n "$app_id" ]; then
+    put AssociatedBundleIdentifiers -array
+    put AssociatedBundleIdentifiers.0 -string "$app_id"
+fi
+step /usr/bin/plutil -lint -s "$plist"
+for f in jobs.sh uninstall; do step /usr/bin/install -o root -g wheel -m 755 "$here/$f" "$stage/$f"; done
+
+left="Reader access may be incomplete. No jobs stopped. Run install again"
+log="$LIB/log"
+for d in "$LIB" "$log" "$LIB/switch"; do
+    mode=700
+    [ "$d" != "$LIB" ] || mode=755
+    step /usr/bin/install -d -o root -g wheel -m "$mode" "$d"
+    step /bin/chmod -N "$d"
+done
+read_acl="user:$user allow read,readattr,readextattr,readsecurity"
+step /bin/chmod +a "user:$user allow list,search,readattr,readextattr,readsecurity" "$log"
+step /bin/chmod +a "$read_acl,file_inherit,only_inherit" "$log"
+step /bin/chmod +a "user:$user allow search" "$LIB/switch"
+step /usr/bin/find "$log" -type f -exec /bin/chmod -N {} +
+step /usr/bin/find "$log" -type f -exec /usr/sbin/chown root:wheel {} +
+step /usr/bin/find "$log" -type f -exec /bin/chmod 600 {} +
+step /usr/bin/find "$log" -type f -exec /bin/chmod +a "$read_acl" {} +
+excluded=
+if /usr/bin/tmutil addexclusion "$log" && result=$(/usr/bin/tmutil isexcluded "$log"); then
+    case $result in '[Excluded]'[[:blank:]]*"$log") excluded=yes ;; esac
+fi
+[ -n "$excluded" ] || echo "Time Machine may back up $log" >&2
+
+left="The collector may still be running. Run install again"
+stop "$LABEL"
+left="The new collector is stopped. Run install again"
+if [ -d "$APP" ]; then
+    step /bin/rm -rf "$previous"
+    step /bin/mv "$APP" "$previous"
+fi
+step /bin/mv "$new" "$APP"
+step /bin/rm -rf "$previous"
+step /bin/mv "$stage/jobs.sh" "$stage/uninstall" "$TOP/"
+step /usr/bin/install -o root -g wheel -m 644 "$plist" "$PLIST"
+if [ "$state" != on ]; then
+    printf '%s\n' "$state" >"$stage/recording" || fail "Cannot save recording state"
+    step /bin/mv "$stage/recording" "$LIB/recording"
+    remove_earlier
+fi
+left="The new collector may not have started. Run install again"
+/bin/launchctl bootstrap system "$PLIST" || fail "Cannot load $LABEL"
+loaded "$LABEL" || fail "launchd did not load $LABEL"
+echo "In System Settings > Privacy & Security > Full Disk Access, allow Immunity Events."
+if [ -d "$LIB/run" ]; then echo "While the earlier jobs remain, use sudo to read $TOP/collector.err for delays."; fi
+echo "To remove the collector and log, run sudo /bin/sh \"$TOP/uninstall\""

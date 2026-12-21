@@ -21,7 +21,7 @@ absent() {
 }
 
 # Nothing tailored to one machine: the collector's scripts name no home folder.
-absent "a home folder in the collector's scripts" -rnF -e /Users/ -e '~/' scripts/event-level
+absent "a home folder in the collector's scripts" -rnF -e /Users/ -e '~/' scripts/event-level scripts/collector
 # The probe only reads a server. It runs no command inside a container.
 absent "a command run inside a container in the probe" -nF ' exec ' scripts/probe.sh
 # Every commit runs the tests: the two halves of the check on GitHub name the test binaries
