@@ -202,10 +202,13 @@ impl Sensor {
             return Err(io::ErrorKind::Interrupted.into());
         }
         // eslogger(1): "eslogger automatically suppresses events for all processes
-        // that are part of its process group." Share ours so it ignores our log
-        // writes and launchd can end it with the job even if we are killed.
+        // that are part of its process group." It numbers an event before it leaves it
+        // out (macOS 26.6.2), and every reader counts a gap in a kind's numbers as events
+        // lost. So it has a group of its own: this daemon's few events (a log file made,
+        // the mark of the minute) are recorded like anybody's and no number goes missing.
         let child = Command::new(&settings.eslogger)
             .args(args)
+            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(errors)
@@ -535,10 +538,10 @@ fn tidy(dir: PathBuf, cap: u64, rotated: Receiver<()>) {
     }
 }
 
-fn heartbeat(log: PathBuf) {
+fn heartbeat(log: PathBuf, every: Duration, mark: &str) {
     loop {
         let (state, _) = CHANGED
-            .wait_timeout_while(CONTROL.lock().unwrap(), MINUTE, |s| !s.ending)
+            .wait_timeout_while(CONTROL.lock().unwrap(), every, |s| !s.ending)
             .unwrap();
         if state.ending {
             return;
@@ -547,14 +550,8 @@ fn heartbeat(log: PathBuf) {
             continue;
         }
         drop(state);
-        // eslogger leaves out an exec whose acting process is in its own group, which is this
-        // daemon's. A child spawned into a new group is still dropped: the new group is on the
-        // exec's target alone. So `env` is spawned into a new group, its own exec is dropped,
-        // and its exec of `true` is recorded (tried on macOS 26.6.2, three times of three).
-        let beat = Command::new("/usr/bin/env")
-            .arg("/usr/bin/true")
-            .process_group(0)
-            .status();
+        // A line that has to pass the sensor, the filter and the log.
+        let beat = Command::new(mark).status();
         if let Err(e) = beat {
             report(&log, e);
         }
@@ -616,7 +613,7 @@ fn main() -> io::Result<()> {
     let log = settings.log.clone();
     let cleanup = thread::spawn(move || tidy(log, CAP, rx));
     let log = settings.log.clone();
-    let pulse = thread::spawn(move || heartbeat(log));
+    let pulse = thread::spawn(move || heartbeat(log, MINUTE, "/usr/bin/true"));
 
     let mut last = 0;
     let mut delay = Duration::ZERO;
@@ -658,6 +655,35 @@ mod common;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mark_is_started_at_each_interval_while_a_sensor_runs_and_never_without_one() {
+        let dir = common::Scratch::new("mark");
+        let mark = dir.join("mark");
+        fs::write(&mark, "#!/bin/sh\necho >> \"$0.ran\"\n").unwrap();
+        fs::set_permissions(&mark, Permissions::from_mode(0o700)).unwrap();
+        let ran = dir.join("mark.ran");
+        let marks = || fs::read(&ran).map_or(0, |b| b.len());
+        let (log, program) = (dir.to_path_buf(), mark.to_str().unwrap().to_owned());
+        let pulse = thread::spawn(move || heartbeat(log, Duration::from_millis(10), &program));
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(marks(), 0);
+        // No test signals this pid: only `stop` and the main loop do, and neither runs here.
+        CONTROL.lock().unwrap().pid = Some(libc::pid_t::MAX);
+        let since = Instant::now();
+        while marks() < 2 {
+            assert!(since.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(5));
+        }
+        CONTROL.lock().unwrap().ending = true;
+        CHANGED.notify_all();
+        pulse.join().unwrap();
+        *CONTROL.lock().unwrap() = Control {
+            enabled: false,
+            ending: false,
+            pid: None,
+        };
+    }
 
     #[test]
     fn a_restart_in_the_same_second_skips_a_run_with_only_a_later_segment_left() {

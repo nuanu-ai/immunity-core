@@ -140,8 +140,8 @@ impl Stand {
         let starts = self.starts();
         let mut fields = starts.lines().nth(index).unwrap().split_whitespace();
         let pid = fields.next().unwrap();
-        let daemon = self.child.as_ref().unwrap().id().to_string();
-        assert_eq!(fields.next(), Some(daemon.as_str()));
+        // The recorder leads a group of its own, so it leaves out none of the daemon's events.
+        assert_eq!(fields.next(), Some(pid));
         pid.to_owned()
     }
 
