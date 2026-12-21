@@ -202,10 +202,13 @@ impl Sensor {
             return Err(io::ErrorKind::Interrupted.into());
         }
         // eslogger(1): "eslogger automatically suppresses events for all processes
-        // that are part of its process group." Share ours so it ignores our log
-        // writes and launchd can end it with the job even if we are killed.
+        // that are part of its process group." It numbers an event before it leaves it
+        // out (macOS 26.6.2), and every reader counts a gap in a kind's numbers as events
+        // lost. So it has a group of its own: this daemon's few events (a log file made,
+        // the mark of the minute) are recorded like anybody's and no number goes missing.
         let child = Command::new(&settings.eslogger)
             .args(args)
+            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(errors)
@@ -547,14 +550,8 @@ fn heartbeat(log: PathBuf) {
             continue;
         }
         drop(state);
-        // eslogger leaves out an exec whose acting process is in its own group, which is this
-        // daemon's. A child spawned into a new group is still dropped: the new group is on the
-        // exec's target alone. So `env` is spawned into a new group, its own exec is dropped,
-        // and its exec of `true` is recorded (tried on macOS 26.6.2, three times of three).
-        let beat = Command::new("/usr/bin/env")
-            .arg("/usr/bin/true")
-            .process_group(0)
-            .status();
+        // A line that has to pass the sensor, the filter and the log.
+        let beat = Command::new("/usr/bin/true").status();
         if let Err(e) = beat {
             report(&log, e);
         }
