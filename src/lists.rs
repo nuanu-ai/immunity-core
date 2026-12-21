@@ -360,7 +360,7 @@ fn collector_said(
             YELLOW,
         ),
         Ok(S::Refused) => (
-            "refused: macOS does not give eslogger Full Disk Access".to_string(),
+            "refused: macOS does not give the collector Full Disk Access".to_string(),
             RED,
         ),
         Ok(S::Failing) => ("failing: its scripts print errors".to_string(), RED),

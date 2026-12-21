@@ -1,8 +1,8 @@
 //! The event level: every program start, every file created or renamed, every extended attribute
 //! removed from a file and every Gatekeeper user override (where macOS gives them) on this Mac, as
 //! Apple's `eslogger` records them. This is the level of access "Apple's `eslogger` as
-//! administrator" in `docs/how-it-works.md`. The collecting side runs as root and is data in
-//! `scripts/event-level/` and the core's own `immunity-filter`: launchd runs
+//! administrator" in `docs/how-it-works.md`. The root daemon `immunity-collector` starts the sensor,
+//! filters its output and writes the log. With the earlier jobs in `scripts/event-level/`, launchd runs
 //! `/usr/bin/eslogger exec create rename` (plus `deleteextattr` and `gatekeeper_user_override`
 //! when `eslogger --list-events` names them) into a FIFO, `immunity-filter` keeps of each message
 //! only what this reader uses, under `eslogger`'s own names, and Apple's `rotatelogs` writes that
@@ -79,7 +79,7 @@
 //!
 //! No false calm about files. A collector installed before this version records program
 //! starts only, and its log never holds a file event, which reads the same as a Mac where no
-//! file was created. So file events count as collected only when the installer's record of
+//! file was created. So file events count as collected only when the collector's record of
 //! what the collector records, `collects`, is there, names `create` and `rename`, and is not
 //! older than the collector's launch daemon: an install that replaces the daemon without
 //! writing it again leaves a record that says nothing. Until then the rules for file events
@@ -131,7 +131,9 @@ pub use crate::event_log::{SCRIPT, SIGNATURE};
 pub use arrivals::{Arrival, Arrivals, Lacked, names};
 #[cfg(test)]
 pub use collector::Looked;
-pub use collector::{Source, TidyJob, own_collector_daemon, source_now, tidy_job};
+pub use collector::{
+    COLLECTOR_NAME, Source, TidyJob, collector_job, own_collector_daemon, source_now, tidy_job,
+};
 pub use counts::{Counted, FileTally, TOTALS, Tally, basis, counted_between, totals};
 pub(crate) use evaluate::{Walk, scan};
 pub use fields::{
@@ -161,7 +163,7 @@ pub const KIND: &str = "program starts on this Mac, from Apple's eslogger";
 /// The coverage kind of a reading's file events, written while the level runs.
 pub const KIND_FILES: &str = "file events on this Mac, from Apple's eslogger";
 /// Journal note for a change to one of the collector's own launch daemons that leaves it equal to
-/// what this build's `scripts/event-level/install` writes.
+/// what this build's installer writes.
 pub const OWN_DAEMON_NOTE: &str = "the collector's own launch daemon as this build installs it";
 /// Why the cap of the log is not known while the collector is installed and its tidy job is not.
 pub const NO_TIDY: &str = "the tidy job's launch daemon is not installed, so nothing keeps the log under a cap; installing the event level again puts it back";

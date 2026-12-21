@@ -1386,11 +1386,20 @@ fn status_answer_with(
     now: i64,
     mut in_progress: impl FnMut(&str) -> std::io::Result<bool>,
 ) -> Result<contract::v1::Status, Outcome> {
+    let space = event_log::files::log_free_bytes(root);
     let mut free = status::stopped_before(store, &mut in_progress);
     let mut before = None;
     loop {
         let read = store::read(store, |tx| {
-            status_read_with(tx, store, root, now, &mut in_progress, free.as_deref())
+            status_read_with(
+                tx,
+                store,
+                root,
+                now,
+                space,
+                &mut in_progress,
+                free.as_deref(),
+            )
         });
         let m = match (read, before.take()) {
             (Ok((_, m)), _) => m,
@@ -1417,6 +1426,7 @@ fn status_read(
     store: &Path,
     root: &Path,
     now: i64,
+    space: Option<u64>,
 ) -> Result<(status::State, contract::v1::Status), Box<dyn Error>> {
     let home = home(store);
     status_read_with(
@@ -1424,6 +1434,7 @@ fn status_read(
         store,
         root,
         now,
+        space,
         &mut |id| osv::check_in_progress(&home, id),
         None,
     )
@@ -1434,11 +1445,21 @@ fn status_read_with(
     store: &Path,
     root: &Path,
     now: i64,
+    space: Option<u64>,
     in_progress: &mut dyn FnMut(&str) -> std::io::Result<bool>,
     free: Option<&str>,
 ) -> Result<(status::State, contract::v1::Status), Box<dyn Error>> {
     let path = std::path::absolute(store).unwrap_or_else(|_| store.to_path_buf());
-    let st = status::state(tx, &home(store), root, now)?;
+    let mut st = status::state(tx, &home(store), root, now)?;
+    // Both collectors buffer up to immunity-filter's BUFFER bytes per ordinary write.
+    const LOG_WRITE: u64 = 64 << 10;
+    if let Some(l) = &mut st.event_level
+        && matches!(l.state.as_str(), events::SILENT | events::FAILING)
+        && space.is_some_and(|bytes| bytes < LOG_WRITE)
+    {
+        l.reason =
+            Some("the event log volume has less than 64 KiB free for a buffered write".into());
+    }
     // Running is said only of the latest start this state of the store holds, by its own lock.
     let running = match &st.last {
         Some(l) => in_progress(&l.id)?,
@@ -1958,6 +1979,7 @@ fn write_view_with(
     clean_view_temps_in(&folder.join(view_paths::DETAILS), &pid_dead);
     // Where ids name paths, for `immunity machine` (`known::known_of`).
     let home_folder = user_home().unwrap_or_default();
+    let space = event_log::files::log_free_bytes(root);
     let (current, pages, basis, events_basis, until) = store::read(store, |tx| {
         let current = match if_stale {
             true => current_view(tx, store, now)?,
@@ -1973,7 +1995,7 @@ fn write_view_with(
         // The pages are drawn from what the commands answer, built here from this one read:
         // `immunity status`, `immunity findings` with each finding a page opens as `immunity
         // finding` gives it, and `immunity rules` of the event level the status rests on.
-        let (state, result) = status_read(tx, store, root, now)?;
+        let (state, result) = status_read(tx, store, root, now, space)?;
         let prepared = finding_answer::Prepared::with_affecting(
             tx,
             &state.found,

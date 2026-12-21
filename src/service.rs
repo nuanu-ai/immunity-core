@@ -920,7 +920,11 @@ fn absent_socket(root: &Path, verb: Verb) -> v1::Recording {
     }
     match there {
         [true, ..] => v1::Recording::NotKnown,
-        [false, false, false, false] => v1::Recording::NoCollector,
+        [false, false, false, false] => match exists(crate::event_log::files::COLLECTOR_PLIST) {
+            Ok(false) => v1::Recording::NoCollector,
+            Err(io::ErrorKind::PermissionDenied) => v1::Recording::NotPermitted,
+            _ => v1::Recording::NotKnown,
+        },
         [false, false, false, true] => match verb {
             Verb::Off => v1::Recording::NothingRecording,
             Verb::On => v1::Recording::LeftPaused,

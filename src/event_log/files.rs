@@ -9,8 +9,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-/// The installer's record of what the collector records: the eslogger arguments of the
-/// installed launch daemon, as Apple's `plutil` extracts them, a JSON array of strings.
+/// The eslogger arguments as a JSON list, written by the installer or the single daemon.
 pub const COLLECTS: &str =
     "Library/Application Support/ai.nuanu.immunity.core/event-level/collects";
 /// Why file events are not counted as collected, in the program's words.
@@ -45,6 +44,11 @@ pub const TIDY_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event
 /// The recording switch's launch daemon, under the system root: holds `SWITCH_SOCKET` and stops
 /// or starts recording on request from the collector's reading account.
 pub const SWITCH_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-switch.plist";
+pub const EARLIER_PLISTS: [&str; 4] = [PLIST, FILTER_PLIST, TIDY_PLIST, SWITCH_PLIST];
+/// The single daemon replaces all four earlier jobs.
+pub const COLLECTOR_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.collector.plist";
+pub const RECORDING: &str =
+    "Library/Application Support/ai.nuanu.immunity.core/event-level/recording";
 /// The recording switch's Unix socket, under the system root (75 bytes with leading `/`, within
 /// the 104-byte Unix socket address limit).
 pub const SWITCH_SOCKET: &str =
@@ -470,7 +474,15 @@ impl LogFile {
 /// `None` when the level is not installed, when its collector is not established to record file
 /// events (`collects`), and when the launch daemon or the log cannot be looked at.
 pub(crate) fn file_log(root: &Path) -> Option<Vec<LogFile>> {
-    let daemon = std::fs::metadata(root.join(PLIST)).ok()?;
+    // Earlier installations need only the sensor list here, even during a switch.
+    let daemon = match std::fs::metadata(root.join(PLIST)) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match presence(root).ok()? {
+            Presence::Installed(m) => m,
+            _ => return None,
+        },
+        Err(_) => return None,
+    };
     collects(root, &daemon).create_rename().ok()?;
     list(&root.join(LOG)).ok().map(|(files, _)| files)
 }
@@ -846,16 +858,11 @@ pub(crate) fn whole_line_from(file: &std::fs::File, from: u64) -> std::io::Resul
     }
 }
 
-/// Whether the event-level collector is installed, paused or removed, from its launch daemons'
-/// property lists alone.
+/// Whether the collector records, keeps its log paused, or is absent.
 pub(crate) enum Presence {
-    /// Both recording property lists, `eslogger`'s and the filter's, are on disk: the collector is
-    /// installed and recording. The metadata is `eslogger`'s.
+    /// Metadata of the recording daemon's property list, for install time and `collects`.
     Installed(std::fs::Metadata),
-    /// Neither recording property list is on disk and the cleanup job's (`TIDY_PLIST`) is:
-    /// paused with `uninstall --keep-log`, or stopped by `immunity off`.
     Paused,
-    /// No property list of the three is on disk: removed or being removed.
     Removed,
 }
 
@@ -899,7 +906,75 @@ pub(crate) fn open_hook(step: OpenStep) {
     });
 }
 
-/// Tells installed, paused and removed apart from the collector's property lists under `root`.
+/// Free bytes on the log volume. The collector writes as root, so count even
+/// blocks reserved for root. A failed query gives no evidence of a full disk.
+pub(crate) fn log_free_bytes(root: &Path) -> Option<u64> {
+    let path = std::ffi::CString::new(root.join(LOG).as_os_str().as_encoded_bytes()).ok()?;
+    let mut volume = std::mem::MaybeUninit::uninit();
+    // SAFETY: path is NUL-terminated and statvfs fills volume on success.
+    unsafe {
+        if libc::statvfs(path.as_ptr(), volume.as_mut_ptr()) != 0 {
+            return None;
+        }
+        let volume = volume.assume_init();
+        u64::from(volume.f_bfree).checked_mul(volume.f_frsize)
+    }
+}
+
+/// The new daemon's presence is informative even during a partial switch.
+pub(crate) fn pending_collector(root: &Path) -> bool {
+    EARLIER_PLISTS.iter().any(|p| root.join(p).exists()) && root.join(COLLECTOR_PLIST).exists()
+}
+
+/// Only a confirmed removal of the earlier jobs lets the single daemon take over.
+/// A switch list alone still means Removed, as it did before the single daemon.
+pub(crate) fn presence(root: &Path) -> Result<Presence, (String, Option<i32>)> {
+    let earlier = earlier_presence(root)?;
+    if !earlier.gone(root) {
+        return Ok(earlier);
+    }
+    let daemon = match std::fs::metadata(root.join(COLLECTOR_PLIST)) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Presence::Removed),
+        Err(e) => {
+            return Err((
+                format!("the collector's launch daemon: {e}"),
+                e.raw_os_error(),
+            ));
+        }
+    };
+    use crate::open::{CAP, Reach, Refused, read};
+    match read(&root.join(RECORDING), Reach::Own, CAP) {
+        Err(Refused::Look(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Presence::Installed(daemon))
+        }
+        Err(e) => Err((format!("the collector's recording state: {e}"), e.errno())),
+        Ok(bytes) => match std::str::from_utf8(&bytes).map(str::trim_end) {
+            Ok("off" | "paused") => Ok(Presence::Paused),
+            _ => Err((
+                "unknown recording state in the collector's recording file".into(),
+                None,
+            )),
+        },
+    }
+}
+
+impl Presence {
+    fn gone(&self, root: &Path) -> bool {
+        matches!(self, Self::Removed)
+            && root
+                .join(SWITCH_PLIST)
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    }
+}
+
+pub(crate) fn single_daemon(root: &Path) -> bool {
+    earlier_presence(root).is_ok_and(|earlier| earlier.gone(root))
+        && root.join(COLLECTOR_PLIST).exists()
+}
+
+/// Tells installed, paused and removed apart for the earlier jobs under `root`.
 /// Installed needs both recording lists, `eslogger`'s and the filter's: one of them alone is a
 /// failed reading (`PARTWAY`), never installed, since nothing records without the filter, and never
 /// paused. `immunity off` moves the filter's list out of `/Library/LaunchDaemons` first and
@@ -915,7 +990,7 @@ pub(crate) fn open_hook(step: OpenStep) {
 /// look between two of its writes may read the failure, and `Removed` is concluded only after a
 /// second confirmed not-found of both recording lists following `event-tidy`'s not-found. Any
 /// error other than not-found is a failed reading, never absence.
-pub(crate) fn presence(root: &Path) -> Result<Presence, (String, Option<i32>)> {
+fn earlier_presence(root: &Path) -> Result<Presence, (String, Option<i32>)> {
     let probe = |rel: &str, what: &str| match std::fs::metadata(root.join(rel)) {
         Ok(m) => Ok(Some(m)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),

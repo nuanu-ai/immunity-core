@@ -178,6 +178,8 @@ fn off_waits_for_the_child_survives_restart_and_on_respects_a_persons_pause() {
     assert_eq!(stand.switch(b"x"), "refused");
     assert_eq!(stand.switch(b"1"), "already_recording");
     assert_eq!(stand.switch(b"0"), "stopped");
+    let saved = stand.dir.join("recording").metadata().unwrap();
+    assert_eq!(saved.permissions().mode() & 0o777, 0o644);
     assert!(gone(&first));
     stand.end("-TERM");
     stand.start(&[]);
@@ -471,6 +473,16 @@ backup_() {{
         root.display(),
         answers.display()
     );
+    let template = "ai.nuanu.immunity.core.collector.plist";
+    let plist = fs::read_to_string(Path::new("scripts/collector").join(template)).unwrap();
+    scripts.write(
+        &root.join(template),
+        &plist,
+        &[(
+            "/Library/Application Support/ai.nuanu.immunity.core",
+            root.join("top").to_str().unwrap(),
+        )],
+    );
     for name in ["jobs.sh", "install", "uninstall", "bundle"] {
         let text = fs::read_to_string(Path::new("scripts/collector").join(name)).unwrap();
         let owner = format!(")\" = {uid} ]");
@@ -670,6 +682,8 @@ fn off_and_paused_at_install_retire_immediately_and_keep_the_log() {
             fs::read_to_string(lib.join("recording")).unwrap().trim(),
             state
         );
+        let saved = lib.join("recording").metadata().unwrap();
+        assert_eq!(saved.permissions().mode() & 0o777, 0o644);
         std::os::unix::fs::symlink(lib.join("switch"), root.join("switch")).unwrap();
         stand.start(&["--dir", lib.to_str().unwrap()]);
         assert!(stand.starts().is_empty());

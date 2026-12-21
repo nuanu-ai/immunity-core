@@ -289,7 +289,7 @@ fn change(path: &Path, log: &Path, byte: u8) -> io::Result<&'static str> {
     if byte == b'0' {
         stop(false);
         let saved = match recording(path) {
-            Ok("on") => replace(path, b"off\n", 0o600),
+            Ok("on") => replace(path, b"off\n", 0o644),
             Ok(_) => return Ok("not_recording"),
             Err(e) => Err(e),
         };

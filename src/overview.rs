@@ -684,6 +684,22 @@ pub fn status(s: &v1::Status, screen: &Screen, coverage: bool) -> String {
     } else {
         out.extend(answer(s, screen, "", None, &[]));
     }
+    if let Some(level) = &s.event_level {
+        if let Some(pending) = &level.pending_collector {
+            let line = format!(
+                "{} is installed and has not taken over recording.",
+                pending.program
+            );
+            out.extend(screen.para(0, &line, PLAIN));
+        }
+        if matches!(
+            level.state(),
+            v1::CollectorState::Silent | v1::CollectorState::Failing
+        ) && let Some(reason) = &level.reason_text
+        {
+            out.extend(screen.para(0, &Name::given(reason).bare(), PLAIN));
+        }
+    }
     joined(&out)
 }
 

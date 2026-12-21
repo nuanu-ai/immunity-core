@@ -691,6 +691,7 @@ pub struct State {
     pub not_covered: Vec<crate::covered::Uncovered>,
     /// The event level as it is served (`events::served`); `None` before any reading of it.
     pub event_level: Option<crate::events::Level>,
+    pending_collector: bool,
     /// Whether the watcher's evaluator has read the log up to about now (`matches::evaluator`),
     /// over the system root the live watcher's lock file names (or `behind` with `no_watcher`
     /// without reading any log while no live watcher holds the lock); `None` before any reading of
@@ -760,7 +761,7 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
         watcher.live(&failed),
     )?;
     // Nothing records while the collector is not installed or paused.
-    let recording = |l: &&crate::events::Level| {
+    let recording = |l: &crate::events::Level| {
         ![crate::events::NOT_INSTALLED, crate::events::PAUSED].contains(&l.state.as_str())
     };
     // One look at the collector's files under `root` once a reading of it is stored: whether it
@@ -771,14 +772,24 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
         Some(_) => Some(crate::events::source_now(conn, root, now)?),
         None => None,
     };
-    let event_level = crate::events::serve(
+    let mut event_level = crate::events::serve(
         stored,
         crate::watcher::events_failed(&failed),
         look.as_ref(),
         now,
     );
+    // A takeover can precede the next stored reading. Never report the earlier job's
+    // cap alongside the single daemon, even when its cap cannot be read.
+    if let Some(level) = &mut event_level
+        && let Some(job) = crate::events::collector_job(root)
+    {
+        level.silent_after = job.silent_after;
+        if recording(level) {
+            level.cap = Some(job.cap);
+        }
+    }
     // No evaluator is said of a collector not installed or paused: nothing records.
-    let evaluator = match event_level.as_ref().filter(recording) {
+    let evaluator = match event_level.as_ref().filter(|l| recording(l)) {
         None => None,
         Some(l) => Some(crate::matches::evaluator(
             conn,
@@ -859,6 +870,8 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
         standing,
         this_mac,
         not_covered,
+        pending_collector: event_level.is_some()
+            && crate::event_log::files::pending_collector(root),
         event_level,
         evaluator,
         groups,
@@ -1090,6 +1103,11 @@ pub fn message(
     match &st.event_level {
         Some(l) => {
             let mut msg = crate::events::message(l);
+            msg.pending_collector =
+                st.pending_collector
+                    .then(|| crate::contract::v1::PendingCollector {
+                        program: crate::events::COLLECTOR_NAME.into(),
+                    });
             if let Some((state, behind, reason)) = &st.evaluator {
                 msg.evaluator_state = Some(*state as i32);
                 msg.evaluator_behind =

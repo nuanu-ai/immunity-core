@@ -679,6 +679,7 @@
       "last_day": 0,
       "since_check": 0
     },
+    "pending_collector": null,
     "program_starts": {
       "last_day": 4812337,
       "since_check": 2

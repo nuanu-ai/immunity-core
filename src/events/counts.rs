@@ -623,7 +623,7 @@ fn covered(
         RUNNING => over_the_day(t.gaps()),
         REFUSED => (
             "none",
-            Some("macOS refuses eslogger Full Disk Access, so no event is recorded".into()),
+            Some("macOS refuses the collector Full Disk Access, so no event is recorded".into()),
             Some(Cause::NotGiven),
         ),
         FAILING => (

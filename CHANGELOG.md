@@ -8,10 +8,11 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## 0.4.9 (2026-12-20)
 
-`main` at `bedd2cb`. Contract 1.69.0, store format 15.
+`main` at `bedd2cb`. Contract 1.70.0, store format 15.
 
 ### Added
 
+- The core recognises Immunity Events and its recording switch. `immunity status` names it in `event_level.pending_collector` while the earlier jobs remain and reports too little space for a log write in `reason_text` when either collector is silent or failing.
 - `scripts/collector/install` installs Immunity Events alongside an earlier recording. After Full Disk Access and a successful sensor check it takes over the same log. `scripts/collector/uninstall` removes both collectors and the log.
 - Elastic's rules can read the team id of a process, on a program start and on a file event, and its signing id on a program start, as the line holds them (`process.code_signature.team_id`, `.signing_id`), and for a program start's parent whether it is signed, whether it is trusted, its team id and its signing id (`process.parent.code_signature.exists`, `.trusted`, `.team_id`, `.signing_id`), read with the parent's arguments from the parent's own start line. A rule that depends on the parent's signer is not judged where the parent's start is not in the log (`parent_not_known`), and where that line does not give the signer or the rule asks whether a team's signature is trusted (`signer_not_known`). `immunity rules` marks a rule that reads the parent's signer with `reads_parent_signer`. A match gives the parent's signer in `parent_seen` when the core can read it again from the parent's own start. The fields open 15 more of Elastic's rules: 2 detection rules, both medium, Modification of Environment Variable via Unsigned or Untrusted Parent (`elastic:7453e19e-3dbf-4e4e-9ae0-33d6c6ed15e1`) in full and Apple Scripting Execution with Administrator Privileges (`elastic:827f8d8f-4117-4ae4-b551-f56d54b9da6b`) in part, and 13 behaviour rules, 2 of them in part. None of them is high, so none raises a finding by itself. 12 rules evaluated in part are now evaluated in full, 7 detection and 5 behaviour, two of them high: Keychain CommandLine Interaction via Unsigned or Untrusted Process (`elastic:96e90768-c3b7-4df6-b5d9-6237f8bc36a8`) and Suspicious Curl to Jamf Endpoint (`elastic:a8256685-9736-465b-b159-f25a172d08e8`). `immunity rules` counts 261 rules evaluated in full, 25 in part and 252 not evaluated.
 - Three more of Elastic's published detection rules are evaluated, the first ones written in KQL: AWS Audit or Security Service Tampering via CLI (`elastic:a495b1a1-69f1-423d-836b-08f13175eb49`) and Potential Privilege Escalation via Sudoers File Modification (`elastic:76152ca1-71d0-4003-9e37-0983e12832da`), both high and so raising a finding when they match a program start, and Potential Persistence via Login Hook (`elastic:ac412404-57a5-476f-858f-4e8fbb4f48d8`), medium, over file events. Four other KQL rules that are not evaluated now give the reason that stops each in place of `not_eql`.
@@ -22,6 +23,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Changed
 
+- When the same reading recognises the Immunity Events property list by content, the core journals removals of the four earlier collector jobs without raising `watched.autostart`. The advice for a collector macOS refuses names Immunity Events and, for the earlier collector, eslogger.
 - A place that a new version starts to watch is taken as it is, without a word, as at an install: after an update that adds one, as this release adds the sudo policy, the first reading no longer opens the item "Places read for the first time" (`watched.first-read`) for it, and a change there after that reading is raised as before. The item stays for a place that one Mac could not read before or found later: a folder or file that became readable, and a project reached later.
 
 ### Fixed
