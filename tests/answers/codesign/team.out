@@ -1,0 +1,10 @@
+Executable=/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Orchard.app/Contents/MacOS/Orchard
+Identifier=com.example.orchard
+Format=app bundle with Mach-O universal (x86_64 arm64)
+CodeDirectory v=20400 size=629 flags=0x0(none) hashes=9+7 location=embedded
+Signature size=4442
+Signed Time=Jun 16, 2026 at 5:06:43 AM
+Info.plist entries=21
+TeamIdentifier=EXAMPLE123
+Sealed Resources version=2 rules=13 files=3
+Internal requirements count=1 size=68
