@@ -3,7 +3,7 @@
 //! in docs/threats.md.
 //!
 //! What is asked of the network never depends on the estate: each request is built from the
-//! feed's address and from the feed's own readings (the ETag it sent, when it was last read),
+//! feed's address and its own downloads (ETag, generation, bytes received and time last read),
 //! never from facts. Nothing here reads a fact.
 //!
 //! The archive is untrusted. It is unpacked by `/usr/bin/bsdtar`, which macOS ships, to
@@ -17,7 +17,7 @@
 
 use crate::contract::v1::CheckStage;
 use crate::sha256;
-use crate::threats::{self, Answer};
+use crate::threats;
 use crate::tools::{Failed, Run, Stream, StreamFailed};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -166,7 +166,8 @@ pub enum Got {
     Archive {
         path: PathBuf,
         etag: Option<String>,
-        downloaded: bool,
+        /// When the download began, absent for a supplied file.
+        downloaded_at: Option<i64>,
         prepared: Option<Prepared>,
     },
     /// The server said the archive has not changed since the ETag it was asked with.
@@ -210,12 +211,6 @@ pub fn last_failure(conn: &Connection, source: &str) -> rusqlite::Result<Option<
         )
         .optional()?
         .flatten())
-}
-
-/// The arguments curl is run with for a feed: the catalogue's invocation with the feed's cap
-/// and time, the body to `output`, and the feed's own last ETag. Nothing else goes in.
-pub fn request(feed: &Feed, output: &Path, etag: Option<&str>) -> Vec<String> {
-    threats::curl_args(feed.url, feed.cap, feed.max_time, Some(output), etag)
 }
 
 /// The lock a full run holds on the feeds' folder from its first step, before its downloads,
@@ -370,7 +365,7 @@ pub fn get(
         return Ok(Got::Archive {
             path: path.to_path_buf(),
             etag: None,
-            downloaded: false,
+            downloaded_at: None,
             prepared: None,
         });
     }
@@ -395,32 +390,106 @@ pub fn get(
     }
     let part = dir.join(format!("{}.zip.part", feed.source));
     let _ = std::fs::remove_file(&part);
+    let got = download(feed, curl, &dir, &part, etag.as_deref(), now)
+        .unwrap_or_else(|e| Got::Failed(format!("cannot update {}: {e}", dir.display())));
+    if !matches!(got, Got::Archive { .. }) {
+        let _ = std::fs::remove_file(&part);
+    }
+    Ok(got)
+}
+
+fn download(
+    feed: &Feed,
+    curl: &Path,
+    dir: &Path,
+    part: &Path,
+    etag: Option<&str>,
+    now: i64,
+) -> std::io::Result<Got> {
+    let prefix = format!("{}.", feed.source);
+    let mut resume = None;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(saved) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(&prefix)?.strip_suffix(".zip.part"))
+        else {
+            continue;
+        };
+        let meta = entry.metadata()?;
+        if resume.is_none()
+            && let Some((number, begun)) = saved.split_once('.')
+            && number.parse::<u64>().is_ok()
+            && let Ok(begun) = begun.parse::<i64>()
+            && begun >= 0
+            && crate::store::age(begun, now).is_some_and(|age| age <= feed.current_for)
+            && meta.is_file()
+            && (1..feed.cap).contains(&meta.len())
+        {
+            resume = Some((entry.path(), number.to_owned(), begun, meta.len()));
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    let (path, url, size, begun, asked) = match &resume {
+        Some((path, number, begun, size)) => {
+            let url = format!("{}?generation={number}", feed.url);
+            (path.as_path(), url, *size, *begun, None)
+        }
+        None => (part, feed.url.to_owned(), 0, now, etag),
+    };
+    let extra = " %header{x-goog-generation}";
+    let cap = feed.cap - size;
+    let mut args = threats::curl_args(&url, cap, feed.max_time, Some(path), asked, extra);
+    if size > 0 {
+        args.splice(1..1, ["--continue-at".to_string(), size.to_string()]);
+    }
     // Grace past curl's own `--max-time` (`feed.max_time`: 120 s / 900 s / 180 s) so curl exits 28
     // on a slow server while a wedged curl is stopped. Stdout is `/dev/null` (body goes to
     // `--output <part>`); stderr is capped at `SAID_CAP` (64 KiB). Never run by the watcher.
     const CURL_GRACE_SECS: u64 = 15;
     let limit = Duration::from_secs(u64::from(feed.max_time) + CURL_GRACE_SECS);
-    let out = Run::new(curl, limit)
-        .args(request(feed, &part, etag.as_deref()))
-        .stderr(SAID_CAP)
-        .output();
-    let got = match out {
-        Err(e) => Got::Failed(threats::curl_failed(curl, e)),
-        Ok(out) => match threats::answer(out.status, &out.stderr, etag.is_some()) {
-            Answer::Body(etag) => Got::Archive {
-                path: part.clone(),
-                etag,
-                downloaded: true,
-                prepared: None,
-            },
-            Answer::NotModified => Got::Unchanged,
-            Answer::Failed(reason) => Got::Failed(reason),
-        },
+    let out = match Run::new(curl, limit).args(args).stderr(SAID_CAP).output() {
+        Ok(out) => out,
+        Err(e) => return Ok(Got::Failed(threats::curl_failed(curl, e))),
     };
-    if !matches!(got, Got::Archive { .. }) {
-        let _ = std::fs::remove_file(&part);
+    let said = String::from_utf8_lossy(&out.stderr);
+    let line = said.lines().next_back().unwrap_or("000");
+    let (code, headers) = line.split_once(' ').unwrap_or((line, ""));
+    let (sent, number) = headers.rsplit_once(' ').unwrap_or((headers, ""));
+    let expected = match &resume {
+        Some((_, want, ..)) => code == "206" && number == want,
+        None => code == "200",
+    };
+    if resume.is_some() && !expected && code != "000" {
+        std::fs::remove_file(path)?;
+        if code == "404" {
+            return download(feed, curl, dir, part, etag, now);
+        }
+    } else if resume.is_none()
+        && !out.status.success()
+        && expected
+        && number.parse::<u64>().is_ok()
+        && part.exists()
+    {
+        let saved = dir.join(format!("{prefix}{number}.{now}.zip.part"));
+        std::fs::rename(part, saved)?;
     }
-    Ok(got)
+    Ok(if !out.status.success() {
+        Got::Failed(threats::curl_error(out.status, &said))
+    } else if expected {
+        Got::Archive {
+            path: path.to_path_buf(),
+            etag: threats::valid_etag(sent),
+            downloaded_at: Some(begun),
+            prepared: None,
+        }
+    } else if code == "304" && asked.is_some() {
+        Got::Unchanged
+    } else {
+        Got::Failed(format!("the server answered HTTP {code}"))
+    })
 }
 
 /// What reading a feed changed in the advisories it holds. The first reading is a baseline.
@@ -538,7 +607,7 @@ pub fn prepare_all(
         crate::progress::mark(crate::progress::Place::Step);
         let Got::Archive {
             path,
-            downloaded: true,
+            downloaded_at: Some(_),
             prepared,
             ..
         } = got
@@ -701,6 +770,10 @@ pub fn record(
     got: Got,
     #[cfg(debug_assertions)] gate: Option<&crate::gate::Gate>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let at = match got {
+        Got::Archive { downloaded_at, .. } => downloaded_at.unwrap_or(at),
+        _ => at,
+    };
     let put = |r: Reading| put_reading(tx, feed.source, run_id, at, &r);
     let unchanged = |etag, before| -> rusqlite::Result<()> {
         put(Reading {
@@ -740,9 +813,9 @@ pub fn record(
         Got::Archive {
             path,
             etag,
-            downloaded,
+            downloaded_at,
             prepared,
-        } => (path, etag, downloaded, prepared),
+        } => (path, etag, downloaded_at.is_some(), prepared),
     };
     let failed_path = home.join(kept_failed(feed));
     if let Some(mut prepared) = prepared {

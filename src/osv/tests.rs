@@ -603,7 +603,7 @@ fn prepared_feeds_over_the_byte_bound_fall_back_and_give_the_same_result() {
     let downloaded = |path: PathBuf| super::Got::Archive {
         path,
         etag: None,
-        downloaded: true,
+        downloaded_at: Some(1_800_000_100),
         prepared: None,
     };
     let is_prepared = |got: &super::Got| {
@@ -631,7 +631,7 @@ fn prepared_feeds_over_the_byte_bound_fall_back_and_give_the_same_result() {
             super::Got::Archive {
                 path: crates_v1.clone(),
                 etag: Some("c1".into()),
-                downloaded: false,
+                downloaded_at: None,
                 prepared: None,
             },
             #[cfg(debug_assertions)]
@@ -647,7 +647,7 @@ fn prepared_feeds_over_the_byte_bound_fall_back_and_give_the_same_result() {
             super::Got::Archive {
                 path: npm_v1.clone(),
                 etag: Some("n1".into()),
-                downloaded: false,
+                downloaded_at: None,
                 prepared: None,
             },
             #[cfg(debug_assertions)]
@@ -669,13 +669,13 @@ fn prepared_feeds_over_the_byte_bound_fall_back_and_give_the_same_result() {
         super::Got::Archive {
             path: crates_part,
             etag: Some("c2".into()),
-            downloaded: true,
+            downloaded_at: Some(1_800_000_100),
             prepared: None,
         },
         super::Got::Archive {
             path: npm_part,
             etag: Some("n2".into()),
-            downloaded: true,
+            downloaded_at: Some(1_800_000_100),
             prepared: None,
         },
         super::Got::NotDue,
@@ -760,7 +760,7 @@ fn prepared_feeds_over_the_byte_bound_fall_back_and_give_the_same_result() {
                 super::Got::Archive {
                     path: path.clone(),
                     etag: Some(etag.into()),
-                    downloaded: false,
+                    downloaded_at: None,
                     prepared: None,
                 },
                 #[cfg(debug_assertions)]

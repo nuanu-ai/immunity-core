@@ -1,0 +1,41 @@
+macOS 27.0, /usr/bin/curl 8.7.1 (x86_64-apple-darwin26.0), 21 December 2026
+Each file holds the whole of what curl printed on standard error. Exit statuses in parentheses.
+Every command began `/usr/bin/curl --disable --silent --show-error --fail --compressed
+--connect-timeout 30` and ended `--write-out '%{stderr}\n%{http_code} %header{etag}
+%header{x-goog-generation}\n'`. <archive> is
+https://osv-vulnerabilities.storage.googleapis.com/crates.io/all.zip, 4,149,811 bytes that day,
+generation 1797806017184923.
+
+over-the-cap.out    (56)  --max-filesize 2048 --output <new file> <archive>
+                          The answer was the whole file, refused for its size: nothing was written.
+rest.out            (0)   --continue-at 4148787 --output <a file of 4,148,787 bytes>
+                          <archive>?generation=1797806017184923
+                          The file was 4,149,811 bytes afterwards.
+gone.out            (56)  --continue-at 1000 --output <a file of 1,000 bytes>
+                          <archive>?generation=1797806017184000
+                          No such generation. The file stayed 1,000 bytes.
+rest-cut.out        (28)  --max-time 3 --limit-rate 300 --max-filesize 67108864 --continue-at 2403
+                          --output <the 2,403 bytes cut.out left> <archive>?generation=1797806017184923
+                          The file held 3,600 bytes afterwards, its first 2,403 unchanged.
+no-answer.out       (28)  the same with --max-time 1 --limit-rate 500: cut before any answer came.
+                          The file stayed 2,403 bytes.
+past-the-end.out    (0)   --continue-at 4149811 --output <a file of 4,149,811 bytes>
+                          <archive>?generation=1797806017184923
+                          Nothing is left to ask for: 416, and curl ends with 0 all the same. The file
+                          stayed as it was.
+rest-over-the-cap.out (56) --max-filesize 50 --continue-at 4149711 --output <a file of 4,149,711
+                          bytes> <archive>?generation=1797806017184923
+                          100 bytes were left. With --max-filesize 200 the same request ended with 0
+                          and 206: the cap counts what is left, not the whole file.
+whole-for-rest.out  (33)  --continue-at 1000 --output <a file of 1,000 bytes> <local>
+                          The file stayed 1,000 bytes.
+cut.out             (28)  --max-time 2 --limit-rate 1000 --max-filesize 67108864 --output <new file>
+                          <archive>
+                          The file held 2,403 bytes afterwards.
+
+<local> is http://127.0.0.1:<port>/all.zip, a file of 2,000,000 bytes served by
+`python3 -m http.server`, which answers a range request with the whole file and sends neither an ETag
+nor a generation. Nothing is changed in any file.
+
+The same server, the same day, answered a range request with a wrong `If-Range` or `If-Match` header
+with 206 and the range, as with a right one: it does not honour them.
