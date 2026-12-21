@@ -931,6 +931,11 @@ pub(crate) fn footprint(pid: libc::pid_t) -> Option<u64> {
 // ---------------------------------------------------------------------------------------------
 // The run.
 
+pub(crate) enum End {
+    Eof,
+    Bound,
+}
+
 /// Why a run ended other than at the end of its input or by the bound.
 pub(crate) enum Failure {
     /// The output's reader is gone, as when rotatelogs ended: nothing is said, as a program
@@ -955,7 +960,7 @@ pub(crate) fn run<R: Read, W: Write>(
     output: &mut W,
     bound: u64,
     held: impl Fn() -> Option<u64>,
-) -> Result<(), Failure> {
+) -> Result<End, Failure> {
     let half = bound / 2;
     let mut line = Vec::new();
     let mut out = Vec::new();
@@ -998,12 +1003,13 @@ pub(crate) fn run<R: Read, W: Write>(
             output.flush().map_err(failure_of)?;
         }
         if ends {
-            return Ok(());
+            return Ok(End::Bound);
         }
         given_back(&mut line);
         given_back(&mut out);
     }
-    output.flush().map_err(failure_of)
+    output.flush().map_err(failure_of)?;
+    Ok(End::Eof)
 }
 
 /// Gives back a buffer grown past `KEEP` by a large line.
@@ -1046,7 +1052,7 @@ fn main() -> ExitCode {
     let mut input = BufReader::with_capacity(BUFFER, std::io::stdin().lock());
     let mut output = std::io::BufWriter::with_capacity(BUFFER, std::io::stdout().lock());
     match run(&mut input, &mut output, bound, || footprint(sensor)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::SUCCESS,
         Err(Failure::Gone) => ExitCode::from(74),
         Err(Failure::Read(e)) => {
             said(format_args!("reading eslogger's lines: {e}"));
