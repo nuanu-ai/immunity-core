@@ -107,6 +107,22 @@ impl Stand {
         self.child = Some(child);
     }
 
+    fn start_installed(&mut self) {
+        let lib = self.dir.join(LIB);
+        std::os::unix::fs::symlink(lib.join("switch"), self.dir.join("switch")).unwrap();
+        self.start(&["--dir", lib.to_str().unwrap()]);
+    }
+
+    fn pause(&self, args: &[&str]) {
+        let out = Command::new("/bin/sh")
+            .arg(self.dir.join("top/pause"))
+            .args(args)
+            .env_clear()
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
     fn end(&mut self, signal: &str) {
         let child = self.child.as_mut().unwrap();
         assert!(
@@ -534,7 +550,7 @@ backup_() {{
             root.join("top").to_str().unwrap(),
         )],
     );
-    for name in ["jobs.sh", "install", "uninstall", "bundle"] {
+    for name in ["jobs.sh", "install", "pause", "uninstall", "bundle"] {
         let text = fs::read_to_string(Path::new("scripts/collector").join(name)).unwrap();
         let owner = format!(")\" = {uid} ]");
         let changes: &[(&str, &str)] = match name {
@@ -628,6 +644,59 @@ fn install(root: &Path, extra: &[&str]) -> std::process::Output {
         .env_clear()
         .output()
         .unwrap()
+}
+
+#[test]
+fn a_persons_pause_stops_the_sensor_and_survives_on_restart_and_reinstall() {
+    let mut stand = Stand::new();
+    let lib = fixture(&stand.dir, "none").lib();
+    assert!(install(&stand.dir, &[]).status.success());
+    stand.start_installed();
+    let pid = stand.pid(0);
+    stand.pause(&[]);
+    assert!(gone(&pid));
+    let file = lib.join("recording");
+    assert_eq!(fs::read(&file).unwrap(), b"paused\n");
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o644);
+    assert_eq!(stand.switch(b"1"), "left_paused");
+    stand.end("-TERM");
+    stand.start(&["--dir", lib.to_str().unwrap()]);
+    assert_eq!(stand.switch(b"1"), "left_paused");
+    stand.end("-TERM");
+    assert!(install(&stand.dir, &[]).status.success());
+    assert_eq!(fs::read(file).unwrap(), b"paused\n");
+}
+
+#[test]
+fn lifting_a_new_or_carried_pause_starts_the_sensor() {
+    for earlier in ["none", "paused"] {
+        let mut stand = Stand::new();
+        fixture(&stand.dir, earlier);
+        assert!(install(&stand.dir, &[]).status.success());
+        stand.start_installed();
+        if earlier == "none" {
+            assert_eq!(stand.switch(b"0"), "stopped");
+            stand.pause(&[]);
+        }
+        assert_eq!(stand.switch(b"1"), "left_paused");
+        let starts = stand.starts().lines().count();
+        stand.pause(&["--lift"]);
+        stand.pid(starts);
+        assert_eq!(stand.switch(b"1"), "already_recording");
+    }
+}
+
+#[test]
+fn a_pause_without_a_listener_keeps_the_sensor_off_at_startup() {
+    let mut stand = Stand::new();
+    let lib = fixture(&stand.dir, "none").lib();
+    assert!(install(&stand.dir, &[]).status.success());
+    stand.pause(&[]);
+    assert_eq!(fs::read(lib.join("recording")).unwrap(), b"paused\n");
+    stand.start_installed();
+    assert_eq!(stand.switch(b"1"), "left_paused");
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(stand.starts().is_empty());
 }
 
 #[test]
@@ -760,8 +829,7 @@ fn off_and_paused_at_install_retire_immediately_and_keep_the_log() {
             state_file.metadata().unwrap().permissions().mode() & 0o777,
             0o644
         );
-        std::os::unix::fs::symlink(lib.join("switch"), root.join("switch")).unwrap();
-        stand.start(&["--dir", lib.to_str().unwrap()]);
+        stand.start_installed();
         assert!(stand.starts().is_empty());
         assert_eq!(
             stand.switch(b"1"),

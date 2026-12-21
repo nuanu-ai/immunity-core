@@ -6,7 +6,16 @@ The collector requires macOS 15 or later, as the core does, and runs under `ai.n
 
 ## Install and remove
 
-`scripts/collector/install` replaces the four jobs described below with Immunity Events. It keeps the log and, unless you give `--log-gib`, its cap. Recording stops during installation. To resume, give Immunity Events Full Disk Access in System Settings. The install ends once macOS has refused the collector or its first line is in the log, and says which. If recording was off or paused, it stays that way. While Immunity Events is installed, `scripts/event-level/install` and `scripts/event-level/uninstall` refuse to run. To remove Immunity Events and its log, run `sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/uninstall"`. The removal leaves the watcher of your account, which `immunity off` stops, and the entry of Immunity Events under Full Disk Access, which macOS keeps for a removed app.
+`scripts/collector/install` replaces the four jobs described below with Immunity Events. It keeps the log and, unless you give `--log-gib`, its cap. Recording stops during installation. To resume, give Immunity Events Full Disk Access in System Settings. The install ends once macOS has refused the collector or its first line is in the log, and says which. If recording was off or paused, it stays that way. While Immunity Events is installed, `scripts/event-level/install` and `scripts/event-level/uninstall` refuse to run.
+
+A person's pause stops the recording and keeps the log until the same person lifts it: `immunity on`, an install over the installed collector and a restart of the Mac leave it. The first command sets it, the second lifts it, also when the pause was carried over from the earlier jobs. With no collector running both still save the state, which the collector reads when it starts.
+
+```sh
+sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/pause"
+sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/pause" --lift
+```
+
+To remove Immunity Events and its log, run `sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/uninstall"`. The removal leaves the watcher of your account, which `immunity off` stops, and the entry of Immunity Events under Full Disk Access, which macOS keeps for a removed app.
 
 To install the four jobs from a checkout you trust, build the filter first.
 
@@ -194,7 +203,7 @@ Loss counters and spans are defined in `contract/immunity/v1/status.proto` (`Eve
 | State | Meaning | What it asks of you |
 |---|---|---|
 | `not_installed` | Launch daemon absent from `/Library/LaunchDaemons` (a limit, not a failure) | Optional: run `scripts/event-level/install` |
-| `paused` | Stopped with `immunity off` or `uninstall --keep-log`: the collector keeps the log and the core still reads it. `immunity status` says it from its own look at the collector right after `immunity off`, before the next reading | Optional: run `immunity on` (if stopped by `immunity off`) or reinstall the active collector to record again |
+| `paused` | Stopped with `immunity off`, `pause` or the earlier `uninstall --keep-log`: the collector keeps the log and the core still reads it. `immunity status` says it from its own look at the collector right after `immunity off`, before the next reading | Optional: run `immunity on` (if stopped by `immunity off`) or lift a personal pause with `pause --lift` for Immunity Events or by reinstalling the earlier jobs |
 | `running` | Log is being written and read | Nothing |
 | `refused` | macOS denies access (`said_text` holds the error) | Enable Full Disk Access for Immunity Events or, with the earlier jobs, `/usr/bin/eslogger` |
 | `failing` | No write for as long as makes `silent`, and the sensor, daemon or scripts printed something after the last write (`said_text` holds the last line, `said_by` who printed it); or nothing was written yet and they printed something. A line printed while the log is still written to is no sign that the recording stopped, and the state stays `running` | Inspect `said_text`; reinstall if needed |
