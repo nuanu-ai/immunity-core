@@ -1,0 +1,43 @@
+#!/bin/sh
+unset CDPATH
+here=$(cd "$(/usr/bin/dirname "$0")" && pwd -P) || exit 1
+. "$here/jobs.sh" || exit 1
+
+case "$#:$1" in
+    0:) request=0 ;;
+    1:--lift) request=1 ;;
+    *) echo 'usage: pause [--lift]' >&2; exit 64 ;;
+esac
+
+lock 65
+file="$LIB/recording"
+socket="$LIB/switch/sock"
+[ -f "$PLIST" ] || fail "Immunity Events is not installed"
+[ ! -e "$file" ] || [ -f "$file" ] || fail "Expected a recording file"
+
+while :; do
+    if [ "$request" = 0 ]; then
+        tmp=$(/usr/bin/mktemp "$LIB/pause.XXXXXXXX") || exit 1
+        trap '/bin/rm -f "$tmp"' EXIT
+        printf 'paused\n' >"$tmp" && /bin/chmod 644 "$tmp" && /bin/mv "$tmp" "$file" || exit 1
+    else
+        # The person turns the recording on: an off of `immunity off` goes too.
+        /bin/rm -f "$file" || exit 1
+    fi
+
+    # macOS nc exits 1 without a diagnostic for an absent or stale socket.
+    reply=$(printf '%s' "$request" | /usr/bin/nc -U "$socket" 2>&1) || {
+        [ "$?" = 1 ] && [ -z "$reply" ] && { [ ! -e "$socket" ] || [ -S "$socket" ]; } ||
+            fail "Cannot reach the recording switch"
+        echo "Immunity Events is not running"
+        exit 0
+    }
+    case "$request:$reply" in
+        0:stopped|0:not_recording)
+            # An earlier switch may have read on or off before our rename
+            # and replaced or removed it. Its write is complete by this reply.
+            [ "$(/bin/cat "$file" 2>/dev/null)" = paused ] && break ;;
+        1:started|1:already_recording) break ;;
+        *) fail "The recording switch did not confirm the change" ;;
+    esac
+done

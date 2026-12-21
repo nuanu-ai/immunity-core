@@ -625,9 +625,12 @@ fn main() -> io::Result<()> {
     private(&settings.log, owner)?;
     private(&settings.switch, owner)?;
     let path = settings.dir.join("recording");
-    CONTROL.lock().unwrap().enabled = recording(&path)? == "on";
     let socket = settings.switch.join("sock");
+    // The socket first: `pause` saves the state and then asks. Whoever finds
+    // no socket has saved before this reading, and whoever finds one is served
+    // after it.
     let listener = listen(&socket)?;
+    CONTROL.lock().unwrap().enabled = recording(&path)? == "on";
     let log = settings.log.clone();
     thread::spawn(move || serve(listener, path, log));
     let (rotated, rx) = mpsc::sync_channel(1);

@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Added
+
+- A person's pause for Immunity Events. `sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/pause"` stops the recording and keeps the log until `pause --lift`; `immunity on`, an install over the installed collector and a restart leave it, and a pause carried over from the earlier collector is lifted the same way. `scripts/collector/install` installs the script beside `uninstall`.
+
 ## 0.4.9 (2026-12-21)
 
 `main` at `7246b98`. Contract 1.70.0, store format 15.
