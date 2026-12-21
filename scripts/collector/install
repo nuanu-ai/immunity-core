@@ -148,10 +148,16 @@ if [ "$state" != on ]; then
     printf '%s\n' "$state" >"$stage/recording" || fail "Cannot save recording state"
     step /bin/chmod 644 "$stage/recording"
     step /bin/mv "$stage/recording" "$LIB/recording"
+elif [ -f "$DAEMONS/$TIDY.plist" ]; then
+    # An earlier collector that records is the truth, whatever a failed install left here.
+    step /bin/rm -f "$LIB/recording"
 fi
 # Only one collector can have jobs in LaunchDaemons, even across a restart.
+left="Recording may be stopped. Run install again"
 restore_on_failure=yes
+trap 'fail Interrupted' INT HUP TERM
 remove_earlier
+trap - INT HUP TERM
 restore_on_failure=
 step /usr/bin/install -o root -g wheel -m 644 "$plist" "$PLIST"
 left="The new collector may not have started. Run install again"

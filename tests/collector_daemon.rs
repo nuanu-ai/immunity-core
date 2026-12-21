@@ -754,6 +754,8 @@ fn install_removes_the_four_jobs_before_loading_the_new_one_and_keeps_the_log_an
     let stand = Stand::new();
     let root = &stand.dir;
     let lib = fixture(root, "on").lib();
+    // What an install that failed while the earlier collector was off can leave behind.
+    fs::write(lib.join("recording"), "off\n").unwrap();
     let out = install(root, &[]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
@@ -898,15 +900,17 @@ fn either_lock_or_an_incomplete_switch_blocks_install_before_any_stop() {
 }
 
 #[test]
-fn an_update_keeps_the_cap_given_before_and_association_is_optional() {
+fn an_update_keeps_the_cap_and_the_off_it_had_and_association_is_optional() {
     let stand = Stand::new();
     let root = &stand.dir;
-    fixture(root, "none");
+    let lib = fixture(root, "none").lib();
     let job = root.join(JOB);
     assert!(install(root, &["--log-gib", "7"]).status.success());
+    fs::write(lib.join("recording"), "off\n").unwrap();
     let out = install(root, &[]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(collector::tidy_args(&job)[2], "7");
+    assert_eq!(fs::read(lib.join("recording")).unwrap(), b"off\n");
     let output = Command::new("/usr/bin/plutil")
         .args(["-convert", "json", "-o", "-"])
         .arg(job)
