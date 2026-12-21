@@ -1,12 +1,27 @@
 #!/bin/sh
 # Read the guest's accounts, never those of the Mac running the test.
 answers="${0%/*}/../answers/dscl"
-case "$*" in
-*-readall*/Users*) exec /bin/cat "$answers/users.out" ;;
-*/Groups/admin*) exec /bin/cat "$answers/admin.out" ;;
-*/Users/root*) exec /bin/cat "$answers/root.out" ;;
-*)
-  echo "the stand-in for dscl does not answer: $*" >&2
+# The recorded answers are plists for the local node and the fields in NOTICE.
+refuse() {
+  echo "no recorded dscl answer for $*" >&2
   exit 1
-  ;;
+}
+[ "$1" = -plist ] && [ "$2" = . ] || refuse "$@"
+case "$3:$4" in
+  -readall:/Users) file=users; fields="RecordName UniqueID IsHidden GeneratedUID" ;;
+  -read:/Groups/admin) file=admin; fields="GroupMembership GroupMembers NestedGroups" ;;
+  -read:/Users/root) file=root; fields="AuthenticationAuthority Password" ;;
+  *) refuse "$@" ;;
 esac
+shift 4
+remaining=$#
+for field in $fields; do
+  found=false
+  for arg do
+    if [ "$arg" = "$field" ]; then found=true; break; fi
+  done
+  "$found" || refuse "$file without $field"
+  remaining=$((remaining - 1))
+done
+[ "$remaining" -eq 0 ] || refuse "$file with extra fields"
+exec /bin/cat "$answers/$file.out"

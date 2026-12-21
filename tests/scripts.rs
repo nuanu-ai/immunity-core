@@ -122,6 +122,7 @@ impl Tools {
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.0.join("bin").display()),
             )
+            .env("CARGO", env!("CARGO"))
             .env("RUST_PLACES", "")
             .output()
             .unwrap()
@@ -191,6 +192,32 @@ const CARGO_BUILD: &str = r#"{"reason":"compiler-artifact","package_id":"registr
 {"reason":"compiler-artifact","package_id":"path+file:///example/immunity-core#immunity-core@0.1.0","manifest_path":"/example/immunity-core/Cargo.toml","target":{"kind":["bin"],"crate_types":["bin"],"name":"immunity","src_path":"/example/immunity-core/src/main.rs","edition":"2024","doc":true,"doctest":false,"test":true},"profile":{"opt_level":"3","debuginfo":0,"debug_assertions":false,"overflow_checks":false,"test":false},"features":[],"filenames":["TARGET/release/immunity"],"executable":"TARGET/release/immunity","fresh":true}
 {"reason":"build-finished","success":true}
 "#;
+
+#[test]
+fn the_default_check_and_the_ci_share_both_report_failed_tests() {
+    let t = Tools::new("failed-tests");
+    t.checkout();
+    t.tool("scripts/lint.sh", "exit 0");
+    t.tool("scripts/test-half.sh", r#"[ "$1" = 1/2 ] && echo --bins"#);
+    t.tool(
+        "bin/cargo",
+        r#"case "$1" in
+    --version) exec "$CARGO" --version ;;
+    fmt|clippy) exit 0 ;;
+    test)
+        code=37
+        for arg do
+            case "$arg" in --no-run|--list) exit 0 ;; --bins) code=38 ;; esac
+        done
+        exit "$code" ;;
+    *) exit 1 ;;
+esac"#,
+    );
+    let out = t.run("check", &[]);
+    assert_eq!(out.status.code(), Some(37), "{out:?}");
+    let out = t.run("check", &["tests", "1/2"]);
+    assert_eq!(out.status.code(), Some(38), "{out:?}");
+}
 
 #[test]
 fn the_core_build_and_checks_use_cargos_external_artifact() {

@@ -704,8 +704,10 @@ mod tests {
 
     #[test]
     fn all_local_accounts_and_both_lists_of_administrators_are_read_from_the_guest() {
-        let Found::Read(seen) = read_answers(&answers()) else {
-            panic!("not read")
+        let dir = Scratch::new("accounts-guest");
+        let read = read(Path::new(crate::common::DSCL), &dir.0);
+        let Found::Read(seen) = read else {
+            panic!("{read:?}")
         };
         assert_eq!(seen.accounts.len(), 133);
         let account = |name: &str| seen.accounts.iter().find(|a| a.name == name).unwrap();
