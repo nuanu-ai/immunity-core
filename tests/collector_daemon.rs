@@ -887,7 +887,7 @@ fn a_sensor_refused_while_it_waits_is_tried_again_only_after_the_restart_delay()
 #[test]
 fn nothing_is_run_from_an_install_folder_others_can_write_or_a_link_in_its_place() {
     for case in ["mode", "link"] {
-        let stand = Stand::new();
+        let mut stand = Stand::new();
         let scripts = fixture(&stand.dir, "on");
         assert!(install(&stand.dir, &[]).status.success());
         let lib = scripts.lib();
@@ -899,11 +899,15 @@ fn nothing_is_run_from_an_install_folder_others_can_write_or_a_link_in_its_place
             fs::rename(&top, &real).unwrap();
             std::os::unix::fs::symlink(&real, &top).unwrap();
         }
-        let status = stand
-            .spawn(&["--dir", lib.to_str().unwrap()])
-            .wait()
-            .unwrap();
-        assert!(!status.success(), "{case}");
+        // Held by the stand, so a daemon that goes on is ended with it and never waited for.
+        stand.child = Some(stand.spawn(&["--dir", lib.to_str().unwrap()]));
+        let child = stand.child.as_mut().unwrap();
+        let mut status = None;
+        until(|| {
+            status = child.try_wait().unwrap();
+            status.is_some()
+        });
+        assert!(!status.unwrap().success(), "{case}");
         assert!(!stand.dir.join("stops").exists(), "{case}");
         assert!(!stand.dir.join("sensors-started").exists(), "{case}");
     }
