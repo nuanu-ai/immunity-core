@@ -56,7 +56,7 @@ pub enum Fetched {
 /// The arguments curl is run with. They are the same for every user who holds the same
 /// version of the catalogue: nothing about the estate is in them.
 pub fn request(etag: Option<&str>) -> Vec<String> {
-    curl_args(URL, MAX_BYTES, 300, None, etag)
+    curl_args(URL, MAX_BYTES, 300, None, etag, "")
 }
 
 /// The arguments of one request to a feed: its address, its cap, how long it may take, the
@@ -68,6 +68,7 @@ pub fn curl_args(
     max_time: u32,
     output: Option<&Path>,
     etag: Option<&str>,
+    extra: &str,
 ) -> Vec<String> {
     let (max, time) = (cap.to_string(), max_time.to_string());
     let mut args: Vec<String> = [
@@ -93,10 +94,9 @@ pub fn curl_args(
         args.push("--output".to_string());
         args.push(output.display().to_string());
     }
-    // The status and the ETag go to stderr, after anything curl says there. curl itself
-    // turns each `\n` into a new line.
+    // curl writes the requested fields after its own messages on stderr.
     args.push("--write-out".to_string());
-    args.push("%{stderr}\\n%{http_code} %header{etag}\\n".to_string());
+    args.push(["%{stderr}\\n%{http_code} %header{etag}", extra, "\\n"].concat());
     if let Some(etag) = etag {
         args.push("--header".to_string());
         args.push(format!("If-None-Match: {etag}"));
@@ -114,13 +114,17 @@ pub enum Answer {
     Failed(String),
 }
 
+pub fn curl_error(status: std::process::ExitStatus, said: &str) -> String {
+    let why = said.trim().lines().next().unwrap_or_default().trim_end();
+    format!("curl failed, {status}: {why}")
+}
+
 /// Reads curl's answer. "Not modified" is believed only when the request carried an ETag.
 pub fn answer(status: std::process::ExitStatus, said: &[u8], asked_with_etag: bool) -> Answer {
     let said = String::from_utf8_lossy(said);
     let mut lines = said.lines().map(str::trim).filter(|l| !l.is_empty());
     if !status.success() {
-        let why = lines.next().unwrap_or_default();
-        return Answer::Failed(format!("curl failed, {status}: {why}"));
+        return Answer::Failed(curl_error(status, &said));
     }
     let last = lines.next_back().unwrap_or_default();
     let (code, sent) = last.split_once(' ').unwrap_or((last, ""));
@@ -195,7 +199,7 @@ const CURL_EXITS: [(u32, Why); 12] = [
 /// what came; or, for anything else, a body that was not the data, one case whatever the source.
 pub fn why(reason: &str) -> Why {
     if let Some(rest) = reason.strip_prefix("curl failed, ") {
-        // `answer` writes `curl failed, exit status: <code>: <what curl said>`.
+        // `curl_error` writes `curl failed, exit status: <code>: <what curl said>`.
         let Some((code, said)) = rest
             .strip_prefix("exit status: ")
             .and_then(|r| r.split_once(':'))
@@ -306,7 +310,7 @@ pub fn fetch(curl: &Path, etag: Option<&str>) -> Fetched {
 }
 
 /// An ETag goes back to the server in a header, so only a plain one is kept.
-fn valid_etag(etag: &str) -> Option<String> {
+pub fn valid_etag(etag: &str) -> Option<String> {
     let plain =
         !etag.is_empty() && etag.len() <= 256 && etag.bytes().all(|b| (0x21..=0x7e).contains(&b));
     plain.then(|| etag.to_string())
@@ -546,7 +550,7 @@ mod tests {
     #[test]
     fn a_failed_download_is_told_by_what_curl_says_and_who_acts_only_when_that_is_certain() {
         // The samples are curl's own messages for each exit code (curl(1), EXIT CODES), as
-        // `answer` writes them into the reason, and the program's own reasons. Telling a
+        // `curl_error` writes them into the reason, and the program's own reasons. Telling a
         // person "the network blocked it, ask whoever runs it" when the server refused, or
         // when this Mac's proxy setting names nothing, sends them to the wrong place.
         let curl = |code: u32, said: &str| {

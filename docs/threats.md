@@ -17,7 +17,7 @@ Test data copied from another project carries a `NOTICE` in its folder under `te
 
 ## What is asked of the network
 
-These four requests are the only network requests Immunity Core makes. Each is fixed or computed from public data alone, so every user sends the same requests and nothing about the Mac leaves it. Matching runs locally.
+These four requests are the only network requests Immunity Core makes. Each is built from the feed's address and from what was downloaded from that feed before (its ETag, and for a download that was cut its generation and the bytes held), never from what is on the Mac, so nothing about the Mac leaves it. Matching runs locally.
 
 | Source | Address | When | Current for | Size cap | Time limit |
 |---|---|---|---|---|---|
@@ -26,20 +26,28 @@ These four requests are the only network requests Immunity Core makes. Each is f
 | OSV, npm | `https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip` | Last good reading over 24 hours old | 26 hours | 512 MiB | 900 s |
 | OSV, PyPI | `https://osv-vulnerabilities.storage.googleapis.com/PyPI/all.zip` | Last good reading over 24 hours old | 26 hours | 128 MiB | 180 s |
 
-Each request runs `/usr/bin/curl`, sending the source's last ETag when one is stored:
+A download starts with the last ETag when one is stored. The command below asks for an OSV archive.
 
 ```
 /usr/bin/curl --disable --silent --show-error --fail --proto =https --compressed
-  --max-filesize <cap> --connect-timeout 30 --max-time <limit> [--output <file>]
-  --write-out '%{stderr}\n%{http_code} %header{etag}\n' [--header 'If-None-Match: <etag>']
-  <address>
+  --max-filesize <cap> --connect-timeout 30 --max-time <limit> --output <file>
+  --write-out '%{stderr}\n%{http_code} %header{etag} %header{x-goog-generation}\n'
+  [--header 'If-None-Match: <etag>'] <address>
 ```
+
+For CISA KEV, curl writes the body to stdout and reports only the status and ETag.
+
+If curl reports a `200` with a numeric generation but fails after writing some bytes of an OSV archive, the reading fails and the bytes stay in `feeds/<feed>.<generation>.<begun>.zip.part`. `begun` is the start of the check that began the download, in Unix seconds. When the feed is next due, a part older than the feed's freshness limit is discarded and the download starts over.
+
+Otherwise curl appends to the part with `?generation=<number>` after the address and `--continue-at <bytes already held>` in place of the ETag header. The size cap for the rest is the feed's cap less the bytes already held.
+
+Only a `206` for that generation with curl exit 0 completes the archive. If that transfer fails or no answer arrives, the part stays. A `404` starts the download over in the same check. Any other reply discards the part and fails the reading, including a `416` even when curl exits with 0.
 
 - `--disable` keeps `~/.curlrc` out, redirects are not followed, and "Not modified" is trusted only in answer to Immunity Core's own ETag.
 - The size cap applies after decompression. npm's archive is about 220 MB, 93% of it malicious package reports.
 - Feeds are fetched under their own lock before the store is locked for the check, so downloads block neither watchers nor `immunity status`. A second check stops at that lock and writes nothing.
 - Time limits apply per request. A hung curl is stopped 15 s past `--max-time`, and stderr is capped at 64 KiB.
-- The four request limits total 1,500 s. A [background check](core-service.md) can keep reading after the downloads for as long as it makes progress.
+- A [background check](core-service.md) can keep reading after the downloads for as long as it makes progress.
 - For tests and offline use, `--threats-input <file>`, `--osv-crates-input <file>`, `--osv-npm-input <file>` and `--osv-pypi-input <file>` read saved copies, and `--curl <path>` runs another curl.
 
 An ecosystem is matched when the build has both a feed and a lockfile reader for it; every feed's ecosystem meets this condition. Only matched ecosystems have places, answers and counts, and appear in `immunity status`, the run's line and `immunity view`. An unmatched feed is still downloaded, read, counted and listed with `matched: false` in `vulnerability_data.feeds` and `vulnerability_data.matched: false` (`true` only when every feed is matched); stale data for it is not a status item, and a failed download appears on the downloads line.
@@ -256,6 +264,7 @@ Folders skipped by design during the lockfile search do not make this reading pa
 - `pnpm-lock.yaml`, `bun.lock` and Yarn 2 and later do not record which registry a package came from, so a project whose private registry serves its own build under a public name and version can be answered as not affected.
 - A PyPI release with a PEP 440 local version label (such as `1.2+x`) receives `not_from_registry` because PyPI accepts no local version, and an advisory version with a local label cannot be compared.
 - The `no_matcher` reason is in the closed list of reasons but is never returned, because a lockfile reader is not shipped without vulnerability data for its ecosystem (a test holds this).
+- The server can still supply a generation it has replaced. A reading from a resumed archive is dated by when its download began, so it may already be due for another check when it finishes.
 - Downloads use a proxy only when the environment names one and do not read macOS proxy settings.
 - A good CISA KEV reading that grows older than two hours with no download attempt after it (for example, when no check has run since) is not listed under `not_covered` until two hours have passed since the latest full check finished. Before then, only the answers and `immunity view` pages show whether a record is used in attacks as unknown.
 - The CISA KEV catalogue's own count and version fields are not checked against its entry list. A catalogue that shrinks sharply is taken as it is, recording each missing entry as `threat_gone`.

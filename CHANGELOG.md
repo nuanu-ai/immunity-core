@@ -28,6 +28,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
+- An interrupted vulnerability archive download resumes at the next check while the server still has that copy and the data would still be current. Freshness counts from the start of the download. On a slow connection npm's archive could start over every hour and never finish.
 - When Immunity Events stops `eslogger` for holding more than 1 GiB of memory, recording starts again at once, where it waited 10 seconds.
 - `immunity run` finishes faster when many watched files or whole checkouts have disappeared since the last check. The first command that opens the store after the update brings it to format 15 once, which makes it 6 to 7% larger.
 - A watcher whose reading of events waited for a long full check to end no longer says `events_stalled` for a moment once the check is over.
