@@ -163,5 +163,26 @@ step /usr/bin/install -o root -g wheel -m 644 "$plist" "$PLIST"
 left="The new collector may not have started. Run install again"
 /bin/launchctl bootstrap system "$PLIST" || fail "Cannot load $LABEL"
 loaded "$LABEL" || fail "launchd did not load $LABEL"
-echo "In System Settings > Privacy & Security > Full Disk Access, allow Immunity Events. Until then nothing is recorded."
+# Within seconds the daemon's sensor is refused by macOS or writes its first line. The install
+# ends once either is there, so that what is said next, here and by immunity status, is true of
+# this collector. The wait is for macOS and ends by itself.
+access="Immunity Events needs Full Disk Access in System Settings > Privacy & Security; immunity status says whether it records."
+if [ "$state" != on ]; then
+    access="Recording stays $state, as it was. $access"
+else
+    n=0
+    while [ "$n" -lt 30 ]; do
+        if [ -n "$(/usr/bin/find "$log" -name eslogger.err -newer "$PLIST" 2>/dev/null)" ]; then
+            access="In System Settings > Privacy & Security > Full Disk Access, allow Immunity Events. Until then nothing is recorded."
+            break
+        fi
+        if [ -n "$(/usr/bin/find "$log" -name '*.jsonl' -newer "$PLIST" -size +0 2>/dev/null)" ]; then
+            access="Immunity Events is recording."
+            break
+        fi
+        /bin/sleep 0.5
+        n=$((n + 1))
+    done
+fi
+echo "$access"
 echo "To remove the collector and log, run sudo /bin/sh \"$TOP/uninstall\""

@@ -482,7 +482,16 @@ launchctl_() (
             job=${{label##*.}}
             if [ "$job" = collector ]; then [ ! -d "$LIB/run" ] || return 1; fi
             echo "$job" >>"$stand/loads"
-            : >"$stand/loaded-$job" ;;
+            : >"$stand/loaded-$job"
+            # The daemon's sensor writes its first line at once, or macOS refuses it a moment
+            # after the load.
+            if [ "$job" = collector ]; then
+                if [ -e "$stand/late-refusal" ]; then
+                    (/bin/sleep 2; echo refused >>"$LIB/log/eslogger.err") >/dev/null 2>&1 &
+                else
+                    echo first >>"$LIB/log/exec-20261221T10.jsonl"
+                fi
+            fi ;;
         *) exit 64 ;;
     esac
 )
@@ -619,6 +628,17 @@ fn install(root: &Path, extra: &[&str]) -> std::process::Output {
         .env_clear()
         .output()
         .unwrap()
+}
+
+#[test]
+fn install_ends_once_the_collector_has_said_whether_macos_lets_it_record() {
+    let stand = Stand::new();
+    let root = &stand.dir;
+    let lib = fixture(root, "none").lib();
+    fs::write(root.join("late-refusal"), []).unwrap();
+    let out = install(root, &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(fs::metadata(lib.join("log/eslogger.err")).unwrap().len() > 0);
 }
 
 #[test]

@@ -987,6 +987,7 @@ fn the_single_daemon_reads_a_pause_or_off_and_fails_closed_on_an_unknown_or_unre
             let level = mac.status().event_level.unwrap();
             assert_eq!(level.state(), state);
             assert_eq!(level.silent_after_seconds, 180);
+            assert_eq!(level.log_cap_bytes, Some(7 << 30));
             assert_eq!(level.reason_text.is_some(), state == CollectorState::Failed);
         }
     }

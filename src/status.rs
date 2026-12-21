@@ -783,9 +783,7 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
         && let Some(job) = crate::events::collector_job(root)
     {
         level.silent_after = job.silent_after;
-        if recording(level) {
-            level.cap = Some(job.cap);
-        }
+        level.cap = Some(job.cap);
     }
     // No evaluator is said of a collector not installed or paused: nothing records.
     let evaluator = match event_level.as_ref().filter(|l| recording(l)) {
