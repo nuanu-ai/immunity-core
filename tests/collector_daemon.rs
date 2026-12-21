@@ -898,17 +898,12 @@ fn either_lock_or_an_incomplete_switch_blocks_install_before_any_stop() {
 }
 
 #[test]
-fn a_saved_new_job_cap_wins_over_the_earlier_one_and_association_is_optional() {
+fn an_update_keeps_the_cap_given_before_and_association_is_optional() {
     let stand = Stand::new();
     let root = &stand.dir;
-    fixture(root, "on");
+    fixture(root, "none");
     let job = root.join(JOB);
-    fs::copy(
-        root.join("daemons/ai.nuanu.immunity.core.event-tidy.plist"),
-        &job,
-    )
-    .unwrap();
-    collector::with_args(&job, &["collector".into(), "--log-gib".into(), "7".into()]);
+    assert!(install(root, &["--log-gib", "7"]).status.success());
     let out = install(root, &[]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(collector::tidy_args(&job)[2], "7");
