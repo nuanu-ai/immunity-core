@@ -30,6 +30,7 @@ $SIG{TERM} = 'IGNORE';
 if ($ARGV[0] eq '--list-events') {
     open my $list, '<', 'list' or die $!;
     while (<$list>) {
+        next if -e 'no-exec' && /^exec$/;
         next if -e 'subset' && /^gatekeeper_user_override$/;
         print;
     }
@@ -178,6 +179,11 @@ fn off_waits_for_the_child_survives_restart_and_on_respects_a_persons_pause() {
     assert_eq!(stand.switch(b"x"), "refused");
     assert_eq!(stand.switch(b"1"), "already_recording");
     assert_eq!(stand.switch(b"0"), "stopped");
+    let state_file = stand.dir.join("recording");
+    assert_eq!(
+        state_file.metadata().unwrap().permissions().mode() & 0o777,
+        0o644
+    );
     assert!(gone(&first));
     stand.end("-TERM");
     stand.start(&[]);
@@ -210,6 +216,21 @@ fn termination_reaps_the_sensor_even_with_a_silent_pipe() {
         stand.end(signal);
         assert!(gone(&pid));
     }
+}
+
+#[test]
+fn file_events_without_exec_are_reported_before_any_sensor_starts() {
+    let mut stand = Stand::new();
+    fs::write(stand.dir.join("no-exec"), []).unwrap();
+    stand.start(&[]);
+    until(|| {
+        stand
+            .dir
+            .join("log/scripts.err")
+            .metadata()
+            .is_ok_and(|m| m.len() > 0)
+    });
+    assert!(stand.starts().is_empty());
 }
 
 #[test]
@@ -413,7 +434,7 @@ fn off_stops_and_reports_a_failure_to_read_or_save_the_recording_state() {
         stand.start(&[]);
         let pid = stand.pid(0);
         fs::create_dir(stand.dir.join(blocked)).unwrap();
-        assert_eq!(stand.switch(b"0"), "stopped");
+        assert_eq!(stand.switch(b"0"), "failed");
         assert!(gone(&pid));
         assert!(stand.dir.join("log/scripts.err").metadata().unwrap().len() > 0);
     }
@@ -669,6 +690,11 @@ fn off_and_paused_at_install_retire_immediately_and_keep_the_log() {
         assert_eq!(
             fs::read_to_string(lib.join("recording")).unwrap().trim(),
             state
+        );
+        let state_file = lib.join("recording");
+        assert_eq!(
+            state_file.metadata().unwrap().permissions().mode() & 0o777,
+            0o644
         );
         std::os::unix::fs::symlink(lib.join("switch"), root.join("switch")).unwrap();
         stand.start(&["--dir", lib.to_str().unwrap()]);
