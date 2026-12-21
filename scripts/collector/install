@@ -44,7 +44,7 @@ case $user in '' | root | -* | *[!A-Za-z0-9._-]*) fail "Invalid reader name" ;; 
 [ -x /usr/bin/eslogger ] && [ -x /usr/bin/lockf ] || fail "Missing eslogger or lockf"
 [ -x "$source/Contents/MacOS/immunity-collector" ] || fail "Missing collector in $source"
 
-echo "Installing $APP and $PLIST for $user. An earlier recording continues until handoff."
+echo "Installing $APP and $PLIST for $user. This replaces any earlier collector."
 lock 65
 earlier_state
 if [ "$state" != on ]; then
@@ -64,7 +64,7 @@ if [ -z "$cap" ]; then
     fi
     number "$cap" 1 1048576 || fail "Invalid saved cap, give --log-gib"
 fi
-echo "Recording all accounts' program starts, arguments and file events in $LIB/log for up to a day ($cap GiB cap)."
+echo "When enabled, Immunity Events records all accounts' program starts, arguments and file events in $LIB/log for up to a day ($cap GiB cap)."
 
 # Stage only the signed bundle's three files, under a private parent.
 stage="$TOP/.collector-stage"
@@ -136,7 +136,7 @@ fi
 
 left="The collector may still be running. Run install again"
 stop "$LABEL"
-left="The new collector is stopped. Run install again"
+left="Immunity Events is stopped. Run install again"
 if [ -d "$APP" ]; then
     step /bin/rm -rf "$previous"
     step /bin/mv "$APP" "$previous"
@@ -144,16 +144,18 @@ fi
 step /bin/mv "$new" "$APP"
 step /bin/rm -rf "$previous"
 step /bin/mv "$stage/jobs.sh" "$stage/uninstall" "$TOP/"
-step /usr/bin/install -o root -g wheel -m 644 "$plist" "$PLIST"
 if [ "$state" != on ]; then
     printf '%s\n' "$state" >"$stage/recording" || fail "Cannot save recording state"
     step /bin/chmod 644 "$stage/recording"
     step /bin/mv "$stage/recording" "$LIB/recording"
-    remove_earlier
 fi
+# Only one collector can have jobs in LaunchDaemons, even across a restart.
+restore_on_failure=yes
+remove_earlier
+restore_on_failure=
+step /usr/bin/install -o root -g wheel -m 644 "$plist" "$PLIST"
 left="The new collector may not have started. Run install again"
 /bin/launchctl bootstrap system "$PLIST" || fail "Cannot load $LABEL"
 loaded "$LABEL" || fail "launchd did not load $LABEL"
-echo "In System Settings > Privacy & Security > Full Disk Access, allow Immunity Events."
-if [ -d "$LIB/run" ]; then echo "While the earlier jobs remain, use sudo to read $TOP/collector.err for delays."; fi
+echo "In System Settings > Privacy & Security > Full Disk Access, allow Immunity Events. Until then nothing is recorded."
 echo "To remove the collector and log, run sudo /bin/sh \"$TOP/uninstall\""

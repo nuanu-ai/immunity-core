@@ -1,4 +1,4 @@
-# Shared by install, uninstall and the collector's handoff. Only root writes here.
+# Shared by install and uninstall. Only root writes here.
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 umask 077
@@ -14,7 +14,7 @@ TIDY=ai.nuanu.immunity.core.event-tidy
 SWITCH=ai.nuanu.immunity.core.event-switch
 left=
 restore=
-taking_over=
+restore_on_failure=
 
 fail() {
     echo "$*${left:+. $left}" >&2
@@ -72,7 +72,7 @@ stop() {
     start=$(/bin/date +%s) || fail "Cannot time the stop"
     # A failed confirmation can follow a successful bootout. Reverse the
     # stops on failure so the sensor loads before the filter.
-    if [ -n "$taking_over" ]; then restore="$1 $restore"; fi
+    if [ -n "$restore_on_failure" ]; then restore="$1 $restore"; fi
     code=0
     /bin/launchctl bootout "system/$1" || code=$?
     while loaded "$1"; do
@@ -82,8 +82,8 @@ stop() {
     done
 }
 
-# A split switch is neither on nor off. A missing tidy plist after a
-# handoff began cannot be a pause. It goes before either recording plist.
+# A split switch is neither on nor off. A missing tidy plist after
+# removal began cannot be a pause. It goes before either recording plist.
 earlier_state() {
     state=on
     if [ -f "$DAEMONS/$TIDY.plist" ]; then
@@ -123,19 +123,5 @@ remove_earlier() {
     done
     if [ -S "$LIB/switch/sock" ]; then step /bin/rm -f "$LIB/switch/sock"; fi
     step /bin/rm -rf "$LIB/off"
-    # The FIFO and old lock go last. A restart with run/ still here retries.
     step /bin/rm -rf "$LIB/run"
-}
-
-handover() {
-    # Never queue behind an uninstall waiting for this daemon to exit.
-    lock 0
-    earlier_state
-    [ "$state" = on ] || fail "Earlier recording is $state"
-    printf x >"$TOP/collector.probe" || fail "Cannot write beside the log"
-    step /bin/rm -f "$TOP/collector.probe"
-    if [ "$1" = ready ]; then
-        taking_over=yes
-        remove_earlier
-    fi
 }
