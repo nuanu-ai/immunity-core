@@ -10,7 +10,9 @@ use super::{
     TIDY_TEMPLATE,
 };
 use crate::event_log::FILE_KINDS;
-use crate::event_log::files::{ESLOGGER_SAID, PLIST, SCRIPTS_SAID, head_of, tail, whole_line_from};
+use crate::event_log::files::{
+    self, COLLECTOR_PLIST, ESLOGGER_SAID, PLIST, SCRIPTS_SAID, head_of, tail, whole_line_from,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -22,12 +24,17 @@ use std::path::Path;
 /// before, so the log is written meanwhile.
 const RUNS: i64 = 3;
 
-/// What the installed cleanup job's launch daemon gives, read once (`tidy_job`).
+/// Every minute the daemon starts a program whose line must pass the sensor, filter
+/// and log. Allow three such starts while awake, regardless of the plist's contents.
+const COLLECTOR_SILENT_AFTER: i64 = 180;
+const COLLECTOR_NAME: &str = "Immunity Events";
+
+/// Settings from the active collector or its cleanup job (`tidy_job`).
 pub struct TidyJob {
     /// The cap of the log in bytes, or why it could not be read.
-    pub(super) cap: Result<u64, String>,
+    pub(crate) cap: Result<u64, String>,
     /// The limit in force, in seconds of awake time: no line for this long is silent.
-    pub(super) silent_after: i64,
+    pub(crate) silent_after: i64,
 }
 
 impl Default for TidyJob {
@@ -40,9 +47,8 @@ impl Default for TidyJob {
     }
 }
 
-/// The installed cleanup job under `root`, by one read of its launch daemon as `plist::texts_at`
-/// reads a file. A file read, so it is taken before the store is, never under the run lock or a
-/// write transaction.
+/// The installed collector's cap and silence limit. The single daemon takes a whole
+/// number of GiB and has a fixed heartbeat. The earlier cleanup job works as follows.
 ///
 /// The cap of the log, in bytes, is the fourth argument the job is given. A launch daemon that
 /// is there and cannot be read, or whose argument is not a whole number of bytes, is a failed
@@ -58,6 +64,33 @@ impl Default for TidyJob {
 /// `SILENT_AFTER`. Only a shorter limit than that can come from the file, so what it says can
 /// make the level silent sooner and never later.
 pub fn tidy_job(root: &Path) -> TidyJob {
+    collector_job(root).unwrap_or_else(|| earlier_job(root))
+}
+
+/// Only the single daemon's settings, once it has taken over.
+pub fn collector_job(root: &Path) -> Option<TidyJob> {
+    if !files::single_daemon(root) {
+        return None;
+    }
+    let cap = crate::plist::texts_at(&root.join(COLLECTOR_PLIST), &["ProgramArguments"])
+        .map_err(|why| why.to_string())
+        .and_then(|texts| {
+            if let Some([(_, crate::plist::Text::List(args))]) = texts.as_deref()
+                && let [Some(_), Some(flag), Some(n)] = args.as_slice()
+                && flag == "--log-gib"
+                && let Some(bytes) = gib(n)
+            {
+                return Ok(bytes);
+            }
+            Err("expected --log-gib followed by a whole number from 1 to 1048576".into())
+        });
+    Some(TidyJob {
+        cap,
+        silent_after: COLLECTOR_SILENT_AFTER,
+    })
+}
+
+fn earlier_job(root: &Path) -> TidyJob {
     let failed = |e: &str| format!("the cap of the event level's log could not be read: {e}");
     let keys = ["ProgramArguments", "StartInterval"];
     let texts = match crate::plist::texts_at(&root.join(TIDY_PLIST), &keys) {
@@ -95,6 +128,12 @@ pub fn tidy_job(root: &Path) -> TidyJob {
     }
 }
 
+/// The collector installer's decimal GiB argument, converted to bytes.
+fn gib(text: &str) -> Option<u64> {
+    let n = text.parse::<u64>().ok()?;
+    (n.to_string() == text && (1..=(CAP_CEILING >> 30)).contains(&n)).then_some(n << 30)
+}
+
 /// A cap as tidy.sh takes one: digits only, so no sign, without a leading zero, at most 16 of
 /// them, and at least 1 GiB, the smallest the installer writes. tidy.sh refuses anything else
 /// and deletes nothing to keep the log under it.
@@ -114,9 +153,12 @@ const OPTIONAL_EVENTS: [&str; 2] = [FILE_KINDS[2], FILE_KINDS[3]];
 /// `ai.nuanu.immunity.core.event-tidy.plist`: 1,048,576 GiB (1 PiB).
 const CAP_CEILING: u64 = 1_048_576 * (1 << 30);
 
-/// Whether `entry` is one of this build's four event-level launch daemons in
+pub(super) const COLLECTOR_TEMPLATE: &str =
+    include_str!("../../scripts/collector/ai.nuanu.immunity.core.collector.plist");
+
+/// Whether `entry` is one of this build's event-level launch daemons in
 /// `/Library/LaunchDaemons`, read as a regular file (never a link) whose parsed property list
-/// equals what this build's `scripts/event-level/install` writes. Judged on the bytes the run
+/// equals what this build's installer writes. Judged on the bytes the run
 /// already read and hashed (`entry.bytes`), never on a second read.
 pub fn own_collector_daemon(entry: &crate::watched::Entry) -> bool {
     if !entry.unit.part.is_empty()
@@ -136,6 +178,26 @@ pub fn own_collector_daemon(entry: &crate::watched::Entry) -> bool {
 
 fn own_collector_bytes(rel: &str, bytes: &[u8]) -> bool {
     match rel {
+        COLLECTOR_PLIST => {
+            let Some(args) = program_arguments(bytes) else {
+                return false;
+            };
+            let Some(cap) = args.get(2).filter(|n| gib(n).is_some()) else {
+                return false;
+            };
+            let template = COLLECTOR_TEMPLATE
+                .replace("@NAME@", COLLECTOR_NAME)
+                .replace("@GIB@", cap);
+            const IDS: &str = "AssociatedBundleIdentifiers";
+            same_plist(bytes, template.as_bytes(), Some(IDS))
+                && crate::plist::texts(bytes, &[IDS]).is_ok_and(|values| match values.as_slice() {
+                    [] => true,
+                    [(_, crate::plist::Text::List(ids))] => matches!(ids.as_slice(), [Some(id)]
+                        if (1..=155).contains(&id.len())
+                            && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))),
+                    _ => false,
+                })
+        }
         FILTER_PLIST => same_plist(bytes, FILTER_TEMPLATE, None),
         SWITCH_PLIST => same_plist(bytes, SWITCH_TEMPLATE, None),
         PLIST => {
@@ -440,10 +502,9 @@ pub(super) fn quiet_awake(
 /// The collector as its own files say at `now`, the way a reading judges it (`open`, `judge`),
 /// beside what the store says was read of the log. Nothing is evaluated and nothing is written.
 pub enum Source {
-    /// Neither recording launch daemon nor the cleanup job's is there: removed, or never
-    /// installed.
+    /// No collector is installed.
     NotInstalled,
-    /// Both recording launch daemons are absent and the cleanup job's stayed on disk, as after
+    /// The collector keeps its log with recording stopped, as after
     /// `immunity off` or `uninstall --keep-log`. `waiting` is true when the kept log holds a whole
     /// line past where the store says its file was read.
     Paused {
@@ -478,9 +539,13 @@ pub struct Looked {
 }
 
 /// Looks at the source at `now` for `immunity matches`, as a reading does before it reads, with
-/// the limit in force read from the cleanup job's launch daemon as the rest is (`tidy_job`).
+/// the active collector's silence limit.
 pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<Source> {
-    let silent_after = tidy_job(root).silent_after;
+    let silent_after = if files::single_daemon(root) {
+        COLLECTOR_SILENT_AFTER
+    } else {
+        earlier_job(root).silent_after
+    };
     let opened = match open(root, None) {
         Ok(opened) => opened,
         Err(None) => return Ok(Source::NotInstalled),

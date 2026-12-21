@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+	<key>Label</key>
+	<string>ai.nuanu.immunity.core.collector</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/Application Support/ai.nuanu.immunity.core/@NAME@.app/Contents/MacOS/immunity-collector</string>
+		<string>--log-gib</string>
+		<string>@GIB@</string>
+	</array>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Umask</key>
+	<integer>63</integer>
+</dict></plist>

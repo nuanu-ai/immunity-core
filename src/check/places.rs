@@ -2,6 +2,7 @@
 
 use super::{Applied, Args, Rows, Run, Visited, not_looked_into_when_met};
 use crate::baseline::Verdict;
+use crate::event_log::files::{COLLECTOR_PLIST, EARLIER_PLISTS};
 use crate::store::{Cause, Gap, Lack, Reading, Statement};
 use crate::unit::Unit;
 use crate::{
@@ -506,6 +507,18 @@ fn read_watched(
             .filter(|e| events::own_collector_daemon(e))
             .map(|e| file_id(&e.unit))
             .collect();
+        // Verify the replacement and all four absences in this reading.
+        if p.kind == watched::AUTOSTART_KIND
+            && own_collector.contains(&format!("file:{machine}//{COLLECTOR_PLIST}"))
+            && EARLIER_PLISTS.iter().all(|rel| {
+                let u = Unit::whole(format!("/{rel}"));
+                p.look.covers(Some(&u)) && !units.contains_key(&file_id(&u))
+            })
+        {
+            run.settle.replaced_daemons = EARLIER_PLISTS
+                .map(|rel| format!("file:{machine}//{rel}"))
+                .into();
+        }
         let mut judged: HashMap<String, Verdict> = HashMap::new();
         let (events, _) = run.apply_noted(
             &reading,
@@ -1373,21 +1386,83 @@ mod tests {
                 .any(|(a, s, r)| a == &tidy_id && s == "open" && r == "run-10")
         );
 
-        // Run 11: removing all three collector plists still raises watched.autostart (updating the
-        // open findings to run-11), because status reads as running or calm on removal.
+        // Removing the jobs without a replacement updates the open findings.
         for rel in [events::FILTER_PLIST, events::PLIST, events::TIDY_PLIST] {
             std::fs::remove_file(sys.join(rel)).unwrap();
         }
-        let _ = pass(&mut conn, "run-11", 110);
+        pass(&mut conn, "run-11", 110);
+        let found = autostart_findings(&conn);
         for rel in [events::FILTER_PLIST, events::PLIST, events::TIDY_PLIST] {
             let subject = format!("file:machine:mac//{rel}");
-            assert!(
-                autostart_findings(&conn)
-                    .iter()
-                    .any(|(a, s, r)| a == &subject && s == "open" && r == "run-11"),
-                "{rel}: {:?}",
-                autostart_findings(&conn)
-            );
+            assert!(found.contains(&(subject, "open".into(), "run-11".into())));
+        }
+    }
+
+    fn removed_jobs(gone: &[&str], kept: &[&str]) -> (Closed, PathBuf, String) {
+        let mut mac = Closed::new("collector-takeover", watched::AUTOSTART_KIND);
+        let collector = mac.sys.join(COLLECTOR_PLIST);
+        std::fs::create_dir_all(collector.parent().unwrap()).unwrap();
+        let installed =
+            include_str!("../../scripts/collector/ai.nuanu.immunity.core.collector.plist")
+                .replace("@NAME@", "Immunity Events")
+                .replace("@GIB@", "5");
+        for rel in gone.iter().chain(kept) {
+            std::fs::write(mac.sys.join(rel), "<plist/>").unwrap();
+        }
+        if !kept.is_empty() {
+            std::fs::write(&collector, &installed).unwrap();
+        }
+        assert_eq!(mac.pass("baseline", 10), 0);
+        for rel in gone {
+            std::fs::remove_file(mac.sys.join(rel)).unwrap();
+        }
+        (mac, collector, installed)
+    }
+
+    #[test]
+    fn a_collector_takeover_journals_each_removal_without_a_finding() {
+        let (mut mac, path, installed) = removed_jobs(&EARLIER_PLISTS, &[]);
+        std::fs::write(&path, &installed).unwrap();
+        assert_eq!(mac.pass("takeover", 20), 0);
+        assert!(mac.findings().is_empty());
+        let sql = "SELECT count(*) FROM journal WHERE run_id = 'takeover' AND subject = ?1
+                   AND entry = 'removed' AND predicate = 'watched_as'";
+        for rel in EARLIER_PLISTS {
+            let id = format!("file:machine:mac//{rel}");
+            let count: i64 = mac.conn.query_row(sql, [id], |r| r.get(0)).unwrap();
+            assert_eq!(count, 1, "{rel}");
+        }
+        std::fs::write(&path, installed.replace("<true/>", "<false/>")).unwrap();
+        assert_eq!(mac.pass("changed", 30), 1);
+        assert_eq!(mac.findings()[0].2.as_deref(), Some("changed"));
+        std::fs::remove_file(path).unwrap();
+        mac.pass("removed", 40);
+        assert_eq!(mac.findings()[0].2.as_deref(), Some("gone"));
+    }
+
+    #[test]
+    fn each_removed_job_raises_when_the_replacement_is_absent_tampered_or_still_waiting() {
+        let all = EARLIER_PLISTS.as_slice();
+        let recording = &[events::PLIST, events::FILTER_PLIST];
+        for (gone, kept, tampered) in [
+            (all, &[][..], false),
+            (all, &[], true),
+            (recording, &[events::TIDY_PLIST], false),
+            (recording, &[events::SWITCH_PLIST], false),
+        ] {
+            let (mut mac, path, installed) = removed_jobs(gone, kept);
+            let mut expected: Vec<_> = gone.iter().map(|&rel| (rel, "gone")).collect();
+            if tampered {
+                std::fs::write(path, installed.replace("<true/>", "<false/>")).unwrap();
+                expected.push((COLLECTOR_PLIST, "new"));
+            }
+            assert_eq!(mac.pass("removed", 20), expected.len());
+            let found = mac.findings();
+            for (rel, change) in expected {
+                let id = format!("file:machine:mac//{rel}");
+                let rule = "watched.autostart".into();
+                assert!(found.contains(&(rule, id, Some(change.into()), "removed".into())));
+            }
         }
     }
 

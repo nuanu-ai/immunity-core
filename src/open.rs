@@ -173,6 +173,15 @@ pub fn kind_of(t: std::fs::FileType) -> &'static str {
     }
 }
 
+/// The volume of an open file or directory.
+pub(crate) fn statfs(file: &File) -> Option<libc::statfs> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `statfs` is plain data, so all zeros is a valid value, and fstatfs writes only
+    // into the one structure it is given, for a descriptor that stays open during the call.
+    let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::fstatfs(file.as_raw_fd(), &mut fs) } == 0).then_some(fs)
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;

@@ -381,6 +381,8 @@ pub(crate) struct Settle {
     /// Each `watched_as` a reading retracted, with that reading: journaled once it is known
     /// whether a reading of its kind still places it.
     departures: Vec<([String; 3], Event)>,
+    /// Earlier collector jobs whose removal is journaled without a finding.
+    replaced_daemons: BTreeSet<String>,
 }
 
 impl Run<'_> {
@@ -545,13 +547,16 @@ impl Run<'_> {
                 continue;
             }
             watched::content_gone(tx, &r, &e.subject)?;
+            rows.push(["gone"]);
+            if settle.replaced_daemons.contains(&e.subject) {
+                continue;
+            }
             let file = e.subject.clone();
             seen.push(observed::Observed {
                 change: "gone",
                 place,
                 file,
             });
-            rows.push(["gone"]);
         }
         Ok((rows, seen))
     }

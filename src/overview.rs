@@ -684,6 +684,16 @@ pub fn status(s: &v1::Status, screen: &Screen, coverage: bool) -> String {
     } else {
         out.extend(answer(s, screen, "", None, &[]));
     }
+    if s.event_level
+        .as_ref()
+        .is_some_and(|level| level.log_free_bytes.is_some())
+    {
+        out.extend(screen.para(
+            0,
+            "The event log volume has less than 64 KiB free for a buffered write.",
+            PLAIN,
+        ));
+    }
     joined(&out)
 }
 

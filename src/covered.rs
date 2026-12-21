@@ -734,7 +734,7 @@ pub const EVENTS_REFUSED: Cause = Cause {
     ],
     meaning: "The event level is installed, but macOS does not let Apple's eslogger run, so no event is recorded. What eslogger said is listed with it.",
     meaning_none: None,
-    advice: "Open System Settings, Privacy & Security, Full Disk Access, and turn on eslogger. If it is not in the list, add /usr/bin/eslogger with the plus button and Command-Shift-G.",
+    advice: "Open System Settings, Privacy & Security, Full Disk Access, and turn on eslogger. If it is not in the list, add /usr/bin/eslogger with the plus button and Command-Shift-G. If the collector is Immunity Events, the entry to turn on is Immunity Events.",
 };
 
 pub const EVENTS_FAILING: Cause = Cause {

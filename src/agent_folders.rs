@@ -639,13 +639,9 @@ const CHANGE_TIME_KEPT: [&[u8]; 2] = [b"apfs", b"hfs"];
 
 /// Whether the volume of `file` is one of those. `false` when `fstatfs` fails.
 fn change_time_kept(file: &File) -> bool {
-    use std::os::fd::AsRawFd;
-    // SAFETY: `statfs` is plain data, so all zeros is a valid value, and fstatfs writes only
-    // into the one structure it is given, for a descriptor that stays open during the call.
-    let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut fs) } != 0 {
+    let Some(fs) = crate::open::statfs(file) else {
         return false;
-    }
+    };
     let name: Vec<u8> = fs
         .f_fstypename
         .iter()

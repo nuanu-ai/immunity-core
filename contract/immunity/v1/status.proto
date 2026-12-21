@@ -493,7 +493,8 @@ message EventLevel {
   // `ProgramStart.args_text`.
   optional string reason_text = 15;
   // After how many seconds of time the Mac was awake without a line the level is `silent`. Time
-  // the Mac was asleep or off is not counted. Three runs of the collector's cleanup job, by the
+  // the Mac was asleep or off is not counted. Immunity Events starts a program every minute
+  // and allows 180 seconds. For separate jobs the limit is three runs of the cleanup job by the
   // `StartInterval` of its installed launch daemon, so 180 for one that runs every minute, and
   // never more than 900: 900 for a collector installed before, whose job runs every 600 seconds,
   // and when the launch daemon cannot be read or gives no interval.
@@ -519,7 +520,7 @@ message EventLevel {
   Series program_starts_by_minute = 24;
   // The level for a person, in the core's words, which every surface takes.
   EventLevelWords in_words = 25;
-  // The cap of the log in bytes, as the installed tidy job is given it; or why it could not be
+  // The cap of the log in bytes, as the collector or its cleanup job is given it; or why it could not be
   // read, cut as `reason_text` is. Both absent until a reading found the collector installed.
   optional uint64 log_cap_bytes = 26;
   optional string log_cap_reason_text = 27;
@@ -549,6 +550,9 @@ message EventLevel {
   // Events read (program starts plus file events) in each minute of the last hour, oldest first.
   // Equal to `program_starts_by_minute` where no file event was recorded in that time. Since 1.56.0.
   Series events_by_minute = 33;
+  // Free bytes on the log volume, only when silent or failing and fewer than 64 KiB
+  // remain for one buffered write. Absent if the volume query fails. Since 1.70.0.
+  optional uint64 log_free_bytes = 34;
 }
 
 // A count since the latest finished full check, and over the last day. `last_day` is summed from

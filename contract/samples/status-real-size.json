@@ -663,6 +663,7 @@
     "level": "Apple's eslogger as administrator",
     "log_cap_bytes": 2147483648,
     "log_cap_reason_text": null,
+    "log_free_bytes": null,
     "lost": {
       "last_day": 0,
       "since_check": 0

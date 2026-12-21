@@ -2030,7 +2030,7 @@ pub enum CollectorState {
     NotInstalled = 1,
     #[serde(rename = "running")]
     Running = 2,
-    /// macOS refuses eslogger Full Disk Access.
+    /// macOS refuses eslogger Full Disk Access. Enable Immunity Events or, for earlier jobs, eslogger.
     #[serde(rename = "refused")]
     Refused = 3,
     /// Nothing was written for as long as makes it silent, and `eslogger` or its scripts printed
@@ -4714,7 +4714,8 @@ pub struct EventLevel {
     #[prost(string, optional, tag = "15")]
     pub reason_text: ::core::option::Option<::prost::alloc::string::String>,
     /// After how many seconds of time the Mac was awake without a line the level is `silent`. Time
-    /// the Mac was asleep or off is not counted. Three runs of the collector's cleanup job, by the
+    /// the Mac was asleep or off is not counted. Immunity Events starts a program every minute
+    /// and allows 180 seconds. For separate jobs the limit is three runs of the cleanup job by the
     /// `StartInterval` of its installed launch daemon, so 180 for one that runs every minute, and
     /// never more than 900: 900 for a collector installed before, whose job runs every 600 seconds,
     /// and when the launch daemon cannot be read or gives no interval.
@@ -4750,7 +4751,7 @@ pub struct EventLevel {
     /// The level for a person, in the core's words, which every surface takes.
     #[prost(message, optional, tag = "25")]
     pub in_words: ::core::option::Option<EventLevelWords>,
-    /// The cap of the log in bytes, as the installed tidy job is given it; or why it could not be
+    /// The cap of the log in bytes, as the collector or its cleanup job is given it; or why it could not be
     /// read, cut as `reason_text` is. Both absent until a reading found the collector installed.
     #[prost(uint64, optional, tag = "26")]
     pub log_cap_bytes: ::core::option::Option<u64>,
@@ -4796,6 +4797,10 @@ pub struct EventLevel {
     /// Equal to `program_starts_by_minute` where no file event was recorded in that time. Since 1.56.0.
     #[prost(message, optional, tag = "33")]
     pub events_by_minute: ::core::option::Option<Series>,
+    /// Free bytes on the log volume, only when silent or failing and fewer than 64 KiB
+    /// remain for one buffered write. Absent if the volume query fails. Since 1.70.0.
+    #[prost(uint64, optional, tag = "34")]
+    pub log_free_bytes: ::core::option::Option<u64>,
 }
 /// A count since the latest finished full check, and over the last day. `last_day` is summed from
 /// rows that each hold what was read in ten seconds, so it may also hold what was read up to ten

@@ -902,3 +902,276 @@ fn an_empty_rotation_cannot_end_silence_or_advance_the_last_write() {
     assert_eq!(level.said_by.as_deref(), Some("eslogger"));
     assert_eq!(level.written_at, Some(old));
 }
+
+fn collector(cap: &str) -> String {
+    COLLECTOR_TEMPLATE
+        .replace("@NAME@", "Immunity Events")
+        .replace("@GIB@", cap)
+}
+
+impl Mac {
+    fn single(tag: &str) -> Self {
+        let mac = Self::running(tag);
+        mac.remove(0b111);
+        std::fs::write(mac.root.join(COLLECTOR_PLIST), collector("7")).unwrap();
+        at(&mac.root.join(COLLECTOR_PLIST), mac.now - 1);
+        mac
+    }
+}
+
+#[test]
+fn the_earlier_collector_answers_as_before_with_the_new_property_list_beside_it() {
+    let mut mac = Mac::running("collector-alongside");
+    std::fs::write(mac.root.join(RECORDING), "unknown").unwrap();
+    std::fs::write(mac.root.join(SWITCH_PLIST), SWITCH_TEMPLATE).unwrap();
+    for remove in [0, 1, 2] {
+        mac.remove(remove);
+        let before = mac.status();
+        let path = mac.root.join(COLLECTOR_PLIST);
+        std::fs::write(&path, collector("7")).unwrap();
+        assert_eq!(mac.status(), before);
+        if remove == 0 {
+            mac.read();
+            assert_eq!(
+                mac.status().event_level.unwrap().log_cap_bytes,
+                Some(2 << 30)
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn a_leftover_switch_preserves_a_pause_and_does_not_hide_recording() {
+    let mac = Mac::running("collector-switch-left");
+    mac.remove(0b011);
+    std::fs::write(mac.root.join(SWITCH_PLIST), SWITCH_TEMPLATE).unwrap();
+    std::fs::write(mac.root.join(COLLECTOR_PLIST), collector("7")).unwrap();
+    std::fs::write(mac.root.join(RECORDING), "paused").unwrap();
+    assert_eq!(
+        mac.status().event_level.unwrap().state(),
+        CollectorState::Paused
+    );
+    mac.remove(0b100);
+    let level = mac.status().event_level.unwrap();
+    assert_eq!(level.state(), CollectorState::Paused);
+    std::fs::remove_file(mac.root.join(RECORDING)).unwrap();
+    let level = mac.status().event_level.unwrap();
+    assert_eq!(level.state(), CollectorState::Running);
+    assert_eq!(level.log_cap_bytes, Some(7 << 30));
+}
+
+#[test]
+fn the_single_daemon_reads_a_pause_or_off_and_fails_closed_on_an_unknown_or_unreadable_word() {
+    let mut mac = Mac::single("collector-state");
+    assert_eq!(
+        mac.status().event_level.unwrap().log_cap_bytes,
+        Some(7 << 30)
+    );
+    mac.read();
+    let level = mac.status().event_level.unwrap();
+    assert_eq!(level.state(), CollectorState::Running);
+    assert!(level.file_events.unwrap().collected);
+    let path = mac.root.join(RECORDING);
+    for (word, state) in [
+        ("off\n", CollectorState::Paused),
+        ("paused", CollectorState::Paused),
+        ("on", CollectorState::Failed),
+        ("", CollectorState::Failed),
+    ] {
+        std::fs::write(&path, word).unwrap();
+        for stored in [false, true] {
+            if stored {
+                mac.read();
+            }
+            let level = mac.status().event_level.unwrap();
+            assert_eq!(level.state(), state);
+            assert_eq!(level.silent_after_seconds, 180);
+            assert_eq!(level.reason_text.is_some(), state == CollectorState::Failed);
+        }
+    }
+    // There and closed to the reader is not absent: never recording.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let closed = mac.status().event_level.unwrap();
+        assert_eq!(closed.state(), CollectorState::Failed);
+    }
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(path).unwrap();
+    let failed = mac.status().event_level.unwrap();
+    assert_eq!(failed.state(), CollectorState::Failed);
+    assert!(failed.reason_text.is_some());
+}
+
+#[test]
+fn file_rules_and_writer_evidence_require_a_current_record_from_the_single_daemon() {
+    let mac = Mac::single("collector-files");
+    assert!(
+        mac.status()
+            .event_level
+            .unwrap()
+            .file_events
+            .unwrap()
+            .collected
+    );
+    assert_eq!(file_log(&mac.root).unwrap().len(), 1);
+    at(&mac.root.join(COLLECTS), mac.now - 2);
+    let level = mac.status().event_level.unwrap();
+    assert!(!level.file_events.unwrap().collected);
+    assert!(file_log(&mac.root).is_none());
+}
+
+#[test]
+fn the_single_daemon_cap_is_whole_gib_or_an_error_even_when_the_plist_is_unreadable() {
+    let mut mac = Mac::single("collector-cap");
+    let path = mac.root.join(COLLECTOR_PLIST);
+    for (xml, cap) in [
+        (collector("1"), Some(1_u64 << 30)),
+        (collector("1048576"), Some(1 << 50)),
+        (collector("1048577"), None),
+        (collector("0"), None),
+        (collector("+1"), None),
+        (collector("02"), None),
+        (collector("2").replace("--log-gib", "--bound"), None),
+        (
+            collector("2").replace("<string>2</string>", "<integer>2</integer>"),
+            None,
+        ),
+        (
+            collector("2").replace("</array>", "<string>3</string></array>"),
+            None,
+        ),
+        ("invalid".into(), None),
+    ] {
+        std::fs::write(&path, xml).unwrap();
+        mac.read();
+        let saved = level(&mac.conn, mac.now).unwrap().unwrap();
+        assert_eq!(message(&saved).log_cap_bytes, cap);
+        let level = mac.status().event_level.unwrap();
+        assert_eq!(level.log_cap_bytes, cap);
+        assert_eq!(level.log_cap_reason_text.is_some(), cap.is_none());
+        assert_eq!(level.silent_after_seconds, 180);
+    }
+}
+
+#[test]
+fn silence_before_the_first_write_counts_three_minutes_from_the_single_daemons_install() {
+    let mac = Mac::single("collector-silent");
+    std::fs::remove_file(
+        mac.root
+            .join(LOG)
+            .join("exec-20261004T000000-20261004T000000.jsonl"),
+    )
+    .unwrap();
+    mac.conn
+        .execute("DELETE FROM meta WHERE key = 'event_level_awake'", [])
+        .unwrap();
+    for (age, state) in [
+        (180, CollectorState::Running),
+        (181, CollectorState::Silent),
+    ] {
+        at(&mac.root.join(COLLECTOR_PLIST), mac.now - age);
+        let level = mac.status().event_level.unwrap();
+        assert_eq!(level.state(), state);
+        assert_eq!(level.silent_after_seconds, 180);
+    }
+}
+
+#[test]
+fn the_first_reading_keeps_the_sensor_refusal_ahead_of_the_daemons_error() {
+    let mut mac = Mac::single("collector-refusal");
+    let log = mac.root.join(LOG);
+    std::fs::remove_file(log.join("exec-20261004T000000-20261004T000000.jsonl")).unwrap();
+    let refusal = "ERROR: es_new_client: ES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED";
+    let error = "immunity-collector: No space left on device (os error 28)";
+    std::fs::write(log.join(SCRIPTS_SAID), error).unwrap();
+    std::fs::write(log.join(ESLOGGER_SAID), refusal).unwrap();
+    for (state, by, said) in [
+        (CollectorState::Refused, "eslogger", refusal),
+        (CollectorState::Failing, "scripts", error),
+    ] {
+        mac.read();
+        let level = mac.status().event_level.unwrap();
+        assert_eq!(level.state(), state);
+        assert_eq!(level.said_by.as_deref(), Some(by));
+        assert_eq!(level.said_text.as_deref(), Some(said));
+        std::fs::write(log.join(ESLOGGER_SAID), []).unwrap();
+    }
+}
+
+#[test]
+fn a_full_log_volume_explains_only_silence_or_failure_and_keeps_the_diagnostic() {
+    for mac in [Mac::single("collector-full"), Mac::running("earlier-full")] {
+        // The volume the tests run on has room for more than one write.
+        assert!(log_free_bytes(&mac.root).is_some_and(|free| free > 64 << 10));
+        let status = |space| {
+            crate::status_read(
+                &mac.conn,
+                &mac.dir.join("store.db"),
+                &mac.root,
+                mac.now,
+                space,
+            )
+            .unwrap()
+            .1
+            .event_level
+            .unwrap()
+        };
+        assert!(status(Some(0)).log_free_bytes.is_none());
+        let log = mac.root.join(LOG);
+        mac.conn
+            .execute("DELETE FROM meta WHERE key = 'event_level_awake'", [])
+            .unwrap();
+        at(
+            &log.join("exec-20261004T000000-20261004T000000.jsonl"),
+            mac.now - 300,
+        );
+        for state in [CollectorState::Silent, CollectorState::Failing] {
+            let level = status(Some(65535));
+            assert_eq!(level.state(), state);
+            assert_eq!(level.log_free_bytes, Some(65535));
+            assert_eq!(status(Some(0)).log_free_bytes, Some(0));
+            assert!(level.reason_text.is_none());
+            assert_eq!(level.said_text.is_some(), state == CollectorState::Failing);
+            assert!(status(Some(65536)).log_free_bytes.is_none());
+            assert!(status(None).log_free_bytes.is_none());
+            std::fs::write(log.join(SCRIPTS_SAID), "immunity-collector: write error").unwrap();
+        }
+    }
+}
+
+#[test]
+fn only_the_installed_collector_and_one_optional_bundle_identifier_are_own() {
+    let path = daemon_path(COLLECTOR_PLIST);
+    let own = |s: &str| own_collector_daemon(&entry(&path, s.as_bytes()));
+    let xml = collector("1048576");
+    let associated = |items: &[&str]| {
+        xml.replace(
+            "</dict>",
+            &format!(
+                "<key>AssociatedBundleIdentifiers</key>{}</dict>",
+                string_array(items)
+            ),
+        )
+    };
+    assert!(own(&xml));
+    assert!(own(&associated(&[&"a".repeat(155)])));
+    assert!(own_collector_daemon(&entry(
+        &path,
+        &crate::plist::binary_of(associated(&["org.example.App-1"]).as_bytes())
+    )));
+    for bad in [
+        collector("1048577"),
+        collector("01"),
+        associated(&[]),
+        associated(&["a", "b"]),
+        associated(&[""]),
+        associated(&["a_b"]),
+        associated(&[&"a".repeat(156)]),
+        xml.replace("Immunity Events", "Other"),
+        xml.replace("</dict>", "<key>Extra</key><true/></dict>"),
+    ] {
+        assert!(!own(&bad));
+    }
+}

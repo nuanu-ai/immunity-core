@@ -923,6 +923,20 @@ fn off_and_on_talk_to_the_recording_switch_socket_for_every_outcome_and_timeout(
 }
 
 #[test]
+fn an_absent_socket_for_the_single_daemon_means_the_switch_did_not_answer() {
+    use crate::event_log::files::{COLLECTOR_PLIST, TIDY_PLIST};
+    let dir = crate::common::Scratch::new("collector-switch");
+    let collector = dir.join(COLLECTOR_PLIST);
+    fs::create_dir_all(collector.parent().unwrap()).unwrap();
+    fs::write(collector, "<plist/>").unwrap();
+    let sw = Switch::for_home(Some(&dir));
+    assert_eq!(ask_switch(&sw, Verb::Off), v1::Recording::NotKnown);
+    assert_eq!(ask_switch(&sw, Verb::On), v1::Recording::NotKnown);
+    fs::write(dir.join(TIDY_PLIST), "<plist/>").unwrap();
+    assert_eq!(ask_switch(&sw, Verb::On), v1::Recording::LeftPaused);
+}
+
+#[test]
 fn each_reply_word_of_the_recording_switch_reads_as_its_outcome_and_any_other_as_not_known() {
     use v1::Recording::*;
     for (verb, reply, want) in [

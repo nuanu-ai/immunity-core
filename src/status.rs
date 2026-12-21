@@ -760,7 +760,7 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
         watcher.live(&failed),
     )?;
     // Nothing records while the collector is not installed or paused.
-    let recording = |l: &&crate::events::Level| {
+    let recording = |l: &crate::events::Level| {
         ![crate::events::NOT_INSTALLED, crate::events::PAUSED].contains(&l.state.as_str())
     };
     // One look at the collector's files under `root` once a reading of it is stored: whether it
@@ -771,14 +771,24 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
         Some(_) => Some(crate::events::source_now(conn, root, now)?),
         None => None,
     };
-    let event_level = crate::events::serve(
+    let mut event_level = crate::events::serve(
         stored,
         crate::watcher::events_failed(&failed),
         look.as_ref(),
         now,
     );
+    // A takeover can precede the next stored reading. Never report the earlier job's
+    // cap alongside the single daemon, even when its cap cannot be read.
+    if let Some(level) = &mut event_level
+        && let Some(job) = crate::events::collector_job(root)
+    {
+        level.silent_after = job.silent_after;
+        if recording(level) {
+            level.cap = Some(job.cap);
+        }
+    }
     // No evaluator is said of a collector not installed or paused: nothing records.
-    let evaluator = match event_level.as_ref().filter(recording) {
+    let evaluator = match event_level.as_ref().filter(|l| recording(l)) {
         None => None,
         Some(l) => Some(crate::matches::evaluator(
             conn,

@@ -511,6 +511,16 @@ backup_() {{
         answers.display(),
         common::answer("codesign").display()
     );
+    let template = "ai.nuanu.immunity.core.collector.plist";
+    let plist = fs::read_to_string(Path::new("scripts/collector").join(template)).unwrap();
+    scripts.write(
+        &root.join(template),
+        &plist,
+        &[(
+            "/Library/Application Support/ai.nuanu.immunity.core",
+            root.join("top").to_str().unwrap(),
+        )],
+    );
     for name in ["jobs.sh", "install", "uninstall", "bundle"] {
         let text = fs::read_to_string(Path::new("scripts/collector").join(name)).unwrap();
         let owner = format!(")\" = {uid} ]");
