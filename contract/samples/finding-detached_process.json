@@ -1,5 +1,5 @@
 {
-  "advice": "Read the command it ran, shown here with secrets cut, and the folder it ran in. If it is your own command or one a tool or an agent of yours runs, mark it seen; if nobody knows it, ask your agent to look into it.",
+  "advice": "Check whether the command and folder shown here come from your own work or a tool or agent of yours. If you do not recognise them, ask your coding agent to look into it.",
   "answer": {
     "given": "expected",
     "given_at": 1795677918,
@@ -118,7 +118,7 @@
   "kind": "interpreter running code from its command line, detached",
   "kind_title": "Script running in the background",
   "last_seen_at": 1795677858,
-  "meaning": "Tools and agents do this for a moment while they work; staying alive on its own, with no terminal or app it belongs to, is how some malware keeps hidden code running.",
+  "meaning": "Tools and agents do this briefly as they work; staying on with no terminal or app is how some harmful code keeps running.",
   "no_longer_found": null,
   "no_longer_found_at": null,
   "project_text": null,

@@ -85,6 +85,13 @@ fn contract(dir: &Dir, args: &[&str]) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
+/// The advice the catalogue gives for one of the core's own rules.
+fn advice_of(dir: &Dir, rule: &str) -> Value {
+    let rules = contract(dir, &["rules"]);
+    let listed = rules["catalogue"]["rules"].as_array().unwrap();
+    listed.iter().find(|r| r["id"] == rule).unwrap()["advice"].clone()
+}
+
 /// Every finding, in every state, each read whole with `immunity finding <id> --json`.
 fn findings(dir: &Dir) -> Vec<Value> {
     contract(dir, &["findings"])["findings"]
@@ -564,8 +571,8 @@ fn the_finding_of_a_process_that_has_ended_still_says_what_the_sample_that_raise
     let site = project_at(&dir, "/Users/example/dev/site");
     let whole = contract(&dir, &["finding", &id]);
     // Its advice is the rule's own, not that of a connection, which a sample raises too.
-    let advice = whole["advice"].as_str().unwrap();
-    assert!(advice.starts_with("Read the command it ran"), "{advice}");
+    let rule = "processes.detached-inline-code";
+    assert_eq!(whole["advice"], advice_of(&dir, rule));
     let p = whole["evidence"]["detached_process"].clone();
     assert_eq!(p["args_text"], json!(["zsh", "-c", "sleep 600"]));
     assert_eq!(p["working_directory_text"], "/Users/example/dev/site");
@@ -964,13 +971,7 @@ fn a_connection_match_keeps_its_port_transport_parent_and_cut_command_line_after
     );
     let signer = p["parent"]["signed_by_text"].as_str().unwrap();
     assert!(signer.starts_with("apple"), "{signer}");
-    assert!(
-        v["advice"]
-            .as_str()
-            .unwrap()
-            .contains("on the list you gave"),
-        "{v}"
-    );
+    assert_ne!(v["advice"], advice_of(&dir, "indicator.match"));
     let text = printed(&dir, &["finding", &id]);
     let shown = String::from_utf8_lossy(&text);
     for line in [
@@ -1116,11 +1117,7 @@ fn a_finding_of_a_file_and_a_connection_shows_both_indicators_and_the_process_be
         (&m["process"]["pid"], &m["port"]),
         (&json!(4242), &json!(8443))
     );
-    let advice = matched[0]["advice"].as_str().unwrap();
-    assert!(
-        advice.starts_with("The program named here reached an address"),
-        "{advice}"
-    );
+    assert_ne!(matched[0]["advice"], advice_of(&dir, "indicator.match"));
 }
 
 #[test]

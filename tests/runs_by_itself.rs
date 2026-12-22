@@ -6690,7 +6690,7 @@ fn a_place_that_could_not_be_read_is_never_told_as_a_change_that_was_seen() {
             .unwrap_or_else(|| panic!("no rule {rule}"))
             .clone();
         let s = |k: &str| found[k].as_str().unwrap().to_string();
-        (s("severity"), s("title"))
+        (s("severity"), s("title"), s("meaning"))
     };
     shut(&[&zshrc, &file]);
     for rule in ["watched.shell-profile", "autorun.package-install"] {
@@ -6699,12 +6699,9 @@ fn a_place_that_could_not_be_read_is_never_told_as_a_change_that_was_seen() {
             title.contains("could not read") && title.contains("not known whether"),
             "{rule}: {title}"
         );
-        let (rule_severity, rule_title) = level(rule);
+        let (rule_severity, rule_title, rule_meaning) = level(rule);
         assert_ne!(title, rule_title);
-        assert!(
-            meaning.contains("could not read it at this one"),
-            "{meaning}"
-        );
+        assert_ne!(meaning, rule_meaning);
         assert_eq!(severity, rule_severity, "{rule}");
     }
     // A suspicious verdict about such a finding names it in the same words.

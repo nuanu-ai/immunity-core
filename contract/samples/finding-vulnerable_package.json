@@ -1,5 +1,5 @@
 {
-  "advice": "Do not install or run that project again. Ask your agent to look into it; if its packages were installed here, treat the tokens and keys this Mac could reach as exposed.",
+  "advice": "Do not install or run that project again, and ask your coding agent to look into it. If its packages were installed here, treat the keys and tokens this Mac can use as exposed and replace them.",
   "answer": null,
   "answered_at": 1795677918,
   "answered_together": [],
@@ -57,7 +57,7 @@
   "kind": "lockfile dependency",
   "kind_title": "Package in a project",
   "last_seen_at": 1795677917,
-  "meaning": "The package, or this release of it, was reported as carrying harmful code. If the project's packages were installed on this Mac, that code may have run here.",
+  "meaning": "Not usual: this package, or this release of it, was reported as harmful; its code may have run if installed on this Mac.",
   "no_longer_found": null,
   "no_longer_found_at": null,
   "project_text": "checkout:machine:mac/dev/shop",
