@@ -28,6 +28,9 @@ use strict;
 use warnings;
 $SIG{TERM} = 'IGNORE';
 if ($ARGV[0] eq '--list-events') {
+    open my $listings, '>>', 'listings' or die $!;
+    print $listings "$$\n";
+    close $listings;
     while (-e 'wait-list') { select undef, undef, undef, 0.01 }
     open my $list, '<', 'list' or die $!;
     while (<$list>) {
@@ -336,42 +339,48 @@ fn each_end_stops_the_child_and_only_the_bound_or_a_persons_on_restarts_it_at_on
 
 #[test]
 fn an_on_cancels_one_wait_and_an_off_after_it_still_stops() {
-    let mut stand = Stand::new();
-    // Off and on both come while the kinds are listed, so this start answers the on.
-    fs::write(stand.dir.join("wait-list"), []).unwrap();
-    fs::write(stand.dir.join("eof"), []).unwrap();
-    stand.start(&["--restart-ms", "1500"]);
-    assert_eq!(stand.switch(b"0"), "stopped");
-    assert_eq!(stand.switch(b"1"), "started");
-    let release = Instant::now();
-    fs::remove_file(stand.dir.join("wait-list")).unwrap();
-    // The sensor ends by itself, and an on that turns nothing on leaves the wait as it is.
-    let first = stand.pid(0);
-    until(|| gone(&first));
-    assert_eq!(stand.switch(b"1"), "already_recording");
-    stand.pid(1);
-    assert!(release.elapsed() >= Duration::from_millis(1500));
-    stand.end("-TERM");
-
-    // A listing that fails after an on is tried once, and an off after the on holds.
-    fs::remove_file(stand.dir.join("eof")).unwrap();
-    stand.start(&["--restart-ms", "60000"]);
-    stand.pid(2);
-    assert_eq!(stand.switch(b"0"), "stopped");
-    fs::write(stand.dir.join("no-exec"), []).unwrap();
-    assert_eq!(stand.switch(b"1"), "started");
-    let errors = stand.dir.join("log/scripts.err");
-    let failures = || fs::read_to_string(&errors).map_or(0, |s| s.lines().count());
-    until(|| failures() > 0);
-    std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(failures(), 1);
-    fs::remove_file(stand.dir.join("no-exec")).unwrap();
-    assert_eq!(stand.switch(b"0"), "stopped");
-    assert_eq!(stand.switch(b"1"), "started");
-    assert_eq!(stand.switch(b"0"), "stopped");
-    let starts = stand.starts();
-    std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(stand.starts(), starts);
+    let listings = |stand: &Stand| {
+        let marks = fs::read_to_string(stand.dir.join("listings")).unwrap_or_default();
+        marks.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    // The off and the on both come while the kinds are listed. Then the sensor ends by itself,
+    // the listing fails, or a second off comes before the listing is over.
+    let stands = ["eof", "no-exec", "off"].map(|then| {
+        let mut stand = Stand::new();
+        let hold = stand.dir.join("wait-list");
+        fs::write(&hold, []).unwrap();
+        fs::write(stand.dir.join(then), []).unwrap();
+        stand.start(&["--restart-ms", "60000"]);
+        until(|| listings(&stand).len() == 1);
+        assert_eq!(stand.switch(b"0"), "stopped");
+        assert_eq!(stand.switch(b"1"), "started");
+        if then == "off" {
+            assert_eq!(stand.switch(b"0"), "stopped");
+        }
+        fs::remove_file(hold).unwrap();
+        match then {
+            "eof" => {
+                let pid = stand.pid(0);
+                until(|| gone(&pid));
+            }
+            // The failed listing did not answer the on, so one more comes at once.
+            "no-exec" => until(|| listings(&stand).len() > 1),
+            _ => until(|| gone(&listings(&stand)[0])),
+        }
+        if then != "off" {
+            // This on turns nothing on, so it leaves the wait as it is.
+            assert_eq!(stand.switch(b"1"), "already_recording");
+        }
+        stand
+    });
+    // The one bound: a wrong start comes at once and leaves its mark, which this gives it time
+    // for. A right collector waits for a minute, so a slow machine cannot fail here.
+    std::thread::sleep(Duration::from_secs(1));
+    let seen = stands.each_ref().map(|stand| {
+        let starts = stand.starts().lines().count();
+        (listings(stand).len(), starts)
+    });
+    assert_eq!(seen, [(1, 1), (2, 0), (1, 0)]);
 }
 
 #[test]
