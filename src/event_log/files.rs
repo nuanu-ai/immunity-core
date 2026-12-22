@@ -949,13 +949,9 @@ fn last_happened(file: &std::fs::File, len: u64) -> std::io::Result<Option<i64>>
         let from = len.saturating_sub(most);
         let mut bytes = vec![0; (len - from) as usize];
         file.read_exact_at(&mut bytes, from)?;
-        // The first piece may have begun before what was read, and the last is still being
-        // written.
-        let whole = match from {
-            0 => &bytes[..],
-            _ => (bytes.iter().position(|b| *b == b'\n')).map_or(&[][..], |n| &bytes[n + 1..]),
-        };
-        let mut lines = whole.rsplit(|b| *b == b'\n').skip(1);
+        // The last piece is still being written. The first may have begun before what was read:
+        // a line cut at its start is no whole JSON value, so it gives no time.
+        let mut lines = bytes.rsplit(|b| *b == b'\n').skip(1);
         let found = lines.find_map(super::decode::happened);
         if found.is_some() || from == 0 || most >= LINE as u64 {
             return Ok(found);
