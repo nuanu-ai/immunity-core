@@ -292,6 +292,7 @@ fn parse_args_with(
             let (mut sessions_root, mut threats_input, mut curl) = (None, None, None);
             let (mut system_root, mut indicators, mut dscl) = (None, None, None);
             let mut crontab = None;
+            let mut security = None;
             let (mut osv_crates_input, mut osv_npm_input, mut osv_pypi_input) = (None, None, None);
             #[cfg(debug_assertions)]
             let mut test_gate = None;
@@ -305,6 +306,7 @@ fn parse_args_with(
                     "--tailscale" => tailscale = Some(answer::value(it, &arg)?.into()),
                     "--dscl" => dscl = Some(answer::value(it, &arg)?.into()),
                     "--crontab" => crontab = Some(answer::value(it, &arg)?.into()),
+                    "--security" => security = Some(answer::value(it, &arg)?.into()),
                     "--machine-name" => machine = Some(answer::value(it, &arg)?),
                     "--brew" => brew = Some(answer::value(it, &arg)?.into()),
                     "--brew-input" => brew_input = Some(answer::value(it, &arg)?.into()),
@@ -338,6 +340,7 @@ fn parse_args_with(
                 tailscale,
                 dscl,
                 crontab,
+                security,
                 threats_input,
                 osv_crates_input,
                 osv_npm_input,

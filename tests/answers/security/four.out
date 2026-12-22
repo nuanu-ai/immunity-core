@@ -1,0 +1,11 @@
+Number of trusted certs = 4
+Cert 0: Invented Root Delta
+   Number of trust settings : 0
+Cert 1: Invented Root Alpha
+   Number of trust settings : 0
+Cert 2: Invented Root Charlie
+   Number of trust settings : 1
+   Trust Setting 0:
+      Policy OID            : SSL
+Cert 3: Invented Root Bravo
+   Number of trust settings : 0

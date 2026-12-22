@@ -68,6 +68,9 @@ pub const PROFILE_KIND: &str = "shell profiles of zsh and bash";
 pub const SSH_KIND: &str = "ssh access files";
 pub const AUTH_KIND: &str = "PAM policies and modules, and authorization plugins";
 pub const SUDO_KIND: &str = "the sudo policy";
+pub const TRUST: &str = "trusted certificates";
+pub const TRUST_ADMIN: &str = "trust-admin";
+pub const TRUST_USER: &str = "trust-user";
 pub const CRON_KIND: &str = "cron tables";
 pub const TABS: &str = "/private/var/at/tabs";
 pub const HOOK_KIND: &str = "hooks in the checkout's .git folder";
@@ -330,6 +333,38 @@ pub fn real(root: PathBuf) -> PathBuf {
     std::fs::canonicalize(&root).unwrap_or(root)
 }
 
+/// What a tool of macOS answered about a thing no file shows: the digest of its stdout, which is
+/// never kept, a proven absence, or a reading that failed with the tool's own short diagnostic.
+pub enum ToolReading {
+    Digest(String),
+    Absent(Absent),
+    Failed(String),
+}
+
+pub fn tool_reading(
+    program: &Path,
+    args: &[&str],
+    diagnostic: &str,
+    limit: std::time::Duration,
+) -> ToolReading {
+    let answer = crate::tools::Run::new(program, limit)
+        .args(args)
+        .stdout(open::CAP)
+        .stderr(64 * 1024)
+        .output();
+    match answer {
+        Ok(out) if out.status.success() => ToolReading::Digest(hash(&out.stdout)),
+        Ok(out) => match Absent::tool(&out, diagnostic) {
+            Some(absent) => ToolReading::Absent(absent),
+            None => {
+                let detail = crate::tools::short(&String::from_utf8_lossy(&out.stderr));
+                ToolReading::Failed(format!("exited with {} ({detail})", out.status))
+            }
+        },
+        Err(e) => ToolReading::Failed(e.to_string()),
+    }
+}
+
 /// Only root can open the spool. Compare the installed bytes the account can read,
 /// without the header that changes at each install. Keep only their checksum.
 pub fn crontab(program: &Path, limit: std::time::Duration) -> Look {
@@ -350,37 +385,26 @@ pub fn crontab(program: &Path, limit: std::time::Duration) -> Look {
     };
     let mut look = Look::default();
     let unit = Unit::whole(format!("{TABS}/{name}"));
-    let answer = crate::tools::Run::new(program, limit)
-        .arg("-l")
-        .stdout(open::CAP)
-        .stderr(64 * 1024)
-        .output();
-    match answer {
-        Ok(out) if out.status.success() => {
+    match tool_reading(program, &["-l"], "no crontab for", limit) {
+        ToolReading::Digest(digest) => {
             look.present += 1;
             look.read(unit.clone());
             look.entries.push(Entry {
                 unit,
                 watched_as: CRON,
-                content: hash(&out.stdout),
+                content: Content::Hash(digest),
                 link: None,
                 bytes: None,
             });
         }
-        Ok(out) => match Absent::crontab(&out) {
-            Some(absent) => look.absent(unit, absent),
-            None => {
-                let reason = crate::tools::short(&String::from_utf8_lossy(&out.stderr));
-                return failed(format!("crontab -l exited with {} ({reason})", out.status));
-            }
-        },
-        Err(e) => return failed(format!("crontab -l {e}")),
+        ToolReading::Absent(absent) => look.absent(unit, absent),
+        ToolReading::Failed(reason) => return failed(format!("crontab -l {reason}")),
     }
     look
 }
 
-fn hash(bytes: &[u8]) -> Content {
-    Content::Hash(format!("sha256:{}", crate::sha256::hex(bytes)))
+pub(crate) fn hash(bytes: &[u8]) -> String {
+    format!("sha256:{}", crate::sha256::hex(bytes))
 }
 
 /// Looks at every place of one kind on this machine. A system place is named by its path
@@ -769,7 +793,7 @@ fn counted(
         Err(other) => return Examined::Unread(other.literal().unwrap_or_default(), None),
     };
     let Some(keys) = keys else {
-        let hash = hash(&bytes);
+        let hash = Content::Hash(hash(&bytes));
         return Examined::Present(hash, link, Some(bytes));
     };
     match crate::plist::values(&bytes, keys) {
@@ -921,10 +945,10 @@ mod tests {
             stderr: include_bytes!("../tests/answers/crontab/absent.err").to_vec(),
             stdin_written: true,
         };
-        assert!(Absent::crontab(&out).is_none());
+        assert!(Absent::tool(&out, "no crontab for").is_none());
         out.status = std::process::ExitStatus::from_raw(1 << 8);
         out.stdout = include_bytes!("../tests/answers/crontab/table.out").to_vec();
-        assert!(Absent::crontab(&out).is_none());
+        assert!(Absent::tool(&out, "no crontab for").is_none());
     }
 
     #[test]

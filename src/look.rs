@@ -45,11 +45,11 @@ use std::path::{Path, PathBuf};
 pub struct Absent(());
 
 impl Absent {
-    /// Only this diagnostic from `crontab -l` means there is no table.
-    pub fn crontab(out: &crate::tools::Answered) -> Option<Absent> {
+    /// A tool's absence diagnostic proves nothing alongside output or another exit code.
+    pub fn tool(out: &crate::tools::Answered, diagnostic: &str) -> Option<Absent> {
         (out.status.code() == Some(1)
             && out.stdout.is_empty()
-            && String::from_utf8_lossy(&out.stderr).contains("no crontab for"))
+            && String::from_utf8_lossy(&out.stderr).contains(diagnostic))
         .then_some(Absent(()))
     }
 

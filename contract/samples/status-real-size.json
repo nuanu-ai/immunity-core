@@ -11,6 +11,7 @@
     "what a file that starts by itself runs in turn is not read: a script that a Git hook, a file the terminal runs at start or a startup item calls or sources can change with no finding, except the scripts Husky keeps, which are read",
     "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm and PyPI yet",
     "software installed by a package manager other than Homebrew and npm is not checked, and Homebrew or Tailscale installed outside the places their installers use by default is not found",
+    "Apple's own list of trusted certificates and the certificates themselves are not read. A replacement with the same name and settings between checks goes unseen.",
     "none of the 109 places where code can be set to run by itself was checked on macOS 27, the version this Mac runs: a place Apple moved or dropped in this version may be read where it no longer is, or not read where it now is"
   ],
   "check_stage": null,
@@ -79,7 +80,7 @@
   ],
   "coverage": {
     "failed": 5,
-    "full": 25,
+    "full": 27,
     "implied_by_unreached": 0,
     "no_reader": 0,
     "none": 4,
@@ -492,7 +493,7 @@
     ],
     "problems_total": 40,
     "read_nothing": 36,
-    "readings": 69,
+    "readings": 71,
     "unreached": [],
     "unreached_total": 0
   },
@@ -1289,6 +1290,24 @@
       "title": "Software installed by a package manager other than Homebrew and npm is not checked.",
       "value_text": null,
       "who": "nothing"
+    },
+    {
+      "advice": "Nothing to do. This is a limit of this version.",
+      "class": "no_reader",
+      "count": 1,
+      "examples": [],
+      "examples_text": [],
+      "fault": false,
+      "holds_on": "every_mac",
+      "id": "certificates-not-read",
+      "kind": "Apple's list and certificate contents",
+      "meaning": "The Mac reports names and trust settings without certificate fingerprints.",
+      "scope": "this_mac",
+      "since_at": null,
+      "title": "Apple's own list of trusted certificates and the certificates themselves are not read. A replacement with the same name and settings between checks goes unseen.",
+      "value_text": null,
+      "watched_kinds": [],
+      "who": "nothing"
     }
   ],
   "rules": {
@@ -1453,6 +1472,11 @@
         "count": 1,
         "how": "hourly",
         "what": "cron tables"
+      },
+      {
+        "count": 2,
+        "how": "hourly",
+        "what": "trusted certificates"
       },
       {
         "count": 412,

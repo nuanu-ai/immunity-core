@@ -216,6 +216,8 @@ impl Dir {
                 common::DSCL,
                 "--crontab",
                 common::CRONTAB,
+                "--security",
+                common::SECURITY,
                 "--machine-name",
                 "mac",
                 "--store",

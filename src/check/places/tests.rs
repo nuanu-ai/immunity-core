@@ -17,6 +17,7 @@ fn args_at(store: PathBuf, home: PathBuf, system_root: PathBuf) -> Args {
         tailscale: None,
         dscl: Some(PathBuf::from(crate::common::DSCL)),
         crontab: Some(PathBuf::from(crate::common::CRONTAB)),
+        security: Some(PathBuf::from(crate::common::SECURITY)),
         threats_input: None,
         osv_crates_input: None,
         osv_npm_input: None,

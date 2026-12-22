@@ -301,6 +301,9 @@ message Evidence {
 // `has_content` (a SHA-256, or `attributes: ` and the attributes of a file closed to this account,
 // never the content), `links_to` and `watched_as`.
 // For the account's `cron table`, `has_content` hashes the output of `crontab -l` (since 1.71.0).
+// Since 1.72.0, `watched.trust` names a domain in `about_text`, `trust:machine:<name>/admin`
+// or `trust:machine:<name>/user`. Its `has_digest` is the SHA-256 of the trust settings dump
+// or `none` for a domain without settings. The domain has no file path.
 message PlaceChanged {
   // What its latest occurrence was.
   Change change = 1;

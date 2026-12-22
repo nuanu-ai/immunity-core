@@ -666,7 +666,7 @@ pub(crate) fn evidence_with(
 
 /// The journal's time of a reading that read a file's whole content with the checksum it had
 /// before the first change of content the finding rests on, from the finding's own `has_content`
-/// entries alone. Only when they are of one file and form one chain of whole-content checksums
+/// entries alone, or `has_digest` ones of a tool's answer. Only when they are of one file and form one chain of whole-content checksums
 /// (`sha256:`), each entry's value before being the one after the entry before it; and when the
 /// value before the first is the value after the latest: then the time of the latest. It is said
 /// of that reading alone: a change the journal holds and the finding does not (one the rule
@@ -676,7 +676,7 @@ pub(crate) fn evidence_with(
 fn read_as_before(basis: &[findings::Basis]) -> Option<i64> {
     let content: Vec<&findings::Basis> = basis
         .iter()
-        .filter(|b| b.predicate.as_deref() == Some("has_content"))
+        .filter(|b| matches!(b.predicate.as_deref(), Some("has_content" | "has_digest")))
         .collect();
     let (first, latest) = (content.first()?, content.last()?);
     let whole = |v: &Option<String>| v.clone().filter(|d| d.starts_with("sha256:"));

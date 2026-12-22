@@ -105,6 +105,7 @@ impl Mac {
     fn run_args(&self, mut cmd: Command, servers: &std::path::Path) -> Command {
         let absent = self.root.join("absent");
         cmd.args(["--dscl", common::DSCL, "--crontab", common::CRONTAB])
+            .args(["--security", common::SECURITY])
             .arg("--store")
             .arg(self.store())
             .arg("--brew-input")
@@ -3667,13 +3668,14 @@ fn a_scheduled_check_stops_with_its_tools_if_its_watcher_is_killed() {
         let root = PathBuf::from(root);
         let mut cmd = Command::new("/bin/sh");
         cmd.arg("-c")
-            .arg(r#"while [ ! -f "$1/start" ]; do /bin/sleep 0.02; done; exec "$2" --background-check "$3" run --store "$1/store/store.db" --system-root "$1/sys" --curl "$1/curl" --dscl "$4" --crontab "$5""#)
+            .arg(r#"while [ ! -f "$1/start" ]; do /bin/sleep 0.02; done; exec "$2" --background-check "$3" run --store "$1/store/store.db" --system-root "$1/sys" --curl "$1/curl" --dscl "$4" --crontab "$5" --security "$6""#)
             .arg("check")
             .arg(&root)
             .arg(env!("CARGO_BIN_EXE_immunity"))
             .arg(std::process::id().to_string())
             .arg(common::DSCL)
             .arg(common::CRONTAB)
+            .arg(common::SECURITY)
             .env("HOME", root.join("home"))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -4467,7 +4469,8 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
             "run-in-turn-not-read",
             "vulnerabilities-not-compared",
             "package-managers-elsewhere-not-found",
-            "accounts-not-read"
+            "accounts-not-read",
+            "certificates-not-read"
         ],
         "{r:#}"
     );

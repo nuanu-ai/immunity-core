@@ -2586,6 +2586,9 @@ pub mod evidence {
 /// `has_content` (a SHA-256, or `attributes: ` and the attributes of a file closed to this account,
 /// never the content), `links_to` and `watched_as`.
 /// For the account's `cron table`, `has_content` hashes the output of `crontab -l` (since 1.71.0).
+/// Since 1.72.0, `watched.trust` names a domain in `about_text`, `trust:machine:<name>/admin`
+/// or `trust:machine:<name>/user`. Its `has_digest` is the SHA-256 of the trust settings dump
+/// or `none` for a domain without settings. The domain has no file path.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4648,6 +4651,8 @@ pub struct LatestSample {
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchedThing {
+    /// Since 1.72.0, `trusted certificates` counts the two trust domains when both were read
+    /// in full at the latest full check. Coverage names `trust-admin` and `trust-user` separately.
     /// What it is, in the core's words, such as `startup items`.
     #[prost(string, tag = "1")]
     pub what: ::prost::alloc::string::String,

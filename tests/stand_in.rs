@@ -109,6 +109,8 @@ impl Env {
                 common::DSCL,
                 "--crontab",
                 common::CRONTAB,
+                "--security",
+                common::SECURITY,
                 "--machine-name",
                 "example-mac",
             ])

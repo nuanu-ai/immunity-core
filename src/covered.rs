@@ -34,6 +34,7 @@ pub fn watched() -> Vec<(Count, &'static str, bool)> {
         (Count::Files(watched::AUTH), LOGIN_MODULES, true),
         (Count::Files(watched::SUDO), SUDO_POLICY, true),
         (Count::Files(watched::CRON), watched::CRON_KIND, false),
+        (Count::Trust, watched::TRUST, false),
         (Count::Files(watched::HOOK), "git hooks in projects", true),
         (
             Count::Files(crate::targets::TARGET),
@@ -136,6 +137,7 @@ pub fn rules_about(what: &str) -> Vec<findings::Rule> {
         match watched().into_iter().find(|(_, w, _)| *w == what) {
             Some((Count::Files(as_), _, _)) => vec![as_],
             Some((Count::Installed(kind), _, _)) => integrity::places(kind),
+            Some((Count::Trust, _, _)) => vec![watched::TRUST],
             Some((Count::Accounts, _, _)) => crate::accounts::CHANGES.to_vec(),
             Some((Count::Dependencies, _, _)) | None => Vec::new(),
         }
@@ -164,6 +166,8 @@ pub enum Count {
     Installed(&'static str),
     /// The accounts of this Mac, from the accounts reader.
     Accounts,
+    /// The two trust domains, never a count of certificates.
+    Trust,
     /// Packages the projects' lockfiles declare, from the lockfiles reader.
     Dependencies,
 }
@@ -318,15 +322,18 @@ pub(crate) fn this_mac_with(
     // Installed software is listed once it has been read here: a watcher alone, before any
     // full run, reads only the watched places, which every reading of this Mac reads.
     let installed_read = mine.iter().any(|r| r.reader == integrity::READER);
-    // The accounts of this Mac, counted only from a whole reading the latest full check took,
+    // Accounts and trust domains are counted only from whole readings the latest full check took,
     // by its run: one never made, that failed, of an earlier check or of a narrowed run since
     // gives no count.
-    let accounts_whole = mine.iter().any(|r| {
-        r.reader == crate::accounts::READER
-            && r.completeness == "full"
-            && checked_run.as_deref() == Some(r.run.as_str())
-    });
-    let accounts: Option<i64> = match accounts_whole {
+    let whole = |reader: &str| {
+        mine.iter().any(|r| {
+            r.reader == reader
+                && r.completeness == "full"
+                && checked_run.as_deref() == Some(r.run.as_str())
+        })
+    };
+    let trust = (whole(watched::TRUST_ADMIN) && whole(watched::TRUST_USER)).then_some(2);
+    let accounts: Option<i64> = match whole(crate::accounts::READER) {
         true => Some(conn.query_row(
             "SELECT COUNT(DISTINCT subject) FROM assertion
              WHERE layer = 'live' AND reader = ?1 AND predicate = ?3 AND scope = ?2",
@@ -359,6 +366,7 @@ pub(crate) fn this_mac_with(
                 Count::Installed(kind) if installed_read => installed.get(kind),
                 Count::Installed(_) => return None,
                 Count::Accounts => accounts.as_ref(),
+                Count::Trust => trust.as_ref(),
                 Count::Dependencies => dependencies.as_ref().filter(|n| **n > 0),
             };
             let how = if live && fast { "live" } else { "hourly" };
@@ -816,7 +824,7 @@ pub const NOT_CHECKED_ON_MACOS: Cause = Cause {
 };
 
 /// Every cause, in the order items are listed: what the owner can fix first.
-pub const CAUSES: [&Cause; 32] = [
+pub const CAUSES: [&Cause; 33] = [
     &SERVERS_NOT_CHECKED,
     &SERVERS_NOT_OPENED,
     &crate::fault::NO_LONGER_READ,
@@ -850,6 +858,7 @@ pub const CAUSES: [&Cause; 32] = [
     &RUN_IN_TURN_NOT_READ,
     &NOT_COMPARED,
     &ACCOUNTS_NOT_READ,
+    &limits::CERTIFICATES_NOT_READ,
 ];
 
 /// The scopes of what is not covered.
@@ -1782,7 +1791,7 @@ pub fn in_projects(count: Count) -> bool {
                 && matches!(p.scope, autorun::Scope::Checkout)
         }),
         Count::Dependencies => true,
-        Count::Installed(_) | Count::Accounts => false,
+        Count::Installed(_) | Count::Accounts | Count::Trust => false,
     }
 }
 
