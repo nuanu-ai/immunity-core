@@ -23,7 +23,6 @@ const PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist
 const TIDY: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-tidy.plist";
 const LOG: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/log";
 const COLLECTS: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/collects";
-const RECORDED: &str = r#"["exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add"]"#;
 /// Where the samples are committed, from the repository.
 const OUT: &str = "contract/samples";
 /// Every kind of evidence the core can emit, by its key in `Evidence`.
@@ -318,7 +317,7 @@ fn prepare(mac: &Mac) -> String {
     )
     .unwrap();
     // Every kind recorded, as Immunity Events records them.
-    std::fs::write(system.join(COLLECTS), RECORDED).unwrap();
+    std::fs::write(system.join(COLLECTS), common::cached_collects()).unwrap();
     let log = format!("system/{LOG}/exec-20261004T00.jsonl");
     mac.put(&log, &padding(1));
     log
@@ -740,7 +739,7 @@ fn a_client_reads_a_process_history_sample_with_values_of_real_size() {
     )
     .unwrap();
     // Every kind recorded, as Immunity Events records them.
-    std::fs::write(system.join(COLLECTS), RECORDED).unwrap();
+    std::fs::write(system.join(COLLECTS), common::cached_collects()).unwrap();
     let start_iso = "2026-10-04T01:00:01.123456Z";
     let start_micros = "1791075601123456";
     let history_log = format!("system/{LOG}/exec-20261004T010000-20261004T010000.jsonl");

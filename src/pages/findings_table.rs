@@ -776,15 +776,9 @@ fn event_facts(e: &v1::Event, now: i64) -> Vec<(&'static str, String)> {
                 facts.push(("When", view::when(at, now)));
             }
             if let Some(item) = &f.launch_item {
-                use crate::finding_text::{Shown, launch_item};
-                facts.extend(
-                    launch_item(item, &f.path_text)
-                        .into_iter()
-                        .map(|(label, value)| match value {
-                            Shown::Said(s) => (label, s.to_string()),
-                            Shown::Given(s) => (label, named(s)),
-                        }),
-                );
+                let (what, given) = crate::finding_text::launch_item(item, &f.path_text);
+                facts.push(("What", what.to_string()));
+                facts.extend(given.into_iter().map(|(label, text)| (label, named(text))));
                 return facts;
             }
             facts.push(("File", named(&f.path_text)));

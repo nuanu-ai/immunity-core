@@ -42,35 +42,6 @@ fn level(rule: Option<&v1::Rule>) -> (&'static str, &'static str) {
     }
 }
 
-/// Why a rule checked in full does not watch on this Mac, as the status names it.
-/// `files_collected` is whether the collector installed here records files created and renamed:
-/// when it does, a `FileEventsNotCollected` rule needs a kind of file event not recorded here
-/// (such as `deleteextattr` or `btm_launch_item_add`), never files created and renamed.
-fn not_watching(reason: i32, files_collected: bool) -> &'static str {
-    use v1::NotWatchingReason as R;
-    match R::try_from(reason) {
-        Ok(R::FileEventsNotCollected) if files_collected => {
-            "Not watching on this Mac: a kind of file event it looks for is not recorded here. Installing the event level again adds the kinds this macOS names."
-        }
-        Ok(R::FileEventsNotCollected) => {
-            "Not watching on this Mac: the collector installed here records program starts only. Installing the event level again adds files created and renamed."
-        }
-        Ok(R::CollectorDoesNotKeep) => {
-            "Not watching on this Mac: it reads what the collector installed here does not keep. Installing the event level again adds it."
-        }
-        Ok(R::KeptNeverFilled) => {
-            "Not watching on this Mac: it reads what the collector keeps and no line has given a value for yet."
-        }
-        Ok(R::NoLongerArriving) => {
-            "Not watching on this Mac: it reads what the collector keeps, and the latest lines give no value for it."
-        }
-        Ok(R::NotYetKnown) => {
-            "Not watching on this Mac: it reads what no line read so far would carry, so whether the collector keeps it is not yet known."
-        }
-        _ => "Not watching on this Mac.",
-    }
-}
-
 /// Every published rule this build checks, in full or in part, for a person: by place, then
 /// by level, the most severe first, as `immunity rules` orders them. Each with its title, its
 /// level, what it looks for in its authors' words, its ATT&CK techniques and its authors, how
@@ -198,7 +169,7 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
             if let Some(n) = missing.filter(|_| on && full) {
                 w(format!(
                     "<p class=\"missing\">{}</p>\n",
-                    not_watching(n.reason, r.file_events_collected == Some(true))
+                    crate::text::not_watching(n.reason, r.file_events_collected == Some(true))
                 ));
             }
             // What a rule checked in part goes without is a detail of the rule, said with its

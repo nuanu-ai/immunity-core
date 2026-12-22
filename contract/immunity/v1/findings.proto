@@ -177,13 +177,13 @@ message Finding {
   FindingRef answered_with = 20;
   // The journal's latest sequence number in the state of the store this answer was read from:
   // what the reader has seen. An answer passes it back as `--journal-seq`, and is refused with
-  // `changed_since_read` when, after it, a finding it answers gained a match of its published
-  // rule, a newer reading it rests on, a verdict that went to it, raised it or names it, an
+  // `changed_since_read` when, after it, a finding it answers gained a match (of its rule about
+  // the same thing), a newer reading it rests on, a verdict that went to it, raised it or names it, an
   // answer given or taken back, its clearing, or the end of an `expected` mark that a check
   // recorded; for a rule's finding, the same of the `verdict.suspicious` finding of its rule
   // about the same thing that it shows in `verdicts`, one raised since included. A match of the
   // finding's own rule does not refuse `expected`, which already quiets every later match of
-  // the rule; it refuses `seen` and `reopen`. One number covers every finding of the store, so
+  // the rule about the same thing; it refuses `seen` and `reopen`. One number covers every finding of the store, so
   // it covers both findings of a pair; when they were read in two answers, pass the smaller of
   // the two. Required with `--with` and, on `seen` and `expected`, with `--via agent` and
   // `--via app`. `Findings` and `Status` carry it too. Since 1.9.0.
@@ -694,7 +694,9 @@ message ReleaseFix {
 }
 
 // A published rule's matches. One finding stands for a rule on this Mac: a match of a rule whose
-// finding stands adds to it.
+// finding stands adds to it. Of a rule over items added to what starts by itself
+// (`FileEvent.launch_item`) one stands for each item, by its path, and is about that file
+// (`FindingRef.about_text`): an answer covers that item and no other. Since 1.78.0.
 message PublishedRuleMatched {
   Rule rule = 1;
   // How many events it matched since the finding was raised, for a sequence rule how many times

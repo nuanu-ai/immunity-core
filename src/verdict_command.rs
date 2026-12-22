@@ -507,9 +507,15 @@ fn record(
                     (rule, about)
                 }
                 About::Match { rule, .. } => {
+                    // What the core's own finding of the match is about, by the event read. One
+                    // no longer in the log cannot say, and is about the Mac.
                     let machine = crate::this_machine_or_named(tx)?;
-                    store::put_entity(tx, &machine)?;
-                    (rule.clone(), machine)
+                    let about = match &line {
+                        Some(Line::Read(e)) => e.about(&machine),
+                        _ => machine,
+                    };
+                    store::put_entity(tx, &about)?;
+                    (rule.clone(), about)
                 }
             };
             let (finding, raised) = findings::occur(

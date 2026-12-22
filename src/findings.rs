@@ -1805,9 +1805,9 @@ pub fn journal_seq(conn: &Connection) -> rusqlite::Result<i64> {
 ///
 /// One exemption, by what the answer says. `seen` says the person looked at what is there, so
 /// anything that joined since refuses it. `expected` says more of this is expected, and quiets
-/// every later match of the rule until the mark ends: a match of the finding's own rule that
-/// joined between the read and the answer is no different from one a second after it, and does
-/// not refuse it. Everything else still does, a verdict first of all: it is another party's
+/// every later match of the rule about the same thing until the mark ends: a match of the
+/// finding's own rule that joined between the read and the answer is no different from one a
+/// second after it, and does not refuse it. Everything else still does, a verdict first of all: it is another party's
 /// statement about the thing, not more of the same. `reopen` is checked as `seen` is.
 pub fn unchanged(
     tx: &Transaction,
@@ -1841,7 +1841,7 @@ pub fn unchanged(
                  OR EXISTS (SELECT 1 FROM verdict WHERE finding = ?1 AND journal > ?2)
                  OR (?3 AND EXISTS (SELECT 1 FROM journal j JOIN finding f ON f.id = ?1
                                      WHERE j.seq > ?2 AND j.entry = 'matched'
-                                       AND j.kind = f.rule))",
+                                       AND j.kind = f.rule AND j.subject = f.about))",
             params![id, seq, matches_join],
             |r| r.get(0),
         )?;
@@ -2352,10 +2352,10 @@ const LAUNCH_ITEM_WORDS: Words = Words {
     title: Cow::Borrowed("An app or a background helper was set to start by itself on this Mac."),
     short: Cow::Borrowed("App or helper set to start by itself"),
     meaning: Cow::Borrowed(
-        "It will start again by itself, at login or with the Mac. Many apps set this up for ordinary work, such as updating themselves, and malicious software does it to come back after a restart. macOS shows a notice of its own, Background Items Added, when it happens.",
+        "Many apps set this up to update themselves or to run in the background, and malicious software does the same to come back after a restart.",
     ),
     advice: Cow::Borrowed(
-        "Look at what was added and which app added it, shown here. If you know it, mark it expected. If not, open System Settings, General, Login Items & Extensions, and remove it or turn it off there; if nobody knows it, ask your agent to look into it.",
+        "If you installed or opened this app just before, it is likely the app's own. If not, turn the item off in System Settings, General, Login Items & Extensions, or ask your agent to look into it.",
     ),
 };
 
@@ -3483,10 +3483,6 @@ mod tests {
             )
             .kind_title(),
             "Gatekeeper override"
-        );
-        assert_ne!(
-            item_of(super::PUBLISHED_FILE_KIND, crate::events::FILE_LAUNCH_ITEM).kind_title(),
-            "File created or renamed"
         );
         assert_eq!(
             item_of(

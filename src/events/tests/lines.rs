@@ -1408,6 +1408,14 @@ fn an_item_added_to_what_starts_by_itself_is_read_with_its_path_and_one_not_made
             r#""item_url":"Contents/"#,
             r#""item_url":"https://example.com/"#,
         ),
+        (
+            r#""item_url":"Contents/"#,
+            r#""item_url":"%2e%2e/Other.app/"#,
+        ),
+        (
+            r#""executable_path":"Contents/"#,
+            r#""executable_path":"../Other.app/"#,
+        ),
         (r#""legacy":false"#, r#""legacy":null"#),
     ] {
         let changed = agent.replace(part, other);
@@ -1417,7 +1425,7 @@ fn an_item_added_to_what_starts_by_itself_is_read_with_its_path_and_one_not_made
 }
 
 #[test]
-fn an_app_set_to_start_by_itself_raises_one_finding_that_tells_it_and_a_list_in_a_launch_folder_none()
+fn an_item_set_to_start_by_itself_raises_a_finding_that_tells_it_and_a_list_in_a_launch_folder_none()
  {
     use crate::contract::v1::{self, LaunchItemType as T};
     let dir = crate::common::Scratch::new("launch-item-finding");
@@ -1439,31 +1447,35 @@ fn an_app_set_to_start_by_itself_raises_one_finding_that_tells_it_and_a_list_in_
     let first = "exec-20261222T100000-20261222T100000.jsonl";
     assert!(read_file(first, &silent).is_empty());
     let found = read_file("exec-20261222T110000-20261222T110000.jsonl", &fires);
-    assert_eq!(found.len(), 1);
-    assert!(found[0].rule.starts_with("immunity:"));
-    assert_eq!(found[0].severity, Some("high"));
+    assert_eq!(found.len(), 3);
+    assert!(found.iter().all(|f| f.rule.starts_with("immunity:")));
+    assert!(found.iter().all(|f| f.severity == Some("high")));
 
     // Read back from the store, the evidence is what the lines gave.
-    let f = crate::finding_answer::one(&conn, &found[0].id, &[], false, now)
-        .unwrap()
-        .unwrap();
-    let Some(v1::evidence::Body::PublishedRuleMatched(m)) =
-        f.evidence.as_ref().and_then(|e| e.body.as_ref())
-    else {
-        panic!("{f:?}");
-    };
-    let items: Vec<_> = (m.events.iter())
-        .map(|e| match &e.body {
-            Some(v1::event::Body::FileEvent(e)) => {
-                assert_eq!(e.action, v1::FileAction::BtmLaunchItemAdd as i32);
-                assert_eq!(e.attribute_text, None);
-                (e.path_text.as_str(), e.launch_item.as_ref().unwrap())
-            }
-            other => panic!("{other:?}"),
-        })
+    let whole: Vec<v1::Finding> = (found.iter())
+        .map(|f| crate::finding_answer::one(&conn, &f.id, &[], false, now))
+        .map(|f| f.unwrap().unwrap())
         .collect();
-    assert_eq!(items.len(), 3);
-    let (_, agent) = *(items.iter())
+    let item = |f: &v1::Finding| -> (String, v1::LaunchItem) {
+        let Some(v1::evidence::Body::PublishedRuleMatched(m)) =
+            f.evidence.as_ref().and_then(|e| e.body.clone())
+        else {
+            panic!("{f:?}");
+        };
+        let [
+            v1::Event {
+                body: Some(v1::event::Body::FileEvent(e)),
+            },
+        ] = &m.events[..]
+        else {
+            panic!("{m:?}");
+        };
+        assert_eq!(e.action, v1::FileAction::BtmLaunchItemAdd as i32);
+        assert_eq!(e.attribute_text, None);
+        (e.path_text.clone(), e.launch_item.clone().unwrap())
+    };
+    let items: Vec<_> = whole.iter().map(item).collect();
+    let (_, agent) = (items.iter())
         .find(|(_, i)| i.r#type == T::Agent as i32)
         .unwrap();
     let app = "/Applications/Example Helper.app";
@@ -1491,12 +1503,12 @@ fn an_app_set_to_start_by_itself_raises_one_finding_that_tells_it_and_a_list_in_
     );
     // A person is told each item by its path and by the app that added it, or by who asked
     // where macOS names no app, and never the service of macOS that carried it.
-    let text = crate::finding_text::finding(&f, &crate::screen::Screen::pipe());
-    for (path, item) in &items {
+    for (f, (path, item)) in whole.iter().zip(&items) {
+        let text = crate::finding_text::finding(f, &crate::screen::Screen::pipe());
         assert!(text.contains(path), "{text}");
         let by = item.app.as_ref().or(item.instigator.as_ref()).unwrap();
         assert!(text.contains(&by.executable_text), "{text}");
+        assert!(!text.contains("backgroundtaskmanagementd"), "{text}");
+        assert!(!text.contains("/usr/libexec/smd"), "{text}");
     }
-    assert!(!text.contains("backgroundtaskmanagementd"), "{text}");
-    assert!(!text.contains("/usr/libexec/smd"), "{text}");
 }

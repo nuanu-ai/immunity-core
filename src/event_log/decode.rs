@@ -155,10 +155,12 @@ fn launch(e: RawLaunch) -> Option<(String, LaunchItem)> {
     let app = item.app_url.as_deref();
     let app = app.and_then(|u| crate::file_url::path(u, None));
     let program = e.executable_path.filter(|p| !p.is_empty());
-    let program = program.map(|p| match app {
-        Some(app) if !p.starts_with('/') => format!("{app}/{p}"),
-        _ => p,
-    });
+    let program = match (program, app) {
+        // One that leads out of its app is no program of it: the event is not made out.
+        (Some(p), _) if !p.starts_with('/') && crate::file_url::leads_up(&p) => return None,
+        (Some(p), Some(app)) if !p.starts_with('/') => Some(format!("{app}/{p}")),
+        (program, _) => program,
+    };
     let item = LaunchItem {
         item_type: item.item_type,
         legacy: item.legacy?,

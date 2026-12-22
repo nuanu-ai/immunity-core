@@ -24,7 +24,6 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// What the reader looks for under the system root, as the plists and the install place it.
@@ -42,23 +41,6 @@ const LABELS: [&str; 4] = [
 /// of `audit_token_t` some builds wrote: pid 402, effective user 501 in both.
 const OBJECT: &str = r#"{"pid":402,"euid":501}"#;
 const LIST: &str = "[501,501,20,501,20,402,100001,9002]";
-
-/// Cached `collects` JSON extracted once from the shipped eslogger plist via Apple's `plutil`.
-fn cached_collects() -> &'static [u8] {
-    static COLLECTS_JSON: OnceLock<Vec<u8>> = OnceLock::new();
-    COLLECTS_JSON.get_or_init(|| {
-        let out = Command::new("/usr/bin/plutil")
-            .args(["-extract", "ProgramArguments", "json", "-o", "-"])
-            .arg(Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"))
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        // And the kind only Immunity Events asks for, so every kind is recorded.
-        let mut kinds: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
-        kinds.push("btm_launch_item_add".into());
-        serde_json::to_vec(&kinds).unwrap()
-    })
-}
 
 struct Dir(PathBuf);
 
@@ -94,7 +76,7 @@ impl Dir {
         self.install_before_file_events();
         let collects = self.root().join(COLLECTS);
         std::fs::create_dir_all(collects.parent().unwrap()).unwrap();
-        std::fs::write(&collects, cached_collects()).unwrap();
+        std::fs::write(&collects, common::cached_collects()).unwrap();
     }
 
     /// Lays the system root out as an install before file events did: the launch daemons of
@@ -9192,7 +9174,7 @@ fn uninstall_keep_log_stops_and_removes_the_daemons_keeps_every_file_in_the_fold
     for (name, mode) in INSTALLED {
         scripts.copy(name, &lib, mode, &[]);
     }
-    std::fs::write(lib.join("collects"), cached_collects()).unwrap();
+    std::fs::write(lib.join("collects"), common::cached_collects()).unwrap();
     std::fs::write(
         lib.join("log/exec-20260101T000000-20260101T000000.jsonl"),
         "{\"schema_version\":1,\"seq_num\":1}\n",

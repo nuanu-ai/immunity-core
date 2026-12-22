@@ -269,7 +269,7 @@ Why 25 rules evaluate in part: 1 SigmaHQ rule reads Windows-only `OriginalFileNa
 What a match does:
 
 - Every match counts hourly for a week and enters the queue for `immunity matches`.
-- `high` and `critical` rules raise one finding per rule (`sigma:<id>` or `elastic:<id>`); repeats add count and evidence. Confidence is `medium` for `stable` and `low` otherwise (no shipped rule is `stable`, so none is urgent).
+- `high` and `critical` rules raise one finding per rule (`sigma:<id>` or `elastic:<id>`); repeats add count and evidence. A rule over `btm_launch_item_add` raises one per item, by its path, so an answer covers that item and no other. Confidence is `medium` for `stable` and `low` otherwise (no shipped rule is `stable`, so none is urgent).
 - Lower-severity rules and Elastic behaviour rules (`LEVEL_NOT_STATED`, `raised: level_not_stated`, sorted after leveled rules) raise no finding by themselves.
 - Title, authors, ATT&CK techniques, source URL, and licence travel with findings and matches.
 

@@ -29,11 +29,17 @@ unsafe extern "C" {
 
 /// The absolute path `url` names, without a closing slash: of a file URL of this Mac, or of a
 /// relative one inside `folder`, a file URL of a folder. `None` for a URL of another scheme or
-/// host, a relative one with no folder or that leads out of it, and one that is not UTF-8.
+/// host, a relative one with no folder or that leads out of it, one whose path keeps a `..` once
+/// decoded, and one that is not UTF-8.
 pub fn path(url: &str, folder: Option<&str>) -> Option<String> {
     let local = |u: &str| u.starts_with("file:///");
     if local(url) {
         return resolved(url, None);
+    }
+    // A scheme or a host of its own (RFC 3986, 4.2) is not relative, whatever the base.
+    let first = url.split(['/', '?', '#']).next().unwrap_or_default();
+    if first.contains(':') || url.starts_with("//") {
+        return None;
     }
     let folder = folder.filter(|f| local(f))?;
     let inside = resolved(folder, None)? + "/";
@@ -76,7 +82,14 @@ fn resolved(url: &str, base: Option<&str>) -> Option<String> {
         .then(|| unsafe { CStr::from_ptr(buffer.as_ptr()) })?
         .to_str()
         .ok()
+        .filter(|p| !leads_up(p))
         .map(str::to_string)
+}
+
+/// Whether a component of `path` is `..`: the URL parser takes out those written plainly, never
+/// one that was percent-encoded.
+pub fn leads_up(path: &str) -> bool {
+    path.split('/').any(|c| c == "..")
 }
 
 #[cfg(test)]
@@ -103,6 +116,7 @@ mod tests {
             ("urn:oasis:names:specification:docbook:dtd:xml:4.1.2", None),
             ("file://server/x", None),
             ("Contents/x.plist", None),
+            ("file:///Applications/%2e%2e/Other", None),
             ("file:///%FF", None),
             ("", None),
         ] {
@@ -126,6 +140,13 @@ mod tests {
                 ("//g", None),
                 ("/g", None),
                 ("http://a/g", None),
+                ("http://example.org/Contents/g", None),
+                ("file://remote/Contents/g", None),
+                ("file:g", None),
+                ("//remote/g", None),
+                ("%2e%2e/Other", None),
+                ("Contents/%2E%2E/%2e%2e/Other", None),
+                ("a..b/..c", inside("a..b/..c")),
             ] {
                 assert_eq!(path(url, Some(&app)), want, "{url} in {app}");
             }

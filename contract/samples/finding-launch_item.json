@@ -1,5 +1,5 @@
 {
-  "advice": "Look at what was added and which app added it, shown here. If you know it, mark it expected. If not, open System Settings, General, Login Items & Extensions, and remove it or turn it off there; if nobody knows it, ask your agent to look into it.",
+  "advice": "If you installed or opened this app just before, it is likely the app's own. If not, turn the item off in System Settings, General, Login Items & Extensions, or ask your agent to look into it.",
   "answer": null,
   "answered_at": 1797938540,
   "answered_together": [],
@@ -102,7 +102,7 @@
     }
   },
   "finding": {
-    "about_text": "machine:mac",
+    "about_text": "file:machine:mac//Applications/Example Helper.app/Contents/Library/LaunchAgents/com.example.helper-agent.plist",
     "confidence": "low",
     "id": "fdd45ca7e34",
     "rule": "immunity:b8ea9fae-fa67-4e7b-b220-1592b1f242f2",
@@ -118,7 +118,7 @@
   "kind": "file event matched by a published rule",
   "kind_title": "Set to start by itself",
   "last_seen_at": 1797938539,
-  "meaning": "It will start again by itself, at login or with the Mac. Many apps set this up for ordinary work, such as updating themselves, and malicious software does it to come back after a restart. macOS shows a notice of its own, Background Items Added, when it happens.",
+  "meaning": "Many apps set this up to update themselves or to run in the background, and malicious software does the same to come back after a restart.",
   "no_longer_found": null,
   "no_longer_found_at": null,
   "project_text": null,
@@ -133,7 +133,7 @@
       "recorded_at": 1797938539,
       "run_id": "1797938539-195073000",
       "seq": 457,
-      "subject_text": "machine:mac"
+      "subject_text": "file:machine:mac//Applications/Example Helper.app/Contents/Library/LaunchAgents/com.example.helper-agent.plist"
     }
   ],
   "short_title": "App or helper set to start by itself",
@@ -143,5 +143,5 @@
   "title": "An app or a background helper was set to start by itself on this Mac.",
   "value_text": "App or Background Helper Set to Start by Itself, by Immunity Core",
   "verdicts": null,
-  "where_text": "mac"
+  "where_text": "/Applications/Example Helper.app/Contents/Library/LaunchAgents/com.example.helper-agent.plist"
 }

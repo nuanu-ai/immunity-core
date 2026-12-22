@@ -1831,3 +1831,49 @@ fn a_file_whose_reading_stopped_with_a_byte_left_is_never_listed_as_read_to_its_
     // A file read past the length taken at the start of the reading is listed where it stopped.
     assert_eq!(listed_len(10, 14, false), 14);
 }
+
+#[test]
+fn each_match_about_an_item_names_that_item_s_finding_whether_the_log_is_read_at_once_or_in_pieces()
+{
+    let sample = include_str!("../../../rules/immunity/launch_item_registered.fires.jsonl");
+    let added = |seq: u64, app: &str| {
+        let line = sample.lines().next().unwrap();
+        line.replace(r#""seq_num":2"#, &format!(r#""seq_num":{seq}"#))
+            .replace("/System/Applications/Calculator.app", app)
+            + "\n"
+    };
+    let root = installed("batch-items");
+    let text = added(1, "/A.app") + &high(1) + &added(2, "/B.app") + &added(3, "/A.app");
+    write_at(&root, &named(0), &text, NOW - 100);
+    let abouts = |conn: &Connection| -> Vec<String> {
+        conn.prepare(
+            "SELECT f.about FROM rule_line l JOIN finding f ON f.id = l.finding
+             WHERE l.rule LIKE 'immunity:%' ORDER BY l.seq",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+    let want = ["/A.app", "/B.app", "/A.app"].map(|p| format!("file:machine:mac/{p}"));
+
+    let (_d, mut conn) = store("batch-items-once");
+    let mut r = Reader::load(&conn, &root).unwrap();
+    r.relist(NOW, BATCH_BUDGET, |_, _| {});
+    write_reader(&mut conn, &mut r, NOW, true);
+    assert_eq!(abouts(&conn), want);
+
+    let (_d, mut conn) = store("batch-items-pieces");
+    let mut pieces = 0;
+    let tx = conn.transaction().unwrap();
+    crate::store::put_entity(&tx, "machine:mac").unwrap();
+    let rules = Rules::shipped();
+    read_with_budget(&tx, "r", "machine:mac", &root, NOW, rules, 1, |_| {
+        pieces += 1
+    })
+    .unwrap();
+    tx.commit().unwrap();
+    assert!(pieces > 2, "{pieces}");
+    assert_eq!(abouts(&conn), want);
+}

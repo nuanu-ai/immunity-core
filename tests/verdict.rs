@@ -86,20 +86,6 @@ fn cached_npm_zip() -> &'static [u8] {
     ZIP.get_or_init(|| build_npm_zip(now() - 3600))
 }
 
-/// Cached `collects` JSON extracted once from the shipped eslogger plist via Apple's `plutil`.
-fn cached_collects() -> &'static [u8] {
-    static COLLECTS_JSON: OnceLock<Vec<u8>> = OnceLock::new();
-    COLLECTS_JSON.get_or_init(|| {
-        let out = Command::new("/usr/bin/plutil")
-            .args(["-extract", "ProgramArguments", "json", "-o", "-"])
-            .arg(Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"))
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        out.stdout
-    })
-}
-
 /// An invented Mac: a home folder with one project, a system root with the collector, the
 /// malicious-package records, and a store beside them.
 struct Mac(PathBuf);
@@ -187,7 +173,7 @@ impl Mac {
         .unwrap();
         let collects = self.root().join(COLLECTS);
         std::fs::create_dir_all(collects.parent().unwrap()).unwrap();
-        std::fs::write(&collects, cached_collects()).unwrap();
+        std::fs::write(&collects, common::cached_collects()).unwrap();
     }
 
     /// Appends a line to the log; its offset.
@@ -6394,4 +6380,160 @@ fn a_verdict_about_a_match_of_a_generation_that_went_is_gone_whatever_the_file_o
         "match_gone",
         2,
     );
+}
+
+/// Immunity Core's own rule for an app or a helper set to start by itself.
+const LAUNCH_ITEM: &str = "immunity:b8ea9fae-fa67-4e7b-b220-1592b1f242f2";
+
+/// The line numbered `seq` of an app at `app`, a path, added to what opens at login.
+fn added(seq: u64, app: &str) -> String {
+    let samples = include_str!("../rules/immunity/launch_item_registered.fires.jsonl");
+    let mut line: Value = serde_json::from_str(samples.lines().next().unwrap()).unwrap();
+    line["seq_num"] = json!(seq);
+    line["event"]["btm_launch_item_add"]["item"]["item_url"] = json!(format!("file://{app}/"));
+    format!("{line}\n")
+}
+
+/// The findings of `LAUNCH_ITEM`, each by the path it shows, with its id and state.
+fn items(mac: &Mac) -> std::collections::BTreeMap<String, (String, String)> {
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    (mac.findings()["findings"].as_array().unwrap().iter())
+        .filter(|f| f["finding"]["rule"] == LAUNCH_ITEM)
+        .map(|f| {
+            let r = &f["finding"];
+            (text(&f["where_text"]), (text(&r["id"]), text(&r["state"])))
+        })
+        .collect()
+}
+
+#[test]
+fn each_item_set_to_start_by_itself_raises_its_own_finding_and_an_item_added_again_joins_its_own() {
+    let mac = Mac::new("items-apart");
+    let home = mac.home().display().to_string();
+    let own = format!("{home}/Applications/Own.app");
+    mac.append(&(added(1, "/Applications/One.app") + &added(2, "/Applications/Two.app")));
+    mac.append(&(added(3, "/Applications/One.app") + &added(4, &own)));
+    mac.run();
+    let found = items(&mac);
+    let places: Vec<&str> = found.keys().map(String::as_str).collect();
+    // One in the home folder is named as every file there is.
+    assert_eq!(
+        places,
+        [
+            "/Applications/One.app",
+            "/Applications/Two.app",
+            "~/Applications/Own.app"
+        ]
+    );
+    let one = &found["/Applications/One.app"].0;
+    let two = &found["/Applications/Two.app"].0;
+    let kept = |id: &str| {
+        let p = mac.finding(id)["evidence"]["published_rule_matched"].clone();
+        let paths: Vec<Value> = (p["events"].as_array().unwrap().iter())
+            .map(|e| e["file_event"]["path_text"].clone())
+            .collect();
+        (p["matches"].clone(), paths)
+    };
+    let app = json!("/Applications/One.app");
+    assert_eq!(kept(one), (json!(2), vec![app.clone(), app]));
+    assert_eq!(kept(two), (json!(1), vec![json!("/Applications/Two.app")]));
+    // Each match names the finding of its own item, and this Mac holds them all.
+    let m = mac.matches();
+    let went: Vec<&Value> = (m["matches"].as_array().unwrap().iter())
+        .map(|m| &m["findings"][0]["id"])
+        .collect();
+    let own = &found["~/Applications/Own.app"].0;
+    assert_eq!(went, [one, two, one, own]);
+    let machine = mac.json(&["machine", "mac"]);
+    let held = machine["findings"].as_array().unwrap();
+    for (id, _) in found.values() {
+        assert!(held.iter().any(|f| f["id"] == id.as_str()), "{machine:#}");
+    }
+}
+
+#[test]
+fn an_item_marked_expected_stays_quiet_when_added_again_and_another_item_still_raises() {
+    let mac = Mac::new("items-expected");
+    mac.append(&added(1, "/Applications/One.app"));
+    mac.run();
+    let one = items(&mac)["/Applications/One.app"].0.clone();
+    given(
+        &mac,
+        &one,
+        &["expected", "--reason", "invented: my own app"],
+    );
+    mac.append(&(added(2, "/Applications/One.app") + &added(3, "/Applications/Two.app")));
+    mac.run();
+    let found = items(&mac);
+    assert_eq!(found.len(), 2);
+    assert_eq!(
+        found["/Applications/One.app"],
+        (one.clone(), "expected".into())
+    );
+    let (two, state) = &found["/Applications/Two.app"];
+    assert_eq!(state, "open");
+    assert!(mac.shown(&one).is_none() && mac.shown(two).is_some());
+}
+
+#[test]
+fn an_answer_about_one_item_is_refused_by_that_item_added_again_and_never_by_another() {
+    let mac = Mac::new("items-read");
+    mac.append(&added(1, "/Applications/One.app"));
+    mac.run();
+    let one = items(&mac)["/Applications/One.app"].0.clone();
+    let seq = read(&mac);
+    mac.append(&added(2, "/Applications/Two.app"));
+    mac.run();
+    given(&mac, &one, &["seen", "--journal-seq", &seq]);
+    let two = items(&mac)["/Applications/Two.app"].0.clone();
+    let seq = read(&mac);
+    mac.append(&added(3, "/Applications/Two.app"));
+    mac.run();
+    refused_answer(
+        &mac,
+        &two,
+        &["seen", "--journal-seq", &seq],
+        "changed_since_read",
+        Some(two.as_str()),
+    );
+}
+
+#[test]
+fn a_suspicious_verdict_about_an_item_s_match_is_about_that_item_as_the_core_s_finding_is() {
+    let mac = Mac::new("items-verdict");
+    mac.append(&(added(1, "/Applications/One.app") + &added(2, "/Applications/Two.app")));
+    mac.run();
+    let store = mac.store_id();
+    let matches = mac.matches();
+    let raised = |n: usize| {
+        let m = &matches["matches"][n];
+        let position = m["position"].as_str().unwrap();
+        let r = mac.send(&about_match(&store, position, LAUNCH_ITEM, "suspicious"));
+        let about = r["recorded"]["finding"]["about_text"].clone();
+        assert_eq!(about, m["findings"][0]["about_text"], "{r:#}");
+        (r["recorded"]["raised"].clone(), about)
+    };
+    let (one, two) = (raised(0), raised(1));
+    assert_eq!((&one.0, &two.0), (&json!(true), &json!(true)));
+    assert_ne!(one.1, two.1);
+}
+
+#[test]
+fn a_rule_the_collector_here_gives_no_events_for_says_so_in_the_whole_listing() {
+    let mac = Mac::new("rules-idle");
+    let collects = mac.root().join(COLLECTS);
+    let kinds = r#"["exec","create","rename","deleteextattr","gatekeeper_user_override"]"#;
+    let row = |kinds: &str| {
+        std::fs::write(&collects, kinds).unwrap();
+        mac.append(&dd(1));
+        mac.run();
+        let out = mac.command(&["rules", "--all"]).output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let title = "App or Background Helper Set to Start by Itself";
+        let row = text.lines().find(|l| l.contains(title)).unwrap();
+        row.rsplit("in full").next().unwrap().trim().to_string()
+    };
+    assert!(!row(kinds).is_empty());
+    let all = kinds.replace(']', r#","btm_launch_item_add"]"#);
+    assert!(row(&all).is_empty());
 }
