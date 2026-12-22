@@ -429,7 +429,9 @@ impl Pass2 {
                 self.pending_markers += u64::from(matches!(line, Line::Marker));
                 Continue(())
             }
-            Ok(Line::Other | Line::Started { .. } | Line::Attached(_)) => Continue(()),
+            Ok(Line::Other | Line::Started { .. } | Line::Attached(_) | Line::ConnectionsLost) => {
+                Continue(())
+            }
         }
     }
 

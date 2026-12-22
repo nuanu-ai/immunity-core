@@ -101,7 +101,8 @@
 //! writes to is not kept fresh by them (`Connections`). Whether a writer is there is what the kernel says: the open
 //! of the pipe returns when one opens it, and a read of nothing is that it went. Each is a line
 //! of its own in the log, `{"schema_version":1,"event":{"connections":{"at":N,"attached":B}}}`,
-//! and a run that begins with a writer there says so first.
+//! and a run that begins with a writer there says so first. For connections lost here, how many is
+//! not known, stands `{"schema_version":1,"event":{"connections_lost":{}}}`.
 //!
 //! It writes what it holds whenever what its input had ready holds no whole line more, so no
 //! line waits for a later one, and lines that arrive together leave together.
@@ -1096,10 +1097,8 @@ pub(crate) fn run<R: Read, W: Write>(
 ) -> Result<End, Failure> {
     connections.begin();
     let ended = lines(input, output, bound, held, connections);
-    let mut out = Vec::new();
-    connections.end(&mut out);
+    connections.end();
     let ended = ended?;
-    output.write_all(&out).map_err(failure_of)?;
     output.flush().map_err(failure_of)?;
     Ok(ended)
 }
@@ -1238,15 +1237,12 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::connections::{CONNECTION_LINE, connection_line};
     use super::*;
-    use std::fs::File;
     use std::sync::Mutex;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     /// A program start as eslogger writes one, keys in its order, with invented content and an
     /// environment.
-    const START: &str = concat!(
+    pub(super) const START: &str = concat!(
         r#"{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":1,"#,
         r#""time":"2026-10-04T00:00:02.000002Z","process":{"executable":{"path":"/bin/zsh","#,
         r#""path_truncated":false},"audit_token":{"pid":401,"pidversion":9401,"euid":501,"#,
@@ -1256,10 +1252,10 @@ mod tests {
     );
 
     /// The time of the invented file events.
-    const TIME: &str = "2026-10-04T00:00:02.000002Z";
+    pub(super) const TIME: &str = "2026-10-04T00:00:02.000002Z";
 
     /// A program start numbered `seq`: `START` with its numbers changed.
-    fn started(seq: u64) -> String {
+    pub(super) fn started(seq: u64) -> String {
         START.replacen(
             r#""seq_num":1,"global_seq_num":1,"#,
             &format!(r#""seq_num":{seq},"global_seq_num":{seq},"#),
@@ -1303,7 +1299,7 @@ mod tests {
     }
 
     /// A bound for the tests of the rules, in bytes, and half of it.
-    const BOUND: u64 = 64 << 20;
+    pub(super) const BOUND: u64 = 64 << 20;
     const HALF: u64 = BOUND / 2;
 
     /// The lines written for `input`, run with `bound` in bytes and, at each look in turn, the
@@ -1333,7 +1329,7 @@ mod tests {
     }
 
     /// The line kept of `line`, written whole.
-    fn whole(line: &str) -> String {
+    pub(super) fn whole(line: &str) -> String {
         filtered(line.as_bytes(), u64::MAX, &[]).remove(0)
     }
 
@@ -1346,7 +1342,7 @@ mod tests {
 
     /// The output of a run, shared with the input that looks at it.
     #[derive(Clone, Default)]
-    struct Shared(std::sync::Arc<Mutex<Vec<u8>>>);
+    pub(super) struct Shared(pub(super) std::sync::Arc<Mutex<Vec<u8>>>);
 
     impl Write for Shared {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
@@ -1661,271 +1657,5 @@ mod tests {
             ended(std::io::ErrorKind::PermissionDenied),
             Err(Failure::Write(_))
         ));
-    }
-
-    /// A connection as its writer gives one, numbered `seq`, at `time`, with `more` in it.
-    fn connection(seq: u64, time: &str, more: &str) -> String {
-        format!(
-            r#"{{"schema_version":1,"seq_num":{seq},"time":"{time}","event":{{"connection":{{"pid":402,"pid_version":9002,"direction":"out","protocol":6,"remote_address":"198.51.100.7","remote_port":443{more}}}}}}}"#
-        )
-    }
-
-    /// The marker without its time.
-    fn came(attached: bool) -> String {
-        format!(r#""attached":{attached}}}}}}}"#)
-    }
-
-    /// A run of the filter in a thread, its sensor a pipe the test writes and its connections'
-    /// a FIFO in a folder of its own.
-    struct Running {
-        dir: std::path::PathBuf,
-        sensor: Option<std::io::PipeWriter>,
-        output: Shared,
-        connections: &'static Connections,
-        run: Option<std::thread::JoinHandle<bool>>,
-    }
-
-    impl Running {
-        fn new(name: &str, hold: Duration) -> Running {
-            let dir = std::env::temp_dir().join(format!("filter-{name}-{}", std::process::id()));
-            std::fs::create_dir(&dir).unwrap();
-            let fifo = dir.join("connections.fifo");
-            let made = std::process::Command::new("/usr/bin/mkfifo")
-                .arg(&fifo)
-                .status();
-            assert!(made.unwrap().success());
-            let connections: &'static Connections = Box::leak(Box::new(Connections::new(hold)));
-            std::thread::spawn(move || connections.listen(&fifo));
-            let (input, sensor) = std::io::pipe().unwrap();
-            let output = Shared::default();
-            let mut sink = output.clone();
-            let run = std::thread::spawn(move || {
-                let mut input = BufReader::new(input);
-                run(&mut input, &mut sink, BOUND, || None, connections).is_ok()
-            });
-            Running {
-                dir,
-                sensor: Some(sensor),
-                output,
-                connections,
-                run: Some(run),
-            }
-        }
-
-        fn says(&mut self, line: &str) {
-            writeln!(self.sensor.as_ref().unwrap(), "{line}").unwrap();
-        }
-
-        /// A writer that opens the pipe without waiting, as one has to.
-        fn writer(&self) -> File {
-            use std::os::unix::fs::OpenOptionsExt;
-            let fifo = self.dir.join("connections.fifo");
-            let begun = Instant::now();
-            loop {
-                let mut open = std::fs::OpenOptions::new();
-                match open.write(true).custom_flags(libc::O_NONBLOCK).open(&fifo) {
-                    Ok(f) => return f,
-                    Err(e) => assert!(begun.elapsed() < Duration::from_secs(20), "{e}"),
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-
-        /// Waits until `n` lines are held.
-        fn holds(&self, n: usize) {
-            let begun = Instant::now();
-            while self.connections.held() != n {
-                assert!(begun.elapsed() < Duration::from_secs(20), "{n}");
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-
-        /// The lines written, once there are `n`.
-        fn wrote(&self, n: usize) -> Vec<String> {
-            let begun = Instant::now();
-            loop {
-                let text = String::from_utf8(self.output.0.lock().unwrap().clone()).unwrap();
-                let lines: Vec<String> = text.lines().map(str::to_string).collect();
-                if lines.len() >= n {
-                    return lines;
-                }
-                assert!(begun.elapsed() < Duration::from_secs(20), "{lines:?}");
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-
-        /// The sensor ends, and with it the run: everything written.
-        fn ended(mut self) -> Vec<String> {
-            self.sensor = None;
-            assert!(self.run.take().unwrap().join().unwrap());
-            self.wrote(0)
-        }
-    }
-
-    impl Drop for Running {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    #[test]
-    fn a_connection_is_written_after_the_starts_before_it_though_it_came_first() {
-        // Both in one millisecond. A line of the same time does not let it go, one later does,
-        // whatever that line is of, and one let go keeps the order it came in.
-        let mut r = Running::new("order", HOLD);
-        r.says(&started(1));
-        r.wrote(1);
-        let mut w = r.writer();
-        let mine = connection(1, "2026-10-04T00:00:02.0005Z", "");
-        let next = connection(2, "2026-10-04T00:00:02.0004Z", r#","local_port":50000"#);
-        write!(w, "{mine}\n{next}\n").unwrap();
-        r.holds(3);
-        let at = |seq, time: &str| started(seq).replacen(TIME, time, 1);
-        r.says(&at(2, "2026-10-04T00:00:02.000499Z"));
-        r.says(&at(3, "2026-10-04T00:00:02.000500Z"));
-        r.says(r#"{"schema_version":1,"time":"2026-10-04T00:00:02.000501Z","event":{"fork":{}}}"#);
-        let got = r.ended();
-        assert!(got[1].ends_with(&came(true)), "{}", got[1]);
-        assert!(got[2].contains(r#""seq_num":2,"global"#), "{}", got[2]);
-        assert!(got[3].contains(r#""seq_num":3,"global"#), "{}", got[3]);
-        assert_eq!(got[4..6], [mine, next]);
-        assert!(got[6].contains("fork"), "{}", got[6]);
-    }
-
-    #[test]
-    fn a_connection_held_so_long_is_written_with_the_next_line_and_never_while_the_sensor_is_silent()
-     {
-        // A sensor far behind passes its time too late. A silent one leaves the log not written
-        // to, which is what tells that nothing is recorded.
-        let hold = Duration::from_millis(200);
-        let mut r = Running::new("hold", hold);
-        r.says(&started(1));
-        r.wrote(1);
-        let mut w = r.writer();
-        let line = connection(1, "2026-10-04T00:00:03Z", "");
-        writeln!(w, "{line}").unwrap();
-        r.holds(2);
-        std::thread::sleep(2 * hold);
-        assert_eq!(r.wrote(0).len(), 1);
-        r.says(&started(2));
-        let got = r.wrote(4);
-        assert!(got[1].ends_with(&came(true)), "{}", got[1]);
-        assert_eq!(got[2], line);
-        assert!(got[3].contains(r#""seq_num":2,"global"#), "{}", got[3]);
-    }
-
-    #[test]
-    fn nothing_is_written_of_a_run_in_which_the_sensor_says_nothing() {
-        // As an eslogger macOS refuses: the log not written to is what tells it.
-        let r = Running::new("refused", HOLD);
-        let mut w = r.writer();
-        writeln!(w, "{}", connection(1, TIME, "")).unwrap();
-        r.holds(2);
-        assert!(r.ended().is_empty());
-    }
-
-    #[test]
-    fn that_a_writer_came_and_went_is_written_each_time_and_nothing_between_two_is_lost() {
-        let mut r = Running::new("markers", HOLD);
-        r.says(&started(1));
-        r.wrote(1);
-        for n in 0..3u64 {
-            let mut w = r.writer();
-            writeln!(w, "{}", connection(n, "2026-10-04T00:00:01Z", "")).unwrap();
-            drop(w);
-            r.holds(3);
-            r.says(&started(2 + n));
-            let from = 1 + 4 * n as usize;
-            let got = r.wrote(from + 4);
-            let got = &got[from..];
-            let (at, said) = got[0].split_once(",\"attached\"").unwrap();
-            let at = at.rsplit_once(':').unwrap().1.parse::<u64>().unwrap();
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-            assert!(now.as_secs() - at < 60, "{at}");
-            assert_eq!(format!("\"attached\"{said}"), came(true));
-            assert_eq!(got[1], connection(n, "2026-10-04T00:00:01Z", ""));
-            assert!(got[2].ends_with(&came(false)), "{}", got[2]);
-        }
-    }
-
-    #[test]
-    fn a_run_begins_with_the_writer_that_is_there_already() {
-        let connections = Connections::new(HOLD);
-        connections.attached(Some(7));
-        let mut output = Vec::new();
-        for _ in 0..2 {
-            let line = format!("{START}\n");
-            let mut input = BufReader::new(line.as_bytes());
-            assert!(run(&mut input, &mut output, BOUND, || None, &connections).is_ok());
-        }
-        let text = String::from_utf8(output).unwrap();
-        let there = r#"{"schema_version":1,"event":{"connections":{"at":7,"attached":true}}}"#;
-        assert_eq!(text, format!("{there}\n{}\n", whole(START)).repeat(2));
-    }
-
-    #[test]
-    fn a_line_of_a_connection_too_long_or_not_of_the_form_is_the_marker_and_the_next_is_read() {
-        let good = connection(
-            9,
-            "2026-10-04T00:00:01Z",
-            r#","remote_name":"www.example.com""#,
-        );
-        let name = |n: usize| {
-            let more = format!(r#","remote_name":"{}""#, "a".repeat(n));
-            connection(1, TIME, &more)
-        };
-        let short = CONNECTION_LINE as usize - 1 - name(0).len();
-        assert_eq!(
-            connection_line(name(short).as_bytes()).unwrap().0.len(),
-            4095
-        );
-        let of = |from: &str, to: &str| good.replacen(from, to, 1);
-        for bad in [
-            name(short + 1),
-            name(20_000),
-            "not json".into(),
-            of(r#""schema_version":1"#, r#""schema_version":2"#),
-            of(r#""seq_num":9"#, r#""seq_num":-9"#),
-            of(r#""seq_num":9"#, r#""seq_num":9007199254740992"#),
-            of("2026-10-04T00:00:01Z", "2026-10-04 00:00:01Z"),
-            of("2026-10-04T00:00:01Z", "2026-10-04T00:00:01"),
-            of("2026-10-04T00:00:01Z", "2026-10-04T00:00Z"),
-            of(r#""pid":402"#, r#""pid":"402""#),
-            of(r#""pid_version":9002,"#, ""),
-            of("198.51.100.7", "www.example.com"),
-            of(r#""remote_port":443"#, r#""remote_port":65536"#),
-            of(
-                r#""remote_name":"#,
-                r#""local_address":"none","remote_name":"#,
-            ),
-            of(r#""direction":"out""#, r#""direction":"both""#),
-            of(r#""event":{"#, r#""event":{"started":{},"#),
-        ] {
-            let mut r = Running::new("form", HOLD);
-            r.says(&started(1));
-            r.wrote(1);
-            let mut w = r.writer();
-            let (bad, good) = (format!("{bad}\n"), format!("{good}\n"));
-            for part in bad.as_bytes().chunks(4096).chain([good.as_bytes()]) {
-                while let Err(e) = w.write_all(part) {
-                    assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
-                }
-            }
-            r.holds(3);
-            let got = r.ended();
-            assert_eq!(
-                got[2..],
-                [r#"{"unreadable":true}"#, good.trim_end()],
-                "{bad}"
-            );
-        }
-        // What the form does not name is not written on.
-        let more = of(r#""pid":402"#, r#""invented":"x","pid":402"#);
-        assert_eq!(connection_line(more.as_bytes()).unwrap().0, good.as_bytes());
-        let begun = r#"{"schema_version":1,"seq_num":0,"time":"2026-10-04T00:00:01Z","event":{"started":{}}}"#;
-        assert_eq!(
-            connection_line(begun.as_bytes()).unwrap().0,
-            begun.as_bytes()
-        );
     }
 }

@@ -123,8 +123,16 @@ fn no_rule_about_connections_watches_before_a_writer_came_once_it_went_or_in_a_n
     check(&mut conn, None, "it went");
     connected(&root, &[attached(Some(NOW - 5))]);
     check(&mut conn, Some(NOW - 5), "another came");
+    // A look at the files takes it away before a line of the new run is read.
     let again = start(1, 5_000, &["x"], "k").line();
+    let looked = |conn: &Connection| {
+        let source = source_now(conn, &root, NOW).unwrap();
+        let served = level::serve(level(conn, NOW).unwrap(), None, Some(&source), NOW);
+        served.unwrap().files.kinds[CONNECTION_AT].collected
+    };
+    assert!(looked(&conn));
     logged(&root, &[(file(1, 1), again)]);
+    assert!(!looked(&conn));
     check(&mut conn, None, "a new run of the collector");
 }
 
@@ -159,6 +167,44 @@ fn a_gap_in_the_numbering_and_a_writer_started_again_are_a_loss_until_a_check() 
     assert_eq!(day(&conn), (4, 2, 1, 0));
     // Program starts lost nothing by it.
     assert!(now(&conn).last_day.whole());
+}
+
+#[test]
+fn a_writer_that_went_is_a_loss_until_a_check_and_one_that_only_came_is_none() {
+    let rules = invented(&[]);
+    let (_dir, root, mut conn) = store("conn-went");
+    program(&root, 1);
+    connected(&root, &[attached(Some(NOW - 9))]);
+    whole(&mut conn, &root, rules);
+    assert_eq!(day(&conn), (0, 0, 0, 0));
+    assert!(!now(&conn).lost_since_check());
+    connected(&root, &[attached(None)]);
+    whole(&mut conn, &root, rules);
+    assert_eq!(day(&conn), (0, 0, 1, 0));
+    assert!(now(&conn).lost_since_check());
+    // One that went and came again before a line could say so is told by the next alone.
+    connected(&root, &[attached(Some(NOW - 5)), attached(Some(NOW - 4))]);
+    whole(&mut conn, &root, rules);
+    assert_eq!(day(&conn), (0, 0, 2, 0));
+    assert!(now(&conn).last_day.whole());
+}
+
+#[test]
+fn connections_lost_in_the_filter_are_a_loss_of_their_own_and_hide_none_of_program_starts() {
+    let rules = invented(&[]);
+    let (_dir, root, mut conn) = store("conn-lost");
+    let lost = json!({"schema_version": 1, "event": {"connections_lost": {}}}).to_string();
+    let unread = json!({"unreadable": true}).to_string();
+    program(&root, 1);
+    connected(&root, &[connection(1, 2_000, 1, json!({})), lost]);
+    // Two starts are missing, one of them the line that could not be read: a gap between two
+    // connections takes none of it.
+    connected(&root, &[unread, connection(3, 2_500, 1, json!({}))]);
+    connected(&root, &[start(4, 3_000, &["x"], "k").line()]);
+    whole(&mut conn, &root, rules);
+    assert_eq!(day(&conn), (2, 1, 1, 0));
+    let starts = now(&conn).last_day;
+    assert_eq!((starts.lost, starts.unreadable), (1, 1));
 }
 
 #[test]
@@ -490,31 +536,60 @@ fn a_connection_is_not_joined_to_a_start_of_an_earlier_run_nor_to_one_whose_time
     assert_eq!(recorded(&conn), expected);
 }
 
+/// The rows of matches alone.
+fn matched(conn: &Connection) -> Vec<String> {
+    let rows = recorded(conn).into_iter();
+    rows.filter(|r| r.contains("not_judged=false")).collect()
+}
+
 #[test]
-fn a_connection_after_the_time_of_a_step_moves_no_clock_and_one_before_it_completes_nothing() {
-    let rules = invented(&[
-        rule_file("beacon", &["x", "c:198.51.100.7"], &["host.id"], "9s"),
-        rule_file("starts", &["x", "y"], &["host.id"], "9s"),
-    ]);
+fn a_connection_a_moment_before_the_step_before_it_completes_nothing_and_leaves_it_pending() {
+    let rules = invented(&[rule_file(
+        "beacon",
+        &["x", "c:198.51.100.7"],
+        &["host.id"],
+        "9s",
+    )]);
     let (_dir, root, mut conn) = store("conn-back");
     let begins = connected(
         &root,
         &[
             start(1, 20_000, &["x"], "k").line(),
-            // Its writer was ten seconds late with it, and an hour ahead with the next.
-            connection(1, 10_000, 1, json!({})),
-            connection(2, 3_600_000, 1, json!({})),
-            start(2, 21_000, &["y"], "k").line(),
-            connection(3, 22_000, 1, json!({})),
+            connection(1, 19_500, 1, json!({})),
+            connection(2, 22_000, 1, json!({})),
         ],
     );
     whole(&mut conn, &root, rules);
-    let completed: Vec<String> = (recorded(&conn).into_iter())
-        .filter(|r| r.contains("not_judged=false"))
-        .collect();
     let steps = format!("{}:{}", file(0, 0), begins[0]);
-    let starts = row(&file(0, 0), begins[3], "elastic:starts", false, &steps);
-    assert_eq!(completed, [starts]);
+    let one = row(&file(0, 0), begins[2], "elastic:beacon", false, &steps);
+    assert_eq!(matched(&conn), [one]);
+}
+
+#[test]
+fn a_reader_begun_anew_finds_the_step_of_a_connection_no_start_stands_near() {
+    let rules = invented(&[rule_file(
+        "after",
+        &["c:198.51.100.7", "y"],
+        &["host.id"],
+        "9s",
+    )]);
+    let (_dir, root, mut conn) = store("conn-anew");
+    let begins = connected(
+        &root,
+        &[
+            start(1, 1_000, &["x"], "k").line(),
+            connection(1, 11_000, 1, json!({})),
+            start(2, 12_000, &["x"], "k").line(),
+        ],
+    );
+    whole(&mut conn, &root, rules);
+    assert!(matched(&conn).is_empty());
+    // `whole` reads with a reader that knows only the store.
+    let last = connected(&root, &[start(3, 15_000, &["y"], "k").line()]);
+    whole(&mut conn, &root, rules);
+    let steps = format!("{}:{}", file(0, 0), begins[1]);
+    let one = row(&file(0, 0), last[0], "elastic:after", false, &steps);
+    assert_eq!(matched(&conn), [one]);
 }
 
 #[test]

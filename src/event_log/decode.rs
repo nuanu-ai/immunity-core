@@ -27,6 +27,8 @@ pub enum Line {
     Started { seq: u64 },
     /// The writer of the connections is on their pipe since this time, or, `None`, went.
     Attached(Option<i64>),
+    /// The filter lost connections here, how many is not known.
+    ConnectionsLost,
     /// A message of another kind.
     Other,
     /// Not a JSON object.
@@ -128,7 +130,10 @@ pub(crate) fn kind_of(bytes: &[u8]) -> Option<&[u8]> {
 /// Whether a line of this kind (`kind_of`) is of the connections' pipe and not of eslogger: its
 /// time and its numbering are its writer's, and say nothing of the sensor.
 pub(crate) fn of_connections(kind: &[u8]) -> bool {
-    matches!(kind, b"connection" | b"started" | b"connections")
+    matches!(
+        kind,
+        b"connection" | b"started" | b"connections" | b"connections_lost"
+    )
 }
 
 /// Reads one line of the connections' pipe, as the filter writes it.
@@ -141,9 +146,10 @@ fn connection_line(bytes: &[u8]) -> Line {
         event: Body,
     }
     #[derive(serde::Deserialize)]
-    #[serde(rename_all = "lowercase")]
+    #[serde(rename_all = "snake_case")]
     enum Body {
         Connections { at: i64, attached: bool },
+        ConnectionsLost {},
         Started {},
         Connection(serde_json::Value),
     }
@@ -152,6 +158,7 @@ fn connection_line(bytes: &[u8]) -> Line {
     };
     match e.event {
         Body::Connections { at, attached } => Line::Attached(attached.then_some(at)),
+        Body::ConnectionsLost {} => Line::ConnectionsLost,
         Body::Started {} => Line::Started { seq: e.seq_num },
         Body::Connection(body) => Line::File {
             kind: CONNECTION_AT,

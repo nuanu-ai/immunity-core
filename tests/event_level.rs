@@ -8519,11 +8519,11 @@ fn a_loss_of_connections_leaves_this_mac_watched_in_part_until_a_check() {
         ("whole", started() + &one(1) + &one(2), (0, 0)),
         ("gap", started() + &one(1) + &one(4), (2, 0)),
         ("again", one(1) + &started() + &one(1), (0, 1)),
-        // The line that could not be read is the one its number is missing for.
+        // What the filter could not take, whether or not a number is missing after it.
         (
-            "unreadable",
-            one(1) + "{\"unreadable\":true}\n" + &one(3),
-            (0, 0),
+            "dropped",
+            one(1) + "{\"schema_version\":1,\"event\":{\"connections_lost\":{}}}\n",
+            (0, 1),
         ),
     ] {
         let dir = with(&format!("connections-{tag}"), &text);

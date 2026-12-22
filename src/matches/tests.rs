@@ -1251,6 +1251,7 @@ fn a_start_not_judged_keeps_the_collector_from_running_for_a_reader_that_reads_o
         collects: true,
         kinds: std::array::from_fn(|_| Ok(())),
         waiting: false,
+        new_run: false,
         foreign: 0,
     };
     let source = events::Source::Read(Box::new(looked));

@@ -12,7 +12,7 @@ use crate::event_log::files::{
 };
 use crate::event_log::types::ProcessStart;
 use crate::event_log::{CONNECTION_AT, FILE_KINDS, Keeps};
-use crate::sigma::{Judgement, Rules, Subject};
+use crate::sigma::{Judgement, Kind, Rules, Subject};
 use std::io::{BufRead, BufReader};
 use std::ops::ControlFlow;
 use std::os::unix::fs::MetadataExt;
@@ -151,7 +151,7 @@ impl Into<'_> {
     /// Takes in which of `KEEPS` one event of `kind`, at `timestamp`, holds the key of (`kept`)
     /// and a value under (`filled`): into what arrives, when this file speaks of it, and into what
     /// the judged lines lacked.
-    fn keeps(&mut self, kind: crate::sigma::Kind, kept: Keeps, filled: Keeps, timestamp: &str) {
+    fn keeps(&mut self, kind: Kind, kept: Keeps, filled: Keeps, timestamp: &str) {
         if let Some(arrivals) = self.arrivals.as_deref_mut() {
             arrivals.line(kind, kept, filled, second_of(timestamp, self.now));
         }
@@ -203,18 +203,6 @@ fn load_parent_args(root: &Path, s: &mut ProcessStart) -> std::io::Result<()> {
     let token = s.who.parent.clone();
     if let Some(p) = s.parent_seen.as_deref_mut() {
         crate::parents::read_args(root, p, &token).map_err(std::io::Error::other)?;
-    }
-    Ok(())
-}
-
-/// Gives a connection the program start of its process, when the log holds it.
-fn join(
-    table: &crate::parents::Table,
-    root: &Path,
-    e: &mut crate::event_log::types::FileEvent,
-) -> std::io::Result<()> {
-    if e.connection.is_some() {
-        table.join(root, e).map_err(std::io::Error::other)?;
     }
     Ok(())
 }
@@ -334,13 +322,18 @@ impl<'a> Walk<'a> {
             Ok(Line::File {
                 event: Some(mut e), ..
             }) => {
-                join(table, self.root, &mut e)?;
+                if e.connection.is_some() && rules.asks(Kind::Connection, true) {
+                    (table.join(self.root, &mut e)).map_err(std::io::Error::other)?;
+                }
                 let steps = rules.judge_steps(&*e).steps;
                 state.steps(w, rules, &steps, Subject::File(&e), None, &mut place);
             }
-            Ok(Line::File { event: None, .. } | Line::Started { .. } | Line::Unreadable) => {
-                state.unreadable(w)
-            }
+            Ok(
+                Line::File { event: None, .. }
+                | Line::Started { .. }
+                | Line::Attached(None)
+                | Line::Unreadable,
+            ) => state.unreadable(w),
             _ => {}
         }
         Ok(())
@@ -385,7 +378,7 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
             count_seq(seq, into.last_seq, counts, into.pending);
             t.starts += 1;
             into.batch.version = v.or(into.batch.version);
-            let kind = crate::sigma::Kind::Process;
+            let kind = Kind::Process;
             into.keeps(kind, start.kept, filled_start(&start), &start.timestamp);
             // A finding's evidence keeps the parent's arguments, which no rule may have read: of
             // a start that matched a rule that raises, or that may complete a sequence that does.
@@ -406,16 +399,24 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
             let t = &mut into.batch.file_tally;
             if let Some(seq) = seq {
                 let last = &mut into.file_seq[kind];
-                count_seq(seq, last, (&mut t.lost, &mut t.unknown_gaps), into.pending);
+                // The filter's markers stand for lines of eslogger's, never for a connection.
+                let pending = match kind {
+                    CONNECTION_AT => &mut 0,
+                    _ => &mut *into.pending,
+                };
+                count_seq(seq, last, (&mut t.lost, &mut t.unknown_gaps), pending);
             }
             match event {
                 Some(mut e) => {
                     t.files += 1;
                     // A connection's line keeps nothing of `KEEPS`: its process comes of a start.
                     match e.connection {
-                        Some(_) => join(into.parents, into.root, &mut e).map_err(Stop::Io)?,
+                        // Its process is looked for only where a rule may ask of it.
+                        Some(_) if !into.rules.asks(Kind::Connection, false) => {}
+                        Some(_) => (into.parents.join(into.root, &mut e))
+                            .map_err(|e| Stop::Io(std::io::Error::other(e)))?,
                         None => {
-                            let kind = crate::sigma::Kind::File;
+                            let kind = Kind::File;
                             into.keeps(kind, e.kept, filled_file(&e), &e.timestamp);
                         }
                     }
@@ -436,11 +437,17 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
             }
         }
         Line::Attached(since) => {
+            // What passes from when a writer went is not seen, also when another came at once.
+            if since.is_none() || into.connected.collected {
+                into.batch.file_tally.unknown_gaps += 1;
+                into.unread_line();
+            }
             *into.connected = KindCollected {
                 collected: since.is_some(),
                 why: Some(since.map_or(CONNECTIONS_ENDED.to_string(), |t| t.to_string())),
             }
         }
+        Line::ConnectionsLost => into.batch.file_tally.unknown_gaps += 1,
         Line::Other => into.batch.tally.other += 1,
         Line::Unreadable => {
             into.batch.tally.unreadable += 1;

@@ -408,8 +408,8 @@ pub(crate) struct Facts {
     /// In milliseconds since the epoch.
     pub time: Option<i64>,
     pub numbered: Numbered,
-    /// The line is of the connections' pipe (`decode::of_connections`).
-    pub beside: bool,
+    /// The line says that a writer of connections came or went: no event, and it takes no time.
+    pub aside: bool,
 }
 
 /// A line's place in eslogger's numbering, which is kept per kind of event.
@@ -456,7 +456,7 @@ pub(crate) fn facts(line: &[u8]) -> Facts {
     Facts {
         time,
         numbered,
-        beside: kind.is_some_and(crate::event_log::decode::of_connections),
+        aside: kind == Some(b"connections"),
     }
 }
 
@@ -501,9 +501,6 @@ pub(crate) struct State {
     /// The time of the line just taken in, in milliseconds: the time its event is judged at, as
     /// Elasticsearch compares an event's own time with its sequence's first.
     at: Option<i64>,
-    /// That line is of the connections' pipe: its steps are taken at its own time, and it neither
-    /// moves the clock, which is eslogger's, nor ends a shadow that waits for eslogger's next time.
-    beside: bool,
     /// The last number read of program starts, and of each kind of file event.
     starts: Option<u64>,
     files: [Option<u64>; crate::events::FILE_KINDS.len()],
@@ -531,6 +528,9 @@ impl State {
         let (Some(window), Some(shortest)) = (rules.window(), rules.shortest_window()) else {
             return;
         };
+        if facts.aside {
+            return;
+        }
         // A new run of the filter, or a program start's number at or below the last, is a restart
         // of the collector or a boot, as the memory of processes takes it.
         let restarted =
@@ -542,8 +542,8 @@ impl State {
             (self.clock, self.starts, self.files, self.shadow) =
                 (None, None, [None; crate::events::FILE_KINDS.len()], None);
         }
-        (self.run, self.at, self.beside) = (Some(run), facts.time, facts.beside);
-        if let Some(t) = facts.time.filter(|_| !facts.beside) {
+        (self.run, self.at) = (Some(run), facts.time);
+        if let Some(t) = facts.time {
             match self.clock {
                 Some(c) if t < c - TAU => {
                     self.clear();
@@ -561,7 +561,7 @@ impl State {
         // not read, as the filter's marker: what it stands for happened before the next time read.
         // A shadow that waits for a time opens at this line's. Every reader takes this from the
         // line's head, whether it evaluates the line or walks past it.
-        if gap || (!facts.beside && (facts.time.is_none() || self.shadow.is_none())) {
+        if gap || facts.time.is_none() || self.shadow.is_none() {
             self.cause(window);
         }
         self.sweep(shortest, rules);
@@ -583,9 +583,6 @@ impl State {
     /// window after the clock, never ending earlier than it did: what was lost happened before it,
     /// so until then a step may be missing. Without one it opens at the next time read.
     fn cause(&mut self, window: i64) {
-        if self.beside && self.shadow.is_none() {
-            return;
-        }
         self.shadow = match (self.at, self.clock) {
             (Some(_), Some(c)) => self.shadow.max(Some(c + window)),
             _ => None,

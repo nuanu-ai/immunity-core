@@ -1495,6 +1495,11 @@ static SHIPPED_RULES: std::sync::OnceLock<Rules> = std::sync::OnceLock::new();
 pub type MatchedByRule<'a> = (&'a BTreeMap<String, i64>, &'a BTreeMap<String, i64>);
 
 impl Rules {
+    /// Whether an event of this kind is asked of any rule or step, or, `steps_only`, of any step.
+    pub(crate) fn asks(&self, kind: Kind, steps_only: bool) -> bool {
+        (self.layouts.iter()).any(|l| !l.candidates(kind, steps_only).is_empty())
+    }
+
     /// Every shipped rule of every set, loaded once per process. `Rules::of` reads metadata,
     /// placement and prefilter needs from YAML upfront and compiles each rule's evaluator
     /// (`sigma_rust::Rule`, with its regular expressions) on first evaluation after its

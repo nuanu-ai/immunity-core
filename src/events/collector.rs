@@ -541,6 +541,9 @@ pub struct Looked {
     /// Whether a whole line waits past where the store says its file was read: a file the store
     /// holds no place for, or holds one for another generation of, from its start.
     pub waiting: bool,
+    /// The latest file is of a run of the collector no line was read of: whether connections are
+    /// collected in it is not known, and what the run before it said of them is over.
+    pub new_run: bool,
     /// How many files in the log folder are not the collector's.
     pub foreign: u64,
 }
@@ -605,6 +608,7 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
         collects,
         kinds,
         waiting,
+        new_run: (opened.files.last()).is_some_and(|f| left.last_run != Some(f.key.run)),
         foreign: opened.foreign,
     })))
 }

@@ -547,17 +547,16 @@ impl Table {
     }
 
     /// Joins the connection `e` to the program start of its process, with the parent of that
-    /// start as the table holds it now. Whether it joined one.
-    pub(crate) fn join(&self, root: &std::path::Path, e: &mut FileEvent) -> Result<bool, String> {
+    /// start as the table holds it now, when the log holds it.
+    pub(crate) fn join(&self, root: &std::path::Path, e: &mut FileEvent) -> Result<(), String> {
         let (pid, version) = (e.instigator.pid, e.instigator.pid_version);
         let at = (pid.zip(version)).and_then(|(pid, version)| self.start_of(pid, version));
-        let Some(at) = at else { return Ok(false) };
-        let Some((start, _)) = read_start(root, &at, e)? else {
-            return Ok(false);
-        };
-        let parent = self.resolve(&start, None).program;
-        joined(e, *start, parent, at);
-        Ok(true)
+        let Some(at) = at else { return Ok(()) };
+        if let Some((start, _)) = read_start(root, &at, e)? {
+            let parent = self.resolve(&start, None).program;
+            joined(e, *start, parent, at);
+        }
+        Ok(())
     }
 }
 

@@ -423,6 +423,9 @@ pub fn serve(
         Some(super::Source::Read(l)) => {
             level.silent_after = l.silent_after;
             level.files.withdraw_unconfirmed(&l.kinds, now);
+            if l.new_run {
+                level.files.kinds[CONNECTION_AT] = KindCollected::default();
+            }
             if l.state != RUNNING && (level.state == RUNNING || stopped_stored) {
                 level = judged(level, l, now);
             }
