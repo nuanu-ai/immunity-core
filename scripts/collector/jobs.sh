@@ -53,7 +53,8 @@ lock() {
     if [ -f "$LIB/run/switch.lock" ]; then
         exec 9<"$LIB/run/switch.lock"
         /usr/bin/lockf -s -t "$1" 9 || fail "Recording switch busy, try again"
-    elif [ -e "$DAEMONS/$TIDY.plist" ]; then
+    elif [ -e "$DAEMONS/$SWITCH.plist" ]; then
+        # A collector of 0.4.7 or earlier has no switch and made no lock.
         fail "Missing earlier switch lock"
     fi
 }
