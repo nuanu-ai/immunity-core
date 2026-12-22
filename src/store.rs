@@ -379,6 +379,7 @@ INSERT OR IGNORE INTO predicate (name, object_kind, status) VALUES
     ('runs_release', 'literal', 'used'), ('release_codename', 'literal', 'used'),
     ('runs_kernel_package', 'literal', 'used'), ('watched_as', 'literal', 'used'),
     ('has_content', 'literal', 'used'), ('links_to', 'literal', 'used'),
+    ('executable', 'literal', 'used'),
     ('copy_of', NULL, 'reserved'), ('reachable_from', NULL, 'reserved');
 INSERT OR IGNORE INTO basis_kind (name, strength) VALUES
     ('observed', 1), ('declared', 2), ('mentioned', 3);
@@ -391,7 +392,8 @@ INSERT OR IGNORE INTO coverage_kind (name) VALUES
     ('own names and addresses'), ('sweep visit'), ('system package sources'),
     ('system release'), ('running kernel package'), ('launch agents and daemons'),
     ('shell profiles of zsh and bash'), ('ssh access files'),
-    ('hooks in the checkout''s .git folder'), ('content of a watched file');
+    ('hooks in the checkout''s .git folder'), ('content of a watched file'),
+    ('whether a git hook is executable');
 -- Integrity of what is installed, see src/integrity.rs.
 INSERT OR IGNORE INTO predicate (name, object_kind, status) VALUES
     ('installed_at', 'literal', 'used'), ('signed_by', 'literal', 'used'),

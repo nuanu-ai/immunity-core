@@ -66,6 +66,14 @@ pub const RECEIVE_HOOKS: &[&str] = &[
     "update",
 ];
 
+/// Whether Git runs the file at `path` as a hook by its name, in any case, as a Mac's file
+/// system finds it. Another file of a hooks folder is what a hook uses.
+pub fn runs(path: &Path) -> bool {
+    (path.file_name().and_then(|n| n.to_str())).is_some_and(|name| {
+        (WORKTREE_HOOKS.iter().chain(RECEIVE_HOOKS)).any(|hook| hook.eq_ignore_ascii_case(name))
+    })
+}
+
 #[derive(Clone)]
 pub enum Unread {
     Failed(String),
