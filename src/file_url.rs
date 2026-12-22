@@ -38,11 +38,6 @@ pub fn path(url: &str, folder: Option<&str>) -> Option<String> {
     if local(url) {
         return resolved(url, None);
     }
-    // A scheme or a host of its own (RFC 3986, 4.2) is not relative, whatever the base.
-    let first = url.split(['/', '?', '#']).next().unwrap_or_default();
-    if first.contains(':') || url.starts_with("//") {
-        return None;
-    }
     let folder = folder.filter(|f| local(f))?;
     let inside = resolved(folder, None)? + "/";
     // A base without a closing slash would lose its last part (RFC 3986, 5.2.3).
