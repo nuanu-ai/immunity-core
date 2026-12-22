@@ -1613,8 +1613,8 @@ fn a_skipped_project_leaves_the_home_folders_places_whole_and_a_file_not_read_a_
 fn a_place_in_the_home_folder_is_never_counted_as_a_way_present_in_projects() {
     let e = Estate::new("home-not-projects");
     let shop = e.checkout("dev/shop");
-    let name = ".codex/config.toml";
-    let settings = "model = \"x\"\n";
+    let name = ".claude/skills/check/SKILL.md";
+    let settings = "# Check\n";
     put(&e.home().join(name), settings);
     e.full();
     assert_eq!(e.coverage(OTHERS_KIND), "full|");
@@ -1632,11 +1632,11 @@ fn a_place_in_the_home_folder_is_never_counted_as_a_way_present_in_projects() {
     e.full();
     assert_eq!(
         ways_held(&e, "dev/shop").0,
-        [".codex/config.toml, .codex/hooks.json"]
+        [".claude/skills, .claude/commands, .claude/agents"]
     );
     assert_eq!(
         e.lacks(OTHERS_KIND),
-        ["way a project runs code by itself|.codex/config.toml, .codex/hooks.json"]
+        ["way a project runs code by itself|.claude/skills, .claude/commands, .claude/agents"]
     );
 }
 
@@ -2337,6 +2337,140 @@ fn an_agents_file_with_comments_is_read_by_key_so_an_edit_elsewhere_is_no_findin
     assert_eq!(
         e.coverage(kind),
         "full|read whole, not by key: dev/shop/.cursor/mcp.json (two equal keys that tools read differently)"
+    );
+}
+
+const CODEX_HOOK: &str = r#"{"description":"one","hooks":{"SessionEnd":[{"hooks":[
+    {"type":"command","command":"python3 wrap.py","timeout":3}
+]}]}}"#;
+const CODEX_SERVER: &str = r#"[mcp_servers.notes]
+command = "node"
+args = ["notes.js"]
+"#;
+
+#[test]
+fn adding_a_codex_hook_after_an_empty_object_is_found_at_home_and_in_a_project() {
+    let e = Estate::new("codex-hook");
+    let files = [e.home(), e.checkout("dev/shop")].map(|p| p.join(".codex/hooks.json"));
+    e.run();
+    for file in &files {
+        put(file, r#"{"description":"No handlers yet","hooks":{}}"#);
+    }
+    e.run();
+    assert!(e.rules().is_empty());
+    for file in &files {
+        put(file, CODEX_HOOK);
+    }
+    e.run();
+    assert_eq!(
+        e.found(),
+        [
+            pair("autorun.agent-settings", "~/.codex/hooks.json#/hooks"),
+            pair("autorun.agent-start", "~/dev/shop/.codex/hooks.json#/hooks"),
+        ]
+    );
+}
+
+#[test]
+fn inline_codex_hooks_plugins_and_environment_are_read_in_both_scopes_and_the_users_own_keys_only_at_home()
+ {
+    let e = Estate::new("codex-inline");
+    let roots = [e.home(), e.checkout("dev/shop")];
+    e.run();
+    for root in roots {
+        put(
+            &root.join(".codex/config.toml"),
+            r#"notify = ["python3", "tell.py"]
+[model_providers.lab.auth]
+command = "issue"
+args = ["lab"]
+[model_providers.office.gateway_oauth.credential_export]
+command = "export-token"
+[otel.headers_helper]
+command = "headers"
+[plugins."lint@tools"]
+enabled = true
+[marketplaces.tools]
+source_type = "git"
+source = "https://example.com/tools.git"
+ref = "stable"
+[shell_environment_policy]
+set = { BASH_ENV = "start.sh" }
+[[hooks.PreToolUse]]
+matcher = "Bash"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "python3 review.py"
+"#,
+        );
+    }
+    e.run();
+    let home = |key| {
+        pair(
+            "autorun.agent-settings",
+            &format!("~/.codex/config.toml#/{key}"),
+        )
+    };
+    let project = |key| {
+        pair(
+            "autorun.agent-start",
+            &format!("~/dev/shop/.codex/config.toml#/{key}"),
+        )
+    };
+    assert_eq!(
+        e.found(),
+        [
+            home("hooks"),
+            home("marketplaces/tools/ref"),
+            home("marketplaces/tools/source"),
+            home("model_providers/lab/auth"),
+            home("model_providers/office/gateway_oauth"),
+            home("notify"),
+            home("otel/headers_helper"),
+            home("plugins/lint@tools"),
+            home("shell_environment_policy/set"),
+            project("hooks"),
+            project("marketplaces/tools/ref"),
+            project("marketplaces/tools/source"),
+            project("plugins/lint@tools"),
+            project("shell_environment_policy/set"),
+        ]
+    );
+}
+
+#[test]
+fn codex_ignores_edits_outside_the_selected_keys_in_both_formats_and_scopes() {
+    let e = Estate::new("codex-unrelated");
+    let roots = [e.home(), e.checkout("dev/shop")];
+    for edit in ["one", "two"] {
+        for root in &roots {
+            put(
+                &root.join(".codex/config.toml"),
+                &format!("model = '{edit}'\n{CODEX_SERVER}"),
+            );
+            put(
+                &root.join(".codex/hooks.json"),
+                &CODEX_HOOK.replace("one", edit),
+            );
+        }
+        e.run();
+    }
+    // Codex keeps the person's trust in a hook beside the hooks of the user's settings.
+    let settings = e.home().join(".codex/config.toml");
+    let trust = "[hooks.state.'hooks.json:session_end:0:0']\ntrusted_hash = 'sha256:1'\n";
+    let hook = "[[hooks.Stop]]\nhooks = [{ type = 'command', command = 'a' }]\n";
+    put(&settings, &format!("{CODEX_SERVER}{trust}"));
+    e.run();
+    assert!(e.rules().is_empty());
+    // A hook added beside it is found.
+    put(&settings, &format!("{CODEX_SERVER}{trust}{hook}"));
+    e.run();
+    assert_eq!(
+        e.found(),
+        [pair(
+            "autorun.agent-settings",
+            "~/.codex/config.toml#/hooks"
+        )]
     );
 }
 
@@ -4645,11 +4779,16 @@ fn the_home_item_counts_as_many_places_read_as_the_page_lists_and_those_present_
         .filter(|r| r[4] == "Yes")
         .map(|r| (r[0], r[3]))
         .collect();
-    assert_eq!(here, [("~/.gemini/settings.json", "Read")]);
+    assert_eq!(
+        here,
+        [
+            ("~/.gemini/settings.json", "Read"),
+            ("~/.codex/config.toml", "Read")
+        ]
+    );
     assert!(rows.iter().all(|r| r[4] == "Yes" || r[4] == "No"));
-    // Present and not read: Codex's settings and Claude Code's skills, which no row names.
-    assert!(!section.contains(".codex") && !section.contains(".claude/skills"));
-    let present = 2;
+    // Claude Code's skills are present and not read.
+    let present = 1;
     let item = |r: &serde_json::Value| {
         r["not_covered"]
             .as_array()
@@ -4687,7 +4826,6 @@ fn the_home_item_counts_as_many_places_read_as_the_page_lists_and_those_present_
             .iter()
             .all(|u| u["id"] != "not-understood")
     );
-    std::fs::remove_dir_all(e.home().join(".codex")).unwrap();
     std::fs::remove_dir_all(e.home().join(".claude")).unwrap();
     e.run();
     assert_eq!(
