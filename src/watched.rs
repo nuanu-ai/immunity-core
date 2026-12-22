@@ -938,7 +938,8 @@ mod tests {
         assert_eq!(read().cause(), Some(Cause::Failed));
         bytes.truncate(open::CAP as usize);
         std::fs::write(dir.join("table"), bytes).unwrap();
-        assert_eq!(read().entries.len(), 1);
+        let table = read();
+        assert_eq!((table.present, table.entries.len()), (1, 1));
         std::fs::write(&program, "#!/bin/sh\nexec /bin/cat \"${0%/*}/table\" >&2\n").unwrap();
         assert_eq!(read().cause(), Some(Cause::Failed));
         std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 1\n").unwrap();

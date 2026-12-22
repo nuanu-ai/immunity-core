@@ -837,4 +837,17 @@ mod tests {
             BTreeSet::from([part])
         );
     }
+
+    #[test]
+    fn only_the_cron_kind_claims_a_table_and_only_in_the_spool() {
+        use crate::watched::{CRON_KIND, SUDO_KIND, TABS};
+        let table = format!("{TABS}/example");
+        let none = |_: &str| false;
+        assert_eq!(
+            candidates(CRON_KIND, &table, none),
+            BTreeSet::from([Unit::whole(table.clone())])
+        );
+        assert!(candidates(SUDO_KIND, &table, none).is_empty());
+        assert!(candidates(CRON_KIND, "/private/var/at/example", none).is_empty());
+    }
 }
