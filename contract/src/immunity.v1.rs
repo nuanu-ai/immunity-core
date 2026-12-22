@@ -499,15 +499,15 @@ pub struct ProgramStart {
     /// evidence it is the program the record kept with the match. Since 1.48.0.
     #[prost(string, optional, tag = "14")]
     pub responsible_program_text: ::core::option::Option<::prost::alloc::string::String>,
-    /// The checkout containing `working_directory_text`, as in `Event`. Since 1.73.0.
+    /// The checkout containing `working_directory_text`, as in `Event`. Since 1.74.0.
     #[prost(string, optional, tag = "15")]
     pub working_directory_checkout_id_text: ::core::option::Option<
         ::prost::alloc::string::String,
     >,
-    /// The checkout containing `script_text`, as in `Event`. Since 1.73.0.
+    /// The checkout containing `script_text`, as in `Event`. Since 1.74.0.
     #[prost(string, optional, tag = "16")]
     pub script_checkout_id_text: ::core::option::Option<::prost::alloc::string::String>,
-    /// The checkout containing `process.executable_text`, as in `Event`. Since 1.73.0.
+    /// The checkout containing `process.executable_text`, as in `Event`. Since 1.74.0.
     #[prost(string, optional, tag = "17")]
     pub executable_checkout_id_text: ::core::option::Option<
         ::prost::alloc::string::String,
@@ -620,10 +620,10 @@ pub struct FileEvent {
     /// Whole. Since 1.58.0.
     #[prost(string, optional, tag = "7")]
     pub attribute_text: ::core::option::Option<::prost::alloc::string::String>,
-    /// The checkout containing `path_text`, as in `Event`. Since 1.73.0.
+    /// The checkout containing `path_text`, as in `Event`. Since 1.74.0.
     #[prost(string, optional, tag = "8")]
     pub path_checkout_id_text: ::core::option::Option<::prost::alloc::string::String>,
-    /// The checkout containing `source_text`, as in `Event`. Since 1.73.0.
+    /// The checkout containing `source_text`, as in `Event`. Since 1.74.0.
     #[prost(string, optional, tag = "9")]
     pub source_checkout_id_text: ::core::option::Option<::prost::alloc::string::String>,
 }
@@ -2918,7 +2918,7 @@ pub struct DetachedProcess {
         deserialize_with = "crate::optional_enum_from_name::<AncestorsCause, _>"
     )]
     pub ancestors_cause: ::core::option::Option<i32>,
-    /// The checkout containing `working_directory_text`, as in `Event`. Since 1.73.0.
+    /// The checkout containing `working_directory_text`, as in `Event`. Since 1.74.0.
     #[prost(string, optional, tag = "11")]
     pub working_directory_checkout_id_text: ::core::option::Option<
         ::prost::alloc::string::String,
@@ -4107,7 +4107,7 @@ pub struct PlaceAnswer {
     pub openvex: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(int64, optional, tag = "9")]
     pub data_read_at: ::core::option::Option<i64>,
-    /// The checkout this place belongs to, by the id `immunity project` takes. Since 1.73.0.
+    /// The checkout this place belongs to, by the id `immunity project` takes. Since 1.74.0.
     #[prost(string, optional, tag = "10")]
     pub checkout_id_text: ::core::option::Option<::prost::alloc::string::String>,
 }

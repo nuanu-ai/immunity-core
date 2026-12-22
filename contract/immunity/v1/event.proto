@@ -184,11 +184,11 @@ message ProgramStart {
   // evidence it is the program the rule judged the start by; in a `verdict.suspicious` finding's
   // evidence it is the program the record kept with the match. Since 1.48.0.
   optional string responsible_program_text = 14;
-  // The checkout containing `working_directory_text`, as in `Event`. Since 1.73.0.
+  // The checkout containing `working_directory_text`, as in `Event`. Since 1.74.0.
   optional string working_directory_checkout_id_text = 15;
-  // The checkout containing `script_text`, as in `Event`. Since 1.73.0.
+  // The checkout containing `script_text`, as in `Event`. Since 1.74.0.
   optional string script_checkout_id_text = 16;
-  // The checkout containing `process.executable_text`, as in `Event`. Since 1.73.0.
+  // The checkout containing `process.executable_text`, as in `Event`. Since 1.74.0.
   optional string executable_checkout_id_text = 17;
 }
 
@@ -304,9 +304,9 @@ message FileEvent {
   // The name of the extended attribute removed, for `deleteextattr`. Absent for any other action.
   // Whole. Since 1.58.0.
   optional string attribute_text = 7;
-  // The checkout containing `path_text`, as in `Event`. Since 1.73.0.
+  // The checkout containing `path_text`, as in `Event`. Since 1.74.0.
   optional string path_checkout_id_text = 8;
-  // The checkout containing `source_text`, as in `Event`. Since 1.73.0.
+  // The checkout containing `source_text`, as in `Event`. Since 1.74.0.
   optional string source_checkout_id_text = 9;
 }
 

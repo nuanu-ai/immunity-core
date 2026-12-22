@@ -299,7 +299,7 @@ message PlaceAnswer {
   // OpenVEX's justification of "not affected".
   optional string openvex = 8;
   optional int64 data_read_at = 9;
-  // The checkout this place belongs to, by the id `immunity project` takes. Since 1.73.0.
+  // The checkout this place belongs to, by the id `immunity project` takes. Since 1.74.0.
   optional string checkout_id_text = 10;
 }
 

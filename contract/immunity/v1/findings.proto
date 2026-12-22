@@ -563,7 +563,7 @@ message DetachedProcess {
   // whose parent has exited to launchd, so its start line names launchd just like a job launchd
   // started. Since 1.63.0.
   optional AncestorsCause ancestors_cause = 10;
-  // The checkout containing `working_directory_text`, as in `Event`. Since 1.73.0.
+  // The checkout containing `working_directory_text`, as in `Event`. Since 1.74.0.
   optional string working_directory_checkout_id_text = 11;
 }
 
