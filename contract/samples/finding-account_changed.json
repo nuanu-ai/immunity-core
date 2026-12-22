@@ -1,5 +1,5 @@
 {
-  "advice": "If nobody you know added it, open Users & Groups in System Settings, find the account named here, and remove it if it should not be there.",
+  "advice": "If nobody you know added it, remove the account named here in System Settings, under Users & Groups. If you cannot tell, ask your coding agent to look into it first.",
   "answer": null,
   "answered_at": 1797706328,
   "answered_together": [],
@@ -29,7 +29,7 @@
   "kind": "account added",
   "kind_title": "Account",
   "last_seen_at": 1797706327,
-  "meaning": "This is normal when you or whoever manages this Mac just added a person, or an installer added an account for its own service; an account someone else added lets them sign in to this Mac.",
+  "meaning": "Usual when someone you know added a person or an app added its own account; otherwise a stranger may be able to sign in.",
   "no_longer_found": null,
   "no_longer_found_at": null,
   "project_text": null,

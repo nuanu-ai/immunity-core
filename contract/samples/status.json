@@ -1005,7 +1005,7 @@
     "grouped_total": 8,
     "items": [
       {
-        "advice": "Read its reason and look at what it is about. Mark this finding seen once you have. Immunity Core's own finding about the same thing, if there is one, keeps an answer of its own; one answer that names both answers both.",
+        "advice": "Read the reason quoted here and check whether you know what it is about. If you cannot tell, ask your coding agent to look into it.",
         "change": "new",
         "evidence": {
           "verdict_given": {
@@ -1083,12 +1083,12 @@
           },
           "where_text": "/opt/homebrew/Cellar/tool/1.0"
         },
-        "meaning": "Another program that runs Immunity Core, the responder, looked into what a rule found here and judged it suspicious. The rule and the thing are named with this finding; the reason is the responder's own, quoted.",
+        "meaning": "The responder, a separate program that looks into what Immunity Core finds, judged this suspicious; it can be wrong.",
         "technique_text": null,
         "value_text": "Files of an installed command-line tool or package were changed in place, while its version stayed the same."
       },
       {
-        "advice": "Do not install or run that project again. Ask your agent to look into it; if its packages were installed here, treat the tokens and keys this Mac could reach as exposed.",
+        "advice": "Do not install or run that project again, and ask your coding agent to look into it. If its packages were installed here, treat the keys and tokens this Mac can use as exposed and replace them.",
         "change": "new",
         "evidence": {
           "vulnerable_package": {
@@ -1156,12 +1156,12 @@
           "verdicts": null,
           "where_text": "~/dev/shop/package-lock.json#node_modules/ansi-regex"
         },
-        "meaning": "The package, or this release of it, was reported as carrying harmful code. If the project's packages were installed on this Mac, that code may have run here.",
+        "meaning": "Not usual: this package, or this release of it, was reported as harmful; its code may have run if installed on this Mac.",
         "technique_text": "T1195.001",
         "value_text": "ansi-regex 6.2.1; MAL-2025-46966 from OpenSSF malicious packages: Malicious code in ansi-regex (npm)"
       },
       {
-        "advice": "Do not open or run what is named here; find out how it got there, and treat this Mac as affected until you know.",
+        "advice": "Do not open or run what is named here, and treat this Mac as affected until you know how it got there. Ask your coding agent to look into it.",
         "change": "new",
         "evidence": {
           "indicator_matched": {
@@ -1201,12 +1201,12 @@
           "verdicts": null,
           "where_text": "~/.zshrc"
         },
-        "meaning": "The list names files, sites and addresses that the attack is known to use, so a match is rarely chance; it is wrong only when the list itself is wrong.",
+        "meaning": "Rarely a mistake unless the list is wrong: it names files, sites and addresses that a known attack uses.",
         "technique_text": null,
         "value_text": "[file:hashes.'SHA-256' = '128344f1f3352b53701662b12b748ff9df8ea044a2acf076d438e8f5a0a75911']"
       },
       {
-        "advice": "If you did not edit it yourself, reinstall that package and look for what else changed.",
+        "advice": "If you did not edit it yourself, reinstall that tool or package. Then ask your coding agent to look for what else changed.",
         "change": "changed",
         "evidence": {
           "changed_in_place": {
@@ -1306,12 +1306,12 @@
           },
           "where_text": "/opt/homebrew/Cellar/tool/1.0"
         },
-        "meaning": "Package managers put in a new version rather than change an installed one, so this is rare; it happens when something adds code to a tool you run.",
+        "meaning": "Usual only if you edited it yourself, as updates bring a new version; something may have added code to a tool you run.",
         "technique_text": "T1554",
         "value_text": null
       },
       {
-        "advice": "The program named here reached an address on the list you gave. Look at what is shown here of the process that did. Until you know why it reached that address, treat this Mac as affected; if nobody knows, ask your agent to look into it.",
+        "advice": "The program named here reached an address on the list you gave, so treat this Mac as affected until you know why. Ask your coding agent to look into that program.",
         "change": "new",
         "evidence": {
           "indicator_matched": {
@@ -1370,12 +1370,12 @@
           "verdicts": null,
           "where_text": "/opt/tools/bin/node"
         },
-        "meaning": "The list names files, sites and addresses that the attack is known to use, so a match is rarely chance; it is wrong only when the list itself is wrong.",
+        "meaning": "Rarely a mistake unless the list is wrong: it names files, sites and addresses that a known attack uses.",
         "technique_text": null,
         "value_text": "[ipv4-addr:value = '203.0.113.7']"
       },
       {
-        "advice": "Look at the program, its arguments and what started it, shown here. The finding keeps a few starts, and immunity matches --json gives every match the log still holds, each with its start. If you or a tool you use ran it, mark it expected; if nobody knows it, ask your agent to look into it.",
+        "advice": "Check whether you, your agent or a tool you use ran the program shown here. If nobody knows it, ask your coding agent to look into it.",
         "change": "new",
         "evidence": {
           "published_rule_matched": {
@@ -1570,12 +1570,12 @@
           "verdicts": null,
           "where_text": "mac"
         },
-        "meaning": "The rule, named with this finding, comes from SigmaHQ's rule set and was written from attacks seen elsewhere. Coding agents, build tools and people run the same commands for ordinary work, so a match is often harmless.",
+        "meaning": "Agents, build tools and people often run the same commands; attackers do too, according to SigmaHQ's rule set.",
         "technique_text": "T1027.001",
         "value_text": "Binary Padding - MacOS, by Igor Fits, Mikhail Larin, oscd.community"
       },
       {
-        "advice": "If nobody you know added it, open Users & Groups in System Settings, find the account named here, and remove it if it should not be there.",
+        "advice": "If nobody you know added it, remove the account named here in System Settings, under Users & Groups. If you cannot tell, ask your coding agent to look into it first.",
         "change": "new",
         "evidence": {
           "account_changed": {
@@ -1613,12 +1613,12 @@
           "verdicts": null,
           "where_text": "example-new"
         },
-        "meaning": "This is normal when you or whoever manages this Mac just added a person, or an installer added an account for its own service; an account someone else added lets them sign in to this Mac.",
+        "meaning": "Usual when someone you know added a person or an app added its own account; otherwise a stranger may be able to sign in.",
         "technique_text": "T1136.001",
         "value_text": null
       },
       {
-        "advice": "If you did not, read the whole file and compare it with what you expect it to hold, since a line can be added anywhere. A tool's installer adding a line is the usual cause.",
+        "advice": "If you just installed or set up a tool, check that the new lines are about it. If you cannot tell, ask your coding agent to read the whole file, as a line can be added anywhere.",
         "change": "changed",
         "evidence": {
           "place_changed": {
@@ -1660,7 +1660,7 @@
           "verdicts": null,
           "where_text": "~/.zshrc"
         },
-        "meaning": "This is normal when you or an installer just edited it; many tools add a line there.",
+        "meaning": "Usual when you edited it or installed a developer tool, as many add a line here; a harmful line would run here too.",
         "technique_text": "T1546.004",
         "value_text": null
       }

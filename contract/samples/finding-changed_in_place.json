@@ -1,5 +1,5 @@
 {
-  "advice": "If you did not edit it yourself, reinstall that package and look for what else changed.",
+  "advice": "If you did not edit it yourself, reinstall that tool or package. Then ask your coding agent to look for what else changed.",
   "answer": null,
   "answered_at": 1796014564,
   "answered_together": [],
@@ -78,7 +78,7 @@
   "kind": "installed package changed in place",
   "kind_title": "Package changed in place",
   "last_seen_at": 1796014564,
-  "meaning": "Package managers put in a new version rather than change an installed one, so this is rare; it happens when something adds code to a tool you run.",
+  "meaning": "Usual only if you edited it yourself, as updates bring a new version; something may have added code to a tool you run.",
   "no_longer_found": null,
   "no_longer_found_at": null,
   "project_text": null,

@@ -1,5 +1,5 @@
 {
-  "advice": "If you did not, read the whole file and compare it with what you expect it to hold, since a line can be added anywhere. A tool's installer adding a line is the usual cause.",
+  "advice": "If you just installed or set up a tool, check that the new lines are about it. If you cannot tell, ask your coding agent to read the whole file, as a line can be added anywhere.",
   "answer": null,
   "answered_at": 1795677918,
   "answered_together": [],
@@ -33,7 +33,7 @@
   "kind": "shell profile",
   "kind_title": "Shell startup file",
   "last_seen_at": 1795677917,
-  "meaning": "This is normal when you or an installer just edited it; many tools add a line there.",
+  "meaning": "Usual when you edited it or installed a developer tool, as many add a line here; a harmful line would run here too.",
   "no_longer_found": null,
   "no_longer_found_at": null,
   "project_text": null,

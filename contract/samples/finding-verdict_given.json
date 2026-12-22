@@ -1,5 +1,5 @@
 {
-  "advice": "Read its reason and look at what it is about. Mark this finding seen once you have. Immunity Core's own finding about the same thing, if there is one, keeps an answer of its own; one answer that names both answers both.",
+  "advice": "Read the reason quoted here and check whether you know what it is about. If you cannot tell, ask your coding agent to look into it.",
   "answer": null,
   "answered_at": 1795677918,
   "answered_together": [],
@@ -29,7 +29,7 @@
   "kind": "verdict of the responder",
   "kind_title": "Responder",
   "last_seen_at": 1795677918,
-  "meaning": "Another program that runs Immunity Core, the responder, looked into what a rule found here and judged it suspicious. The rule and the thing are named with this finding; the reason is the responder's own, quoted.",
+  "meaning": "The responder, a separate program that looks into what Immunity Core finds, judged this suspicious; it can be wrong.",
   "no_longer_found": null,
   "no_longer_found_at": null,
   "project_text": null,

@@ -35,16 +35,16 @@ pub const KIND: &str = "verdict of the responder";
 pub const WORDS: Words = Words::fixed(
     "The responder judged something on this Mac suspicious.",
     "Judged suspicious by the responder",
-    "Another program that runs Immunity Core, the responder, looked into what a rule found here and judged it suspicious. The rule and the thing are named with this finding; the reason is the responder's own, quoted.",
-    "Read its reason and look at what it is about. Mark this finding seen once you have. Immunity Core's own finding about the same thing, if there is one, keeps an answer of its own; one answer that names both answers both.",
+    "The responder, a separate program that looks into what Immunity Core finds, judged this suspicious; it can be wrong.",
+    "Read the reason quoted here and check whether you know what it is about. If you cannot tell, ask your coding agent to look into it.",
 );
 /// The core's words for an occurrence raised by a verdict whose line had left the log
 /// (`event_gone`): the responder names a match Immunity Core could no longer check.
 pub const WORDS_EVENT_GONE: Words = Words::fixed(
     "The responder judged something on this Mac suspicious.",
     "Judged suspicious, event not checked",
-    "Another program that runs Immunity Core, the responder, judged suspicious a match of this rule whose event is no longer in the event log, so Immunity Core could not read that event again or check that the rule matched it. The rule and the thing are named with this finding; the reason is the responder's own, quoted.",
-    "Read its reason and look at what it is about. Mark this finding seen once you have. Immunity Core's own finding about the same thing, if there is one, keeps an answer of its own; one answer that names both answers both.",
+    "The responder, a separate program, judged this suspicious; Immunity Core could not check it, as the record was gone.",
+    "Read the reason quoted here and check whether you know what it is about. If you cannot tell, ask your coding agent to look into it.",
 );
 
 /// The core's words for a finding of `RULE`, by the verdict that raised its occurrence.
