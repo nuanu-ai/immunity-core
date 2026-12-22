@@ -258,6 +258,49 @@ fn id_of(e: &Estate, rule: &str) -> String {
 }
 
 #[test]
+fn stored_file_evidence_names_only_the_checkout_live_when_asked() {
+    let e = Estate::new("event-checkout");
+    let shop = e.home().join("dev/shop");
+    e.put(&shop.join(".git/HEAD"), "ref: refs/heads/main\n");
+    e.run();
+    let id = "f0000000001";
+    let conn = common::open_store(&e.store());
+    conn.execute(
+        "INSERT INTO finding (id, rule, about, occurrence, state, first_seen_at, first_seen_run,
+                              last_seen_at, last_seen_run)
+         VALUES (?1, 'sigma:2db0458c-05c9-4069-a26f-77becd9c8c13', 'machine:mac', 1, 'open',
+                 1, 'first', 1, 'first')",
+        [id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO rule_file_evidence (finding, read_at, timestamp, action, path, source,
+                                         executable, instigator)
+         VALUES (?1, 1, '2026-10-04T00:00:02.000002Z', 'rename', '/private/tmp/6202033',
+                 ?2, '/usr/local/bin/node', '{}')",
+        [id, shop.join(".tmp").to_str().unwrap()],
+    )
+    .unwrap();
+    drop(conn);
+    let source = |answer: &Value| {
+        answer["evidence"]["published_rule_matched"]["events"][0]["file_event"]
+            ["source_checkout_id_text"].clone()
+    };
+    std::fs::remove_dir_all(&shop).unwrap();
+    let expected = "checkout:machine:mac/dev/shop";
+    assert_eq!(source(&e.finding(id)), expected);
+    assert_eq!(
+        source(&e.json(&["findings", "--id", id])["whole"][0]),
+        expected
+    );
+    let rule = "sigma:2db0458c-05c9-4069-a26f-77becd9c8c13";
+    assert_eq!(source(&e.shown(rule)), expected);
+    step_back(&e.store());
+    e.run();
+    assert_eq!(source(&e.finding(id)), Value::Null);
+}
+
+#[test]
 fn a_place_where_code_runs_by_itself_is_read_whole_with_what_changed_and_what_it_rests_on() {
     // The responder judges a finding from what the core kept of it: what changed, and the
     // journal entries it rests on, which hold the digest of the part that counts, never its text.

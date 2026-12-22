@@ -312,6 +312,12 @@ pub struct Rule {
 }
 /// An event as the collector's log holds it. The case of `body` that is set names its kind; a
 /// kind the reader does not know reads as no event.
+/// In answers read from a store, each checkout id names the deepest live project on this Mac
+/// containing that path when the answer is made. It may differ from what stood there when the
+/// event happened. Paths are compared as text, with no file system access per path. An absent id
+/// means no project the store holds now contains this path. The ids of projects under the home
+/// folder need `HOME`, and are absent when the command runs without it.
+/// `immunity history` reads no store and gives no checkout ids.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -493,6 +499,19 @@ pub struct ProgramStart {
     /// evidence it is the program the record kept with the match. Since 1.48.0.
     #[prost(string, optional, tag = "14")]
     pub responsible_program_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The checkout containing `working_directory_text`, as in `Event`. Since 1.73.0.
+    #[prost(string, optional, tag = "15")]
+    pub working_directory_checkout_id_text: ::core::option::Option<
+        ::prost::alloc::string::String,
+    >,
+    /// The checkout containing `script_text`, as in `Event`. Since 1.73.0.
+    #[prost(string, optional, tag = "16")]
+    pub script_checkout_id_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The checkout containing `process.executable_text`, as in `Event`. Since 1.73.0.
+    #[prost(string, optional, tag = "17")]
+    pub executable_checkout_id_text: ::core::option::Option<
+        ::prost::alloc::string::String,
+    >,
 }
 /// The parent of a program start: the process `ProgramStart.parent` names, Elastic's
 /// `process.parent`. Not `ProgramStart.instigator`, the image the same process ran before its
@@ -601,6 +620,12 @@ pub struct FileEvent {
     /// Whole. Since 1.58.0.
     #[prost(string, optional, tag = "7")]
     pub attribute_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The checkout containing `path_text`, as in `Event`. Since 1.73.0.
+    #[prost(string, optional, tag = "8")]
+    pub path_checkout_id_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The checkout containing `source_text`, as in `Event`. Since 1.73.0.
+    #[prost(string, optional, tag = "9")]
+    pub source_checkout_id_text: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// How the parent of a program start was found. Values are added within version 1;
 /// `UNSPECIFIED`, or a value the reader does not know, is read as not found.
@@ -2893,6 +2918,11 @@ pub struct DetachedProcess {
         deserialize_with = "crate::optional_enum_from_name::<AncestorsCause, _>"
     )]
     pub ancestors_cause: ::core::option::Option<i32>,
+    /// The checkout containing `working_directory_text`, as in `Event`. Since 1.73.0.
+    #[prost(string, optional, tag = "11")]
+    pub working_directory_checkout_id_text: ::core::option::Option<
+        ::prost::alloc::string::String,
+    >,
 }
 /// A process tied to another, as a sample saw it: the leader of its session or its process group,
 /// or its parent. Since 1.29.0.
@@ -4045,7 +4075,8 @@ pub struct RecordAnswers {
     pub answers: ::prost::alloc::vec::Vec<PlaceAnswer>,
 }
 /// The answer in one place: per package the record names, or from the conditions of the place
-/// when it names none of its packages.
+/// when it names none of its packages. In `Vulnerability.answers` a checkout stands once for each
+/// `ecosystem`; in `RecordAnswers.answers` it stands once.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4076,6 +4107,9 @@ pub struct PlaceAnswer {
     pub openvex: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(int64, optional, tag = "9")]
     pub data_read_at: ::core::option::Option<i64>,
+    /// The checkout this place belongs to, by the id `immunity project` takes. Since 1.73.0.
+    #[prost(string, optional, tag = "10")]
+    pub checkout_id_text: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// The answer for one package the record names.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -7021,6 +7055,9 @@ impl Recording {
 ///    nowhere.
 /// - One process whose own events pass the answer's limit (`1,000` events or `4 MiB`) cannot be
 ///    read past it.
+///
+/// It does not look up the checkout ids of `ProgramStart` and `FileEvent`: they are absent here,
+/// which says nothing about a project.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]

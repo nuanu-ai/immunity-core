@@ -48,6 +48,12 @@ message Rule {
 
 // An event as the collector's log holds it. The case of `body` that is set names its kind; a
 // kind the reader does not know reads as no event.
+// In answers read from a store, each checkout id names the deepest live project on this Mac
+// containing that path when the answer is made. It may differ from what stood there when the
+// event happened. Paths are compared as text, with no file system access per path. An absent id
+// means no project the store holds now contains this path. The ids of projects under the home
+// folder need `HOME`, and are absent when the command runs without it.
+// `immunity history` reads no store and gives no checkout ids.
 message Event {
   oneof body {
     ProgramStart program_start = 1;
@@ -178,6 +184,12 @@ message ProgramStart {
   // evidence it is the program the rule judged the start by; in a `verdict.suspicious` finding's
   // evidence it is the program the record kept with the match. Since 1.48.0.
   optional string responsible_program_text = 14;
+  // The checkout containing `working_directory_text`, as in `Event`. Since 1.73.0.
+  optional string working_directory_checkout_id_text = 15;
+  // The checkout containing `script_text`, as in `Event`. Since 1.73.0.
+  optional string script_checkout_id_text = 16;
+  // The checkout containing `process.executable_text`, as in `Event`. Since 1.73.0.
+  optional string executable_checkout_id_text = 17;
 }
 
 // The parent of a program start: the process `ProgramStart.parent` names, Elastic's
@@ -292,6 +304,10 @@ message FileEvent {
   // The name of the extended attribute removed, for `deleteextattr`. Absent for any other action.
   // Whole. Since 1.58.0.
   optional string attribute_text = 7;
+  // The checkout containing `path_text`, as in `Event`. Since 1.73.0.
+  optional string path_checkout_id_text = 8;
+  // The checkout containing `source_text`, as in `Event`. Since 1.73.0.
+  optional string source_checkout_id_text = 9;
 }
 
 // What happened to a file, as `eslogger` names the event. `UNSPECIFIED`, or a value the reader

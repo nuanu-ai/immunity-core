@@ -283,7 +283,8 @@ message RecordAnswers {
 }
 
 // The answer in one place: per package the record names, or from the conditions of the place
-// when it names none of its packages.
+// when it names none of its packages. In `Vulnerability.answers` a checkout stands once for each
+// `ecosystem`; in `RecordAnswers.answers` it stands once.
 message PlaceAnswer {
   string project_text = 1;
   string ecosystem = 2;
@@ -298,6 +299,8 @@ message PlaceAnswer {
   // OpenVEX's justification of "not affected".
   optional string openvex = 8;
   optional int64 data_read_at = 9;
+  // The checkout this place belongs to, by the id `immunity project` takes. Since 1.73.0.
+  optional string checkout_id_text = 10;
 }
 
 // The answer for one package the record names.

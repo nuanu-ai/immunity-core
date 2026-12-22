@@ -25,6 +25,7 @@
                 "length": 18
               }
             ],
+            "executable_checkout_id_text": null,
             "happened_at": 1791072002,
             "happened_nanos": 2000,
             "instigator": {
@@ -75,7 +76,9 @@
             "process_group_id": null,
             "responsible": null,
             "responsible_program_text": null,
+            "script_checkout_id_text": null,
             "script_text": null,
+            "working_directory_checkout_id_text": null,
             "working_directory_text": "/Users/example/dev/site"
           }
         },
@@ -88,6 +91,7 @@
               "count=1"
             ],
             "cuts": [],
+            "executable_checkout_id_text": null,
             "happened_at": 1791072002,
             "happened_nanos": 2000,
             "instigator": {
@@ -138,7 +142,9 @@
             "process_group_id": null,
             "responsible": null,
             "responsible_program_text": null,
+            "script_checkout_id_text": null,
             "script_text": null,
+            "working_directory_checkout_id_text": null,
             "working_directory_text": "/Users/example/dev/site"
           }
         }

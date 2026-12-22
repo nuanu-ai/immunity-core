@@ -3649,11 +3649,14 @@ fn a_verdict_about_a_match_keeps_the_event_it_read_again_cut() {
     // finding it raises: that copy is cut as the core's own reading's is.
     let mac = Mac::new("secret-event");
     let token = format!("{}{}", ["gh", "p_"].concat(), invented(6, 36));
-    let at = mac.append(&start(
+    let site = mac.home().join("dev/site");
+    std::fs::create_dir_all(site.join(".git")).unwrap();
+    let line = start(
         1,
         "/usr/bin/sw_vers",
         &["sw_vers", "-productVersion", &token],
-    ));
+    );
+    let at = mac.append(&line.replace("/Users/example/dev/site", site.to_str().unwrap()));
     mac.run();
     let store = mac.store_id();
     let answer = mac.send(&about_match(
@@ -3670,6 +3673,10 @@ fn a_verdict_about_a_match_keeps_the_event_it_read_again_cut() {
         json!([{ "argument": 2, "kind": "gitleaks:github-pat", "length": 40 }])
     );
     assert_eq!(event["args_text"][2], "\\cut{gitleaks:github-pat 40}");
+    assert_eq!(
+        event["working_directory_checkout_id_text"],
+        "checkout:machine:mac/dev/site"
+    );
     let db = common::store_bytes(&mac.store());
     assert!(!db.windows(token.len()).any(|w| w == token.as_bytes()));
 }
