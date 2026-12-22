@@ -34,7 +34,7 @@ place	authentication module	PAM policies and modules, and authorization plugins	
 place	authentication module	PAM policies and modules, and authorization plugins	system	usr/local/lib/pam	true	whole
 place	sudo policy file	the sudo policy	system	etc/sudoers	false	whole
 place	sudo policy file	the sudo policy	system	etc/sudoers.d	true	whole
-place	remote access setting	remote access settings	system	var/db/com.apple.xpc.launchd/disabled.plist	false	keys com.openssh.sshd,com.apple.screensharing,com.apple.AEServer
+place	remote access setting	remote access settings	system	var/db/com.apple.xpc.launchd/disabled.plist	false	false keys com.openssh.sshd,com.apple.screensharing,com.apple.AEServer
 place	remote access setting	remote access settings	system	Library/Application Support/Apple/Remote Desktop/RemoteManagement.launchd	false	whole
 place	cron table	cron tables	system	etc/crontab	false	whole
 place	authentication module	PAM policies and modules, and authorization plugins	system	Library/Security/SecurityAgentPlugins	true	whole

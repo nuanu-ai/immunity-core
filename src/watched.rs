@@ -550,10 +550,15 @@ struct Where<'a> {
     given: &'a [&'a Path],
 }
 
+/// The keys of a file whose parts count, and how they are taken from its bytes.
+type Keyed = (&'static [&'static str], Taken);
+type Taken = fn(&[u8], &[&'static str]) -> Result<crate::plist::Values<'static>, &'static str>;
+
 /// The keys of a row whose parts count, `None` for a row read whole.
-fn keys_of(p: &Point) -> Option<&'static [&'static str]> {
+fn keys_of(p: &Point) -> Option<Keyed> {
     match p.part {
-        Part::Keys(keys) => Some(keys),
+        Part::Keys(keys) => Some((keys, crate::plist::values)),
+        Part::FalseKeys(keys) => Some((keys, crate::plist::falses)),
         _ => None,
     }
 }
@@ -632,7 +637,7 @@ fn look_place(
 fn take(
     look: &mut Look,
     kind: Kind,
-    keys: Option<&'static [&'static str]>,
+    keys: Option<Keyed>,
     shown: String,
     examined: Examined,
     at: &Where,
@@ -666,7 +671,7 @@ fn take(
                 look.read(shown.clone());
             } else {
                 // A key read or known absent can lose coverage again, even if another key failed.
-                for key in keys.unwrap_or_default() {
+                for key in keys.map_or(&[][..], |(keys, _)| keys) {
                     if !failed.iter().any(|(unread, _)| unread == key) {
                         look.read_part(&shown, format!("/{key}"));
                     }
@@ -710,12 +715,7 @@ enum Examined {
 /// What is at a path, whose folder was reached. A symbolic link is followed to its final
 /// target for the content, unless that target is in a folder macOS asks permission for:
 /// then the link is there and what it leads to was not looked into.
-fn examine(
-    path: &Path,
-    look: &mut Look,
-    at: &Where,
-    keys: Option<&'static [&'static str]>,
-) -> Examined {
+fn examine(path: &Path, look: &mut Look, at: &Where, keys: Option<Keyed>) -> Examined {
     let own = std::fs::symlink_metadata(path).and_then(|m| {
         if !m.file_type().is_symlink() {
             return Ok((m, None));
@@ -775,12 +775,7 @@ fn examine(
 /// What a file reached holds, as `counts` takes it. Of a file whose parts count, anything but
 /// a property list that was read is a place that failed: an entry of the whole file beside
 /// its parts would make a reading that cannot see them say they are gone.
-fn counted(
-    path: &Path,
-    meta: &Metadata,
-    keys: Option<&'static [&'static str]>,
-    link: Option<String>,
-) -> Examined {
+fn counted(path: &Path, meta: &Metadata, keys: Option<Keyed>, link: Option<String>) -> Examined {
     let bytes = match bytes(path, meta, open::CAP) {
         Ok(bytes) => bytes,
         Err(mut not) if keys.is_none() => {
@@ -795,11 +790,11 @@ fn counted(
         Err(Content::Failed(f)) => return Examined::Unread(f.why(), f.errno()),
         Err(other) => return Examined::Unread(other.literal().unwrap_or_default(), None),
     };
-    let Some(keys) = keys else {
+    let Some((keys, taken)) = keys else {
         let hash = Content::Hash(hash(&bytes));
         return Examined::Present(hash, link, Some(bytes));
     };
-    match crate::plist::values(&bytes, keys) {
+    match taken(&bytes, keys) {
         Err(why) => Examined::Unread(why.to_string(), None),
         Ok(values) => {
             let (mut parts, mut failed) = (Vec::new(), Vec::new());
@@ -1038,7 +1033,12 @@ mod tests {
         let none = ("none", Some(why), Gap::failed(Some(libc::EACCES)));
         assert_eq!(content_coverage(&failed, true), none);
         // A file whose parts count is a unit of its kind's reading that failed, with the same.
-        let keyed = counted(&path, &meta, Some(&["LoginHook"]), None);
+        let keyed = counted(
+            &path,
+            &meta,
+            Some((&["LoginHook"], crate::plist::values)),
+            None,
+        );
         assert!(matches!(keyed, Examined::Unread(w, Some(libc::EACCES)) if w == why));
     }
 

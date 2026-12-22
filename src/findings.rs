@@ -221,13 +221,14 @@ fn remote_access() -> Rule {
         confidence: "low",
         finds: "event",
         words: Words::fixed(
-            "A setting that lets people or programs reach this Mac over the network changed.",
-            "Remote access setting changed",
-            "This is normal when you or whoever manages this Mac changed Sharing in System Settings. Turned on by someone else, it lets them into this Mac over the network.",
-            "In System Settings, open General, then Sharing, and see that Remote Login, Screen Sharing, Remote Management and Remote Apple Events are as you want them.",
+            "A way into this Mac over the network was turned on.",
+            "Remote access turned on",
+            "This is normal when you or whoever manages this Mac turned it on under Sharing in System Settings. While it is on, this Mac accepts connections from other computers.",
+            "In System Settings, open General, then Sharing, and turn off the one named here if you did not turn it on.",
         ),
-        // A place that cannot be read says nothing of its switches: the status tells it.
-        fires: |o| changed_in(o, watched::REMOTE) && o.change != NOT_READ,
+        // An entry is there while its switch is on. One turned off leaves nothing to do, and a
+        // place that cannot be read says nothing of its switches: the status tells it.
+        fires: |o| o.place == watched::REMOTE && o.change == "new",
     }
 }
 
@@ -2122,7 +2123,7 @@ impl This {
 
 /// Where a thing is, from its entity id, as a person recognises it: a path under the home
 /// folder as `~/…`, a path outside it as it is, a switch of remote access by its name in System
-/// Settings (`autorun::REMOTE_SWITCHES`), a machine by its name, this Mac by its name
+/// Settings (`autorun::remote_switch`), a machine by its name, this Mac by its name
 /// now, a container with its machine, an account by its name, and the machine first for a file,
 /// checkout or account on a machine other than `this`. Anything else is shown as its id.
 pub fn place(id: &str, this: Option<&This>) -> String {
@@ -2173,8 +2174,7 @@ pub fn place(id: &str, this: Option<&This>) -> String {
     else {
         return id.to_string();
     };
-    let switch = autorun::REMOTE_SWITCHES.iter().find(|(at, _)| *at == path);
-    let path = if let Some((_, name)) = switch {
+    let path = if let Some(name) = autorun::remote_switch(path) {
         name.to_string()
     } else if path.starts_with('/') {
         path.to_string()
@@ -2217,7 +2217,7 @@ const KIND_TITLES: [(&str, &str); 37] = [
     (watched::SSH, "SSH file"),
     (watched::AUTH, "Authentication module"),
     (watched::SUDO, "Sudo policy file"),
-    (watched::REMOTE, "Remote access setting"),
+    (watched::REMOTE, "Remote access"),
     (watched::CRON, "Cron table"),
     (watched::TRUST, "Trusted certificates"),
     (watched::HOOK, "Git hook"),

@@ -82,7 +82,7 @@
   ],
   "coverage": {
     "failed": 5,
-    "full": 27,
+    "full": 28,
     "implied_by_unreached": 0,
     "no_reader": 0,
     "none": 4,
@@ -418,16 +418,6 @@
         "examples_text": [
           "machine:mac"
         ],
-        "kind": "remote access settings",
-        "reader": "watched-places",
-        "reason_text": "none of these places is on this machine"
-      },
-      {
-        "class": "read_nothing",
-        "count": 1,
-        "examples_text": [
-          "machine:mac"
-        ],
         "kind": "~/.claude.json, the part that runs by itself",
         "reader": "watched-places",
         "reason_text": "none of the keys read is in ~/.claude.json"
@@ -503,8 +493,8 @@
         "reason_text": "none of the keys read is in ~/Library/Application Support/Claude/claude_desktop_config.json"
       }
     ],
-    "problems_total": 41,
-    "read_nothing": 37,
+    "problems_total": 40,
+    "read_nothing": 36,
     "readings": 72,
     "unreached": [],
     "unreached_total": 0
@@ -1742,7 +1732,7 @@
     ],
     "changes_total": 1,
     "content_not_read": 6,
-    "files": 12,
+    "files": 15,
     "first_reading": false,
     "kinds": [
       {
@@ -1851,18 +1841,18 @@
         "attributes_only": 0,
         "attributes_only_note": null,
         "coverage": "full",
-        "files": 0,
+        "files": 3,
         "fresh": true,
         "kind": "remote access setting",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1795765269,
+        "read_at": 1795677917,
         "readings": {
           "full": 1,
           "none": 0,
           "partial": 0
         },
-        "reason_text": "none of these places is on this machine"
+        "reason_text": null
       },
       {
         "attributes_only": 0,

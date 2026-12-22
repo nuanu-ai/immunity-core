@@ -65,7 +65,8 @@ message ListedFinding {
   string title = 3;
   // Where the thing is, as a person recognises it: a path under the home folder as `~/…`, a
   // machine by its name. Whole. Since 1.73.0, for `watched.remote-access`, the switch's name in
-  // System Settings, such as `Screen Sharing`; `about_text` holds its file and key.
+  // System Settings, such as `Screen Sharing`; `about_text` holds its file, with its key for all
+  // but Remote Management.
   string where_text = 4;
   // When it was first found, and when last.
   int64 first_seen_at = 5;
