@@ -6626,20 +6626,19 @@ fn a_file_a_high_rule_names_raises_one_finding_with_the_file_and_its_program_and
         .into_iter()
         .find(|f| f["finding"]["rule"] == format!("sigma:{AMOS}"))
         .unwrap();
-    // A rule about file events is told in the words about a file, never in those about a
-    // program start, and names its set as every finding of a published rule does.
-    let (title, meaning) = (
-        amos["title"].as_str().unwrap(),
-        amos["meaning"].as_str().unwrap(),
-    );
-    assert!(
-        title.starts_with("Something was done with a file"),
-        "{title}"
-    );
-    assert!(
-        meaning.contains("comes from SigmaHQ's rule set and")
-            && meaning.contains("do the same things with files"),
-        "{meaning}"
+    // A rule about file events is told in the words the catalogue gives for file events of its
+    // set.
+    let catalogue = dir.contract(&["rules"])["catalogue"].take();
+    let words = &catalogue["published_rules"]["for_file_events"];
+    let of_set = words["meaning_by_set"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "sigma")
+        .unwrap();
+    assert_eq!(
+        (&amos["title"], &amos["meaning"]),
+        (&words["title"], &of_set["meaning"])
     );
     let p = &amos["evidence"]["published_rule_matched"];
     assert_eq!(p["matches"], 7);

@@ -913,6 +913,53 @@ pub(crate) fn log_free_bytes(root: &Path) -> Option<u64> {
     volume.f_bfree.checked_mul(u64::from(volume.f_bsize))
 }
 
+/// How far the log's last write is from the newest event with a time in the log.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SensorDelay {
+    /// From the event to the write, both taken in whole seconds.
+    pub(crate) seconds: u64,
+    /// When the log was last written to.
+    pub(crate) at: i64,
+}
+
+/// The delay of the newest event in the log under `root`: in the file written last, of those that
+/// hold bytes and whose time is not ahead of `now` (as `last_write` takes them). `None` when the
+/// log cannot be read, when no whole line near the file's end holds a time, and when that time's
+/// second is later than the file's, as after the clock was set. It says nothing of whether the
+/// collector runs.
+pub(crate) fn sensor_delay(root: &Path, now: i64) -> Option<SensorDelay> {
+    let (files, _) = list(&root.join(LOG)).ok()?;
+    let newest = files
+        .iter()
+        .filter(|f| f.len > 0 && crate::store::age(f.written_at(), now).is_some())
+        .max_by_key(|f| (f.mtime, f.key))?;
+    let at = newest.written_at();
+    let happened = last_happened(newest.handle().ok()?, newest.len).ok()??;
+    let seconds = u64::try_from(at - happened).ok()?;
+    Some(SensorDelay { seconds, at })
+}
+
+/// When the event of the last whole line with a time happened, in the first `len` bytes of `file`.
+/// At most the last `LINE` bytes are read, the longest line there is, and fewer first, since a
+/// line is seldom longer than a few KiB.
+fn last_happened(file: &std::fs::File, len: u64) -> std::io::Result<Option<i64>> {
+    use std::os::unix::fs::FileExt;
+    let mut most = 64 << 10;
+    loop {
+        let from = len.saturating_sub(most);
+        let mut bytes = vec![0; (len - from) as usize];
+        file.read_exact_at(&mut bytes, from)?;
+        // The last piece is still being written. The first may have begun before what was read:
+        // a line cut at its start is no whole JSON value, so it gives no time.
+        let mut lines = bytes.rsplit(|b| *b == b'\n').skip(1);
+        let found = lines.find_map(super::decode::happened);
+        if found.is_some() || from == 0 || most >= LINE as u64 {
+            return Ok(found);
+        }
+        most = (most * 8).min(LINE as u64);
+    }
+}
+
 enum Collector {
     Earlier(Result<Presence, (String, Option<i32>)>),
     Single(std::fs::Metadata),

@@ -209,16 +209,18 @@ pub(crate) fn read_with(
     args: &MatchesArgs,
     now: i64,
 ) -> Result<v1::Matches, Failure> {
-    store::read(&args.store, |tx| answered(rules, args, now, tx)).map_err(Failure::Store)?
+    let delay = sensor_delay(&args.system_root, now);
+    store::read(&args.store, |tx| answered(rules, args, now, delay, tx)).map_err(Failure::Store)?
 }
 
 /// The answer, read in `tx`, one read of the store: the rows after the caller's place, the
 /// counts after it, how far the evaluator read, and the lines of the rows read again from the
-/// log.
+/// log. `delay` is the sensor's, read before the store was taken.
 fn answered(
     rules: &Rules,
     args: &MatchesArgs,
     now: i64,
+    delay: Option<SensorDelay>,
     tx: &Connection,
 ) -> Result<Result<v1::Matches, Failure>, Box<dyn std::error::Error>> {
     let id = store::id(tx)?;
@@ -416,7 +418,12 @@ fn answered(
         not_judged: not_judged.values().map(|c| n(*c)).sum(),
         sequence_shadowed: n(shadowed),
     };
-    answer.collector = Some(collector(level.as_ref(), &evaluated, &source));
+    let delay = delay.filter(|_| source.runs());
+    answer.collector = Some(v1::Collector {
+        sensor_delay_seconds: delay.map(|d| d.seconds),
+        sensor_delay_at: delay.map(|d| d.at),
+        ..collector(level.as_ref(), &evaluated, &source)
+    });
     // Not installed as the source says now, whatever the last conclusion said.
     let all_err = |why: &str| -> [Result<(), String>; events::FILE_KINDS.len()] {
         std::array::from_fn(|_| Err(why.to_string()))
@@ -606,6 +613,7 @@ fn happened(e: &Evidence) -> Option<(i64, u32)> {
     })
 }
 
+use crate::event_log::files::{SensorDelay, sensor_delay};
 use crate::event_log::types::instance;
 
 /// A process the log gives the program of, and who it is as far as the log says.
@@ -918,6 +926,7 @@ fn collector(
         not_yet_known: arrivals.named(Arrival::Unknown),
         arriving: arrivals.arriving(),
         no_longer_arriving: arrivals.no_longer(),
+        ..Default::default()
     }
 }
 

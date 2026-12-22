@@ -798,6 +798,8 @@
     "reason_text": null,
     "said_by": null,
     "said_text": null,
+    "sensor_delay_at": 1795677917,
+    "sensor_delay_seconds": 1,
     "silent_after_seconds": 900,
     "state": "running",
     "unknown_losses": {
@@ -896,7 +898,7 @@
     "grouped_total": 2,
     "items": [
       {
-        "advice": "If you did not, read the whole file and compare it with what you expect it to hold, since a line can be added anywhere. A tool's installer adding a line is the usual cause.",
+        "advice": "If you just installed or set up a tool, check that the new lines are about it. If you cannot tell, ask your coding agent to read the whole file, as a line can be added anywhere.",
         "change": "changed",
         "evidence": {
           "place_changed": {
@@ -938,12 +940,12 @@
           "verdicts": null,
           "where_text": "~/.zshrc"
         },
-        "meaning": "This is normal when you or an installer just edited it; many tools add a line there.",
+        "meaning": "Usual when you edited it or installed a developer tool, as many add a line here; a harmful line would run here too.",
         "technique_text": "T1546.004",
         "value_text": null
       },
       {
-        "advice": "Look once at the places named here and what runs by itself in them; from now on only changes there are shown.",
+        "advice": "Look once through what runs by itself in the places named here, as only later changes will be shown. If something is unfamiliar, ask your coding agent to look into it.",
         "change": "first_read",
         "evidence": {
           "place_changed": {
@@ -985,7 +987,7 @@
           "verdicts": null,
           "where_text": "mac"
         },
-        "meaning": "They could not be read before, or were not known, so a change in them before today would have gone unseen; this is normal after a permission was fixed, a folder was checked for the first time or a project was found later.",
+        "meaning": "Usual after a permission was fixed or a folder or project was first checked; earlier changes there were not seen.",
         "technique_text": null,
         "value_text": "~/.ssh/config (1)"
       }

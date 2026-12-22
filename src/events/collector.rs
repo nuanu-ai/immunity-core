@@ -517,6 +517,13 @@ pub enum Source {
     Read(Box<Looked>),
 }
 
+impl Source {
+    /// The collector's own files say that it records now.
+    pub(crate) fn runs(&self) -> bool {
+        matches!(self, Source::Read(s) if s.state == RUNNING)
+    }
+}
+
 /// What a look at an installed collector's files found.
 pub struct Looked {
     /// `running`, `silent`, `refused` or `failing`, by `judge`.

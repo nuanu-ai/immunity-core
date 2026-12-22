@@ -98,8 +98,8 @@ fn autostart() -> Rule {
         words: Words::fixed(
             "A program set to start by itself on this Mac was added, changed or removed.",
             "Program set to start by itself changed",
-            "This is normal right after you install, update or remove an app that works in the background.",
-            "If you did not just do that, look at the file named here and find out which app it belongs to.",
+            "Usual after you install, update or remove an app; unwanted programs do it too.",
+            "If you did not just do that, check which app the file named here belongs to. If you cannot tell, ask your coding agent to look into it.",
         ),
         fires: |o| changed_in(o, watched::AUTOSTART),
     }
@@ -120,8 +120,8 @@ fn login_hook() -> Rule {
         words: Words::fixed(
             "A script that this Mac runs with full control every time someone logs in or out was added, changed or removed.",
             "Script run at every login changed",
-            "Apple replaced this way of running a script at login years ago, so apps rarely use it now; it is a known way for something unwanted to stay on a Mac.",
-            "If neither you nor whoever manages this Mac set it, find out where its script came from before you next log out or restart; the script is named here, under Runs, when the hook gave its full path.",
+            "Usual only if you or whoever manages this Mac set it up: apps rarely do this now, and unwanted programs use it to stay.",
+            "If you do not know who set it up, do not log out or restart until you know where the script came from. Ask your coding agent to look into it.",
         ),
         fires: |o| changed_in(o, watched::LOGIN_HOOK),
     }
@@ -139,8 +139,8 @@ fn shell_profile() -> Rule {
         words: Words::fixed(
             "A file your terminal runs every time it starts was added, changed or removed.",
             "File your terminal runs at start changed",
-            "This is normal when you or an installer just edited it; many tools add a line there.",
-            "If you did not, read the whole file and compare it with what you expect it to hold, since a line can be added anywhere. A tool's installer adding a line is the usual cause.",
+            "Usual when you edited it or installed a developer tool, as many add a line here; a harmful line would run here too.",
+            "If you just installed or set up a tool, check that the new lines are about it. If you cannot tell, ask your coding agent to read the whole file, as a line can be added anywhere.",
         ),
         fires: |o| changed_in(o, watched::PROFILE),
     }
@@ -159,8 +159,8 @@ fn ssh_access() -> Rule {
         words: Words::fixed(
             "An SSH file that decides who can log in to this Mac, or how it connects to other machines, was added, changed or removed.",
             "SSH file that decides who logs in changed",
-            "This is normal when you just added a key, a server or a setting.",
-            "If you did not, look at the file now, before you next connect anywhere.",
+            "Usual when you just added a key, a server or a setting; otherwise it can let someone in or change where you connect.",
+            "If you did not change it, do not connect to other computers until the file named here has been checked. Ask your coding agent to look into it.",
         ),
         fires: |o| changed_in(o, watched::SSH),
     }
@@ -182,8 +182,8 @@ fn authentication() -> Rule {
         words: Words::fixed(
             "A file that decides how you log in to this Mac, or how your password is checked, was added, changed or removed.",
             "File that decides how you log in changed",
-            "This is normal after an update of macOS, after you turn on Touch ID for the terminal, or after you install software that changes how you log in; otherwise it can let someone in without your password or record it.",
-            "If none of those just happened, look at the file named here before you next type your password.",
+            "Usual after a macOS update or turning on Touch ID in the terminal; it can also let someone in or record your password.",
+            "If you did not just update macOS, set up Touch ID or install sign-in software, do not type your password yet. Ask your coding agent to look into the file named here first.",
         ),
         fires: |o| changed_in(o, watched::AUTH),
     }
@@ -204,8 +204,8 @@ fn sudo_policy() -> Rule {
         words: Words::fixed(
             "A file that decides which programs may act as the administrator of this Mac, and whether your password is asked first, was added, changed or removed.",
             "File that gives administrator rights changed",
-            "This is normal after an update of macOS, or after you or a tool you installed added a rule for sudo; otherwise it can let a program take over this Mac without your password.",
-            "If neither just happened, look at the file named here before you next type your password in a terminal.",
+            "Usual after a macOS update or installing a tool; otherwise it can let a program control this Mac without your password.",
+            "If you did not just update macOS, install a tool or change this yourself, do not type your password in a terminal yet. Ask your coding agent to look into the file named here first.",
         ),
         fires: |o| changed_in(o, watched::SUDO),
     }
@@ -223,8 +223,8 @@ fn remote_access() -> Rule {
         words: Words::fixed(
             "A way into this Mac over the network was turned on.",
             "Remote access turned on",
-            "This is normal when you or whoever manages this Mac turned it on under Sharing in System Settings. While it is on, this Mac accepts connections from other computers.",
-            "In System Settings, open General, then Sharing, and turn off the one named here if you did not turn it on.",
+            "Usual if you or whoever manages this Mac turned it on; while on, this Mac accepts connections from other computers.",
+            "Turn off the one named here in System Settings, under General, Sharing, unless you or whoever manages this Mac turned it on. If you cannot tell who did, ask your coding agent to look into it.",
         ),
         // An entry is there while its switch is on. One turned off leaves nothing to do, and a
         // place that cannot be read says nothing of its switches: the status tells it.
@@ -243,8 +243,8 @@ fn cron() -> Rule {
         words: Words::fixed(
             "A table of scheduled commands was added, changed or removed.",
             "Scheduled commands changed",
-            "A program can use this table to run again at set times or when this Mac starts.",
-            "Run crontab -l in Terminal to see your table, or look at /etc/crontab if that file changed. Check who scheduled any commands you do not recognise.",
+            "Usual when you or a tool you installed set something to run on a schedule; unwanted programs use it to keep running.",
+            "Think whether you or a tool you installed just set something to run on a schedule. If not, or if you cannot tell, ask your coding agent to list the scheduled commands and check them.",
         ),
         fires: |o| changed_in(o, watched::CRON),
     }
@@ -261,8 +261,8 @@ fn trust() -> Rule {
         words: Words::fixed(
             "The settings that decide which certificates this Mac trusts changed.",
             "Trusted certificates changed",
-            "This happens when you, an administrator or a development tool installs a certificate. Whoever holds a certificate trusted this way can read and change secure connections of this Mac.",
-            "In Terminal, run security dump-trust-settings -d for every account of this Mac or security dump-trust-settings for this account. Review unfamiliar certificates in Keychain Access with whoever manages this Mac.",
+            "Usual when you, an administrator or a developer tool adds one; its holder can read and change your secure connections.",
+            "If you did not just add a certificate, look for unfamiliar ones in the Keychain Access app. If you cannot tell, ask your coding agent or whoever manages this Mac to look into it.",
         ),
         fires: |o| changed_in(o, watched::TRUST),
     }
@@ -280,8 +280,8 @@ fn git_hook() -> Rule {
         words: Words::fixed(
             "A script that git runs by itself in one of your projects was added, changed or removed.",
             "Script git runs by itself changed",
-            "This is normal when you just set up a tool for that project, such as a formatter or a linter.",
-            "If you did not, read the script before your next commit in that project.",
+            "Usual when you just set up a tool that checks or formats the code; a harmful script would run by itself here too.",
+            "If you did not set up such a tool, do not commit in that project until the script has been read. Ask your coding agent to look into it.",
         ),
         // A file of a project or of the home folder that a hook hands on to is told as a
         // project's other files are, its removal not told.
@@ -306,8 +306,8 @@ fn startup_target() -> Rule {
         words: Words::fixed(
             "A program that starts by itself on this Mac was replaced, while the item that starts it stayed the same.",
             "Program started by itself was replaced",
-            "This is normal when an app just updated itself and its new program is not signed the way the old one was; it is also how code is slipped in behind a startup item that nobody looks at again.",
-            "Find out which app the program named here belongs to and whether it just updated itself; if not, do not restart until you know where it came from.",
+            "This can be an app that just updated itself; unwanted code is also slipped in this way, where nobody looks again.",
+            "Unless you know that the app it belongs to just updated, do not restart this Mac until you know where the new program came from. Ask your coding agent to look into it.",
         ),
         // A change of what it holds or where its path leads, and losing sight of it. An update
         // by its publisher is never observed (`targets::by_publisher`); a program newly named
@@ -336,8 +336,8 @@ fn first_read_rule() -> Rule {
         words: Words::fixed(
             "Some places on this Mac were read for the first time, and what runs by itself in them was taken as their starting point.",
             "Places read for the first time",
-            "They could not be read before, or were not known, so a change in them before today would have gone unseen; this is normal after a permission was fixed, a folder was checked for the first time or a project was found later.",
-            "Look once at the places named here and what runs by itself in them; from now on only changes there are shown.",
+            "Usual after a permission was fixed or a folder or project was first checked; earlier changes there were not seen.",
+            "Look once through what runs by itself in the places named here, as only later changes will be shown. If something is unfamiliar, ask your coding agent to look into it.",
         ),
         fires: |_| false,
     }
@@ -432,8 +432,8 @@ fn app_seal() -> Rule {
         words: Words::fixed(
             "An app's files were changed after its developer signed it, while its version stayed the same.",
             "App files changed after signing",
-            "This happens when something writes code into an app so that it runs whenever you open the app; some apps that update themselves in place cause it too.",
-            "An app that updates itself in place is the usual cause. To see which files no longer verify, run codesign --verify --deep --strict --verbose=2 <the app>. If the app did not just update itself, do not open it, and reinstall it from its developer.",
+            "Some apps that update themselves cause this; it also happens when something adds code that runs when you open the app.",
+            "If the app did not just update itself, do not open it, and reinstall it from its developer. If you cannot tell, ask your coding agent to look into it before you open the app.",
         ),
         fires: |o| o.place == integrity::SEAL_BROKEN,
     }
@@ -451,8 +451,8 @@ fn app_signer() -> Rule {
         words: Words::fixed(
             "An app is now signed by someone other than before, while its version stayed the same.",
             "App now signed by someone else",
-            "This is normal for an app you build yourself; otherwise it can mean that someone changed the app and signed it again to hide it.",
-            "If you did not just build or reinstall this app, reinstall it from its developer and look for what else changed.",
+            "Usual for an app you build yourself; otherwise someone may have changed the app and signed it again to hide that.",
+            "If you did not just build or reinstall this app, reinstall it from its developer. Then ask your coding agent to look for what else changed.",
         ),
         fires: |o| o.place == integrity::SIGNER_CHANGED,
     }
@@ -469,8 +469,8 @@ fn package_files() -> Rule {
         words: Words::fixed(
             "Files of an installed command-line tool or package were changed in place, while its version stayed the same.",
             "Program files changed in place",
-            "Package managers put in a new version rather than change an installed one, so this is rare; it happens when something adds code to a tool you run.",
-            "If you did not edit it yourself, reinstall that package and look for what else changed.",
+            "Usual only if you edited it yourself, as updates bring a new version; something may have added code to a tool you run.",
+            "If you did not edit it yourself, reinstall that tool or package. Then ask your coding agent to look for what else changed.",
         ),
         fires: |o| o.place == integrity::FILES_CHANGED,
     }
@@ -487,8 +487,8 @@ fn app_code_outside() -> Rule {
         words: Words::fixed(
             "Code an app keeps in your Library folder, outside the app itself, changed while the app's version stayed the same.",
             "App code in your Library folder changed",
-            "Many apps download parts of themselves there and update them on their own, so this is often normal; it is also where code can be added so that it runs inside the app.",
-            "Apps update the code in this folder by themselves without changing their version, and the folder also holds the app's settings and data. Check, or ask your agent to check, whether the app changed the code named here itself: through its own updater, or signed by its developer where it is signed. If nobody can tell, reinstall the app and remove the code that changed, never the whole folder.",
+            "Often normal, as many apps update parts of themselves here; code added by something else can run inside the app too.",
+            "If you just used or updated this app, it may have done this itself; if not, ask your coding agent to check. Do not delete the whole folder: it also holds the app's settings and data.",
         ),
         fires: |o| o.place == integrity::CODE_OUTSIDE_CHANGED,
     }
@@ -511,8 +511,8 @@ fn new_account() -> Rule {
         words: Words::fixed(
             "An account was added to this Mac.",
             "New account on this Mac",
-            "This is normal when you or whoever manages this Mac just added a person, or an installer added an account for its own service; an account someone else added lets them sign in to this Mac.",
-            "If nobody you know added it, open Users & Groups in System Settings, find the account named here, and remove it if it should not be there.",
+            "Usual when someone you know added a person or an app added its own account; otherwise a stranger may be able to sign in.",
+            "If nobody you know added it, remove the account named here in System Settings, under Users & Groups. If you cannot tell, ask your coding agent to look into it first.",
         ),
         fires: |o| o.place == accounts::NEW,
     }
@@ -532,8 +532,8 @@ fn hidden_account() -> Rule {
         words: Words::fixed(
             "An account on this Mac is now hidden from the login window, so it is not shown where people sign in.",
             "Account hidden from the login window",
-            "Some management tools hide the account they work through; otherwise a hidden account is a way to keep a sign-in to this Mac out of sight.",
-            "If you or whoever manages this Mac did not hide it, find out who uses the account named here, and remove it if nobody does. Terminal lists the hidden accounts with dscl . -list /Users IsHidden.",
+            "Some tools for managing Macs hide the account they use; otherwise it can be a way to keep a sign-in out of your sight.",
+            "If nobody you know hid it, find out who uses the account named here, and remove it if nobody does. If you cannot tell, ask your coding agent to look into it.",
         ),
         fires: |o| o.place == accounts::HIDDEN_NOW,
     }
@@ -551,8 +551,8 @@ fn new_administrator() -> Rule {
         words: Words::fixed(
             "An entry was added to the administrators' group of this Mac, which can change anything on it.",
             "New administrator on this Mac",
-            "This is normal when you just made an account an administrator, or a management tool did; otherwise someone has given an account full control of this Mac.",
-            "If nobody you know just gave these rights, open Users & Groups in System Settings and take them away from the account named here, or ask whoever manages this Mac. An entry named by an identifier is shown in what the finding rests on.",
+            "Usual when you or whoever manages this Mac just gave these rights; otherwise someone gave an account full control of it.",
+            "If nobody you know did this, take the rights away from the account named here in System Settings, under Users & Groups. If it is not listed there, ask your coding agent to look into it.",
         ),
         fires: |o| o.place == accounts::ADMINISTRATOR_NEW,
     }
@@ -570,8 +570,8 @@ fn root_sign_in() -> Rule {
         words: Words::fixed(
             "The settings that decide whether someone can sign in as root, the account with full control of this Mac, changed.",
             "Root account's sign-in settings changed",
-            "Root cannot sign in on a Mac until someone turns it on or gives it a password, which few people need; this is normal only if you or whoever manages this Mac just did.",
-            "If nobody you know just changed it, turn root off in Directory Utility or with dsenableroot -d in Terminal, and find out who turned it on.",
+            "Usual only if you or whoever manages this Mac just did it: few people need root, and it is off until turned on.",
+            "If nobody you know did this, turn root off in the Directory Utility app, which comes with macOS. Then ask your coding agent to look into how it was changed.",
         ),
         fires: |o| o.place == accounts::ROOT_CHANGED,
     }
@@ -589,8 +589,8 @@ fn guest_on() -> Rule {
         words: Words::fixed(
             "The guest account of this Mac was turned on.",
             "Guest account turned on",
-            "This is normal if you just turned it on; while it is on, anyone at this Mac can sign in without a password.",
-            "If you did not turn it on, turn it off in Users & Groups in System Settings.",
+            "Usual if you just turned it on; while it is on, anyone at this Mac can sign in without a password.",
+            "If you did not turn it on, turn it off in System Settings, under Users & Groups. If nobody you know turned it on, ask your coding agent to look into it.",
         ),
         fires: |o| o.place == accounts::GUEST_ON,
     }
@@ -608,8 +608,8 @@ fn account_gone() -> Rule {
         words: Words::fixed(
             "An account is no longer among the accounts of this Mac.",
             "Account no longer on this Mac",
-            "This is normal when you or whoever manages this Mac removed or renamed the account; when someone else did, the person who used it can no longer sign in.",
-            "If nobody you know removed or renamed it, open Users & Groups in System Settings and see which accounts are there now.",
+            "Usual when you or whoever manages this Mac removed or renamed it; if someone else did, its user can no longer sign in.",
+            "Open System Settings, then Users & Groups, and see which accounts are there now. If nobody you know removed or renamed it, ask your coding agent to look into it.",
         ),
         fires: |o| o.place == accounts::GONE,
     }
@@ -627,8 +627,8 @@ fn root_number() -> Rule {
         words: Words::fixed(
             "An account other than root now has the number 0 on this Mac.",
             "Another account has root's number",
-            "macOS gives full control of this Mac to the number 0, whatever the account is called, and only root should have it.",
-            "Before anything is changed, find out with whoever manages this Mac who gave the account named here this number. It may not show in Users & Groups; Terminal lists the accounts with their numbers with dscl . -list /Users UniqueID.",
+            "This is not usual: macOS gives full control of this Mac to any account with the number 0, and only root should have it.",
+            "Do not change anything yet: ask whoever manages this Mac who gave the account named here this number. If nobody knows, ask your coding agent to look into it.",
         ),
         fires: |o| o.place == accounts::ROOT_NUMBER,
     }
@@ -653,8 +653,8 @@ fn folder_open_task() -> Rule {
         words: Words::fixed(
             "A project on this Mac now has a task that runs by itself when its folder is opened in the editor.",
             "Project task that runs when it is opened",
-            "Some projects use this to start a build or a server when you open them; it is also how code was planted in projects, so that it runs as soon as anyone opens the folder.",
-            "Do not open that folder in the editor until you have read the task file named here and know who added the task.",
+            "Some projects use this to start a build or a server; it is also how harmful code is made to run when you open a folder.",
+            "Do not open that folder in the editor until you know who added the task. If you did not, ask your coding agent to read the task file named here.",
         ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::RUNS_ON_OPEN),
     }
@@ -675,8 +675,8 @@ fn editor_open() -> Rule {
         words: Words::fixed(
             "A project on this Mac now tells your editor to run a program or a command by itself.",
             "Project tells your editor to run a program",
-            "Projects set this to use their own tools, such as a linter or a container; it is also how a project was made to run code as soon as it was opened in an editor.",
-            "Do not open that folder in the editor until you have read what the file named here sets and know who added it. If you did not add it and no tool you use did, ask your agent to look into it.",
+            "Usual for projects that bring their own tools, such as a code checker; it can also run harmful code when you open them.",
+            "Do not open that folder in the editor until you know who added this. If you or a tool you use did not, ask your coding agent to look into the file named here.",
         ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::EDITOR_OPEN.0),
     }
@@ -695,8 +695,8 @@ fn package_install() -> Rule {
         words: Words::fixed(
             "A project file that can run code during package installation was added or changed.",
             "Project package install script or hook",
-            "Projects use install scripts and hooks to build themselves or set up their tools. A change can make a later install run different code.",
-            "Read the file named here before installing the project's packages again. If you did not expect the change, ask your agent to look into it.",
+            "Usual in projects that build themselves or set up tools; a change here can make the next install run different code.",
+            "Do not install this project's packages again until you know why the file named here changed. If you cannot tell, ask your coding agent to read it first.",
         ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::PACKAGE_INSTALL.0),
     }
@@ -715,8 +715,8 @@ fn agent_start() -> Rule {
         words: Words::fixed(
             "A project on this Mac now tells your coding agent to run a program or a tool by itself.",
             "Project tells your agent to run a program",
-            "Projects use this to give the agent tools and to run checks; it is also how a project was made to run code as soon as an agent was started in its folder.",
-            "Do not start your agent in that folder again until you have read what the file named here starts. If you did not add it and no tool you use did, do not start the agent there.",
+            "Projects use this to give agents tools and run checks; it can also run harmful code as soon as an agent starts there.",
+            "Do not start an agent in that folder until you know who added this. If you or a tool you use did not, ask an agent started in another folder to read the file named here.",
         ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::AGENT_START.0),
     }
@@ -737,8 +737,8 @@ fn agent_allowed() -> Rule {
         words: Words::fixed(
             "The list of what your coding agent may do in a project without asking you has changed.",
             "Agent allow list in a project changed",
-            "Your own choice not to be asked again writes this list. It is also how an agent that was tricked lets itself run a command later without your yes.",
-            "Read the entries allowed in the file named here. If you did not approve one of them, remove it.",
+            "Usual when you told your agent not to ask again; a tricked agent can also add to it to run something without your yes.",
+            "Look at what the file named here allows, and remove anything you did not approve. If you cannot tell, ask your coding agent to explain each entry to you.",
         ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::AGENT_ALLOWED.0),
     }
@@ -758,8 +758,8 @@ fn agent_settings() -> Rule {
         words: Words::fixed(
             "The settings of a coding agent on this Mac now tell it to run a program or a tool by itself.",
             "Coding agent set to run a program",
-            "You or a tool you installed may have added it; it is also how malware made agents run its code in every project, by adding its own tool to the agent's settings.",
-            "Read what was added in the file named here. If you did not add it, do not start that agent until the entry is removed, and ask an agent started in a clean folder to look into where it came from.",
+            "Usual when you or a tool you installed added it; harmful programs also do this to run their code in every project.",
+            "If neither you nor a tool you installed added it, do not start that agent until the new entry is removed. Ask a different coding agent, or someone you trust, to look into it.",
         ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::AGENT_SETTINGS.0),
     }
@@ -780,8 +780,8 @@ fn editor_extension() -> Rule {
         words: Words::fixed(
             "An extension was added to an editor on this Mac.",
             "Editor extension added",
-            "Extensions run with your access as soon as the editor starts; this is normal when you just installed one, and it is also how code was planted through extension stores.",
-            "If you did not install it, remove it in the editor and ask your agent to look into it.",
+            "Usual when you just installed one; it runs with your access, and harmful ones have been spread through extension stores.",
+            "If you did not install it, remove it in the editor. Then ask your coding agent to look into where it came from.",
         ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::EDITOR_EXTENSION.0),
     }
@@ -799,8 +799,8 @@ fn indicator_match() -> Rule {
         words: Words::fixed(
             "Something on this Mac matches a sign of a known attack from the list you gave.",
             "Matches a sign of attack from your list",
-            "The list names files, sites and addresses that the attack is known to use, so a match is rarely chance; it is wrong only when the list itself is wrong.",
-            "Do not open or run what is named here; find out how it got there, and treat this Mac as affected until you know.",
+            "Rarely a mistake unless the list is wrong: it names files, sites and addresses that a known attack uses.",
+            "Do not open or run what is named here, and treat this Mac as affected until you know how it got there. Ask your coding agent to look into it.",
         ),
         fires: |o| o.place == indicators::MATCHED,
     }
@@ -810,7 +810,7 @@ fn indicator_match() -> Rule {
 /// named is a program that reached a listed address. It claims no part of the process is shown,
 /// since what is shown depends on the program and on the build that raised the finding, and it
 /// holds when the finding also holds a match of the file.
-const CONNECTION_ADVICE: &str = "The program named here reached an address on the list you gave. Look at what is shown here of the process that did. Until you know why it reached that address, treat this Mac as affected; if nobody knows, ask your agent to look into it.";
+const CONNECTION_ADVICE: &str = "The program named here reached an address on the list you gave, so treat this Mac as affected until you know why. Ask your coding agent to look into that program.";
 
 // ---- End of what runs by itself and indicators. ----
 
@@ -833,8 +833,8 @@ fn detached_inline_code() -> Rule {
         words: Words::fixed(
             "A program that runs scripts has been running code it was handed when it started, on its own in the background, for at least a minute.",
             "Script running hidden in the background",
-            "Tools and agents do this for a moment while they work; staying alive on its own, with no terminal or app it belongs to, is how some malware keeps hidden code running.",
-            "Read the command it ran, shown here with secrets cut, and the folder it ran in. If it is your own command or one a tool or an agent of yours runs, mark it seen; if nobody knows it, ask your agent to look into it.",
+            "Tools and agents do this briefly as they work; staying on with no terminal or app is how some harmful code keeps running.",
+            "Check whether the command and folder shown here come from your own work or a tool or agent of yours. If you do not recognise them, ask your coding agent to look into it.",
         ),
         fires: |o| o.place == crate::processes::DETACHED_INLINE,
     }
@@ -868,8 +868,8 @@ fn malicious_package() -> Rule {
         words: Words::fixed(
             "A project on this Mac depends on a package that is known to be malicious.",
             "Malicious package in a project",
-            "The package, or this release of it, was reported as carrying harmful code. If the project's packages were installed on this Mac, that code may have run here.",
-            "Do not install or run that project again. Ask your agent to look into it; if its packages were installed here, treat the tokens and keys this Mac could reach as exposed.",
+            "Not usual: this package, or this release of it, was reported as harmful; its code may have run if installed on this Mac.",
+            "Do not install or run that project again, and ask your coding agent to look into it. If its packages were installed here, treat the keys and tokens this Mac can use as exposed and replace them.",
         ),
         fires: |_| false,
     }
@@ -886,8 +886,8 @@ fn malicious_name_removed() -> Rule {
         words: Words::fixed(
             "A project on this Mac depends on a package name that was removed from the registry as malicious.",
             "Package name removed as malicious",
-            "The registry now serves a harmless placeholder under that name, so installing it does nothing harmful today. But the project asks for a name that carried harmful code, often through a misspelt dependency.",
-            "Find how that name got into the project and remove it.",
+            "The name now leads to a harmless stand-in but once carried harmful code; it often gets in through a misspelt name.",
+            "Find where the project asks for this package and remove it, or correct the name if it was misspelt. If you cannot tell, ask your coding agent to find how it got there.",
         ),
         fires: |_| false,
     }
@@ -905,8 +905,8 @@ fn exploited_vulnerability() -> Rule {
         words: Words::fixed(
             "A project on this Mac depends on a package with a vulnerability that attackers are using.",
             "Vulnerability that attackers are using",
-            "The vulnerability is on the list of those known to be used in real attacks. Whether this project can be reached that way is not known.",
-            "Update the package to a release that fixes it; the finding names one where the record gives it.",
+            "Attackers use this weakness in real attacks; whether this project can be reached that way is not known.",
+            "Update the package to a version that fixes this; one is named here when it is known. If you are not sure how, ask your coding agent to do it.",
         ),
         fires: |_| false,
     }
@@ -2302,17 +2302,20 @@ fn kinds() -> Vec<&'static str> {
 /// are text from a source and stand beside these, in fields of their own.
 const START_TITLE: &str =
     "A program started on this Mac in a way that a published detection rule marks as high risk.";
-const START_ORDINARY: &str = "Coding agents, build tools and people run the same commands for ordinary work, so a match is often harmless.";
-const START_ADVICE: &str = "Look at the program, its arguments and what started it, shown here. The finding keeps a few starts, and immunity matches --json gives every match the log still holds, each with its start. If you or a tool you use ran it, mark it expected; if nobody knows it, ask your agent to look into it.";
+const START_ORDINARY: &str =
+    "Agents, build tools and people often run the same commands; attackers do too";
+const START_ADVICE: &str = "Check whether you, your agent or a tool you use ran the program shown here. If nobody knows it, ask your coding agent to look into it.";
 const FILE_TITLE: &str = "Something was done with a file on this Mac that a published detection rule marks as high risk.";
-const FILE_ORDINARY: &str = "Installers, updaters and people do the same things with files for ordinary work, so a match is often harmless.";
-const FILE_ADVICE: &str = "Look at the file, what was done with it and the program that did it, shown here. The finding keeps a few file events, and immunity matches --json gives every match the log still holds, each with its event. If you or a tool you use did it, mark it expected; if nobody knows it, ask your agent to look into it.";
+const FILE_ORDINARY: &str =
+    "Installers and people often do the same things with files; attackers do too";
+const FILE_ADVICE: &str = "Check whether you, your agent or a tool you use did what is shown here with the file. If nobody knows it, ask your coding agent to look into it.";
 /// For a sequence rule, whatever the kind of its events: what happened is the sequence, never
 /// one event of it.
 const SEQUENCE_TITLE: &str =
     "Events happened on this Mac in an order that a published detection rule marks as high risk.";
-const SEQUENCE_ORDINARY: &str = "Coding agents, build tools and people do the same things one after another for ordinary work, so a match is often harmless.";
-const SEQUENCE_ADVICE: &str = "Look at the events of the sequence, each step in order, which immunity finding gives for this finding's id. The finding keeps a few completions of the sequence with the event of each step the log still held, and immunity matches --json gives every match the log still holds, each with its steps. If you or a tool you use did it, mark it expected; if nobody knows it, ask your agent to look into it.";
+const SEQUENCE_ORDINARY: &str =
+    "Agents, tools and people often do the same things in this order; attackers do too";
+const SEQUENCE_ADVICE: &str = "Check whether you, your agent or a tool you use was doing this work at the time shown here. If nobody knows, ask your coding agent to go through each step.";
 
 /// The words for a finding of a rule of this set: for a rule about program starts, then for
 /// one about file events. They differ between sets only in the set's name, `Source::set`, which
@@ -2362,12 +2365,8 @@ const LAUNCH_ITEM_WORDS: Words = Words {
 /// The meanings of a set's findings, for a rule about program starts, about file events and
 /// a sequence rule, each naming the set.
 fn meanings(source: &crate::sigma::Source) -> [Cow<'static, str>; 3] {
-    [START_ORDINARY, FILE_ORDINARY, SEQUENCE_ORDINARY].map(|ordinary| {
-        Cow::Owned(format!(
-            "The rule, named with this finding, comes from {} and was written from attacks seen elsewhere. {ordinary}",
-            source.set
-        ))
-    })
+    [START_ORDINARY, FILE_ORDINARY, SEQUENCE_ORDINARY]
+        .map(|ordinary| Cow::Owned(format!("{ordinary}, according to {}.", source.set)))
 }
 
 /// The kind of a published rule's finding, by the kind of event it is about, and its words: a
@@ -2503,8 +2502,8 @@ pub const KEPT_KIND: &str = "finding of a rule not in this version";
 const KEPT_WORDS: Words = Words::fixed(
     "This finding was raised by a rule that is not in this version of Immunity Core.",
     "Raised by a rule not in this version",
-    "The rule that raised it is not among those that raise findings in this version, so Immunity Core can say no more about it than what it kept, and the finding stays until you answer it.",
-    "Look at where it is and at what it rests on; once you know what it was, mark it seen or expected.",
+    "This version of Immunity Core does not use the rule that raised this, so it can tell you only what it kept.",
+    "Look at where it happened and what is shown here, and check whether you know what it was. If you cannot tell, ask your coding agent to look into it.",
 );
 
 /// A finding of a rule this build does not have, or that this build raises no finding with: a
@@ -2561,8 +2560,8 @@ pub fn not_read_words(kind: &'static str, at: i64) -> Words {
     }
 }
 
-const NOT_READ_MEANING: &str = "Immunity Core read it at an earlier check and could not read it at this one. This can happen when its permissions or owner change, for example in an update of macOS; something that wants to hide a change can also make a file unreadable.";
-const NOT_READ_ADVICE: &str = "The reason is named here. Find out what made the file unreadable, and look at it yourself until Immunity Core can read it again.";
+const NOT_READ_MEANING: &str = "Usual when a macOS update changes who may open a file; something hiding a change can also make a file unreadable.";
+const NOT_READ_ADVICE: &str = "If you just updated macOS, that may be why; the reason is named here. If you cannot tell, ask your coding agent to look at the file and at what made it unreadable.";
 
 /// A finding as an item, whatever its rule: one this build does not have is a `kept_item`.
 pub fn item(f: &Found) -> Item {
@@ -2679,8 +2678,7 @@ mod tests {
     fn a_finding_of_a_sequence_says_it_rests_on_a_sequence_and_never_on_one_event() {
         // Decided by the rule's steps, never by the kind of its last event: a sequence that ends
         // in a start and one that ends in a file event both say a sequence; a rule over one event
-        // keeps its words exactly. The advice names where the steps are given, which the page does
-        // not show.
+        // keeps its words exactly.
         use crate::sequences::tests::{invented, rule_file};
         let words =
             |l: &crate::sigma::Loaded| super::published_kind_and_words(l, l.meta.as_ref().unwrap());
@@ -2693,7 +2691,6 @@ mod tests {
         for l in &sequences.rules {
             assert_eq!(words(l), (super::PUBLISHED_FILE_KIND, said.clone()));
         }
-        assert!(said.advice.contains("immunity finding"), "{}", said.advice);
         let shipped = crate::sigma::Rules::shipped();
         for (kind, finding_kind) in [
             (crate::sigma::Kind::Process, super::PUBLISHED_KIND),

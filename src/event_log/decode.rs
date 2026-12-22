@@ -46,6 +46,19 @@ pub(crate) fn keyed(bytes: &[u8]) -> bool {
         .any(|w| w == KEY)
 }
 
+/// When the event of a line happened, in seconds since the epoch, by the time the line holds:
+/// of a message of any kind, and of a file event the filter let go with nothing else in it, which
+/// `line` gives no event for. `None` for a line without a time.
+pub(crate) fn happened(bytes: &[u8]) -> Option<i64> {
+    /// The time alone, so that the arguments and the processes are passed over.
+    #[derive(serde::Deserialize)]
+    struct Timed {
+        time: String,
+    }
+    let m: Timed = serde_json::from_slice(bytes).ok()?;
+    instant(&m.time).map(|(secs, _)| secs)
+}
+
 /// Reads one line. `Err` says the format changed: a message without a field this reader
 /// needs, or with a `schema_version` it does not know. That fails the reading.
 pub fn line(bytes: &[u8]) -> Result<Line, String> {

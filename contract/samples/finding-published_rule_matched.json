@@ -1,5 +1,5 @@
 {
-  "advice": "Look at the program, its arguments and what started it, shown here. The finding keeps a few starts, and immunity matches --json gives every match the log still holds, each with its start. If you or a tool you use ran it, mark it expected; if nobody knows it, ask your agent to look into it.",
+  "advice": "Check whether you, your agent or a tool you use ran the program shown here. If nobody knows it, ask your coding agent to look into it.",
   "answer": null,
   "answered_at": 1795677918,
   "answered_together": [],
@@ -186,7 +186,7 @@
   "kind": "program start matched by a published rule",
   "kind_title": "Program start",
   "last_seen_at": 1795677917,
-  "meaning": "The rule, named with this finding, comes from SigmaHQ's rule set and was written from attacks seen elsewhere. Coding agents, build tools and people run the same commands for ordinary work, so a match is often harmless.",
+  "meaning": "Agents, build tools and people often run the same commands; attackers do too, according to SigmaHQ's rule set.",
   "no_longer_found": null,
   "no_longer_found_at": null,
   "project_text": null,

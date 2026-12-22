@@ -696,6 +696,8 @@ pub struct State {
     pub not_covered: Vec<crate::covered::Uncovered>,
     /// The event level as it is served (`events::served`); `None` before any reading of it.
     pub event_level: Option<crate::events::Level>,
+    /// Whether the collector's own files say that it records now (`events::Source::runs`).
+    pub(crate) collector_runs: bool,
     /// Whether the watcher's evaluator has read the log up to about now (`matches::evaluator`),
     /// over the system root the live watcher's lock file names (or `behind` with `no_watcher`
     /// without reading any log while no live watcher holds the lock); `None` before any reading of
@@ -873,6 +875,7 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
         this_mac,
         not_covered,
         event_level,
+        collector_runs: look.as_ref().is_some_and(crate::events::Source::runs),
         evaluator,
         groups,
         affecting,

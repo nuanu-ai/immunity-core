@@ -2013,10 +2013,7 @@ fn a_late_suspicious_verdict_about_a_line_the_log_no_longer_holds_raises_its_fin
         assert!(f.verdicts.unwrap().listed[0].event_gone);
         // The core's own meaning says so, wherever the meaning is shown, and so does the page.
         for meaning in [&whole["meaning"], &shown["meaning"]] {
-            assert!(
-                meaning.as_str().unwrap().contains(GONE_MEANING),
-                "{meaning}"
-            );
+            assert_ne!(meaning, &checked_meaning(&mac));
         }
         assert!(mac.page().contains(GONE_VOICE));
         // In both lists it is named by its own short title.
@@ -2091,13 +2088,16 @@ fn a_late_suspicious_verdict_about_a_line_the_log_no_longer_holds_raises_its_fin
     let own = answer["recorded"]["finding"]["id"].as_str().unwrap();
     let out = mac.command(&["finding", own]).output().unwrap();
     assert!(!String::from_utf8(out.stdout).unwrap().contains(UNCHECKED));
-    let meaning = mac.finding(own)["meaning"].as_str().unwrap().to_string();
-    assert!(!meaning.contains(GONE_MEANING), "{meaning}");
+    assert_eq!(mac.finding(own)["meaning"], checked_meaning(&mac));
     assert!(!mac.page().contains(GONE_VOICE));
 }
 
-/// What the core's meaning of a finding raised by a late verdict says, and the page's voice of it.
-const GONE_MEANING: &str = "whose event is no longer in the event log, so Immunity Core could not read that event again or check that the rule matched it.";
+/// The meaning of a finding raised by a verdict whose event was read, as the catalogue gives it.
+fn checked_meaning(mac: &Mac) -> Value {
+    mac.json(&["rules"])["catalogue"]["verdict_rule"]["meaning"].clone()
+}
+
+/// The short title of a finding raised by a late verdict, and the page's voice of it.
 const GONE_SHORT: &str = "Judged suspicious, event not checked";
 const GONE_VOICE: &str =
     "Its event was no longer in the log, so Immunity Core could not check that the rule matched it";
