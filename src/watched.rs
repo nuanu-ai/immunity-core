@@ -12,6 +12,8 @@
 //! that cannot be read is then a reading of its own that read nothing, so nothing about it is
 //! retracted or reported as changed, and every other file is still compared in full. A file
 //! that is gone takes its content reading with it, as a checkout takes what is inside it.
+//! Whether a git hook is executable is a reading of a reader of its own (`HOOK_READER`), since
+//! Git runs only a hook that is.
 //!
 //! Nothing that is not a regular file is ever read, and nothing is opened in a way that can
 //! block: a named pipe, a socket or a device is recorded as present with what it is.
@@ -76,6 +78,17 @@ pub const TRUST_USER: &str = "trust-user";
 pub const CRON_KIND: &str = "cron tables";
 pub const TABS: &str = "/private/var/at/tabs";
 pub const HOOK_KIND: &str = "hooks in the checkout's .git folder";
+/// The reader of whether a git hook is executable, one reading for each hook, by its id. It is
+/// apart from `READER`, whose readings a build that does not know the fact makes too, as an older
+/// watcher left running beside a newer check: a full reading retracts what it does not say, and
+/// a kind of `READER` with no row in a build is retired by it (`look::retire_unread`).
+pub const HOOK_READER: &str = "hook-executable";
+pub const HOOK_EXECUTABLE: &str = "whether a git hook is executable";
+/// Whether this account may execute a git hook, `yes` or `no`.
+pub const EXECUTABLE: &str = "executable";
+pub const YES: &str = "yes";
+pub const NO: &str = "no";
+
 /// Entries of a hooks folder that git itself never runs.
 const SAMPLE: &str = ".sample";
 
@@ -315,6 +328,8 @@ pub struct Entry {
     pub content: Content,
     /// The target text of a symbolic link, when the path is one.
     pub link: Option<String>,
+    /// Whether this account may execute it, for a regular file Git runs as a hook by its name.
+    pub executable: Option<bool>,
     /// The bytes its content was taken of, for a file that names a program, up to
     /// `targets::KEPT`, shared by the parts of one file.
     pub bytes: Option<std::sync::Arc<[u8]>>,
@@ -397,6 +412,7 @@ pub fn crontab(program: &Path, limit: std::time::Duration) -> Look {
                 watched_as: CRON,
                 content: Content::Hash(digest),
                 link: None,
+                executable: None,
                 bytes: None,
             });
         }
@@ -538,8 +554,9 @@ fn configured_hooks(look: &mut Look, path: &Path, unit: Unit, names: &[&str], at
         } else {
             format!("{shown}/{name}")
         };
-        let examined = examine(&folder.join(name), look, at, None);
-        take(look, HOOKS, None, entry, examined, at);
+        let path = folder.join(name);
+        let examined = examine(&path, look, at, None);
+        take(look, HOOKS, None, &path, entry, examined, at);
     }
 }
 
@@ -593,7 +610,7 @@ fn look_place(
             Examined::Present(..) | Examined::Parts(..) => look.present += 1,
             _ => {}
         }
-        return take(look, kind, keys, shown.to_string(), examined, at);
+        return take(look, kind, keys, &path, shown.to_string(), examined, at);
     }
     let path = match crate::guarded::followed(&path, &at.homes) {
         Ok(path) => path,
@@ -624,12 +641,13 @@ fn look_place(
             continue;
         }
         let entry = format!("{shown}/{text}");
-        let examined = examine(&path.join(&name), look, at, keys);
-        take(look, kind, keys, entry, examined, at);
+        let path = path.join(&name);
+        let examined = examine(&path, look, at, keys);
+        take(look, kind, keys, &path, entry, examined, at);
     }
 }
 
-/// Keeps what was found at one path, named `shown`, as the place's entries, or says why
+/// Keeps what was found at `path`, named `shown`, as the place's entries, or says why
 /// nothing was, and records the unit it is (`baseline.rs`). A file whose parts count is one
 /// unit, as a file read whole is: its parts, `<file>#/<key>`, are entries of it, and the file
 /// is read in full only when every part there was read. A part that could not be read is
@@ -639,6 +657,7 @@ fn take(
     look: &mut Look,
     kind: Kind,
     keys: Option<Keyed>,
+    path: &Path,
     shown: String,
     examined: Examined,
     at: &Where,
@@ -653,6 +672,7 @@ fn take(
         watched_as: kind.0,
         content,
         link,
+        executable: None,
         bytes: bytes.clone(),
     };
     match examined {
@@ -664,7 +684,19 @@ fn take(
         Examined::Unreached(guarded) => look.there_not_into(shown, guarded, at.home),
         Examined::Present(content, link, bytes) => {
             look.read(shown.clone());
-            look.entries.push(entry(shown, content, link, &kept(bytes)));
+            // Asked only of a regular file just reached, read, over the cap or refused, so a link
+            // was followed and leads nowhere guarded.
+            let regular = match &content {
+                Content::Hash(_) | Content::Unread(Cause::NoReader, ..) => true,
+                Content::Failed(f) => f.attributes.is_some(),
+                _ => false,
+            };
+            let executable = (kind == HOOKS && regular && crate::git_hooks::runs(path))
+                .then(|| crate::closed::may_execute(path));
+            look.entries.push(Entry {
+                executable,
+                ..entry(shown, content, link, &kept(bytes))
+            });
         }
         Examined::Parts(parts, failed, link, bytes) => {
             let bytes = kept(bytes);
@@ -1122,6 +1154,7 @@ mod tests {
             watched_as: PROFILE,
             content: failed,
             link: Some(target.to_string_lossy().into_owned()),
+            executable: None,
             bytes: None,
         });
         let conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();

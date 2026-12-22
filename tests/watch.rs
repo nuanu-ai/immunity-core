@@ -2017,7 +2017,7 @@ fn the_hooks_of_the_checkouts_the_store_holds_are_watched() {
     w.until("read", |v| count(v, "new") == 1);
     assert_eq!(
         mac.journaled("dev/shop/.git/hooks/pre-commit", "added"),
-        vec!["located_on", "watched_as", "has_content"]
+        vec!["located_on", "watched_as", "has_content", "executable"]
     );
 }
 
@@ -2688,6 +2688,55 @@ fn git_hooks_watch_rebinds_to_a_new_folder_on_a_config_event() {
             ),
         ]
     );
+    assert!(watcher.stop().success());
+}
+
+#[test]
+fn a_hook_that_becomes_executable_is_a_finding_within_seconds_and_nothing_is_said_when_it_no_longer_is()
+ {
+    let mac = Mac::new("hook-executable");
+    mac.put("dev/api/.git/HEAD", "ref: refs/heads/main\n");
+    mac.put("dev/api/.git/config", "[core]\n hooksPath = tools\n");
+    let hooks = [
+        mac.put("dev/api/.git/hooks/pre-commit", "#!/bin/sh\nmake lint\n"),
+        mac.put("dev/api/tools/pre-push", "#!/bin/sh\nmake test\n"),
+    ];
+    mac.run();
+    // As a build that did not compare it left the store: the watcher takes it in silently.
+    common::rewrite_journal(
+        &mac.store(),
+        "DELETE FROM assertion WHERE predicate = 'executable';
+         DELETE FROM journal WHERE predicate = 'executable';
+         DELETE FROM coverage WHERE reader = 'hook-executable';",
+    );
+    let mut watcher = mac.watch_with(&["--alive-every", "60"]).started();
+    assert!(found(&mac).is_empty(), "{:?}", found(&mac));
+    let set = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for hook in &hooks {
+        set(hook, 0o755);
+        assert_eq!(watcher.next("read")["opened"], 1, "{}", hook.display());
+    }
+    let told = [
+        "~/dev/api/.git/hooks/pre-commit",
+        "~/dev/api/tools/pre-push",
+    ]
+    .map(|path| ("watched.git-hook".to_string(), path.to_string()));
+    assert_eq!(found(&mac), told);
+    let rested = "SELECT DISTINCT j.predicate || ' ' || j.old_value || ' ' || j.new_value
+                  FROM finding_basis b JOIN journal j ON j.seq = b.journal";
+    assert_eq!(mac.rows(rested), ["executable no yes"]);
+
+    // No longer executable: read, and nothing about it is told.
+    set(&hooks[0], 0o644);
+    let read = watcher.next("read");
+    assert_eq!(
+        (&read["opened"], &read["changed"]),
+        (&0.into(), &0.into()),
+        "{read}"
+    );
+    assert_eq!(mac.rows(rested), ["executable no yes"]);
     assert!(watcher.stop().success());
 }
 
@@ -4654,7 +4703,7 @@ fn a_checkout_that_comes_under_the_home_folder_is_watched_after_the_next_look() 
     assert_eq!(count(&read, "opened"), 1, "{read}");
     assert_eq!(
         mac.journaled("dev/arrived/.git/hooks/pre-commit", "added"),
-        vec!["located_on", "watched_as", "has_content"]
+        vec!["located_on", "watched_as", "has_content", "executable"]
     );
     assert!(w.stop().success());
 }
