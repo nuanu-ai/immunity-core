@@ -397,6 +397,19 @@ message Collector {
   // thousand program starts of the file being written for `script`. Each with the time of the
   // first of them.
   repeated NoLongerArriving no_longer_arriving = 13;
+  // How late the sensor's events reach the collector's log, in seconds: from when the newest event
+  // in the log happened, by the time its line holds, to when the log was last written to. Measured
+  // at the answer, and given whenever the collector's own files say it runs, also while `state` is
+  // `behind` or `failed` for the evaluator. Absent when it is not known, which is never 0: the
+  // collector is not installed, is paused or does not run, the log cannot be read, no whole line
+  // at the log's end holds a time, or the event's time is later than the write, as after the clock
+  // was set. It is the sensor's delay and says nothing of how far the evaluator has read
+  // (`Evaluated`). Since 1.77.0.
+  optional uint64 sensor_delay_seconds = 14;
+  // When the log was last written to, in seconds since the epoch: the time the delay is of. A
+  // collector that runs writes at least about once a minute. Absent when `sensor_delay_seconds` is.
+  // Since 1.77.0.
+  optional int64 sensor_delay_at = 15;
 }
 
 // One of what a collector may keep that no longer arrives.

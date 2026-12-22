@@ -1112,7 +1112,10 @@ fn a_full_log_volume_explains_only_silence_or_failure_and_keeps_the_diagnostic()
                 &mac.dir.join("store.db"),
                 &mac.root,
                 mac.now,
-                space,
+                LogNow {
+                    free_bytes: space,
+                    delay: None,
+                },
             )
             .unwrap()
             .1

@@ -913,6 +913,73 @@ pub(crate) fn log_free_bytes(root: &Path) -> Option<u64> {
     volume.f_bfree.checked_mul(u64::from(volume.f_bsize))
 }
 
+/// How late the sensor's events reach the log, measured on the newest one there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SensorDelay {
+    /// From when the event happened to when the log was last written to.
+    pub(crate) seconds: u64,
+    /// When the log was last written to.
+    pub(crate) at: i64,
+}
+
+/// What an answer reads of the log before it takes the store.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LogNow {
+    pub(crate) free_bytes: Option<u64>,
+    pub(crate) delay: Option<SensorDelay>,
+}
+
+impl LogNow {
+    pub(crate) fn look(root: &Path, now: i64) -> LogNow {
+        LogNow {
+            free_bytes: log_free_bytes(root),
+            delay: sensor_delay(root, now),
+        }
+    }
+}
+
+/// The delay of the newest event in the log under `root`: in the file written last, of those that
+/// hold bytes and whose time is not ahead of `now` (as `last_write` takes them). `None` when the
+/// log cannot be read, when no whole line near the file's end holds a time, and when that time is
+/// later than the file's, as after the clock was set. It says nothing of whether the collector
+/// runs.
+pub(crate) fn sensor_delay(root: &Path, now: i64) -> Option<SensorDelay> {
+    let (files, _) = list(&root.join(LOG)).ok()?;
+    let newest = files
+        .iter()
+        .filter(|f| f.len > 0 && crate::store::age(f.written_at(), now).is_some())
+        .max_by_key(|f| (f.mtime, f.key))?;
+    let at = newest.written_at();
+    let happened = last_happened(newest.handle().ok()?, newest.len).ok()??;
+    let seconds = u64::try_from(at - happened).ok()?;
+    Some(SensorDelay { seconds, at })
+}
+
+/// When the event of the last whole line with a time happened, in the first `len` bytes of `file`.
+/// At most the last `LINE` bytes are read, the longest line there is, and fewer first, since a
+/// line is seldom longer than a few KiB.
+fn last_happened(file: &std::fs::File, len: u64) -> std::io::Result<Option<i64>> {
+    use std::os::unix::fs::FileExt;
+    let mut most = 64 << 10;
+    loop {
+        let from = len.saturating_sub(most);
+        let mut bytes = vec![0; (len - from) as usize];
+        file.read_exact_at(&mut bytes, from)?;
+        // The first piece may have begun before what was read, and the last is still being
+        // written.
+        let whole = match from {
+            0 => &bytes[..],
+            _ => (bytes.iter().position(|b| *b == b'\n')).map_or(&[][..], |n| &bytes[n + 1..]),
+        };
+        let mut lines = whole.rsplit(|b| *b == b'\n').skip(1);
+        let found = lines.find_map(super::decode::happened);
+        if found.is_some() || from == 0 || most >= LINE as u64 {
+            return Ok(found);
+        }
+        most = (most * 8).min(LINE as u64);
+    }
+}
+
 enum Collector {
     Earlier(Result<Presence, (String, Option<i32>)>),
     Single(std::fs::Metadata),

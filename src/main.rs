@@ -1392,20 +1392,12 @@ fn status_answer_with(
     now: i64,
     mut in_progress: impl FnMut(&str) -> std::io::Result<bool>,
 ) -> Result<contract::v1::Status, Outcome> {
-    let space = event_log::files::log_free_bytes(root);
+    let log = event_log::files::LogNow::look(root, now);
     let mut free = status::stopped_before(store, &mut in_progress);
     let mut before = None;
     loop {
         let read = store::read(store, |tx| {
-            status_read_with(
-                tx,
-                store,
-                root,
-                now,
-                space,
-                &mut in_progress,
-                free.as_deref(),
-            )
+            status_read_with(tx, store, root, now, log, &mut in_progress, free.as_deref())
         });
         let m = match (read, before.take()) {
             (Ok((_, m)), _) => m,
@@ -1432,7 +1424,7 @@ fn status_read(
     store: &Path,
     root: &Path,
     now: i64,
-    space: Option<u64>,
+    log: event_log::files::LogNow,
 ) -> Result<(status::State, contract::v1::Status), Box<dyn Error>> {
     let home = home(store);
     status_read_with(
@@ -1440,7 +1432,7 @@ fn status_read(
         store,
         root,
         now,
-        space,
+        log,
         &mut |id| osv::check_in_progress(&home, id),
         None,
     )
@@ -1451,7 +1443,7 @@ fn status_read_with(
     store: &Path,
     root: &Path,
     now: i64,
-    space: Option<u64>,
+    log: event_log::files::LogNow,
     in_progress: &mut dyn FnMut(&str) -> std::io::Result<bool>,
     free: Option<&str>,
 ) -> Result<(status::State, contract::v1::Status), Box<dyn Error>> {
@@ -1471,7 +1463,13 @@ fn status_read_with(
             contract::v1::CollectorState::Silent | contract::v1::CollectorState::Failing
         )
     {
-        level.log_free_bytes = space.filter(|&bytes| bytes < LOG_WRITE);
+        level.log_free_bytes = log.free_bytes.filter(|&bytes| bytes < LOG_WRITE);
+    }
+    if let Some(level) = &mut m.event_level
+        && let Some(delay) = log.delay.filter(|_| st.collector_runs)
+    {
+        level.sensor_delay_seconds = Some(delay.seconds);
+        level.sensor_delay_at = Some(delay.at);
     }
     // The stage is read only of the check its lock says runs, and changes nothing else.
     if let Some((stage, at)) = st
@@ -1991,7 +1989,7 @@ fn write_view_with(
     clean_view_temps_in(&folder.join(view_paths::DETAILS), &pid_dead);
     // Where ids name paths, for `immunity machine` (`known::known_of`).
     let home_folder = user_home().unwrap_or_default();
-    let space = event_log::files::log_free_bytes(root);
+    let log = event_log::files::LogNow::look(root, now);
     let (current, pages, basis, events_basis, until) = store::read(store, |tx| {
         let current = match if_stale {
             true => current_view(tx, store, now)?,
@@ -2007,7 +2005,7 @@ fn write_view_with(
         // The pages are drawn from what the commands answer, built here from this one read:
         // `immunity status`, `immunity findings` with each finding a page opens as `immunity
         // finding` gives it, and `immunity rules` of the event level the status rests on.
-        let (state, result) = status_read(tx, store, root, now, space)?;
+        let (state, result) = status_read(tx, store, root, now, log)?;
         let prepared = finding_answer::Prepared::with_affecting(
             tx,
             &state.found,
