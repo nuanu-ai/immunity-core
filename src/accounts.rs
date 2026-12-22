@@ -13,9 +13,9 @@
 //! `Library/Preferences`.
 //!
 //! An account is keyed by its name, the first `RecordName`, never by its number: two accounts
-//! may share one, and a second account with the number 0 is a new account. The name is text the
-//! Mac gives, which whoever made the account chose: it is a fact's subject and object, and is
-//! never put into a sentence. An entry of the administrators' group by an identifier is the
+//! may share one, including the number 0. Whoever made the account chose its name. The name
+//! is a fact's subject and object and is never put into a sentence.
+//! An entry of the administrators' group by an identifier is the
 //! membership of the local account whose `GeneratedUID` it is; one no local account has, and a
 //! nested group, is an entry of its own (`entry`).
 //!
@@ -28,7 +28,8 @@
 //!
 //! The rules read the run's journal entries by direction (`observed`). An entry that was added
 //! counts only when an earlier reading of this reader read this machine: the first reading has
-//! nothing to compare with, and is the baseline.
+//! nothing to compare with, and is the baseline. The facts name an administrator by its account;
+//! that an identifier was a member before is read from the last raw extract (`still_members`).
 
 use crate::observed::Observed;
 use crate::plist::{self, Text};
@@ -65,7 +66,15 @@ pub const PASSWORD: &str = "password_attribute";
 pub const GUEST: &str = "guest_account";
 
 /// Every change the rules are told of, as `observed` gives them.
-pub const CHANGES: [&str; 5] = [NEW, HIDDEN_NOW, ADMINISTRATOR_NEW, ROOT_CHANGED, GUEST_ON];
+pub const CHANGES: [&str; 7] = [
+    NEW,
+    HIDDEN_NOW,
+    ADMINISTRATOR_NEW,
+    ROOT_CHANGED,
+    GUEST_ON,
+    GONE,
+    ROOT_NUMBER,
+];
 
 /// What the rules are told changed, each the kind of its findings.
 pub const NEW: &str = "account added";
@@ -73,6 +82,8 @@ pub const HIDDEN_NOW: &str = "account hidden from the login window";
 pub const ADMINISTRATOR_NEW: &str = "entry added to the administrators' group";
 pub const ROOT_CHANGED: &str = "root account's sign-in settings";
 pub const GUEST_ON: &str = "guest account turned on";
+pub const GONE: &str = "account gone";
+pub const ROOT_NUMBER: &str = "account with root's number";
 
 /// The name macOS gives the guest account.
 pub const GUEST_NAME: &str = "Guest";
@@ -503,62 +514,115 @@ impl Seen {
         fact(subject(machine, GUEST_NAME), GUEST, on.to_string(), n);
         (extract.into_text(), out)
     }
+
+    /// The accounts and entries whose identifier was in the administrators' group in the reading
+    /// `before`, its raw extract, by a name or bare: a record that went and left its identifier,
+    /// or an account renamed. An account held before under its name, one that shares the
+    /// identifier with another, and one that takes an identifier no account had are not among
+    /// them: each gains the rights.
+    pub fn still_members(&self, machine: &str, before: &str) -> HashSet<String> {
+        let lines: Vec<Vec<&str>> = before.lines().map(|l| l.split('\t').collect()).collect();
+        let (mut held, mut names, mut was) = (HashSet::new(), HashSet::new(), HashSet::new());
+        let mut owned = HashSet::new();
+        for line in &lines {
+            match line[..] {
+                ["account", name, _, _, id] => _ = (held.insert(name), owned.insert(id)),
+                ["admin", MEMBERSHIP, name] => _ = names.insert(name),
+                ["admin", MEMBERS, id] => _ = was.insert(id),
+                _ => {}
+            }
+        }
+        was.extend(lines.iter().filter_map(|line| match line[..] {
+            ["account", name, _, _, id] if !id.is_empty() && names.contains(name) => Some(id),
+            _ => None,
+        }));
+        let member = |id: &str| was.contains(field(id).as_str());
+        let alone = |a: &Account| self.accounts.iter().filter(|o| o.guid == a.guid).count() == 1;
+        let renamed = (self.accounts.iter())
+            .filter(|a| {
+                (a.guid.as_deref()).is_some_and(|id| member(id) && owned.contains(&*field(id)))
+            })
+            .filter(|a| !held.contains(field(&a.name).as_str()) && alone(a))
+            .map(|a| subject(machine, &a.name));
+        let bare = (self.members.iter().filter(|id| member(id))).map(|id| entry(machine, id));
+        renamed.chain(bare).collect()
+    }
 }
 
 /// A journal entry of this reader: entry, subject, predicate, old value, new value.
-type Entry = (String, String, String, Option<String>);
+type Entry = (String, String, String, Option<String>, Option<String>);
 
-/// What the rules read of a run of this reader on `machine`, from its journal entries by
-/// direction: an account added whose name does not begin with `_`, an account hidden, an account
-/// or an entry added to the administrators' group, any change of root's sign-in settings, and the
-/// guest account turned on. An account that went away, an entry that left the group and the guest
-/// turned off are in the journal and raise nothing. Nothing counts unless an earlier reading of
-/// this reader read this machine.
-pub fn observed(conn: &Connection, run_id: &str, machine: &str) -> rusqlite::Result<Vec<Observed>> {
+/// Whether a `UniqueID` is the number 0, however it is written.
+fn zero(uid: Option<&str>) -> bool {
+    uid.is_some_and(|v| v.trim().parse() == Ok(0))
+}
+
+/// What changed since the previous whole reading of this machine. A first reading is silent.
+/// Leaving the administrators' group and turning the guest off are only journaled, and so is an
+/// administrator among `still` (`Seen::still_members`).
+pub fn observed(
+    conn: &Connection,
+    run_id: &str,
+    machine: &str,
+    still: &HashSet<String>,
+) -> rusqlite::Result<Vec<Observed>> {
     if !crate::store::read_before(conn, READER, machine, KIND, run_id)? {
         return Ok(Vec::new());
     }
     let entries: Vec<Entry> = conn
         .prepare(
-            "SELECT entry, subject, predicate, new_value FROM journal
+            "SELECT entry, subject, predicate, old_value, new_value FROM journal
              WHERE run_id = ?1 AND reader = ?2 AND scope = ?3
                AND entry IN ('added', 'changed', 'removed')
              ORDER BY seq",
         )?
         .query_map(params![run_id, READER, machine], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let prefix = format!("account:{machine}/");
     let added_hidden: HashSet<&str> = (entries.iter())
-        .filter(|(e, _, p, n)| e == "added" && p == HIDDEN && n.as_deref() == Some("yes"))
+        .filter(|(e, _, p, _, n)| e == "added" && p == HIDDEN && n.as_deref() == Some("yes"))
         .map(|(_, s, ..)| s.as_str())
         .collect();
+    let added_zero: HashSet<&str> = (entries.iter())
+        .filter(|(e, _, p, _, n)| e == "added" && p == HAS_UID && zero(n.as_deref()))
+        .map(|(_, s, ..)| s.as_str())
+        .collect();
+    let root = subject(machine, ROOT);
     let guest = subject(machine, GUEST_NAME);
-    let guest_on = (entries.iter()).any(|(_, _, p, n)| p == GUEST && n.as_deref() == Some("on"));
+    let guest_on = (entries.iter()).any(|(_, _, p, _, n)| p == GUEST && n.as_deref() == Some("on"));
     let mut out: Vec<Observed> = Vec::new();
     let mut told = HashSet::new();
-    for (entry, subject, predicate, new) in &entries {
+    for (entry, subject, predicate, old, new) in &entries {
         let new = new.as_deref();
         let service = subject
             .strip_prefix(&prefix)
             .is_some_and(|n| n.starts_with('_'));
+        let ordinary = !service && !added_zero.contains(subject.as_str());
         let (change, place) = match (entry.as_str(), predicate.as_str()) {
-            // A new account hidden is told as hidden alone; the guest account macOS adds when
-            // the guest is turned on is told as the guest turned on alone.
+            // A new account with root's number takes precedence over hidden and new.
+            // The guest account macOS adds with the switch is told as the guest turned on alone.
             ("added", ON)
-                if !service
+                if ordinary
                     && !added_hidden.contains(subject.as_str())
                     && !(guest_on && *subject == guest) =>
             {
                 ("new", NEW)
             }
+            ("removed", ON) if !service => ("gone", GONE),
+            ("added" | "changed", HAS_UID)
+                if zero(new) && !zero(old.as_deref()) && *subject != root =>
+            {
+                let change = if entry == "added" { "new" } else { "changed" };
+                (change, ROOT_NUMBER)
+            }
             // Whether it is hidden is written with the account, so one added is a new account.
-            ("added", HIDDEN) if new == Some("yes") && !service => ("new", HIDDEN_NOW),
+            ("added", HIDDEN) if new == Some("yes") && ordinary => ("new", HIDDEN_NOW),
             ("changed", HIDDEN) if new == Some("yes") => ("changed", HIDDEN_NOW),
             // One account or entry added by any of the lists is one entry: being added to a
             // second list later is a change of how it is listed, not a new administrator.
-            ("added", ADMINISTRATOR) => ("new", ADMINISTRATOR_NEW),
+            ("added", ADMINISTRATOR) if !still.contains(subject) => ("new", ADMINISTRATOR_NEW),
             (_, AUTHORITY | PASSWORD) => ("changed", ROOT_CHANGED),
             ("added" | "changed", GUEST) if new == Some("on") => ("changed", GUEST_ON),
             _ => continue,

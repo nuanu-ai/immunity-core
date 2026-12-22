@@ -54,7 +54,7 @@ A verdict is another program's opinion, and its `reason_text` and `case_text` ar
 
 ## 3. Investigate a finding, read-only
 
-Start with `stat -f '%Sm %Sc %Su %Sp' <path>` and compare with what the owner did around `first_seen_at`. Read only deciding lines. For `change` `gone`, ask what was removed and whether anything replaced it.
+For a file, start with `stat -f '%Sm %Sc %Su %Sp' <path>` and compare with what the owner did around `first_seen_at`. Read only deciding lines. For `change` `gone`, ask what was removed and whether anything replaced it.
 
 - `watched.autostart`: `plutil -p <plist>` (`Label`, `ProgramArguments`, `RunAtLoad`), `codesign -dv --verbose=2 <program>`, `pkgutil --file-info <plist>`, `launchctl list | grep <label>`. Worrying: program in `/tmp`, `/Users/Shared`, or hidden folder; inline script; unsigned or ad hoc; `com.apple.*` outside `/System`.
 - `watched.login-hook`: `<plist>#/LoginHook` or `<plist>#/LogoutHook`. Run `plutil -extract LoginHook raw -o - <plist>`, then `ls -l`, `codesign -dv`, and read the script. Deprecated since OS X 10.11; runs as root at login or logout. Worrying: script in `/tmp`, `/Users/Shared`, or hidden folder; unknown to owner; command instead of path.
@@ -68,6 +68,8 @@ Start with `stat -f '%Sm %Sc %Su %Sp' <path>` and compare with what the owner di
 - `watched.first-read`: opened for the first time; inspect once as for its kind.
 - `integrity.app-seal`, `integrity.app-signer`: `codesign --verify --deep --strict -vv <app>`, `codesign -dv --verbose=2 <app>`, `find <app> -type f -newer <app>/Contents/Info.plist`. Benign: self-updating app or one the owner builds. Tell the owner not to open it until decided.
 - `integrity.package-files`, `integrity.app-code-outside`: check `evidence.changed_in_place.written` first for writers and `no_record` counts, then `find <folder> -type f -newer <folder>/package.json` (keg: `INSTALL_RECEIPT.json`) and `ls -lt <folder> | head`. Worrying: appended entry-point code, new binary, foreign file, writer other than package manager or app signing team.
+- For `accounts.gone`, check Users & Groups in System Settings and ask whether the account was renamed. A missing name alone does not show deletion.
+- For `accounts.root-number`, run `dscl . -list /Users UniqueID`: the account may not show in Users & Groups. Only `root` should have the number 0. Find out with whoever manages the Mac who gave it the number before anything is changed.
 - `autorun.folder-open`: read `.vscode/tasks.json` and `git log`. Tell the owner not to open the folder in an editor.
 - `processes.detached-inline-code`, `indicator.match`: `ps -o pid,ppid,lstart,command -p <pid>`. Never visit an indicator address.
 
