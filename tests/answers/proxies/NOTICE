@@ -1,0 +1,15 @@
+macOS 26.6.2 (25G83), a disposable guest, 22 December 2026
+/Library/Preferences/SystemConfiguration/preferences.plist after each change of one network service's
+proxies with networksetup. Each file was made from what `plutil -p` printed of the whole file, and
+prints the same but for the identifiers of the guest, replaced by invented ones: those of the two
+network services and of the network set, and the model. Nothing else is changed.
+
+state0.plist  as the image comes
+state1.plist  a web proxy on
+state2.plist  a secure web proxy on, the web proxy off
+state3.plist  a SOCKS proxy on, the two before off
+state4.plist  an automatic configuration URL on, the three before off
+state5.plist  automatic discovery on, the four before off
+
+A proxy with a name and a password, one on a service not in use and a second network set were not
+seen.

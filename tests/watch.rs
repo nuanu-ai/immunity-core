@@ -2023,9 +2023,9 @@ fn the_hooks_of_the_checkouts_the_store_holds_are_watched() {
 
 /// The places of the table of watched places on the machine, every row but a checkout's hooks:
 /// launch agents and daemons, the login window's preferences, shell profiles, SSH files, the
-/// policies, modules and plugins of logging in, the sudo policy's file and folder, and the two
-/// files of the switches of remote access.
-const TABLE_PLACES: u64 = 39;
+/// policies, modules and plugins of logging in, the sudo policy's file and folder, the two files
+/// of the switches of remote access, and the network settings.
+const TABLE_PLACES: u64 = 40;
 
 /// The places of the home folder the watcher subscribes to through which a tool's own settings
 /// run code by itself: seven files of coding agents' settings, Husky's two startup files and
@@ -2077,6 +2077,29 @@ fn an_editor_task_planted_while_the_watcher_runs_is_a_finding_within_seconds() {
         .unwrap_or_else(|| panic!("{items}"))
         .clone();
     assert_eq!(found["where_text"], "~/dev/shop/.vscode/tasks.json");
+}
+
+#[test]
+fn a_proxy_turned_on_while_the_watcher_runs_is_a_finding_within_seconds() {
+    // Whether the file is written in place or another is moved over it, here the second.
+    let mac = Mac::new("proxy-live");
+    let folder = mac.sys().join("Library/Preferences/SystemConfiguration");
+    std::fs::create_dir_all(&folder).unwrap();
+    let write = |name: &str, plist: &str| std::fs::write(folder.join(name), plist).unwrap();
+    write(
+        "preferences.plist",
+        include_str!("answers/proxies/state0.plist"),
+    );
+    mac.run();
+    let mut w = mac.watch().started();
+    let written = Instant::now();
+    write("new", include_str!("answers/proxies/state1.plist"));
+    std::fs::rename(folder.join("new"), folder.join("preferences.plist")).unwrap();
+    w.until("read", |v| count(v, "opened") == 1);
+    assert!(written.elapsed() < Duration::from_secs(10), "read too late");
+    let items = looks(&mac.status()).clone();
+    assert_eq!(items[0]["rule"], "watched.proxy");
+    assert!(w.stop().success());
 }
 
 #[test]
@@ -4472,7 +4495,8 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
             "package-managers-elsewhere-not-found",
             "accounts-not-read",
             "certificates-not-read",
-            "sharing-not-read"
+            "sharing-not-read",
+            "proxies-not-read"
         ],
         "{r:#}"
     );

@@ -11,6 +11,7 @@
       "attributes_only": false,
       "change": "changed",
       "presence_only": false,
+      "proxy": null,
       "read_as_before_at": null,
       "runs": [],
       "started_by": []

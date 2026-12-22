@@ -22,7 +22,7 @@ layer store: lifecycle outcome resolver store unchanged
 # and whether what it found is a change.
 layer readers: baseline closed event_log guarded look observed tools
 layer readers: accounts agent_folders ancestors autorun brew checkouts git_hooks indicators integrity known_hosts
-layer readers: lockfiles managers osv processes servers ssh_config sweep tailnet targets threats
+layer readers: lockfiles managers osv processes proxies servers ssh_config sweep tailnet targets threats
 layer readers: traces watched worktrees
 
 # Rules and matchers: what turns facts and events into findings.

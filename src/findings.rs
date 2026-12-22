@@ -14,7 +14,7 @@
 
 use crate::observed::Observed;
 use crate::store::Via;
-use crate::{accounts, autorun, indicators, integrity, sha256, watched};
+use crate::{accounts, autorun, indicators, integrity, proxies, sha256, watched};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -229,6 +229,29 @@ fn remote_access() -> Rule {
         // An entry is there while its switch is on. One turned off leaves nothing to do, and a
         // place that cannot be read says nothing of its switches: the status tells it.
         fires: |o| o.place == watched::REMOTE && o.change == "new",
+    }
+}
+
+/// The rule of a proxy turned on, whose finding names the proxy from what it rests on.
+pub const PROXY_RULE: &str = "watched.proxy";
+
+fn proxy() -> Rule {
+    Rule {
+        id: PROXY_RULE,
+        kind: watched::PROXY,
+        // Adversary-in-the-Middle.
+        technique: Some("T1557"),
+        severity: "medium",
+        confidence: "low",
+        finds: "event",
+        words: Words::fixed(
+            "A proxy for this Mac's web traffic was set in its network settings.",
+            "Proxy set in the network settings",
+            "Usual on a company network, or with a filter or web debugging tool you installed; otherwise something can read and change this Mac's web traffic.",
+            "If you do not know the one named here, turn it off in System Settings, under Network, the service named here, Details, Proxies. If you cannot tell, ask your coding agent to look into it.",
+        ),
+        // An entry is one proxy that is on (`proxies.rs`): another server is another entry.
+        fires: |o| o.place == watched::PROXY && o.change == "new",
     }
 }
 
@@ -1055,7 +1078,7 @@ const OPEN_WHEN_GONE: [&str; 2] = [MALICIOUS_PACKAGE, MALICIOUS_NAME_REMOVED];
 // ---- End of packages the projects depend on. ----
 
 /// Every rule, in the order they are listed.
-pub fn rules() -> [Rule; 35] {
+pub fn rules() -> [Rule; 36] {
     [
         autostart(),
         login_hook(),
@@ -1064,6 +1087,7 @@ pub fn rules() -> [Rule; 35] {
         authentication(),
         sudo_policy(),
         remote_access(),
+        proxy(),
         cron(),
         trust(),
         git_hook(),
@@ -1448,6 +1472,7 @@ pub(crate) fn all_with(
                          AND j.predicate = CASE f.rule WHEN 'integrity.app-seal' THEN 'has_seal'
                                                        WHEN 'integrity.app-signer' THEN 'signed_by'
                                                        WHEN 'indicator.match' THEN 'matches_indicator'
+                                                       WHEN '{PROXY_RULE}' THEN 'has_content'
                                                        END)
                         OR (f.change = 'not read' AND j.entry = 'not_read'))
                  ORDER BY j.seq DESC LIMIT 1),
@@ -1531,6 +1556,12 @@ pub(crate) fn all_with(
                         at
                     }
                 };
+            }
+            // A proxy is named by its service, its kind and where it leads, never by its digest.
+            if f.rule == PROXY_RULE
+                && let Some(set) = f.became.take().and_then(|c| proxies::of_content(&c))
+            {
+                f.place = proxies::line(&set);
             }
             // The item of places read for the first time names them, from what it rests on, and
             // is about them, counted: the machine is where they are.
@@ -2123,7 +2154,8 @@ impl This {
 
 /// Where a thing is, from its entity id, as a person recognises it: a path under the home
 /// folder as `~/…`, a path outside it as it is, a switch of remote access by its name in System
-/// Settings (`autorun::remote_switch`), a machine by its name, this Mac by its name
+/// Settings (`autorun::remote_switch`), a proxy by its kind (`proxies::name_of`), a machine by its
+/// name, this Mac by its name
 /// now, a container with its machine, an account by its name, and the machine first for a file,
 /// checkout or account on a machine other than `this`. Anything else is shown as its id.
 pub fn place(id: &str, this: Option<&This>) -> String {
@@ -2174,7 +2206,7 @@ pub fn place(id: &str, this: Option<&This>) -> String {
     else {
         return id.to_string();
     };
-    let path = if let Some(name) = autorun::remote_switch(path) {
+    let path = if let Some(name) = autorun::remote_switch(path).or_else(|| proxies::name_of(path)) {
         name.to_string()
     } else if path.starts_with('/') {
         path.to_string()
@@ -2210,7 +2242,7 @@ pub const PUBLISHED_FILE_KIND: &str = "file event matched by a published rule";
 /// case, the one name for it in the app, the pages and the text. `kind` stays the stable name,
 /// stored and matched; the title is only shown. A test walks every kind the program can raise
 /// (`kinds`) and fails for one this table lacks.
-const KIND_TITLES: [(&str, &str); 37] = [
+const KIND_TITLES: [(&str, &str); 38] = [
     (watched::AUTOSTART, "Startup item"),
     (watched::LOGIN_HOOK, "Login hook"),
     (watched::PROFILE, "Shell startup file"),
@@ -2218,6 +2250,7 @@ const KIND_TITLES: [(&str, &str); 37] = [
     (watched::AUTH, "Authentication module"),
     (watched::SUDO, "Sudo policy file"),
     (watched::REMOTE, "Remote access"),
+    (watched::PROXY, "Proxy"),
     (watched::CRON, "Cron table"),
     (watched::TRUST, "Trusted certificates"),
     (watched::HOOK, "Git hook"),

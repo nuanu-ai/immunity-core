@@ -603,10 +603,15 @@ pub(crate) fn evidence_with(
             true => ties(conn, &f.about, item),
             false => Ok(Vec::new()),
         };
-        let read_as_before_at = match basis {
-            Some(b) => read_as_before(b),
-            None => read_as_before(&findings::basis(conn, &f.id)?),
+        let own;
+        let basis = match basis {
+            Some(b) => b,
+            None => {
+                own = findings::basis(conn, &f.id)?;
+                &own
+            }
         };
+        let read_as_before_at = read_as_before(basis);
         // A reading by attributes is neither of what `presence_only` tells apart.
         use crate::watched::Seen;
         let seen = crate::watched::last_seen(conn, &f.about)?;
@@ -619,6 +624,7 @@ pub(crate) fn evidence_with(
             runs: of(item)?,
             started_by: of(f.rule == targets::RULE)?,
             attributes_only: seen.map(|s| s == Seen::Attributes),
+            proxy: proxy(basis),
         })));
     }
     let became = || f.became.as_deref().map(whole);
@@ -678,6 +684,19 @@ pub(crate) fn evidence_with(
             _ => return Ok(None),
         },
     ))
+}
+
+/// The proxy a finding is about, from the latest entry it rests on that says which.
+fn proxy(basis: &[findings::Basis]) -> Option<v1::ProxySet> {
+    let set = (basis.iter().rev())
+        .filter_map(|b| b.new_value.as_deref())
+        .find_map(crate::proxies::of_content)?;
+    Some(v1::ProxySet {
+        service_text: set.service_text.as_deref().map(whole),
+        server_text: set.server_text.as_deref().map(whole),
+        url_text: set.url_text.as_deref().map(whole),
+        ..set
+    })
 }
 
 /// The journal's time of a reading that read a file's whole content with the checksum it had

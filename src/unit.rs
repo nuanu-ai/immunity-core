@@ -33,12 +33,14 @@ impl Unit {
         }
     }
 
-    /// Whether a failure of this unit leaves the observed unit unknown.
+    /// Whether a failure of this unit leaves the observed unit unknown: itself, or one inside it.
     pub fn hides(&self, observed: &Self) -> bool {
         if self.part.is_empty() {
             under(&observed.path, &self.path)
         } else {
-            self == observed
+            let within = |rest: &str| rest.is_empty() || rest.starts_with('/');
+            self.path == observed.path
+                && (observed.part.strip_prefix(&self.part)).is_some_and(within)
         }
     }
 }
@@ -78,13 +80,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_part_hides_only_itself_while_a_file_failure_hides_every_part() {
+    fn a_part_hides_only_itself_and_what_is_in_it_while_a_file_failure_hides_every_part() {
         let file = Unit::whole("dev/demo#/package.json");
         let part = Unit::part(&file.path, "/scripts/install");
         let same_name = Unit::whole(part.to_string());
         let neighbor = Unit::part(&file.path, "/scripts/prepare");
         assert!(file.hides(&part));
         assert!(part.hides(&part));
+        assert!(part.hides(&Unit::part(&file.path, "/scripts/install/one")));
+        assert!(!part.hides(&Unit::part(&file.path, "/scripts/installed")));
         assert!(!part.hides(&same_name));
         assert!(!part.hides(&neighbor));
         assert!(!file.hides(&same_name));

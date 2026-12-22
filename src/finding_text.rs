@@ -582,6 +582,22 @@ pub fn signer_entry(f: &v1::Finding) -> Option<&v1::JournalEntry> {
 /// What the signer's entry says of its value before and of its value after, before its time.
 pub const SIGNER_SAID: (&str, &str) = ("until the reading of", "from the reading of");
 
+/// What a proxy is, each with its label, in the text and on the page: the service it is set on,
+/// its kind by its name in System Settings, and its server and port or its URL.
+pub fn proxy_said(p: &v1::ProxySet) -> Vec<(&'static str, Name)> {
+    let given = |text: &Option<String>| text.as_deref().map(Name::given);
+    let known = [
+        ("Service", given(&p.service_text)),
+        ("Kind", Some(Name::of(crate::proxies::kind_name(p.kind)))),
+        ("Server", given(&p.server_text)),
+        ("Port", p.port.map(|n| Name::of(&n.to_string()))),
+        ("Address", given(&p.url_text)),
+    ];
+    (known.into_iter())
+        .filter_map(|(label, value)| Some((label, value?)))
+        .collect()
+}
+
 /// The evidence of a watched place: what happened to it in words, and when; how it is watched;
 /// that its content is not kept; why it could not be read; the places read for the first time.
 fn place_lines(s: &Screen, f: &v1::Finding, p: &v1::PlaceChanged) -> Vec<String> {
@@ -610,11 +626,14 @@ fn place_lines(s: &Screen, f: &v1::Finding, p: &v1::PlaceChanged) -> Vec<String>
             &[(before, PLAIN), (&at, PLAIN), (after, PLAIN)],
         ));
     }
+    for (label, value) in p.proxy.iter().flat_map(proxy_said) {
+        out.extend(e(label, &[(&value.bare(), PLAIN)]));
+    }
     if p.presence_only == Some(true) {
         out.extend(e("Watched", &[(crate::watched::PRESENCE_ONLY, PLAIN)]));
     } else if p.attributes_only == Some(true) {
         out.extend(e("Watched", &[(crate::watched::ATTRIBUTES_ONLY, PLAIN)]));
-    } else if matches!(change, v1::Change::New | v1::Change::Changed) {
+    } else if p.proxy.is_none() && matches!(change, v1::Change::New | v1::Change::Changed) {
         out.extend(e(
             "Content",
             &[(
@@ -1717,6 +1736,13 @@ mod tests {
                     change: v1::Change::NotRead as i32,
                     presence_only: Some(true),
                     attributes_only: Some(false),
+                    proxy: Some(v1::ProxySet {
+                        kind: v1::ProxyKind::Web as i32,
+                        service_text: Some(format!("service {odd}")),
+                        server_text: Some(format!("server {odd}")),
+                        port: Some(8080),
+                        url_text: Some(format!("http://example.com/{odd}")),
+                    }),
                     read_as_before_at: None,
                     runs: vec![v1::StartupTie {
                         path_text: format!("/opt/example/{odd}"),

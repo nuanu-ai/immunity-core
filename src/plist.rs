@@ -309,6 +309,73 @@ pub fn records<'k>(
     }
 }
 
+/// Why a property list was not taken as dictionaries inside one of its own (`inside`).
+pub const NOT_INSIDE: &str = "a property list without the dictionary of dictionaries read in it";
+
+/// One dictionary inside another, as `inside` gives it.
+pub struct Inside<'k> {
+    /// The key it is at.
+    pub key: String,
+    /// `texts` of its own keys.
+    pub own: Vec<(&'k str, Text)>,
+    /// `texts` of the keys of the one dictionary read in it; none when it holds none there.
+    pub inner: Vec<(&'k str, Text)>,
+}
+
+/// For a property list that holds at the top-level key `at` a dictionary of dictionaries: each of
+/// them by its key, in the order of the keys, with `texts` of its `own` keys and of the `inner`
+/// keys of the dictionary it holds at `within`. Nothing at `at`, and anything but a dictionary at
+/// `at`, in it or at `within`, is an error with why; so is text past `BYTES` in all, each string
+/// counted each time it is met.
+pub fn inside<'k>(
+    bytes: &[u8],
+    at: &str,
+    own: &[&'k str],
+    within: &str,
+    inner: &[&'k str],
+) -> Result<Vec<Inside<'k>>, &'static str> {
+    let list = dictionary(bytes)?;
+    let at = cf_string(at).ok_or(NO_KEY)?;
+    let within = cf_string(within).ok_or(NO_KEY)?;
+    let mut left = BYTES;
+    let mut out = Vec::new();
+    // SAFETY: plain functions of CoreFoundation on live objects: every value is lent by the live
+    // `list` and is asked for its entries only when it is a dictionary. Both buffers hold exactly
+    // the dictionary's count, which the file's own size bounds: its keys are distinct.
+    unsafe {
+        let is_dict = |v: CFTypeRef| !v.is_null() && CFGetTypeID(v) == CFDictionaryGetTypeID();
+        let held = CFDictionaryGetValue(list.0, at.0);
+        if !is_dict(held) {
+            return Err(NOT_INSIDE);
+        }
+        let n = CFDictionaryGetCount(held).max(0) as usize;
+        let mut keys = vec![std::ptr::null(); n];
+        let mut values = vec![std::ptr::null(); n];
+        CFDictionaryGetKeysAndValues(held, keys.as_mut_ptr(), values.as_mut_ptr());
+        for (key, value) in keys.into_iter().zip(values) {
+            let key = string(key, &mut left).flatten().ok_or(NOT_INSIDE)?;
+            if !is_dict(value) {
+                return Err(NOT_INSIDE);
+            }
+            let deeper = CFDictionaryGetValue(value, within.0);
+            if !deeper.is_null() && !is_dict(deeper) {
+                return Err(NOT_INSIDE);
+            }
+            let inner = match deeper.is_null() {
+                true => Vec::new(),
+                false => texts_of(deeper, inner, &mut left),
+            };
+            let own = texts_of(value, own, &mut left);
+            if left == 0 {
+                return Err(TOO_LARGE);
+            }
+            out.push(Inside { key, own, inner });
+        }
+    }
+    out.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(out)
+}
+
 /// The value at the top-level `key` of a property list whose top is a dictionary, when it is a
 /// boolean: `None` when the dictionary does not hold the key, `Some(None)` when its value is
 /// anything but a boolean. A file that is not a property list, or whose top is not a dictionary,

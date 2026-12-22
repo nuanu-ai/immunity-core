@@ -34,6 +34,7 @@ pub fn watched() -> Vec<(Count, &'static str, bool)> {
         (Count::Files(watched::AUTH), LOGIN_MODULES, true),
         (Count::Files(watched::SUDO), SUDO_POLICY, true),
         (Count::Files(watched::REMOTE), watched::REMOTE_KIND, true),
+        (Count::Files(watched::PROXY), watched::PROXY_KIND, true),
         (Count::Files(watched::CRON), watched::CRON_KIND, false),
         (Count::Trust, watched::TRUST, false),
         (Count::Files(watched::HOOK), "git hooks in projects", true),
@@ -825,7 +826,7 @@ pub const NOT_CHECKED_ON_MACOS: Cause = Cause {
 };
 
 /// Every cause, in the order items are listed: what the owner can fix first.
-pub const CAUSES: [&Cause; 34] = [
+pub const CAUSES: [&Cause; 35] = [
     &SERVERS_NOT_CHECKED,
     &SERVERS_NOT_OPENED,
     &crate::fault::NO_LONGER_READ,
@@ -861,6 +862,7 @@ pub const CAUSES: [&Cause; 34] = [
     &ACCOUNTS_NOT_READ,
     &limits::CERTIFICATES_NOT_READ,
     &limits::SHARING_NOT_READ,
+    &limits::PROXIES_NOT_READ,
 ];
 
 /// The scopes of what is not covered.

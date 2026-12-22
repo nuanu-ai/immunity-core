@@ -25,9 +25,10 @@ const LOG: &str = "Library/Application Support/ai.nuanu.immunity.core/event-leve
 const COLLECTS: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/collects";
 /// Where the samples are committed, from the repository.
 const OUT: &str = "contract/samples";
-/// Every kind of evidence the core can emit, by its key in `Evidence`.
-const KINDS: [&str; 8] = [
+/// Every kind of evidence the core can emit, by its key in `Evidence`, a proxy's apart.
+const KINDS: [&str; 9] = [
     "place_changed",
+    "place_changed-proxy",
     "changed_in_place",
     "indicator_matched",
     "detached_process",
@@ -233,8 +234,11 @@ fn processes(at: i64, start: i64) -> Value {
     })
 }
 
-/// The kind of a finding's evidence: its one key.
+/// The kind of a finding's evidence: its one key, with `-proxy` for a place that is a proxy.
 fn kind(finding: &Value) -> String {
+    if finding["evidence"]["place_changed"]["proxy"].is_object() {
+        return "place_changed-proxy".to_string();
+    }
     finding["evidence"]
         .as_object()
         .and_then(|o| o.keys().next().cloned())
@@ -359,6 +363,8 @@ fn a_client_reads_real_answers_of_every_kind_of_evidence_with_values_of_real_siz
     let mac = Mac::new();
     // The first check: the baseline.
     let log = prepare(&mac);
+    let network = "system/Library/Preferences/SystemConfiguration/preferences.plist";
+    mac.put(network, include_str!("answers/proxies/state0.plist"));
     mac.run();
 
     // What happens after it: a shell profile changed into one an indicator names, code appended
@@ -402,6 +408,8 @@ esac
         ),
     );
     mode(&mac, "dscl", 0o755);
+    // A web proxy turned on.
+    mac.put(network, include_str!("answers/proxies/state1.plist"));
     mac.run();
     // Two samples a minute apart see a detached `node` given code, whose ancestor is in the log
     // that `immunity finding <id>` reads.
@@ -626,7 +634,7 @@ fn a_client_has_a_status_of_real_size_to_be_drawn_from() {
     // Every kind of place Immunity Core watches, with a watcher running, in the core's words (the table
     // in `src/covered.rs` and the rows of `src/autorun.rs`), each found in the binary; counts of
     // real size, up to seven digits, invented.
-    let kinds: [(&str, u64, &str); 20] = [
+    let kinds: [(&str, u64, &str); 21] = [
         ("startup items", 14, "live"),
         ("login and logout hooks", 1, "live"),
         ("shell startup files", 6, "live"),
@@ -634,6 +642,7 @@ fn a_client_has_a_status_of_real_size_to_be_drawn_from() {
         ("login and password modules", 23, "live"),
         ("sudo policy files", 2, "live"),
         ("remote access settings", 3, "live"),
+        ("proxy settings", 1, "live"),
         ("cron tables", 1, "hourly"),
         ("trusted certificates", 2, "hourly"),
         ("git hooks in projects", 412, "live"),

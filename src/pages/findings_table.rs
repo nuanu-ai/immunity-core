@@ -870,6 +870,10 @@ fn evidence(
                 let said = format!("{} {} {}", word(before), view::when(at, now), word(after));
                 facts.push(("Read back", said));
             }
+            if let Some(proxy) = &p.proxy {
+                let said = crate::finding_text::proxy_said(proxy).into_iter();
+                facts.extend(said.map(|(label, value)| (label, value.html())));
+            }
             if p.presence_only == Some(true) {
                 facts.push((
                     "Watched",
