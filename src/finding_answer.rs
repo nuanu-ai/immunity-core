@@ -958,6 +958,15 @@ fn rule_events(
         )?
         .query_map([finding], |r| {
             let action: String = r.get(1)?;
+            let attribute: Option<String> = r.get(12)?;
+            // The column holds what the kind of event adds (`rule_file_evidence`).
+            let (attribute, launch_item) = match action.as_str() {
+                "btm_launch_item_add" => (
+                    None,
+                    attribute.and_then(|item| serde_json::from_str(&item).ok()),
+                ),
+                _ => (attribute, None),
+            };
             let event = Evidence::File(FileEvent {
                 timestamp: r.get(0)?,
                 // A word the collector's reading does not write is no action: it prints
@@ -969,7 +978,8 @@ fn rule_events(
                     .unwrap_or_default(),
                 path: r.get(2)?,
                 source: r.get(3)?,
-                attribute: r.get(12)?,
+                attribute,
+                launch_item,
                 executable: r.get(4)?,
                 signing_id: r.get(5)?,
                 team_id: r.get(6)?,

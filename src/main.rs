@@ -34,6 +34,7 @@ mod event_log;
 mod events;
 mod fault;
 mod figures;
+mod file_url;
 mod finding_answer;
 mod finding_text;
 mod findings;

@@ -1077,6 +1077,7 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
     assert_eq!(
         stored_seqs,
         vec![
+            ("btm_launch_item_add".into(), None),
             ("create".into(), None),
             ("deleteextattr".into(), Some(15)),
             ("gatekeeper_user_override".into(), Some(1)),
@@ -1089,6 +1090,16 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
     // `message()` and `cannot_see()` reflect recorded and unrecorded kinds accurately.
     let mut with_arriving = lvl;
     with_arriving.arrivals = Arrivals::from([Arrival::Kept(Some(now)); 5]);
+    // The kind this record does not name is told as not collected, then taken as collected.
+    let missing = message(&with_arriving)
+        .file_events
+        .unwrap()
+        .kinds_not_collected;
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].kind, "btm_launch_item_add");
+    assert!(cannot_see(&with_arriving).contains(&LAUNCH_ITEMS_NOT_SEEN));
+    with_arriving.files.kinds[4].collected = true;
+    assert!(!cannot_see(&with_arriving).contains(&LAUNCH_ITEMS_NOT_SEEN));
     let full_msg = message(&with_arriving);
     assert!(!full_msg.arriving.is_empty());
     let fe = full_msg.file_events.as_ref().unwrap();
@@ -1098,7 +1109,8 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
             "create",
             "rename",
             "deleteextattr",
-            "gatekeeper_user_override"
+            "gatekeeper_user_override",
+            "btm_launch_item_add"
         ]
     );
     assert!(fe.kinds_not_collected.is_empty());
@@ -1113,7 +1125,10 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
     };
     let msg_no_gk = message(&partial);
     let fe = msg_no_gk.file_events.as_ref().unwrap();
-    assert_eq!(fe.kinds, vec!["create", "rename", "deleteextattr"]);
+    assert_eq!(
+        fe.kinds,
+        vec!["create", "rename", "deleteextattr", "btm_launch_item_add"]
+    );
     assert_eq!(fe.kinds_not_collected.len(), 1);
     assert_eq!(fe.kinds_not_collected[0].kind, "gatekeeper_user_override");
     assert_eq!(fe.kinds_not_collected[0].reason, KIND_NOT_COLLECTED);
@@ -1177,7 +1192,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
     .unwrap();
     let daemon = std::fs::metadata(&plist).unwrap();
 
-    let whys = |c: &FileCollects| -> [Option<&'static str>; 4] {
+    let whys = |c: &FileCollects| -> [Option<&'static str>; 5] {
         std::array::from_fn(|k| c.0[k].as_ref().err().map(|e| e.why))
     };
 
@@ -1188,6 +1203,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
         [
             Some(STARTS_ONLY),
             Some(STARTS_ONLY),
+            Some(KIND_NOT_COLLECTED),
             Some(KIND_NOT_COLLECTED),
             Some(KIND_NOT_COLLECTED)
         ]
@@ -1203,6 +1219,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
             None,
             None,
             Some(KIND_NOT_COLLECTED),
+            Some(KIND_NOT_COLLECTED),
             Some(KIND_NOT_COLLECTED)
         ]
     );
@@ -1215,13 +1232,22 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
     )
     .unwrap();
     let c = collects(&root, &daemon);
-    assert_eq!(whys(&c), [None, None, None, Some(KIND_NOT_COLLECTED)]);
+    assert_eq!(
+        whys(&c),
+        [
+            None,
+            None,
+            None,
+            Some(KIND_NOT_COLLECTED),
+            Some(KIND_NOT_COLLECTED)
+        ]
+    );
     assert!(c.create_rename().is_ok());
 
-    // 4. Full collector with exact same mtime as launch daemon: all four Ok.
+    // 4. Full collector with exact same mtime as launch daemon: every kind Ok.
     std::fs::write(
             &rec,
-            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
+            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add"]"#,
         )
         .unwrap();
     std::fs::File::options()
@@ -1231,7 +1257,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
         .set_modified(daemon.modified().unwrap())
         .unwrap();
     let c = collects(&root, &daemon);
-    assert_eq!(whys(&c), [None, None, None, None]);
+    assert_eq!(whys(&c), [None; 5]);
 
     // 5. Record older than launch daemon: REPLACED for every kind.
     let older = daemon.modified().unwrap() - std::time::Duration::from_secs(2);
@@ -1242,18 +1268,18 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
         .set_modified(older)
         .unwrap();
     let c = collects(&root, &daemon);
-    assert_eq!(whys(&c), [Some(REPLACED); 4]);
+    assert_eq!(whys(&c), [Some(REPLACED); 5]);
 
     // 6. Invalid JSON: NOT_A_LIST for every kind.
     std::fs::write(&rec, b"not json").unwrap();
     let c = collects(&root, &daemon);
-    assert_eq!(whys(&c), [Some(NOT_A_LIST); 4]);
+    assert_eq!(whys(&c), [Some(NOT_A_LIST); 5]);
 
     // 7. Unreadable record (mode 000): UNREAD_RECORD with errno for every kind.
     std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o000)).unwrap();
     let c = collects(&root, &daemon);
     std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(whys(&c), [Some(UNREAD_RECORD); 4]);
+    assert_eq!(whys(&c), [Some(UNREAD_RECORD); 5]);
     assert!(c.0.iter().all(|r| r.as_ref().unwrap_err().errno.is_some()));
 
     // 8. Unreachable parent directory (metadata fails with EACCES, not ENOENT): UNREAD_RECORD.
@@ -1261,7 +1287,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o000)).unwrap();
     let c = collects(&root, &daemon);
     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(whys(&c), [Some(UNREAD_RECORD); 4]);
+    assert_eq!(whys(&c), [Some(UNREAD_RECORD); 5]);
     assert!(c.0.iter().all(|r| r.as_ref().unwrap_err().errno.is_some()));
 }
 
@@ -1315,4 +1341,162 @@ fn gatekeeper_override_line_raises_a_high_finding_in_the_store() {
             Some("high")
         )]
     );
+}
+
+/// The five additions macOS gave, as the filter writes them: the rule's own samples.
+const LAUNCH_ITEMS: [&str; 2] = [
+    include_str!("../../../rules/immunity/launch_item_registered.silent.jsonl"),
+    include_str!("../../../rules/immunity/launch_item_registered.fires.jsonl"),
+];
+
+#[test]
+fn an_item_added_to_what_starts_by_itself_is_read_with_its_path_and_one_not_made_out_is_unreadable()
+{
+    let read = |l: &str| match line(l.as_bytes()) {
+        Ok(Line::File { kind: 4, event, .. }) => event,
+        other => panic!("{l}: {other:?}"),
+    };
+    let told: Vec<_> = (LAUNCH_ITEMS.iter().flat_map(|text| text.lines()))
+        .map(|l| {
+            let e = read(l).unwrap();
+            let i = e.launch_item.unwrap();
+            (e.path, i.item_type.unwrap(), i.legacy, i.program)
+        })
+        .collect();
+    let row = |path: &str, item_type, legacy, program: Option<&str>| {
+        (
+            path.to_string(),
+            item_type,
+            legacy,
+            program.map(str::to_string),
+        )
+    };
+    let app = "/Applications/Example Helper.app";
+    assert_eq!(
+        told,
+        [
+            row(
+                "/Users/example/Library/LaunchAgents/com.example.sample-agent.plist",
+                3,
+                true,
+                Some("/usr/bin/true")
+            ),
+            row(
+                "/Library/LaunchDaemons/com.example.sample-daemon.plist",
+                4,
+                true,
+                Some("/usr/bin/true")
+            ),
+            row("/System/Applications/Calculator.app", 1, false, None),
+            row(
+                &format!("{app}/Contents/Library/LaunchAgents/com.example.helper-agent.plist"),
+                3,
+                false,
+                Some(&format!("{app}/Contents/MacOS/example-true"))
+            ),
+            row(app, 1, false, None),
+        ]
+    );
+    // Without a path, or without the word the rule compares, it is counted and never quiet.
+    let agent = LAUNCH_ITEMS[1].lines().nth(1).unwrap();
+    for (part, other) in [
+        (
+            r#""app_url":"file:///Applications/Example%20Helper.app/""#,
+            r#""app_url":null"#,
+        ),
+        (
+            r#""item_url":"Contents/"#,
+            r#""item_url":"https://example.com/"#,
+        ),
+        (r#""legacy":false"#, r#""legacy":null"#),
+    ] {
+        let changed = agent.replace(part, other);
+        assert_ne!(changed, agent);
+        assert_eq!(read(&changed), None, "{changed}");
+    }
+}
+
+#[test]
+fn an_app_set_to_start_by_itself_raises_one_finding_that_tells_it_and_a_list_in_a_launch_folder_none()
+ {
+    use crate::contract::v1::{self, LaunchItemType as T};
+    let dir = crate::common::Scratch::new("launch-item-finding");
+    let root = dir.join("root");
+    let now = crate::figures::now_secs();
+    crate::events::installed_lists(&root, now);
+    std::fs::create_dir_all(root.join(LOG)).unwrap();
+    let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+    let mut read_file = |name: &str, lines: &[&str]| {
+        std::fs::write(root.join(LOG).join(name), lines.join("\n") + "\n").unwrap();
+        let tx = conn.transaction().unwrap();
+        crate::store::put_entity(&tx, "machine:mac").unwrap();
+        read(&tx, name, "machine:mac", &root, now, tidy_job(&root)).unwrap();
+        tx.commit().unwrap();
+        crate::findings::needs(&conn, now).unwrap().items
+    };
+    let silent: Vec<&str> = LAUNCH_ITEMS[0].lines().collect();
+    let fires: Vec<&str> = LAUNCH_ITEMS[1].lines().collect();
+    let first = "exec-20261222T100000-20261222T100000.jsonl";
+    assert!(read_file(first, &silent).is_empty());
+    let found = read_file("exec-20261222T110000-20261222T110000.jsonl", &fires);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].rule.starts_with("immunity:"));
+    assert_eq!(found[0].severity, Some("high"));
+
+    // Read back from the store, the evidence is what the lines gave.
+    let f = crate::finding_answer::one(&conn, &found[0].id, &[], false, now)
+        .unwrap()
+        .unwrap();
+    let Some(v1::evidence::Body::PublishedRuleMatched(m)) =
+        f.evidence.as_ref().and_then(|e| e.body.as_ref())
+    else {
+        panic!("{f:?}");
+    };
+    let items: Vec<_> = (m.events.iter())
+        .map(|e| match &e.body {
+            Some(v1::event::Body::FileEvent(e)) => {
+                assert_eq!(e.action, v1::FileAction::BtmLaunchItemAdd as i32);
+                assert_eq!(e.attribute_text, None);
+                (e.path_text.as_str(), e.launch_item.as_ref().unwrap())
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(items.len(), 3);
+    let (_, agent) = *(items.iter())
+        .find(|(_, i)| i.r#type == T::Agent as i32)
+        .unwrap();
+    let app = "/Applications/Example Helper.app";
+    assert_eq!(
+        *agent,
+        v1::LaunchItem {
+            r#type: T::Agent as i32,
+            legacy: false,
+            managed: Some(false),
+            user_id: Some(501),
+            program_text: Some(format!("{app}/Contents/MacOS/example-true")),
+            item_url_text: "Contents/Library/LaunchAgents/com.example.helper-agent.plist".into(),
+            app_url_text: Some("file:///Applications/Example%20Helper.app/".into()),
+            instigator: Some(v1::Process {
+                executable_text: "/usr/libexec/smd".into(),
+                signing_id_text: Some("com.apple.xpc.smd".into()),
+                ..Default::default()
+            }),
+            app: Some(v1::Process {
+                executable_text: format!("{app}/Contents/MacOS/example-helper"),
+                signing_id_text: Some("com.example.helper".into()),
+                ..Default::default()
+            }),
+        }
+    );
+    // A person is told each item by its path and by the app that added it, or by who asked
+    // where macOS names no app, and never the service of macOS that carried it.
+    let text = crate::finding_text::finding(&f, &crate::screen::Screen::pipe());
+    for (path, item) in &items {
+        assert!(text.contains(path), "{text}");
+        let by = item.app.as_ref().or(item.instigator.as_ref()).unwrap();
+        assert!(text.contains(&by.executable_text), "{text}");
+    }
+    assert!(!text.contains("backgroundtaskmanagementd"), "{text}");
+    assert!(!text.contains("/usr/libexec/smd"), "{text}");
 }

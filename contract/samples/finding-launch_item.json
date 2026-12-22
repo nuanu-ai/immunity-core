@@ -1,0 +1,147 @@
+{
+  "advice": "Look at what was added and which app added it, shown here. If you know it, mark it expected. If not, open System Settings, General, Login Items & Extensions, and remove it or turn it off there; if nobody knows it, ask your agent to look into it.",
+  "answer": null,
+  "answered_at": 1797938540,
+  "answered_together": [],
+  "answered_with": null,
+  "answers_note": "Answer a finding only after the owner has agreed in this conversation, having been told what it is and what the options are. Pass --via agent and the reason the owner agreed to. The app shows every answer given this way.",
+  "earlier": null,
+  "evidence": {
+    "published_rule_matched": {
+      "events": [
+        {
+          "file_event": {
+            "action": "btm_launch_item_add",
+            "attribute_text": null,
+            "happened_at": 1797936832,
+            "happened_nanos": 696483339,
+            "instigator": {
+              "codesigning_flags": 637618689,
+              "executable_text": "/System/Library/PrivateFrameworks/BackgroundTaskManagement.framework/Versions/A/Resources/backgroundtaskmanagementd",
+              "group_id": 0,
+              "instance": null,
+              "pid": 210,
+              "pid_version": 440,
+              "platform_binary": true,
+              "real_group_id": 0,
+              "real_user_id": 0,
+              "signing_id_text": "com.apple.backgroundtaskmanagementd",
+              "started_at": 1797936648,
+              "started_nanos": 733642000,
+              "team_id_text": null,
+              "user_id": 0
+            },
+            "launch_item": {
+              "app": {
+                "codesigning_flags": null,
+                "executable_text": "/Applications/Example Helper.app/Contents/MacOS/example-helper",
+                "group_id": null,
+                "instance": null,
+                "pid": null,
+                "pid_version": null,
+                "platform_binary": null,
+                "real_group_id": null,
+                "real_user_id": null,
+                "signing_id_text": "com.example.helper",
+                "started_at": null,
+                "started_nanos": null,
+                "team_id_text": null,
+                "user_id": null
+              },
+              "app_url_text": "file:///Applications/Example%20Helper.app/",
+              "instigator": {
+                "codesigning_flags": null,
+                "executable_text": "/usr/libexec/smd",
+                "group_id": null,
+                "instance": null,
+                "pid": null,
+                "pid_version": null,
+                "platform_binary": null,
+                "real_group_id": null,
+                "real_user_id": null,
+                "signing_id_text": "com.apple.xpc.smd",
+                "started_at": null,
+                "started_nanos": null,
+                "team_id_text": null,
+                "user_id": null
+              },
+              "item_url_text": "Contents/Library/LaunchAgents/com.example.helper-agent.plist",
+              "legacy": false,
+              "managed": false,
+              "program_text": "/Applications/Example Helper.app/Contents/MacOS/example-true",
+              "type": "agent",
+              "user_id": 501
+            },
+            "path_checkout_id_text": null,
+            "path_text": "/Applications/Example Helper.app/Contents/Library/LaunchAgents/com.example.helper-agent.plist",
+            "source_checkout_id_text": null,
+            "source_text": null
+          }
+        }
+      ],
+      "licence": "MIT",
+      "matches": 1,
+      "occurrences": [],
+      "rule": {
+        "author_text": "Immunity Core",
+        "file": "launch_item_registered.yml",
+        "id_text": "b8ea9fae-fa67-4e7b-b220-1592b1f242f2",
+        "level": "high",
+        "name": "immunity:b8ea9fae-fa67-4e7b-b220-1592b1f242f2",
+        "set": "Immunity Core's own rules",
+        "source": "immunity",
+        "steps": 0,
+        "techniques_text": [
+          "T1547.015",
+          "T1543.001",
+          "T1543.004"
+        ],
+        "title_text": "App or Background Helper Set to Start by Itself"
+      },
+      "source": "https://github.com/nuanu-ai/immunity-core"
+    }
+  },
+  "finding": {
+    "about_text": "machine:mac",
+    "confidence": "low",
+    "id": "fdd45ca7e34",
+    "rule": "immunity:b8ea9fae-fa67-4e7b-b220-1592b1f242f2",
+    "severity": "high",
+    "state": "open",
+    "urgent": false
+  },
+  "first_seen_at": 1797938539,
+  "folder_text": null,
+  "format": 1,
+  "group": null,
+  "journal_seq": 466,
+  "kind": "file event matched by a published rule",
+  "kind_title": "Set to start by itself",
+  "last_seen_at": 1797938539,
+  "meaning": "It will start again by itself, at login or with the Mac. Many apps set this up for ordinary work, such as updating themselves, and malicious software does it to come back after a restart. macOS shows a notice of its own, Background Items Added, when it happens.",
+  "no_longer_found": null,
+  "no_longer_found_at": null,
+  "project_text": null,
+  "rests_on": [
+    {
+      "entry": "matched",
+      "kind": "immunity:b8ea9fae-fa67-4e7b-b220-1592b1f242f2",
+      "new_value_text": null,
+      "old_value_text": null,
+      "predicate": null,
+      "reader": "events",
+      "recorded_at": 1797938539,
+      "run_id": "1797938539-195073000",
+      "seq": 457,
+      "subject_text": "machine:mac"
+    }
+  ],
+  "short_title": "App or helper set to start by itself",
+  "store_id": "857425a9afcbf0e861ec6603efc83874",
+  "technique_text": "T1547.015",
+  "thing": null,
+  "title": "An app or a background helper was set to start by itself on this Mac.",
+  "value_text": "App or Background Helper Set to Start by Itself, by Immunity Core",
+  "verdicts": null,
+  "where_text": "mac"
+}

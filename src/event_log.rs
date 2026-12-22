@@ -8,11 +8,12 @@ pub(crate) mod parent;
 pub(crate) mod types;
 
 /// The file events collected, as `eslogger` names them.
-pub const FILE_KINDS: [&str; 4] = [
+pub const FILE_KINDS: [&str; 5] = [
     "create",
     "rename",
     "deleteextattr",
     "gatekeeper_user_override",
+    "btm_launch_item_add",
 ];
 /// A set of `KEEPS`, one bit for each in their order.
 pub type Keeps = u8;

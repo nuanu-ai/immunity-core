@@ -43,8 +43,8 @@
 //! of which the named numbers are kept, or the eight numbers of audit_token_t, kept as they are
 //! under the same rule.
 //!
-//! A file event (create, rename, deleteextattr, gatekeeper_user_override) keeps less than a
-//! program start: schema_version, seq_num and time, the path of the program that did it
+//! A file event (create, rename, deleteextattr, gatekeeper_user_override, btm_launch_item_add)
+//! keeps less than a program start: schema_version, seq_num and time, the path of the program that did it
 //! (process.executable.path) and who it is, and of the event only its path and what names it. For
 //! create and rename, eslogger gives a destination as an existing file, `existing_file.path`, or
 //! as a new path, `new_path.dir.path` and `new_path.filename`, which are joined here, with a
@@ -53,7 +53,8 @@
 //! or a file with a path. No public sample of eslogger's JSON for this event is known to this
 //! project, so the shape is taken from the header's union and not from a sample: it takes a
 //! non-empty text under `file`, or an object with a path, and keeps `sha256` only when it arrives
-//! as a text. A file event whose shape this does not know, or whose path eslogger marks as
+//! as a text. For btm_launch_item_add, it keeps `item` and `executable_path` as they are, and of
+//! `instigator` and `app` the path, signing_id and team_id. A file event whose shape this does not know, or whose path eslogger marks as
 //! truncated, is written as its kind with nothing in it, the numbers kept, so the reader counts it
 //! as an unreadable file event and never as nothing.
 //!
@@ -80,7 +81,7 @@
 //! written as its kind and numbers only
 //! (`{"schema_version":N,"seq_num":N,"time":T,"event":{"<kind>":{}}}`), so the reader advances
 //! that kind's numbering, counts one unreadable file event and opens uncertainty at once, while
-//! program starts, deleteextattr and gatekeeper_user_override are still written whole.
+//! program starts and the other file events are still written whole.
 //!
 //! A look whose footprint is over the bound ends the run: the filter writes the line it read at
 //! that look and ends in silence with status 0. Such an end is the bound at work and no failure
@@ -431,7 +432,7 @@ struct Destination<'a> {
     new_path: Option<Val<'a, NewPath<'a>>>,
 }
 
-/// The body of create, rename, deleteextattr and gatekeeper_user_override: each reads the fields
+/// The body of every file event: each reads the fields
 /// of its own kind.
 #[derive(serde::Deserialize, Default)]
 struct FileBody<'a> {
@@ -447,6 +448,31 @@ struct FileBody<'a> {
     file: Option<Val<'a, PathObj<'a>>>,
     #[serde(borrow, default)]
     sha256: Option<Scalar<'a>>,
+    #[serde(borrow, default)]
+    item: Option<Val<'a, Item<'a>>>,
+    #[serde(borrow, default)]
+    executable_path: Option<Scalar<'a>>,
+    #[serde(borrow, default)]
+    instigator: Option<Val<'a, Process<'a>>>,
+    #[serde(borrow, default)]
+    app: Option<Val<'a, Process<'a>>>,
+}
+
+/// `item` of a btm_launch_item_add (`es_btm_launch_item_t`).
+#[derive(serde::Deserialize, Default)]
+struct Item<'a> {
+    #[serde(borrow, default)]
+    item_type: Option<Scalar<'a>>,
+    #[serde(borrow, default)]
+    legacy: Option<Scalar<'a>>,
+    #[serde(borrow, default)]
+    managed: Option<Scalar<'a>>,
+    #[serde(borrow, default)]
+    uid: Option<Scalar<'a>>,
+    #[serde(borrow, default)]
+    item_url: Option<Scalar<'a>>,
+    #[serde(borrow, default)]
+    app_url: Option<Scalar<'a>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -456,6 +482,7 @@ enum Kind {
     Rename,
     DeleteExtattr,
     Gatekeeper,
+    LaunchItem,
     Other,
 }
 
@@ -466,6 +493,7 @@ fn kind_of(name: &str) -> Kind {
         "rename" => Kind::Rename,
         "deleteextattr" => Kind::DeleteExtattr,
         "gatekeeper_user_override" => Kind::Gatekeeper,
+        "btm_launch_item_add" => Kind::LaunchItem,
         _ => Kind::Other,
     }
 }
@@ -722,6 +750,41 @@ enum FileEventOut<'b> {
         #[serde(skip_serializing_if = "Option::is_none")]
         sha256: Option<&'b str>,
     },
+    LaunchItem {
+        item: ItemOut<'b>,
+        executable_path: Option<&'b str>,
+        instigator: Option<SignedOut<'b>>,
+        app: Option<SignedOut<'b>>,
+    },
+}
+
+#[derive(Serialize)]
+struct ItemOut<'b> {
+    item_type: Option<u64>,
+    legacy: Option<bool>,
+    managed: Option<bool>,
+    uid: Option<u64>,
+    item_url: &'b str,
+    app_url: Option<&'b str>,
+}
+
+/// A program an event names beside the process that acted: its image and who signed it.
+#[derive(Serialize)]
+struct SignedOut<'b> {
+    executable: PathOut<'b>,
+    signing_id: Option<&'b str>,
+    team_id: Option<&'b str>,
+}
+
+fn signed_out<'b>(p: &'b Option<Val<'_, Process<'_>>>) -> Option<SignedOut<'b>> {
+    let Some(Val::Obj(p)) = p else { return None };
+    Some(SignedOut {
+        executable: PathOut {
+            path: path_of(&p.executable),
+        },
+        signing_id: text(&p.signing_id),
+        team_id: text(&p.team_id),
+    })
 }
 
 #[derive(Serialize)]
@@ -767,6 +830,24 @@ fn file_event<'b>(kind: Kind, body: &'b Val<'_, FileBody<'_>>) -> Option<FileEve
             target: path_of(&b.target)?,
             extattr: text(&b.extattr).filter(|s| !s.is_empty())?,
         },
+        Kind::LaunchItem => {
+            let Some(Val::Obj(i)) = &b.item else {
+                return None;
+            };
+            FileEventOut::LaunchItem {
+                item: ItemOut {
+                    item_type: whole(&i.item_type),
+                    legacy: flag(&i.legacy),
+                    managed: flag(&i.managed),
+                    uid: whole(&i.uid),
+                    item_url: text(&i.item_url)?,
+                    app_url: text(&i.app_url),
+                },
+                executable_path: text(&b.executable_path),
+                instigator: signed_out(&b.instigator),
+                app: signed_out(&b.app),
+            }
+        }
         _ => FileEventOut::Gatekeeper {
             file: match &b.file {
                 Some(Val::Str(s)) if !s.is_empty() => s,

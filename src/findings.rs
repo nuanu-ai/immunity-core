@@ -2266,11 +2266,13 @@ pub fn kind_title(kind: &str) -> &str {
 
 /// The title for a person of a published file rule's finding, by the file event kinds the rule
 /// reads: `"Extended attribute removed"` for `deleteextattr`, `"Gatekeeper override"` for
-/// `gatekeeper_user_override`, and `"File created or renamed"` otherwise.
+/// `gatekeeper_user_override`, `"Set to start by itself"` for `btm_launch_item_add`, and
+/// `"File created or renamed"` otherwise.
 pub fn file_kind_title(file_kinds: crate::events::FileKinds) -> &'static str {
     match file_kinds {
         crate::events::FILE_DELETEEXTATTR => "Extended attribute removed",
         crate::events::FILE_GATEKEEPER_OVERRIDE => "Gatekeeper override",
+        crate::events::FILE_LAUNCH_ITEM => "Set to start by itself",
         _ => kind_title(PUBLISHED_FILE_KIND),
     }
 }
@@ -2344,6 +2346,19 @@ pub fn sequence_words(source: &crate::sigma::Source) -> Words {
     }
 }
 
+/// The words for a finding of a rule about items added to what starts by itself, which are no
+/// files a person would look at: what was added, by whom, and where macOS lets them take it out.
+const LAUNCH_ITEM_WORDS: Words = Words {
+    title: Cow::Borrowed("An app or a background helper was set to start by itself on this Mac."),
+    short: Cow::Borrowed("App or helper set to start by itself"),
+    meaning: Cow::Borrowed(
+        "It will start again by itself, at login or with the Mac. Many apps set this up for ordinary work, such as updating themselves, and malicious software does it to come back after a restart. macOS shows a notice of its own, Background Items Added, when it happens.",
+    ),
+    advice: Cow::Borrowed(
+        "Look at what was added and which app added it, shown here. If you know it, mark it expected. If not, open System Settings, General, Login Items & Extensions, and remove it or turn it off there; if nobody knows it, ask your agent to look into it.",
+    ),
+};
+
 /// The meanings of a set's findings, for a rule about program starts, about file events and
 /// a sequence rule, each naming the set.
 fn meanings(source: &crate::sigma::Source) -> [Cow<'static, str>; 3] {
@@ -2364,6 +2379,9 @@ fn published_kind_and_words(
 ) -> (&'static str, Words) {
     let (starts, files) = published_words(m.source);
     let (kind, words) = match l.kind {
+        Some(crate::sigma::Kind::File) if l.file_kinds == crate::events::FILE_LAUNCH_ITEM => {
+            (PUBLISHED_FILE_KIND, LAUNCH_ITEM_WORDS)
+        }
         Some(crate::sigma::Kind::File) => (PUBLISHED_FILE_KIND, files),
         _ => (PUBLISHED_KIND, starts),
     };
@@ -3217,6 +3235,7 @@ mod tests {
             crate::verdict::WORDS,
             crate::verdict::WORDS_EVENT_GONE,
             super::KEPT_WORDS,
+            super::LAUNCH_ITEM_WORDS,
         ]);
         // A place of any kind that could not be read is listed under a name of its own.
         let mut kinds: Vec<&'static str> = super::rules().iter().map(|r| r.kind).collect();
@@ -3464,6 +3483,10 @@ mod tests {
             )
             .kind_title(),
             "Gatekeeper override"
+        );
+        assert_ne!(
+            item_of(super::PUBLISHED_FILE_KIND, crate::events::FILE_LAUNCH_ITEM).kind_title(),
+            "File created or renamed"
         );
         assert_eq!(
             item_of(

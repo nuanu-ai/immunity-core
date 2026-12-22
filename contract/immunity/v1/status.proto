@@ -565,15 +565,16 @@ message Span {
   uint64 last_day = 2;
 }
 
-// File events, as the event level records them: `create`, `rename`, `deleteextattr` and
-// `gatekeeper_user_override`.
+// File events, as the event level records them: `create`, `rename`, `deleteextattr`,
+// `gatekeeper_user_override` and `btm_launch_item_add`.
 message FileEvents {
   // The collector installed here is established to record files created and renamed.
   bool collected = 1;
   // Why not, in the core's words. Absent when they are collected.
   optional string not_collected_reason = 2;
   // The kinds recorded here, in their order (`create`, `rename`, `deleteextattr`,
-  // `gatekeeper_user_override`). Before 1.58.0 this was always `create` and `rename`.
+  // `gatekeeper_user_override`, and since 1.78.0 `btm_launch_item_add`). Before 1.58.0 this was
+  // always `create` and `rename`.
   repeated string kinds = 3;
   Span events = 4;
   Span lost = 5;
@@ -587,8 +588,8 @@ message FileEvents {
 // One kind of file event that the collector installed here is not established to record.
 // Since 1.58.0.
 message FileKindNotCollected {
-  // The kind, as `eslogger` names it: `create`, `rename`, `deleteextattr` or
-  // `gatekeeper_user_override`.
+  // The kind, as `eslogger` names it: `create`, `rename`, `deleteextattr`,
+  // `gatekeeper_user_override` or `btm_launch_item_add`.
   string kind = 1;
   // Why it is not counted as collected, in the core's words.
   string reason = 2;

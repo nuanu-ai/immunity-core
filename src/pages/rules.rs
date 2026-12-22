@@ -45,7 +45,7 @@ fn level(rule: Option<&v1::Rule>) -> (&'static str, &'static str) {
 /// Why a rule checked in full does not watch on this Mac, as the status names it.
 /// `files_collected` is whether the collector installed here records files created and renamed:
 /// when it does, a `FileEventsNotCollected` rule needs a kind of file event not recorded here
-/// (such as `deleteextattr` or `gatekeeper_user_override`), never files created and renamed.
+/// (such as `deleteextattr` or `btm_launch_item_add`), never files created and renamed.
 fn not_watching(reason: i32, files_collected: bool) -> &'static str {
     use v1::NotWatchingReason as R;
     match R::try_from(reason) {
@@ -83,6 +83,8 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
         .iter()
         .map(|s| match &s.commit_date {
             Some(date) => format!("{}, as published on {date}", s.set),
+            // Immunity Core's own come with this version and record no commit.
+            None if s.commit.is_empty() => s.set.clone(),
             None => format!(
                 "{}, at commit {}",
                 s.set,

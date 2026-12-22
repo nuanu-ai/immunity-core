@@ -150,6 +150,7 @@
           "team_id_text": null,
           "user_id": 501
         },
+        "launch_item": null,
         "path_checkout_id_text": null,
         "path_text": "/Users/example/dev/tool/out.tmp",
         "source_checkout_id_text": null,

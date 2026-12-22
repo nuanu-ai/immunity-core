@@ -75,7 +75,8 @@ pub fn catalogue() -> crate::contract::v1::Catalogue {
                 short_title: r.words.short.to_string(),
             })
             .collect(),
-        // Every finding of a published rule says the same words; the rule is in its own field.
+        // Every finding of a published rule says the same words, but one about an item set to start
+        // by itself (`findings::LAUNCH_ITEM_WORDS`); the rule is in its own field.
         published_rules: Some(v1::PublishedWords {
             rule: sets
                 .iter()

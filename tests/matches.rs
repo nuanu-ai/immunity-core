@@ -1998,8 +1998,8 @@ fn no_collector_and_no_log_is_an_answer_that_says_so_and_names_the_rules_that_ju
         .iter()
         .filter(|u| u["reason"] == "not_collected")
         .collect();
-    // 23 rules over file events and 7 sequences with a step over them.
-    assert_eq!(not_collected.len(), 30, "{m:#}");
+    // 24 rules over file events and 7 sequences with a step over them.
+    assert_eq!(not_collected.len(), 31, "{m:#}");
     assert!(not_collected.iter().all(|u| {
         let d = u["detail_text"].as_str().unwrap_or("");
         d == "the event level is not installed" || d.ends_with(": the event level is not installed")
@@ -2411,10 +2411,13 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
                 "gatekeeper_user_override: the collector installed here is an earlier one and installing the event level again adds it, or this macOS does not give it"
             ),
             by_detail(
+                "btm_launch_item_add: the collector installed here is an earlier one and installing the event level again adds it, or this macOS does not give it"
+            ),
+            by_detail(
                 "the lines the collector installed here writes do not carry it: it is an earlier collector, and installing the event level again adds it"
             ),
         ),
-        (30 + 135, 11, 16, 2, 1, 135),
+        (31 + 135, 11, 16, 2, 1, 1, 135),
         "{not_collected:#?}"
     );
     // Installed as today, the rules for file events judge, and only the rules in part, the
@@ -2801,6 +2804,7 @@ fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_i
                 json!(counts.elastic_behaviour),
                 json!(counts.elastic_behaviour_not_taken),
             ),
+            (json!("immunity"), json!(counts.immunity), json!(0)),
         ]
     );
     let not_evaluated: Vec<Value> = rules["not_evaluated"]
@@ -3120,6 +3124,7 @@ fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_i
         "sigma" => "SigmaHQ's rule set",
         "elastic" => "Elastic's detection rules",
         "elastic-behaviour" => "Elastic's behaviour rules",
+        "immunity" => "Immunity Core's own rules",
         other => panic!("no set {other}"),
     };
     for e in entries.into_iter().map(flat) {

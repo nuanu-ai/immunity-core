@@ -398,6 +398,41 @@ fn grouped(events: &[v1::Event]) -> Vec<Vec<&v1::Event>> {
     out
 }
 
+/// A value of a labelled fact: the core's own words, or text from a source.
+pub(crate) enum Shown<'a> {
+    Said(&'static str),
+    Given(&'a str),
+}
+
+/// What a person is told of an item added to what starts by itself, in the text and on the pages:
+/// what it is, where, what it starts, and the app that registered it, or, where macOS names none,
+/// the program that asked. The program that asked is otherwise a service of macOS.
+pub(crate) fn launch_item<'a>(
+    i: &'a v1::LaunchItem,
+    path: &'a str,
+) -> Vec<(&'static str, Shown<'a>)> {
+    use v1::LaunchItemType as T;
+    let what = match T::try_from(i.r#type) {
+        Ok(T::App) => "an app opened at login",
+        Ok(T::UserItem | T::LoginItem) => "an item opened at login",
+        Ok(T::Agent) => "a background helper that runs while you are logged in (an agent)",
+        Ok(T::Daemon) => "a background helper that runs for the whole Mac (a daemon)",
+        _ => "something that starts by itself",
+    };
+    let mut out = vec![("What", Shown::Said(what)), ("Where", Shown::Given(path))];
+    if let Some(program) = &i.program_text {
+        out.push(("Starts", Shown::Given(program)));
+    }
+    let by = i.app.as_ref().or(i.instigator.as_ref());
+    if let Some(by) = by {
+        out.push(("Added by", Shown::Given(&by.executable_text)));
+        if let Some(team) = &by.team_id_text {
+            out.push(("Signed by", Shown::Given(team)));
+        }
+    }
+    out
+}
+
 /// The blocks of a finding's events, a blank line before each, repeated events one block.
 fn events_lines(s: &Screen, events: &[v1::Event], now: i64) -> Vec<String> {
     let mut out = Vec::new();
@@ -480,6 +515,19 @@ pub(crate) fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str
                 .collect();
             if let Some(ids) = process_ids(&ids) {
                 out.extend(f("Process", &ids));
+            }
+        }
+        Some(Body::FileEvent(e)) if e.launch_item.is_some() => {
+            out.extend(headed("Set to start by itself"));
+            for (label, value) in e
+                .launch_item
+                .iter()
+                .flat_map(|i| launch_item(i, &e.path_text))
+            {
+                match value {
+                    Shown::Said(s) => out.extend(f(label, s)),
+                    Shown::Given(s) => out.extend(from(label, s)),
+                }
             }
         }
         Some(Body::FileEvent(e)) => {

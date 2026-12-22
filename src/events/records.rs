@@ -596,7 +596,10 @@ fn keep_event(
                 json!(f.instigator).to_string(),
                 occurrence,
                 step,
-                f.attribute,
+                f.launch_item
+                    .as_ref()
+                    .map(|i| json!(i).to_string())
+                    .or_else(|| f.attribute.clone()),
             ],
         ),
     }

@@ -1,6 +1,7 @@
 //! The event level: every program start, every file created or renamed, every extended attribute
-//! removed from a file and every Gatekeeper user override (where macOS gives them) on this Mac, as
-//! Apple's `eslogger` records them. This is the level of access "Apple's `eslogger` as
+//! removed from a file, every Gatekeeper user override and every item added to what starts by
+//! itself (where macOS gives them) on this Mac, as Apple's `eslogger` records them. This is the
+//! level of access "Apple's `eslogger` as
 //! administrator" in `docs/how-it-works.md`. The root daemon `immunity-collector` starts the sensor,
 //! filters its output and writes the log. With the earlier jobs in `scripts/event-level/`, launchd runs
 //! `/usr/bin/eslogger exec create rename` (plus `deleteextattr` and `gatekeeper_user_override`
@@ -31,8 +32,7 @@
 //! not a JSON object, such as an unfinished end of a file with no next file of the same run or
 //! a joined pair that is not one object, is counted and skipped, and so is the marker the
 //! filter writes for a message it could not read, which is counted as such and not as a loss. A
-//! message of a kind other than `exec`, `create`, `rename`, `deleteextattr` and
-//! `gatekeeper_user_override` is counted and ignored. A message without a field this reader needs,
+//! message of a kind other than `exec` and those of `FILE_KINDS` is counted and ignored. A message without a field this reader needs,
 //! or
 //! with an unknown `schema_version`, means the format changed: the reading fails with the
 //! reason, never with a default, and nothing is taken as read, so a build that knows the new
@@ -65,8 +65,8 @@
 //! reading's transaction, so a reading that fails or is rolled back has matched nothing and a
 //! start read again after it is matched once.
 //!
-//! File events. The same collector subscribes to `create` and `rename` (and `deleteextattr` and
-//! `gatekeeper_user_override` where macOS names them) as well, and its filter
+//! File events. The same collector subscribes to `FILE_KINDS` (those after `create` and `rename`
+//! where macOS names them) as well, and its filter
 //! writes each as one line in the same files, `exec-…` though they hold more than
 //! `exec` now: the name stays, so the files an older collector wrote are read and deleted as
 //! before and nothing else changes. A file event is the file's path, a rename's source too,
@@ -171,6 +171,7 @@ pub const FILE_CREATE: FileKinds = 1;
 pub const FILE_RENAME: FileKinds = 1 << 1;
 pub const FILE_DELETEEXTATTR: FileKinds = 1 << 2;
 pub const FILE_GATEKEEPER_OVERRIDE: FileKinds = 1 << 3;
+pub const FILE_LAUNCH_ITEM: FileKinds = 1 << 4;
 /// Files created and renamed: the pair `FileEvents.collected` and `FILES_NOT_COLLECTED` speak of.
 pub const FILE_CREATE_RENAME: FileKinds = FILE_CREATE | FILE_RENAME;
 
@@ -270,7 +271,7 @@ pub const FAILED: &str = "failed";
 /// does not record.
 pub const CANNOT_SEE: [&str; 6] = [
     "connections: eslogger gives no network event",
-    "changes to files that already exist, and files removed: the only file events are files created and renamed, extended attributes removed and Gatekeeper overrides, each where the collector installed here records it",
+    "changes to files that already exist, and files removed: the only file events are files created and renamed, extended attributes removed, Gatekeeper overrides and items added to what starts by itself, each where the collector installed here records it",
     "program starts and file events while the level is not running, and those eslogger still held when the collector fell behind and started it anew",
     "program starts and file events the kernel dropped: counted, not seen",
     "program starts and file events deleted to keep the log under its size cap before they were read: counted, not seen",
@@ -285,6 +286,9 @@ pub const EXTATTR_NOT_SEEN: &str =
 /// What it cannot see while the collector installed here does not record Gatekeeper overrides.
 pub const GATEKEEPER_NOT_SEEN: &str =
     "Gatekeeper overrides: the collector installed here does not record them";
+/// What it cannot see while the collector installed here does not record items added to what
+/// starts by itself.
+pub const LAUNCH_ITEMS_NOT_SEEN: &str = "apps and background helpers added to what starts by itself: the collector installed here does not record them";
 
 // The tables are defined in `store/schema.rs` (`EVENTS`), and the kinds are seeded from `EVENT_KINDS`.
 
