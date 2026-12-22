@@ -12519,8 +12519,8 @@ fn lists_are_capped_with_their_totals_and_names_and_times_are_stable() {
     // is the capped lists plus the fixed sections, with room: it was 64 KiB until the event
     // level and the published rules got sections of their own, and 80 KiB until the places not
     // checked on this macOS were told, and 96 KiB until the kinds of the rows read here were
-    // told among the watched places.
-    assert!(stdout.len() < 112 * 1024, "{} bytes", stdout.len());
+    // told among the watched places, and 112 KiB until remote access and Go's limit were told.
+    assert!(stdout.len() < 128 * 1024, "{} bytes", stdout.len());
     let r = &serde_json::from_str::<serde_json::Value>(&stdout).unwrap();
     // The rules that matched: the ten that matched most, with the total of rules and of
     // matches.
