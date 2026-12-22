@@ -1,0 +1,6 @@
+macOS 26.6.2
+The certificates' names are invented.
+
+one.out    security dump-trust-settings, with -d and without, one certificate trusted in that domain, stdout, exit 0
+four.out   security dump-trust-settings -d with four certificates, one of them with a policy, stdout, exit 0
+none.err   security dump-trust-settings, with -d and without, no settings, stderr, exit 1

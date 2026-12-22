@@ -69,7 +69,9 @@ pub const CANNOT_JUDGE: &[&str] = &[
     OTHER_MANAGERS,
     // The local accounts are read (`accounts`); what is not is said here.
     ACCOUNTS_UNREAD,
+    CERTIFICATES_UNREAD,
 ];
+pub const CERTIFICATES_UNREAD: &str = "Apple's own list of trusted certificates and the certificates themselves are not read: a certificate replaced by another of the same name and settings is not seen, a setting made and removed between two checks is not seen, and an update of macOS that changes how the settings are printed reads as a change";
 /// What this version cannot judge of the accounts of this Mac.
 pub const ACCOUNTS_UNREAD: &str = "a new account whose name begins with an underscore, as the accounts macOS makes for its own services are named, raises nothing; network and mobile accounts are not read; an account hidden by a number under 500 or by the login window's own list is not told as hidden; an account made and removed between two checks is not seen; and the guest account turned on by a profile that manages this Mac is not seen";
 /// What this version cannot judge of software installed on this Mac, whatever the table of

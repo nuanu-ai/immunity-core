@@ -1614,7 +1614,14 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
                     };
                     vec![
                         Cell::plain(w.what.clone()),
-                        Cell::new(grouped(w.count), BOLD),
+                        Cell::new(
+                            if w.what == crate::watched::TRUST {
+                                format!("{} lists", w.count)
+                            } else {
+                                grouped(w.count)
+                            },
+                            BOLD,
+                        ),
                         Cell::plain(how.to_string()),
                     ]
                 })

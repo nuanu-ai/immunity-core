@@ -222,6 +222,9 @@ fn kinds_of_reading(reader: &str, kind: &str) -> Vec<&'static str> {
     if reader == crate::lockfiles::READER {
         return vec![DEPENDENCIES];
     }
+    if matches!(reader, watched::TRUST_ADMIN | watched::TRUST_USER) {
+        return vec![watched::TRUST];
+    }
     if reader == crate::accounts::READER {
         return vec![super::ACCOUNTS];
     }

@@ -986,6 +986,8 @@ fn a_check_whose_store_is_replaced_after_start_ends_as_moved_and_writes_nothing_
             common::DSCL,
             "--crontab",
             common::CRONTAB,
+            "--security",
+            common::SECURITY,
             "--machine-name",
             "mac",
         ]);

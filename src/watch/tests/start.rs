@@ -5,6 +5,32 @@ use super::{args_in, held, watched_for_a_while};
 use rusqlite::Connection;
 
 #[test]
+fn a_watcher_keeps_both_trust_readings_of_the_full_check() {
+    let dir = crate::common::Scratch::new("watch-trust");
+    let (w, folder) = super::checked_with_crontab(&dir, crate::common::CRONTAB.into());
+    let readings = || {
+        crate::common::open_store(&w.store)
+            .query_row(
+                "SELECT COUNT(*), SUM(completeness = 'full'), MAX(id)
+                 FROM coverage WHERE kind = 'trusted certificates'",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .unwrap()
+    };
+    let full = readings();
+    assert_eq!((full.0, full.1), (2, 2));
+    super::read_now(&w, &folder, None, &mut Default::default());
+    assert_eq!(readings(), full);
+}
+
+#[test]
 fn a_watcher_keeps_the_cron_reading_of_the_full_check() {
     let dir = crate::common::Scratch::new("watch-cron");
     let answer = include_bytes!("../../../tests/answers/crontab/table.out");

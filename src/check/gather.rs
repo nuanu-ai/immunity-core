@@ -2,13 +2,14 @@
 
 use super::Args;
 use crate::figures::now_secs;
+use crate::watched::{self, ToolReading};
 use crate::{
     accounts, agent_folders, brew, checkouts, covered, guarded, integrity, lockfiles, store, tools,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// One source's gathered value with the time its gather began (`observed_at`), so every apply
 /// writes the observation time of the gather rather than the run's start or commit time.
@@ -37,6 +38,7 @@ pub(super) struct Gathered {
     pub(super) software: GatheredValue<Option<Software>>,
     /// The accounts of this Mac (`accounts::read`).
     pub(super) accounts: GatheredValue<accounts::Found>,
+    pub(super) trust: [(&'static str, &'static str, GatheredValue<ToolReading>); 2],
     pub(super) crontab: crate::look::Look,
     /// The event level's cleanup job, its cap of the log and the limit in force (`events::tidy_job`),
     /// a file read kept out of the run lock.
@@ -84,8 +86,28 @@ pub(super) fn gather(args: &Args) -> Result<Gathered, Box<dyn Error>> {
         accounts::read(dscl, &args.system_root)
     });
     let program = args.crontab.as_deref().unwrap_or(Path::new(tools::CRONTAB));
+    let limit = Duration::from_secs(30);
+    let security = args
+        .security
+        .as_deref()
+        .unwrap_or(Path::new(tools::SECURITY));
+    let trust = [
+        (
+            watched::TRUST_ADMIN,
+            "admin",
+            &["dump-trust-settings", "-d"][..],
+        ),
+        (watched::TRUST_USER, "user", &["dump-trust-settings"][..]),
+    ]
+    .map(|(reader, domain, args)| {
+        let answer = GatheredValue::take(|| {
+            watched::tool_reading(security, args, "No Trust Settings were found", limit)
+        });
+        (reader, domain, answer)
+    });
     Ok(Gathered {
-        crontab: crate::watched::crontab(program, std::time::Duration::from_secs(30)),
+        trust,
+        crontab: watched::crontab(program, limit),
         brew,
         accounts,
         session_cursors,
@@ -315,6 +337,7 @@ mod tests {
             tailscale: None,
             dscl: Some(PathBuf::from(crate::common::DSCL)),
             crontab: Some(PathBuf::from(crate::common::CRONTAB)),
+            security: Some(PathBuf::from(crate::common::SECURITY)),
             threats_input: None,
             osv_crates_input: None,
             osv_npm_input: None,
@@ -426,6 +449,7 @@ mod tests {
             tailscale: None,
             dscl: Some(PathBuf::from(crate::common::DSCL)),
             crontab: Some(PathBuf::from(crate::common::CRONTAB)),
+            security: Some(PathBuf::from(crate::common::SECURITY)),
             threats_input: None,
             osv_crates_input: None,
             osv_npm_input: None,
@@ -492,6 +516,7 @@ mod tests {
             tailscale: Some(absent.clone()),
             dscl: Some(PathBuf::from(crate::common::DSCL)),
             crontab: Some(PathBuf::from(crate::common::CRONTAB)),
+            security: Some(PathBuf::from(crate::common::SECURITY)),
             threats_input: Some(absent.clone()),
             osv_crates_input: Some(absent.clone()),
             osv_npm_input: Some(absent.clone()),

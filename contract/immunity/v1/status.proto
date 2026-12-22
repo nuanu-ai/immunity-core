@@ -450,6 +450,8 @@ enum ThisMacState {
 }
 
 message WatchedThing {
+  // Since 1.72.0, `trusted certificates` counts the two trust domains when both were read
+  // in full at the latest full check. Coverage names `trust-admin` and `trust-user` separately.
   // What it is, in the core's words, such as `startup items`.
   string what = 1;
   uint64 count = 2;
