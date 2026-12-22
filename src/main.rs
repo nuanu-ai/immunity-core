@@ -1647,14 +1647,19 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
     let not_an_id = !findings::is_finding_id(&args.id);
     let read = || {
         let next = usage::finding_next(&args.typed, usage::FindingNext::List);
+        let checkouts = std::cell::Cell::default();
         command_output::command_told_then(
             "finding",
             &args.store,
             args.form,
-            |conn, now| finding_answer::one(conn, &args.id, &[], false, now),
+            |conn, now| {
+                // For the ancestors, which are read with the store let go.
+                checkouts.set(matches::checkouts(conn)?);
+                finding_answer::one(conn, &args.id, &[], false, now)
+            },
             // With the store let go, the ancestor chain of a detached process, read from the
             // event log for this one finding only.
-            |m| finding_answer::with_ancestors(m, &args.system_root),
+            |m| finding_answer::with_ancestors(m, &args.system_root, &checkouts.take()),
             |m| finding_text::finding(m, &screen::Screen::of_stdout()),
             |f| text::refusal(f, &next, &screen::Screen::of_stderr()),
         )

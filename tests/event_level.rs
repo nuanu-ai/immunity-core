@@ -5345,6 +5345,9 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
                 },
                 "parent_pid": 401,
                 "args_text": DD,
+                "executable_checkout_id_text": null,
+                "working_directory_checkout_id_text": null,
+                "script_checkout_id_text": null,
                 "working_directory_text": CWD,
                 "parent": null,
                 "script_text": null,
@@ -6572,6 +6575,8 @@ fn a_file_a_high_rule_names_raises_one_finding_with_the_file_and_its_program_and
             "action": action,
             "path_text": path,
             "source_text": source,
+            "path_checkout_id_text": null,
+            "source_checkout_id_text": null,
             "attribute_text": null,
             "instigator": {
                 "executable_text": program,

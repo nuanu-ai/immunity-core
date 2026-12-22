@@ -146,7 +146,7 @@ fn empty_answer(now: i64, reason: Empty) -> v1::History {
 }
 
 fn program_start(start: ProcessStart, run: u64) -> v1::ProgramStart {
-    match matches::event(&Evidence::Start(start), Some(run)).body {
+    match matches::event(&Evidence::Start(start), Some(run), &Default::default()).body {
         Some(v1::event::Body::ProgramStart(p)) => p,
         _ => unreachable!("Evidence::Start always yields ProgramStart"),
     }
@@ -468,8 +468,11 @@ impl Pass2 {
             }
             ExecClass::Descendant(_) => {
                 self.bytes_used += raw_len;
-                self.events
-                    .push(matches::event(&Evidence::Start(start), Some(self.run)));
+                self.events.push(matches::event(
+                    &Evidence::Start(start),
+                    Some(self.run),
+                    &Default::default(),
+                ));
             }
             _ => {}
         }
@@ -503,8 +506,11 @@ impl Pass2 {
         }
         match (event, in_tree) {
             (Some(f), Some(Some(true))) => {
-                self.events
-                    .push(matches::event(&Evidence::File(f), Some(self.run)));
+                self.events.push(matches::event(
+                    &Evidence::File(f),
+                    Some(self.run),
+                    &Default::default(),
+                ));
                 self.bytes_used += raw_len;
             }
             (Some(_), Some(None)) => {

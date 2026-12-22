@@ -523,6 +523,46 @@ fn an_answer_that_covers_a_line_judged_in_a_shadow_says_so_and_is_not_quiet_for_
 }
 
 #[test]
+fn an_earlier_step_names_its_own_checkout_in_the_match_and_the_occurrence() {
+    let rules = invented(&[rule_file("projects", &["a", "b"], &["host.id"], "9s")]);
+    let (dir, root, mut conn) = store("step-projects");
+    logged(
+        &root,
+        &[
+            (file(0, 0), start(1, 1_000, &["a"], "shop/src").line()),
+            (file(0, 0), start(2, 2_000, &["b"], "other").line()),
+        ],
+    );
+    whole(&mut conn, &root, rules);
+    let id = "checkout:machine:mac//Users/example/shop";
+    let tx = conn.transaction().unwrap();
+    crate::store::put_entity(&tx, id).unwrap();
+    tx.execute(
+        "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                source_ref, basis, observed_at, run_id)
+         VALUES ('live', ?1, 'located_on', 'machine:mac', 'checkouts', 'machine:mac',
+                 'checkouts under the home folder', 's', 'observed', 1, 'r1')",
+        [id],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let project = |event: &v1::Event| match &event.body {
+        Some(v1::event::Body::ProgramStart(s)) => s.working_directory_checkout_id_text.clone(),
+        other => panic!("{other:?}"),
+    };
+    let given = ask(rules, &dir.join("store.db"), &root, None);
+    let m = &given.matches[0];
+    assert_eq!(
+        project(m.steps[0].event.as_ref().unwrap()).as_deref(),
+        Some(id)
+    );
+    assert_eq!(project(m.event.as_ref().unwrap()), None);
+    let (_, evidence) = finding_of(&conn, rules, "elastic:projects").unwrap();
+    let first = evidence.occurrences[0].steps[0].event.as_ref().unwrap();
+    assert_eq!(project(first).as_deref(), Some(id));
+}
+
+#[test]
 fn a_completion_and_its_steps_are_written_together_and_a_step_whose_file_left_is_gone() {
     // A completion's row and the rows of its earlier events are one write: none without the
     // other. They name a step's file by name and inode, so a step whose file left is read as
@@ -708,7 +748,8 @@ fn finding_of(
         .optional()
         .unwrap()?;
     let l = rules.by_name(name).unwrap();
-    let given = crate::finding_answer::published(conn, &id, l).unwrap();
+    let checkouts = crate::matches::checkouts(conn).unwrap();
+    let given = crate::finding_answer::published(conn, &id, l, &checkouts).unwrap();
     Some((id, given.unwrap()))
 }
 

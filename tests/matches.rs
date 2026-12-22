@@ -207,7 +207,7 @@ impl Dir {
                     "--checkouts-root".as_ref(),
                     home.as_os_str(),
                     "--sessions-root".as_ref(),
-                    absent.as_os_str(),
+                    self.0.join("sessions").as_os_str(),
                 ],
             )
             .output()
@@ -683,6 +683,121 @@ fn a_match_hands_over_the_signer_of_the_process_that_acted_as_the_line_gives_it(
             Some(true),
             Some(570522304)
         )
+    );
+}
+
+#[test]
+fn each_start_path_names_its_deepest_live_checkout_including_one_outside_home() {
+    let dir = Dir::new("start-checkouts");
+    dir.install();
+    let shop = dir.0.join("home/dev/shop");
+    let inner = shop.join(r"sub\one");
+    let external = dir.0.join("tools");
+    for folder in [&shop, &inner, &external] {
+        std::fs::create_dir_all(folder.join(".git")).unwrap();
+    }
+    // The walk stops at the outer checkout. Sessions also name the inner and external ones.
+    let sessions = dir.0.join("sessions/invented");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join("example.jsonl"),
+        format!("{}\n{}\n", json!({"cwd": inner}), json!({"cwd": external})),
+    )
+    .unwrap();
+    dir.run();
+    let mut line: Value = serde_json::from_str(&dd(1)).unwrap();
+    let exec = &mut line["event"]["exec"];
+    exec["cwd"]["path"] = json!(shop);
+    exec["script"] = json!({"path": inner.join("scripts/pad.sh")});
+    exec["target"]["executable"]["path"] = json!(external.join("bin/dd"));
+    dir.append(H00, &format!("{line}\n"));
+    let m = dir.matches(&[]);
+    let event = &m["matches"][0]["event"];
+    let s = &event["program_start"];
+    assert_eq!(
+        s["working_directory_checkout_id_text"],
+        "checkout:machine:mac/dev/shop"
+    );
+    assert_eq!(
+        s["script_checkout_id_text"],
+        r"checkout:machine:mac/dev/shop/sub\u{5c}one"
+    );
+    assert_eq!(
+        s["executable_checkout_id_text"],
+        format!("checkout:machine:mac/{}", external.display())
+    );
+    let id = &dir.findings_of(PADDING)[0];
+    let finding = dir.report(&["finding", id]);
+    assert_eq!(
+        &finding["evidence"]["published_rule_matched"]["events"][0],
+        event
+    );
+}
+
+#[test]
+fn a_path_macos_gives_under_the_real_home_folder_names_its_project_when_home_is_a_link() {
+    let dir = Dir::new("linked-home");
+    dir.install();
+    let shop = dir.0.join("volume/dev/shop");
+    std::fs::create_dir_all(shop.join(".git")).unwrap();
+    std::os::unix::fs::symlink(dir.0.join("volume"), dir.0.join("home")).unwrap();
+    let mut line: Value = serde_json::from_str(&dd(1)).unwrap();
+    line["event"]["exec"]["cwd"]["path"] = json!(shop.canonicalize().unwrap().join("src"));
+    dir.append(H00, &format!("{line}\n"));
+    let m = dir.matches(&[]);
+    assert_eq!(
+        m["matches"][0]["event"]["program_start"]["working_directory_checkout_id_text"],
+        "checkout:machine:mac/dev/shop"
+    );
+}
+
+#[test]
+fn a_shared_name_prefix_and_a_path_outside_every_checkout_give_no_project() {
+    let dir = Dir::new("no-checkout");
+    dir.install();
+    let shop = dir.0.join("home/dev/shop");
+    std::fs::create_dir_all(shop.join(".git")).unwrap();
+    dir.run();
+    let mut line: Value = serde_json::from_str(&dd(1)).unwrap();
+    line["process"]["executable"]["path"] = json!(shop.join("bin/sh"));
+    line["event"]["exec"]["cwd"]["path"] = json!(dir.0.join("home/dev/shop-old/src"));
+    line["event"]["exec"]["script"] = json!({"path": dir.0.join("home/dev/Shop/a")});
+    dir.append(H00, &format!("{line}\n"));
+    let m = dir.matches(&[]);
+    let start = &m["matches"][0]["event"]["program_start"];
+    assert_eq!(
+        start.get("working_directory_checkout_id_text"),
+        Some(&Value::Null)
+    );
+    assert_eq!(start.get("executable_checkout_id_text"), Some(&Value::Null));
+    assert_eq!(start.get("script_checkout_id_text"), Some(&Value::Null));
+}
+
+#[test]
+fn a_rename_names_the_destination_and_source_checkouts_separately() {
+    let dir = Dir::new("rename-checkouts");
+    dir.install();
+    let home = dir.0.join("home");
+    for folder in ["shop", "tools"] {
+        std::fs::create_dir_all(home.join(folder).join(".git")).unwrap();
+    }
+    dir.run();
+    let target = home.join("shop/lib/python3.12/site-packages/x.pth");
+    let mut line: Value = serde_json::from_str(&file_event(
+        1,
+        "rename",
+        "/usr/bin/python3",
+        target.to_str().unwrap(),
+    ))
+    .unwrap();
+    line["event"]["rename"]["source"] = json!(home.join("tools/staging/x.pth"));
+    dir.append(H00, &format!("{line}\n"));
+    let m = dir.matches(&[]);
+    let file = &m["matches"][0]["event"]["file_event"];
+    assert_eq!(file["path_checkout_id_text"], "checkout:machine:mac/shop");
+    assert_eq!(
+        file["source_checkout_id_text"],
+        "checkout:machine:mac/tools"
     );
 }
 
@@ -1299,6 +1414,9 @@ fn a_match_says_which_finding_it_went_to_as_the_core_recorded_it_with_the_person
                 },
                 "parent_pid": 401,
                 "args_text": ["sw_vers", "-productVersion"],
+                "executable_checkout_id_text": null,
+                "working_directory_checkout_id_text": null,
+                "script_checkout_id_text": null,
                 "working_directory_text": CWD,
                 "parent": null,
                 "script_text": null,

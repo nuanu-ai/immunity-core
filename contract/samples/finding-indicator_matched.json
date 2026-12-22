@@ -27,6 +27,7 @@
         "process_group_leader": null,
         "session_leader": null,
         "start_micros": 1795674318123456,
+        "working_directory_checkout_id_text": null,
         "working_directory_text": null
       },
       "transport": "tcp"
