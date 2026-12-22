@@ -17,6 +17,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 - A person's pause for Immunity Events. `sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/pause"` stops the recording and keeps the log until `pause --lift`; `immunity on`, an install over the installed collector and a restart leave it, and a pause carried over from the earlier collector is lifted the same way. `scripts/collector/install` installs the script beside `uninstall`.
 - `immunity matches` and `immunity status` say how late the sensor's events reach the event log: `sensor_delay_seconds`, the time from the newest event with a time in the log to the log's last write, and `sensor_delay_at`, when that was. Both are absent when the delay is not known. `immunity status --coverage` says it too. Contract 1.76.0.
 
+### Changed
+
+- The `meaning` and `advice` of every finding are shorter and in plain words: one sentence on when it is usual and when it is not, and at most two on what to do. They name no command and no longer say to mark a finding seen or expected. Titles are unchanged.
+
 ### Fixed
 
 - Turning Watch events off and on again, or lifting a pause, within ten seconds starts the recording again at once. Before, it could take up to ten seconds to come back.
