@@ -229,6 +229,24 @@ fn cron() -> Rule {
     }
 }
 
+fn trust() -> Rule {
+    Rule {
+        id: "watched.trust",
+        kind: watched::TRUST,
+        technique: Some("T1553.004"),
+        severity: "medium",
+        confidence: "low",
+        finds: "event",
+        words: Words::fixed(
+            "The settings that decide which certificates this Mac trusts changed.",
+            "Trusted certificates changed",
+            "This happens when you, an administrator or a development tool installs a certificate. Whoever holds a certificate trusted this way can read and change secure connections of this Mac.",
+            "In Terminal, run security dump-trust-settings -d for every account of this Mac or security dump-trust-settings for this account. Review unfamiliar certificates in Keychain Access with whoever manages this Mac.",
+        ),
+        fires: |o| changed_in(o, watched::TRUST),
+    }
+}
+
 fn git_hook() -> Rule {
     Rule {
         id: "watched.git-hook",
@@ -978,7 +996,7 @@ const OPEN_WHEN_GONE: [&str; 2] = [MALICIOUS_PACKAGE, MALICIOUS_NAME_REMOVED];
 // ---- End of packages the projects depend on. ----
 
 /// Every rule, in the order they are listed.
-pub fn rules() -> [Rule; 31] {
+pub fn rules() -> [Rule; 32] {
     [
         autostart(),
         login_hook(),
@@ -987,6 +1005,7 @@ pub fn rules() -> [Rule; 31] {
         authentication(),
         sudo_policy(),
         cron(),
+        trust(),
         git_hook(),
         startup_target(),
         first_read_rule(),
@@ -1137,7 +1156,7 @@ fn raise(
     tx.execute(
         "INSERT INTO finding_basis (finding, journal)
          SELECT ?1, seq FROM journal
-         WHERE run_id = ?2 AND reader IN (?3, ?5, ?6, ?7, ?8)
+         WHERE run_id = ?2 AND reader IN (?3, ?5, ?6, ?7, ?8, ?9, ?10)
            AND entry IN ('added', 'changed', 'removed', 'sampled', 'not_read') AND subject = ?4",
         params![
             id,
@@ -1147,7 +1166,9 @@ fn raise(
             integrity::READER,
             indicators::READER,
             crate::processes::READER,
-            accounts::READER
+            accounts::READER,
+            watched::TRUST_ADMIN,
+            watched::TRUST_USER
         ],
     )?;
     Ok(opened)
@@ -2064,6 +2085,14 @@ pub fn place(id: &str, this: Option<&This>) -> String {
     {
         return format!("{name} on {}", place(machine, this));
     }
+    if let Some((_, domain)) = id.strip_prefix("trust:").and_then(|s| s.rsplit_once('/')) {
+        return match domain {
+            "admin" => "for every account of this Mac",
+            "user" => "for this account",
+            _ => id,
+        }
+        .into();
+    }
     // An account, or an entry of the administrators' group, by its name or identifier as the
     // Mac gives it, the machine first when it is not this one.
     if let Some((machine, name)) = (id.strip_prefix("account:"))
@@ -2116,7 +2145,7 @@ pub const PUBLISHED_FILE_KIND: &str = "file event matched by a published rule";
 /// case, the one name for it in the app, the pages and the text. `kind` stays the stable name,
 /// stored and matched; the title is only shown. A test walks every kind the program can raise
 /// (`kinds`) and fails for one this table lacks.
-const KIND_TITLES: [(&str, &str); 33] = [
+const KIND_TITLES: [(&str, &str); 34] = [
     (watched::AUTOSTART, "Startup item"),
     (watched::LOGIN_HOOK, "Login hook"),
     (watched::PROFILE, "Shell startup file"),
@@ -2124,6 +2153,7 @@ const KIND_TITLES: [(&str, &str); 33] = [
     (watched::AUTH, "Authentication module"),
     (watched::SUDO, "Sudo policy file"),
     (watched::CRON, "Cron table"),
+    (watched::TRUST, "Trusted certificates"),
     (watched::HOOK, "Git hook"),
     (crate::targets::TARGET, "Program a startup item runs"),
     (FIRST_READ_KIND, "Read for the first time"),

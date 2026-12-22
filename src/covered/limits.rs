@@ -19,6 +19,18 @@ pub const MANAGERS_ELSEWHERE: Cause = Cause {
     advice: "Nothing to do. This is a limit of this version.",
 };
 
+pub const CERTIFICATES_NOT_READ: Cause = Cause {
+    id: "certificates-not-read",
+    who: NOTHING,
+    class: store::Cause::NoReader,
+    scope: "this_mac",
+    kind: "Apple's list and certificate contents",
+    title: ["Some changes to the trusted certificates of this Mac are not told."; 2],
+    meaning: "Apple's own list of trusted certificates and the certificates themselves are not read. A certificate replaced by another of the same name and settings is not seen, and neither is a setting made and removed between two checks.",
+    meaning_none: None,
+    advice: "Nothing to do. This is a limit of this version.",
+};
+
 pub const ACCOUNTS_NOT_READ: Cause = Cause {
     id: "accounts-not-read",
     who: NOTHING,
@@ -96,7 +108,7 @@ pub const RUN_IN_TURN_NOT_READ: Cause = Cause {
 
 /// Each sentence of `status::CANNOT_JUDGE`, told for a person, one for one: the builder who
 /// closes a gap deletes the sentence and its line here, and the item goes with them.
-pub const LIMITS: [(&str, &Cause); 6] = [
+pub const LIMITS: [(&str, &Cause); 7] = [
     (crate::status::PERSISTENCE_UNREAD, &PERSISTENCE_NOT_READ),
     (status::CLOSED_FILES_UNREAD, &CLOSED_FILES_NOT_READ),
     (status::RUN_IN_TURN_UNREAD, &RUN_IN_TURN_NOT_READ),
@@ -106,4 +118,5 @@ pub const LIMITS: [(&str, &Cause); 6] = [
     ),
     (status::OTHER_MANAGERS, &MANAGERS_ELSEWHERE),
     (status::ACCOUNTS_UNREAD, &ACCOUNTS_NOT_READ),
+    (status::CERTIFICATES_UNREAD, &CERTIFICATES_NOT_READ),
 ];

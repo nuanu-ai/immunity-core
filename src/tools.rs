@@ -83,6 +83,7 @@ pub const OPEN: &str = "/usr/bin/open";
 pub const PS: &str = "/bin/ps";
 pub const DSCL: &str = "/usr/bin/dscl";
 pub const CRONTAB: &str = "/usr/bin/crontab";
+pub const SECURITY: &str = "/usr/bin/security";
 
 /// Whether `path` may be run: a regular file, after following links, with an execute bit.
 pub fn runnable(path: &Path) -> io::Result<bool> {

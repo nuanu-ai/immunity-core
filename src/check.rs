@@ -59,6 +59,7 @@ pub(crate) struct Args {
     /// The `dscl` to read the accounts with instead of the system's (`accounts.rs`).
     pub(crate) dscl: Option<PathBuf>,
     pub(crate) crontab: Option<PathBuf>,
+    pub(crate) security: Option<PathBuf>,
     /// A saved copy of the threat catalogue to read instead of fetching it.
     pub(crate) threats_input: Option<PathBuf>,
     /// Saved archives of the vulnerability data to read instead of fetching them: crates.io's,
@@ -250,6 +251,11 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         &not_told,
         &used_walks,
     )?);
+    for (reader, domain, answer) in gathered.trust {
+        if let Some(change) = read_trust(&mut run, reader, domain, answer)? {
+            changed.push(change);
+        }
+    }
     opened += findings::detect(run.tx, run.run_id, run.at, &changed)?;
     opened += accounts::read_accounts(&mut run, gathered.accounts)?;
     check.stage(CheckStage::Events, now_secs());
@@ -341,6 +347,81 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         gate.write_counts();
     }
     Ok(())
+}
+
+/// Each domain has its own coverage. Nothing trusted is a live fact too, the checksum of an
+/// empty answer, so the first successful reading is always an addition and every later
+/// difference is a change.
+fn read_trust(
+    run: &mut Run,
+    reader: &str,
+    domain: &str,
+    answer: gather::GatheredValue<watched::ToolReading>,
+) -> Result<Option<observed::Observed>, Box<dyn Error>> {
+    use watched::ToolReading;
+    let reading = Reading {
+        reader,
+        scope: run.machine,
+        kind: watched::TRUST,
+        run_id: run.run_id,
+        at: run.at,
+        observed_at: answer.observed_at,
+    };
+    run.readers += 1;
+    let object = match answer.value {
+        ToolReading::Digest(digest) => digest,
+        ToolReading::Absent(_) => watched::hash(&[]),
+        ToolReading::Failed(why) => {
+            let whose = findings::place(&format!("trust:{}/{domain}", run.machine), None);
+            let reason = format!("security dump-trust-settings {whose} {why}");
+            run.apply(
+                &reading,
+                "observed",
+                "none",
+                Some(&reason),
+                &Gap::failed(None),
+                &[],
+            )?;
+            run.notes
+                .push(not_read_note("Trusted certificates", &reason));
+            return Ok(None);
+        }
+    };
+    // The raw copy is the checksum alone: the answer names certificates and is never kept.
+    let raw_file = run.keep_raw(reader, &format!("{reader}.txt"), object.as_bytes())?;
+    let fact = Statement {
+        subject: format!("trust:{}/{domain}", run.machine),
+        predicate: "has_digest",
+        object,
+        source_ref: format!("{raw_file}:1"),
+    };
+    let applied = Applied {
+        completeness: "full",
+        reason: None,
+        gap: &Gap::default(),
+        compared: "full",
+    };
+    let (events, _) = run.apply_judged(
+        &reading,
+        &applied,
+        &[("observed", &fact)],
+        &|_| true,
+        &mut |e| {
+            Ok(if e.kind == "added" {
+                Verdict::Baseline
+            } else {
+                Verdict::Change
+            })
+        },
+    )?;
+    Ok(events
+        .into_iter()
+        .find(|(_, v)| *v == Verdict::Change)
+        .map(|(e, _)| observed::Observed {
+            change: "changed",
+            place: watched::TRUST.into(),
+            file: e.subject,
+        }))
 }
 
 /// What a run was told not to read of what a full check reads, `None` for a full check

@@ -1015,6 +1015,8 @@ pub fn read_by_the_core(root: &Path) -> Value {
             common::DSCL,
             "--crontab",
             common::CRONTAB,
+            "--security",
+            common::SECURITY,
             "--machine-name",
             "mac",
             "--store",

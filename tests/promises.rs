@@ -139,6 +139,8 @@ fn immunity_run(home: &Path, store: &Path) -> Command {
         common::DSCL,
         "--crontab",
         common::CRONTAB,
+        "--security",
+        common::SECURITY,
         "--machine-name",
         "mac",
         "--store",
@@ -226,6 +228,8 @@ fn immunity_run_curl(home: &Path, store: &Path, curl: &Path) -> Command {
         common::DSCL,
         "--crontab",
         common::CRONTAB,
+        "--security",
+        common::SECURITY,
         "--machine-name",
         "mac",
         "--store",
@@ -362,7 +366,7 @@ fn second_run_on_unchanged_input_reports_no_changes_and_writes_no_events() {
     let second = common::journal_report(&dir.store());
     assert!(
         second.starts_with(
-            "4 readers, 0 checkouts, 6 components. No servers known. \
+            "6 readers, 0 checkouts, 6 components. No servers known. \
              Since last run: no changes."
         ),
         "{second}"
@@ -796,6 +800,8 @@ fn a_program_in_the_current_folder_or_reached_through_a_relative_path_entry_is_n
             common::DSCL,
             "--crontab",
             common::CRONTAB,
+            "--security",
+            common::SECURITY,
             "--store",
         ])
         .arg(&store)
@@ -1429,6 +1435,8 @@ fn by_default_nothing_is_written_to_the_working_folder_and_the_store_is_in_the_u
             common::DSCL,
             "--crontab",
             common::CRONTAB,
+            "--security",
+            common::SECURITY,
             "--machine-name",
             "mac",
             "--brew-input",
@@ -4923,9 +4931,8 @@ fn a_missing_session_folder_is_not_applicable_not_a_failure() {
         ),
         ["full|no sessions of Claude Code or Codex CLI on this machine"]
     );
-    // Brew, the home walk, lockfiles and the accounts; the absent sessions are not a reader
-    // that read.
-    assert!(report.starts_with("4 readers,"), "{report}");
+    // Brew, the home walk, lockfiles, the accounts and two trust domains read here.
+    assert!(report.starts_with("6 readers,"), "{report}");
     assert!(report.contains("Since last run: no changes."), "{report}");
 }
 
@@ -8994,6 +9001,7 @@ struct Watch {
     dir: Dir,
     sys: PathBuf,
     brew: PathBuf,
+    admin_trust: std::cell::Cell<&'static str>,
 }
 
 impl Watch {
@@ -9002,7 +9010,12 @@ impl Watch {
         let brew = dir.input("brew.txt", SAMPLE);
         let sys = dir.0.join("sys");
         std::fs::create_dir_all(&sys).unwrap();
-        Watch { dir, sys, brew }
+        Watch {
+            dir,
+            sys,
+            brew,
+            admin_trust: std::cell::Cell::new("none"),
+        }
     }
 
     fn home(&self) -> &Path {
@@ -9016,6 +9029,7 @@ impl Watch {
     /// `immunity run` on this Mac; checkouts are found by the walk of the home folder.
     fn cmd(&self) -> Command {
         let mut cmd = immunity_run(self.home(), &self.store());
+        cmd.env("IMMUNITY_TEST_ADMIN_TRUST", self.admin_trust.get());
         cmd.arg("--brew-input")
             .arg(&self.brew)
             .arg("--servers-input")
@@ -9172,6 +9186,155 @@ fn within(cmd: &mut Command, secs: u64) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap()
+}
+
+const ONE_TRUST: &str = "sha256:1a3f784db2ce87beabc4977f5d1957640c771e40fcc96d675529120abc34eff1";
+/// Nothing trusted: the checksum of an empty answer.
+const NO_TRUST: &str = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+fn trust_facts(w: &Watch) -> Vec<String> {
+    rows(
+        &w.store(),
+        "SELECT object FROM assertion WHERE layer = 'live'
+         AND kind = 'trusted certificates' ORDER BY subject",
+    )
+}
+
+#[test]
+fn trust_on_an_existing_store_is_baselined_then_compared_once_per_change() {
+    let w = Watch::new("trust");
+    // A full check that could not read one domain leaves that baseline for later.
+    w.admin_trust.set("exit-2");
+    w.run();
+    assert_eq!(trust_facts(&w), [NO_TRUST]);
+    w.admin_trust.set("one");
+    w.run_without(&["Invented Trial Root"]);
+    assert_private_on_disk(&w, "Invented Trial Root");
+    assert_eq!(trust_facts(&w), [ONE_TRUST, NO_TRUST]);
+    assert!(needs_findings(&w.store()).is_empty());
+    let status = status_json(&w.store());
+    let watched = status["this_mac"]["watched"].as_array().unwrap();
+    let trust = watched
+        .iter()
+        .find(|k| k["what"] == "trusted certificates")
+        .unwrap();
+    assert_eq!(trust["count"], 2);
+    assert_eq!(trust["how"], "hourly");
+
+    let read_back = |w: &Watch| {
+        let id = &needs_findings(&w.store())[0].0;
+        finding_json(&w.store(), id)["evidence"]["place_changed"]["read_as_before_at"].clone()
+    };
+    for answer in ["four", "none"] {
+        w.admin_trust.set(answer);
+        w.run();
+    }
+    assert!(read_back(&w).is_null());
+    // The answer of the baseline again: the one finding says it reads as before.
+    for answer in ["one", "one"] {
+        w.admin_trust.set(answer);
+        w.run();
+    }
+    assert!(read_back(&w).is_number());
+    assert_eq!(
+        open_of(&w, "watched.trust"),
+        ["for every account of this Mac"]
+    );
+    let id = &needs_findings(&w.store())[0].0;
+    let item = finding_json(&w.store(), id);
+    assert_eq!(item["finding"]["about_text"], "trust:machine:mac/admin");
+    assert_eq!(item["finding"]["severity"], "medium");
+    assert_eq!(item["finding"]["confidence"], "low");
+    assert_eq!(item["technique_text"], "T1553.004");
+    assert_eq!(item["evidence"]["place_changed"]["change"], "changed");
+    let basis = item["rests_on"].as_array().unwrap();
+    assert_eq!(basis.len(), 3);
+    assert_eq!(
+        basis[0]["new_value_text"],
+        "sha256:91e04903b6a253d444d5abceac43c5e92033165e52edc7a17e55236ca209e0ac"
+    );
+    assert_eq!(basis[1]["new_value_text"], NO_TRUST);
+    assert_eq!(basis[2]["new_value_text"], ONE_TRUST);
+}
+
+#[test]
+fn failed_trust_keeps_the_previous_answer_even_when_empty_and_compares_the_other_domain() {
+    for (answer, held) in [("one", ONE_TRUST), ("none", NO_TRUST)] {
+        let w = Watch::new("trust-failed");
+        w.admin_trust.set(answer);
+        ok(w.cmd().env("IMMUNITY_TEST_USER_TRUST", "one"));
+        w.admin_trust.set("exit-2");
+        w.run();
+        assert_eq!(trust_facts(&w), [held, NO_TRUST]);
+        assert_eq!(
+            rows(
+                &w.store(),
+                "SELECT reader, completeness, cause, length(reason) > 0
+                 FROM coverage WHERE reader = 'trust-admin' ORDER BY id DESC LIMIT 1"
+            ),
+            ["trust-admin|none|failed|1"]
+        );
+        let status = status_json(&w.store());
+        assert_eq!(status["this_mac"]["state"], "watched_in_part");
+        assert!(
+            !status["this_mac"]["watched"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k["what"] == "trusted certificates")
+        );
+        assert!(status["not_covered"].as_array().unwrap().iter().any(|u| {
+            u["fault"] == true
+                && u["watched_kinds"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|k| k == "trusted certificates")
+        }));
+        assert_eq!(open_of(&w, "watched.trust"), ["for this account"]);
+        w.admin_trust.set(answer);
+        w.run();
+        assert_eq!(
+            rows(
+                &w.store(),
+                "SELECT subject, entry FROM journal
+                 WHERE kind = 'trusted certificates' AND entry IN ('changed', 'removed')"
+            ),
+            ["trust:machine:mac/user|changed"]
+        );
+        let id = &needs_findings(&w.store())[0].0;
+        let item = finding_json(&w.store(), id);
+        assert_eq!(item["finding"]["about_text"], "trust:machine:mac/user");
+        assert_eq!(item["rests_on"][0]["reader"], "trust-user");
+    }
+}
+
+#[test]
+fn a_failed_user_trust_reading_does_not_hide_an_admin_change() {
+    let w = Watch::new("trust-interrupted");
+    w.run();
+    w.admin_trust.set("one");
+    ok(w.cmd().env("IMMUNITY_TEST_USER_TRUST", "exit-2"));
+    assert_eq!(trust_facts(&w), [ONE_TRUST, NO_TRUST]);
+    assert_eq!(
+        open_of(&w, "watched.trust"),
+        ["for every account of this Mac"]
+    );
+    assert_eq!(
+        rows(
+            &w.store(),
+            "SELECT completeness, cause FROM coverage
+         WHERE reader = 'trust-user' ORDER BY id DESC LIMIT 1"
+        ),
+        ["none|failed"]
+    );
+    assert!(
+        !status_json(&w.store())["this_mac"]["watched"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k["what"] == "trusted certificates")
+    );
 }
 
 #[test]
@@ -10030,7 +10193,7 @@ fn a_second_run_on_unchanged_watched_places_reports_no_changes() {
     w.run();
     let second = common::journal_report(&w.store());
     assert!(
-        second.starts_with("5 readers,")
+        second.starts_with("7 readers,")
             && second.contains(
                 "Since last run: no changes. Watched places: 9 files, 0 new, 0 changed, 0 gone since the last reading."
             ),
@@ -10632,7 +10795,7 @@ fn status_json_at(store: &Path, root: &Path) -> serde_json::Value {
 /// The causes that hold on every Mac: the limits of this version, which no reading of this Mac
 /// raises (`covered::LIMITS`), and the places not checked on this macOS while none is checked on
 /// any version.
-const EVERY_MAC: [&str; 7] = [
+const EVERY_MAC: [&str; 8] = [
     "autorun-not-checked-on-this-macos",
     "persistence-not-read",
     "closed-files-not-read",
@@ -10640,6 +10803,7 @@ const EVERY_MAC: [&str; 7] = [
     "vulnerabilities-not-compared",
     "package-managers-elsewhere-not-found",
     "accounts-not-read",
+    "certificates-not-read",
 ];
 
 /// A cause that a reading of this Mac raised is never marked `every_mac`, which the app leaves
@@ -12592,7 +12756,7 @@ fn runner_rebuilt(w: &Watch) {
     );
 }
 
-const SAMPLES: [Sample; 30] = [
+const SAMPLES: [Sample; 31] = [
     Sample {
         rule: "watched.autostart",
         before: |w| {
@@ -12722,6 +12886,12 @@ const SAMPLES: [Sample; 30] = [
         silent: |w| {
             put(&w.sys, "etc/crontab", "17 3 * * * example /usr/bin/true\n");
         },
+    },
+    Sample {
+        rule: "watched.trust",
+        before: |w| w.admin_trust.set("one"),
+        raise: |w| w.admin_trust.set("four"),
+        silent: |w| w.admin_trust.set("one"),
     },
     Sample {
         rule: "watched.git-hook",
@@ -14407,10 +14577,10 @@ fn a_first_reading_of_every_kind_of_place_is_the_baseline_and_raises_nothing() {
 
     // Each file sample contributes a kind. The first-read sample adds a
     // second shell profile, and integrity samples describe installed software and the accounts'
-    // samples the accounts.
+    // samples the accounts. Trust domains have no files either.
     let skip = |r: &str| r.starts_with("integrity.") || r.starts_with("accounts.");
     let expected = samples
-        .filter(|s| !skip(s.rule) && s.rule != "watched.first-read")
+        .filter(|s| !skip(s.rule) && !matches!(s.rule, "watched.first-read" | "watched.trust"))
         .count();
     let kinds = status["watched"]["kinds"].as_array().unwrap();
     assert_eq!(

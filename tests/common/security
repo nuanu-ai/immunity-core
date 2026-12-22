@@ -1,0 +1,12 @@
+#!/bin/sh
+answers="${0%/*}/../answers/security"
+case "$#:$1:$2" in
+"2:dump-trust-settings:-d") answer=${IMMUNITY_TEST_ADMIN_TRUST:-none} ;;
+"1:dump-trust-settings:") answer=${IMMUNITY_TEST_USER_TRUST:-none} ;;
+*) exit 2 ;;
+esac
+case "$answer" in
+one|four) exec /bin/cat "$answers/$answer.out" ;;
+none) /bin/cat "$answers/none.err" >&2 || exit 2; exit 1 ;;
+*) exit 2 ;;
+esac

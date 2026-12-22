@@ -23,6 +23,7 @@ pub fn answer(name: &str) -> PathBuf {
 /// The stand-in for `dscl` every test's check is given (`--dscl`).
 pub const DSCL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/dscl");
 pub const CRONTAB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/crontab");
+pub const SECURITY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/security");
 
 /// A private stand-in for a unit test that cannot set the process-wide environment.
 pub fn crontab_with_table(dir: &Path, bytes: &[u8]) -> PathBuf {

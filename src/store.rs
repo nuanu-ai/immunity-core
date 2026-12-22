@@ -430,6 +430,8 @@ INSERT OR IGNORE INTO predicate (name, object_kind, status) VALUES
 -- An entry of the administrators' group that names no local account (`accounts::entry`).
 INSERT OR IGNORE INTO entity_type (name, status) VALUES ('admin_entry', 'used');
 INSERT OR IGNORE INTO coverage_kind (name) VALUES ('local accounts');
+INSERT OR IGNORE INTO entity_type (name, status) VALUES ('trust', 'used');
+INSERT OR IGNORE INTO coverage_kind (name) VALUES ('trusted certificates');
 -- Folders macOS asks the owner's permission for, see src/guarded.rs.
 INSERT OR IGNORE INTO coverage_kind (name) VALUES ('folders macOS asks permission for');
 -- How a thing a reading did not read was not read: the words of `look::Said::word` for a unit,

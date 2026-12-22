@@ -39,6 +39,9 @@ fn about(what: &str) -> &'static str {
         covered::SUDO_POLICY => {
             "The files that decide which programs may act as the administrator of this Mac, and whether your password is asked first."
         }
+        watched::TRUST => {
+            "The certificates this Mac was told to trust beyond Apple's own: one list for every account of this Mac, one for this account."
+        }
         watched::CRON_KIND => "Commands scheduled by your account or in /etc/crontab.",
         "git hooks in projects" => {
             "Scripts git runs by itself in your projects, for example before a commit."
@@ -334,14 +337,21 @@ fn kinds(out: &mut String, s: &Mac, r: &v1::Status, now: i64) -> Out {
                 let gap = s.gap(whole, &readings, &[], now);
                 installed(out, s, kind, (gap.as_deref(), count_of(what)))?;
             }
-            Count::Accounts => {
+            Count::Accounts | Count::Trust => {
                 // A count only from a whole reading of the latest check (`covered::this_mac`),
                 // said in the present only while that check is fresh; else the count is left out
                 // and the gap says why, as the lists of the other kinds do.
                 let count = mac.watched.iter().find(|w| w.what == what);
-                let whole = count.is_some() && super::read::accounts_fresh(r);
-                let readings = s.readings(crate::accounts::READER, &[covered::ACCOUNTS.into()]);
-                if let Some(c) = count.filter(|_| whole) {
+                let whole = count.is_some() && super::read::count_fresh(r);
+                let readings = if what == watched::TRUST {
+                    [watched::TRUST_ADMIN, watched::TRUST_USER]
+                        .into_iter()
+                        .flat_map(|reader| s.readings(reader, &[what.into()]))
+                        .collect()
+                } else {
+                    s.readings(crate::accounts::READER, &[what.into()])
+                };
+                if let Some(c) = count.filter(|_| whole && what == covered::ACCOUNTS) {
                     writeln!(
                         out,
                         "<p>This Mac has {}.</p>",

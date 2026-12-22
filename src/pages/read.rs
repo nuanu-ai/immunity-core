@@ -372,7 +372,7 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
         let key = match count {
             Count::Files(as_) => as_,
             Count::Installed(kind) => kind,
-            Count::Accounts => covered::ACCOUNTS,
+            Count::Accounts | Count::Trust => what,
             Count::Dependencies => covered::DEPENDENCIES,
         };
         // A fault that names its kind; a fault that names none stays in its section alone. A
@@ -384,7 +384,10 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
         {
             faulted.push(told("not all can be read now".to_string()));
         }
-        let things = n.map_or("—".to_string(), grouped);
+        let things = match (count, n) {
+            (Count::Trust, Some(n)) => counted(n, "list", "lists"),
+            _ => n.map_or("—".to_string(), grouped),
+        };
         // The packages' own state, and beside it what the comparison found.
         let (mut read, mut beside, mut last) = (None, Vec::new(), None);
         if let Count::Dependencies = count {
@@ -451,7 +454,7 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
                     None => (false, None),
                 },
                 // Counted only from a whole reading of the latest check; whole while it is fresh.
-                Count::Accounts => (accounts_fresh(r), check.filter(|_| n.is_some())),
+                Count::Accounts | Count::Trust => (count_fresh(r), check.filter(|_| n.is_some())),
                 Count::Dependencies => (false, None),
             };
             last = at;
@@ -550,14 +553,14 @@ pub(crate) fn read_index(out: &mut String, r: &v1::Status, now: i64) -> Out {
     Ok(())
 }
 
-/// Whether the latest full check read a kind of installed software in full, by the status's
-/// readings of it: `None` with no reading of it, else whether every one is full.
-/// Whether a count of the accounts speaks for now: the status gives one only from a whole
-/// reading of the latest full check (`covered::this_mac`), and that check is fresh.
-pub(super) fn accounts_fresh(r: &v1::Status) -> bool {
+/// Only a whole reading from the latest full check gives a count of accounts or trust
+/// domains (`covered::this_mac`). The count speaks for now while that check is fresh.
+pub(super) fn count_fresh(r: &v1::Status) -> bool {
     r.this_mac.as_ref().is_some_and(|m| m.fresh)
 }
 
+/// Whether the latest full check read a kind of installed software in full, by the status's
+/// readings of it: `None` with no reading of it, else whether every one is full.
 pub(super) fn installed_whole(r: &v1::Status, kind: &str) -> Option<bool> {
     let of: Vec<&v1::IntegrityReading> = (r.integrity.iter().flat_map(|i| &i.readings))
         .filter(|i| i.kind == kind)
@@ -1134,7 +1137,7 @@ mod tests {
                     completeness: v1::Completeness::Full as i32,
                     ..Default::default()
                 }),
-                Count::Accounts | Count::Dependencies => {}
+                Count::Accounts | Count::Trust | Count::Dependencies => {}
             }
         }
         v1::Status {
@@ -1235,10 +1238,11 @@ mod tests {
             "{row}"
         );
         assert!(row.contains(" · 1 not read in full</span>"), "{row}");
-        // None of them read: the accounts, never read, have no count.
+        // With no reading, the accounts and trust domains have no count.
         let mut r = base.clone();
         (r.watched, r.integrity) = (None, None);
-        (r.this_mac.as_mut().unwrap().watched).retain(|w| w.what != covered::ACCOUNTS);
+        (r.this_mac.as_mut().unwrap().watched)
+            .retain(|w| !matches!(w.what.as_str(), covered::ACCOUNTS | crate::watched::TRUST));
         let row = group_row(&r, ON_THIS_MAC, now);
         assert_eq!(
             group_state(&row),
