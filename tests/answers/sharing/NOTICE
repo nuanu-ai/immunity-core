@@ -1,0 +1,16 @@
+macOS 26.6.2 (25G83), a disposable guest, 22 December 2026
+Each file is a copy of one macOS wrote, byte for byte. The labels are Apple's own; nothing is changed.
+
+R0_disabled.plist         /var/db/com.apple.xpc.launchd/disabled.plist with Screen Sharing and Remote Login on
+R1_disabled.plist         the same after Screen Sharing was turned off
+R5_disabled.plist         the same after Remote Apple Events was turned on
+RemoteManagement.launchd  /Library/Application Support/Apple/Remote Desktop/RemoteManagement.launchd with Remote
+                          Management on; turning it off removed the file
+
+The same version, a second disposable guest with System Integrity Protection on, 22 December 2026:
+
+P2_disabled.plist         disabled.plist with Screen Sharing off
+P3_disabled.plist         the same after Remote Management was turned on
+P4_disabled.plist         the same after Remote Management was turned off again
+
+false in the list is a service that is not disabled, that is, on.

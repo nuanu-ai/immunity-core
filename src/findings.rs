@@ -211,6 +211,27 @@ fn sudo_policy() -> Rule {
     }
 }
 
+fn remote_access() -> Rule {
+    Rule {
+        id: "watched.remote-access",
+        kind: watched::REMOTE,
+        // Remote Services: its SSH and VNC sub-techniques are two of the four switches.
+        technique: Some("T1021"),
+        severity: "medium",
+        confidence: "low",
+        finds: "event",
+        words: Words::fixed(
+            "A way into this Mac over the network was turned on.",
+            "Remote access turned on",
+            "This is normal when you or whoever manages this Mac turned it on under Sharing in System Settings. While it is on, this Mac accepts connections from other computers.",
+            "In System Settings, open General, then Sharing, and turn off the one named here if you did not turn it on.",
+        ),
+        // An entry is there while its switch is on. One turned off leaves nothing to do, and a
+        // place that cannot be read says nothing of its switches: the status tells it.
+        fires: |o| o.place == watched::REMOTE && o.change == "new",
+    }
+}
+
 fn cron() -> Rule {
     Rule {
         id: "watched.cron",
@@ -1034,7 +1055,7 @@ const OPEN_WHEN_GONE: [&str; 2] = [MALICIOUS_PACKAGE, MALICIOUS_NAME_REMOVED];
 // ---- End of packages the projects depend on. ----
 
 /// Every rule, in the order they are listed.
-pub fn rules() -> [Rule; 34] {
+pub fn rules() -> [Rule; 35] {
     [
         autostart(),
         login_hook(),
@@ -1042,6 +1063,7 @@ pub fn rules() -> [Rule; 34] {
         ssh_access(),
         authentication(),
         sudo_policy(),
+        remote_access(),
         cron(),
         trust(),
         git_hook(),
@@ -2100,7 +2122,8 @@ impl This {
 }
 
 /// Where a thing is, from its entity id, as a person recognises it: a path under the home
-/// folder as `~/…`, a path outside it as it is, a machine by its name, this Mac by its name
+/// folder as `~/…`, a path outside it as it is, a switch of remote access by its name in System
+/// Settings (`autorun::remote_switch`), a machine by its name, this Mac by its name
 /// now, a container with its machine, an account by its name, and the machine first for a file,
 /// checkout or account on a machine other than `this`. Anything else is shown as its id.
 pub fn place(id: &str, this: Option<&This>) -> String {
@@ -2151,7 +2174,9 @@ pub fn place(id: &str, this: Option<&This>) -> String {
     else {
         return id.to_string();
     };
-    let path = if path.starts_with('/') {
+    let path = if let Some(name) = autorun::remote_switch(path) {
+        name.to_string()
+    } else if path.starts_with('/') {
         path.to_string()
     } else {
         format!("~/{path}")
@@ -2185,13 +2210,14 @@ pub const PUBLISHED_FILE_KIND: &str = "file event matched by a published rule";
 /// case, the one name for it in the app, the pages and the text. `kind` stays the stable name,
 /// stored and matched; the title is only shown. A test walks every kind the program can raise
 /// (`kinds`) and fails for one this table lacks.
-const KIND_TITLES: [(&str, &str); 36] = [
+const KIND_TITLES: [(&str, &str); 37] = [
     (watched::AUTOSTART, "Startup item"),
     (watched::LOGIN_HOOK, "Login hook"),
     (watched::PROFILE, "Shell startup file"),
     (watched::SSH, "SSH file"),
     (watched::AUTH, "Authentication module"),
     (watched::SUDO, "Sudo policy file"),
+    (watched::REMOTE, "Remote access"),
     (watched::CRON, "Cron table"),
     (watched::TRUST, "Trusted certificates"),
     (watched::HOOK, "Git hook"),

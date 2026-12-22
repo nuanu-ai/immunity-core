@@ -250,7 +250,7 @@ id: 11111111-1111-4111-8111-111111111111
 status: test
 level: medium
 tags:
-    - attack.t1021.004
+    - attack.t1552.004
 logsource:
     category: process_creation
     product: macos
@@ -265,7 +265,7 @@ id: 22222222-2222-4222-8222-222222222222
 status: test
 level: medium
 tags:
-    - attack.t1021.004
+    - attack.t1552.004
 logsource:
     category: process_creation
     product: macos
@@ -283,9 +283,9 @@ fn a_technique_only_a_rule_checked_in_part_names_is_not_watched_and_what_it_matc
     let state = |files: &[(&'static str, &'static str)], week: BTreeMap<String, i64>| {
         let mut l = all_arriving();
         l.matches_last_week = week;
-        states(&grid_of(&Rules::load(files), Some(&l), &[]), "T1021")
+        states(&grid_of(&Rules::load(files), Some(&l), &[]), "T1552")
     };
-    let n = in_tactics("T1021");
+    let n = in_tactics("T1552");
     let part = state(&[("in-part.yml", IN_PART)], BTreeMap::new());
     assert!(part.is_empty());
     let week = BTreeMap::from([("11111111-1111-4111-8111-111111111111".to_string(), 1)]);

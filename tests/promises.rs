@@ -10237,6 +10237,7 @@ fn a_second_run_on_unchanged_watched_places_reports_no_changes() {
             "other ways a checkout runs code by itself",
             "package.json of each checkout, the part that runs by itself",
             "programs that launch agents, daemons and login hooks run",
+            "remote access settings",
             "shell profiles of zsh and bash",
             "ssh access files",
             "the sudo policy",
@@ -10366,10 +10367,12 @@ fn plant_persistence(w: &Watch) {
         "Library/Security/SecurityAgentPlugins/Example.bundle/Contents/Info.plist",
         "<plist><dict/></plist>\n",
     );
+    switches(w, SCREEN_SHARING_OFF);
+    put(&w.sys, REMOTE_MANAGEMENT, REMOTE_MANAGEMENT_ON);
 }
 
 /// What `plant_persistence` puts there, by the ids of the entries.
-const PLANTED: [&str; 8] = [
+const PLANTED: [&str; 10] = [
     "file:machine:mac//Library/Preferences/com.apple.loginwindow.plist#/LoginHook",
     "file:machine:mac/Library/Preferences/com.apple.loginwindow.plist#/LogoutHook",
     "file:machine:mac//etc/pam.conf",
@@ -10378,6 +10381,8 @@ const PLANTED: [&str; 8] = [
     "file:machine:mac//usr/local/etc/pam.d/screensaver",
     "file:machine:mac//usr/local/lib/pam/pam_example.so",
     "file:machine:mac//Library/Security/SecurityAgentPlugins/Example.bundle",
+    "file:machine:mac//var/db/com.apple.xpc.launchd/disabled.plist#/com.openssh.sshd",
+    "file:machine:mac//Library/Application Support/Apple/Remote Desktop/RemoteManagement.launchd",
 ];
 
 /// The live entries of the places added after the first version.
@@ -10386,7 +10391,7 @@ fn persistence_entries(w: &Watch) -> Vec<String> {
         &w.store(),
         &format!(
             "SELECT subject FROM assertion WHERE layer = 'live' AND predicate = 'watched_as'
-               AND kind IN ('{}', '{AUTH_KIND}') ORDER BY subject",
+               AND kind IN ('{}', '{AUTH_KIND}', '{REMOTE_KIND}') ORDER BY subject",
             LOGIN_HOOK_KIND.replace('\'', "''")
         ),
     );
@@ -10406,8 +10411,12 @@ fn a_place_a_new_version_starts_to_read_on_a_checked_store_is_its_silent_baselin
     plant_persistence(&w);
     w.run();
     // As an earlier version left the store: none of these kinds known, read or asserted.
-    let kinds = format!("('{}', '{AUTH_KIND}')", LOGIN_HOOK_KIND.replace('\'', "''"));
+    let kinds = format!(
+        "('{}', '{AUTH_KIND}', '{REMOTE_KIND}')",
+        LOGIN_HOOK_KIND.replace('\'', "''")
+    );
     let files = "(kind = 'content of a watched file' AND (scope LIKE '%loginwindow%'
+                  OR scope LIKE '%disabled.plist%' OR scope LIKE '%RemoteManagement%'
                   OR scope LIKE '%pam%' OR scope LIKE '%SecurityAgentPlugins%'))";
     let db = rusqlite::Connection::open(w.store()).unwrap();
     db.execute_batch(&format!(
@@ -10475,6 +10484,7 @@ fn a_place_a_new_version_starts_to_read_on_a_checked_store_is_its_silent_baselin
         "Library/Security/SecurityAgentPlugins/Other.bundle/Contents/Info.plist",
         "<plist><dict/></plist>\n",
     );
+    switches(&w, APPLE_EVENTS_ON);
     w.run();
     let mut found: Vec<(String, String)> = open_findings(&w.store(), &[])
         .into_iter()
@@ -10505,8 +10515,233 @@ fn a_place_a_new_version_starts_to_read_on_a_checked_store_is_its_silent_baselin
                 "watched.login-hook",
                 "~/Library/Preferences/com.apple.loginwindow.plist#/LogoutHook"
             ),
+            pair("watched.remote-access", "Remote Apple Events"),
         ]
     );
+}
+
+const REMOTE_KIND: &str = "remote access settings";
+const SSHD: &str = "com.openssh.sshd";
+const SCREEN_SHARING: &str = "com.apple.screensharing";
+
+/// Every finding, whatever its state: what each is of and where.
+fn turned_on(w: &Watch) -> Vec<String> {
+    let mut found: Vec<String> = open_findings(&w.store(), &["--all"])
+        .into_iter()
+        .map(|f| {
+            assert_eq!(f.1, "watched.remote-access");
+            f.3
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The latest reading of the switches: its completeness, its cause and what it names unread.
+fn switches_reading(w: &Watch) -> String {
+    let mut read = rows(
+        &w.store(),
+        &format!(
+            "SELECT completeness, cause, (SELECT group_concat(path) FROM coverage_unread u
+                                          WHERE u.coverage = c.id)
+             FROM coverage c WHERE kind = '{REMOTE_KIND}' ORDER BY id DESC LIMIT 1"
+        ),
+    );
+    read.remove(0)
+}
+
+/// Whether the status tells one fault of the switches.
+fn switches_fault(w: &Watch) -> bool {
+    let status = status_json_at(&w.store(), &w.sys);
+    let faults = status["not_covered"].as_array().unwrap().iter();
+    let ours = faults.filter(|u| {
+        u["fault"] == true
+            && (u["watched_kinds"].as_array().unwrap().iter()).any(|k| k == "remote access setting")
+    });
+    status["this_mac"]["state"] == "watched_in_part" && ours.count() == 1
+}
+
+#[test]
+fn a_way_into_this_mac_turned_on_is_one_finding_with_its_name_in_system_settings() {
+    let ssh_off = with(SCREEN_SHARING_OFF, SSHD, "<false/>", "<true/>");
+    for (name, before, after) in [
+        ("Remote Login", ssh_off.as_str(), SCREEN_SHARING_OFF),
+        ("Screen Sharing", SCREEN_SHARING_OFF, SWITCHES_ON),
+        ("Remote Apple Events", SCREEN_SHARING_OFF, APPLE_EVENTS_ON),
+    ] {
+        let w = Watch::new("remote-on");
+        // As on every Mac, `/var` is a link.
+        std::fs::create_dir_all(w.sys.join("private/var")).unwrap();
+        std::os::unix::fs::symlink("private/var", w.sys.join("var")).unwrap();
+        switches(&w, before);
+        w.run();
+        switches(&w, after);
+        w.run();
+        assert_eq!(turned_on(&w), [name]);
+        let item = finding_json(&w.store(), &needs_findings(&w.store())[0].0);
+        assert_eq!(item["finding"]["severity"], "medium");
+        assert_eq!(item["finding"]["confidence"], "low");
+        assert_eq!(item["technique_text"], "T1021");
+        assert_eq!(item["evidence"]["place_changed"]["change"], "new");
+    }
+    // Neither file there is nothing on, not a failed reading.
+    let w = Watch::new("remote-management");
+    w.run();
+    assert_eq!(switches_reading(&w), "full|NULL|NULL");
+    // There and closed to this account, it is on all the same.
+    let file = put(&w.sys, REMOTE_MANAGEMENT, REMOTE_MANAGEMENT_ON);
+    {
+        let _closed = common::Mode::with_restore(&file, 0o000, 0o644);
+        w.run();
+    }
+    assert_eq!(turned_on(&w), ["Remote Management"]);
+}
+
+#[test]
+fn two_ways_into_this_mac_turned_on_between_two_checks_are_two_findings() {
+    let w = Watch::new("remote-two");
+    switches(&w, SCREEN_SHARING_OFF);
+    w.run();
+    switches(
+        &w,
+        &with(APPLE_EVENTS_ON, SCREEN_SHARING, "<true/>", "<false/>"),
+    );
+    w.run();
+    assert_eq!(turned_on(&w), ["Remote Apple Events", "Screen Sharing"]);
+}
+
+#[test]
+fn a_way_into_this_mac_turned_off_or_written_in_another_form_raises_nothing() {
+    let w = Watch::new("remote-off");
+    let entry = |label: &str, value: &str| format!("\t<key>{label}</key>\n\t{value}\n");
+    let ftp_on = with(SWITCHES_ON, "com.apple.ftpd", "<true/>", "<false/>");
+    let first = entry(SCREEN_SHARING, "<false/>");
+    let reordered = SWITCHES_ON
+        .replace(&first, "")
+        .replace("</dict>", &format!("{first}</dict>"));
+    assert_ne!(reordered, SWITCHES_ON);
+    let on = |expected: usize| {
+        w.run();
+        assert!(turned_on(&w).is_empty());
+        assert_eq!(switches_reading(&w), "full|NULL|NULL");
+        let live = format!(
+            "SELECT COUNT(*) FROM assertion WHERE layer = 'live' AND predicate = 'watched_as'
+               AND kind = '{REMOTE_KIND}'"
+        );
+        assert_eq!(rows(&w.store(), &live), [expected.to_string()]);
+    };
+    switches(&w, SWITCHES_ON);
+    on(2);
+    for list in [&reordered, &ftp_on] {
+        switches(&w, list);
+        on(2);
+    }
+    let binary = Command::new("/usr/bin/plutil")
+        .args(["-convert", "binary1"])
+        .arg(w.sys.join(DISABLED))
+        .status();
+    assert!(binary.unwrap().success());
+    on(2);
+    // Screen Sharing off, first as no key at all, which macOS then writes as `true`.
+    let no_key = SCREEN_SHARING_OFF.replace(&entry(SCREEN_SHARING, "<true/>"), "");
+    assert_ne!(no_key, SCREEN_SHARING_OFF);
+    switches(&w, &no_key);
+    on(1);
+    switches(&w, SCREEN_SHARING_OFF);
+    on(1);
+    switches(&w, &with(SCREEN_SHARING_OFF, SSHD, "<false/>", "<true/>"));
+    on(0);
+}
+
+#[test]
+fn screen_sharing_while_remote_management_controls_it_is_told_as_remote_management_alone() {
+    let w = Watch::new("remote-managed");
+    let manage = |w: &Watch| put(&w.sys, REMOTE_MANAGEMENT, REMOTE_MANAGEMENT_ON);
+    switches(&w, BEFORE_MANAGEMENT);
+    w.run();
+    let file = manage(&w);
+    switches(&w, MANAGED);
+    w.run();
+    assert_eq!(turned_on(&w), ["Remote Management"]);
+    // Off again: nothing more, and Screen Sharing turned on by itself is Screen Sharing.
+    std::fs::remove_file(&file).unwrap();
+    switches(&w, AFTER_MANAGEMENT);
+    w.run();
+    assert_eq!(turned_on(&w), ["Remote Management"]);
+    switches(&w, MANAGED);
+    w.run();
+    assert_eq!(turned_on(&w), ["Remote Management", "Screen Sharing"]);
+
+    // Screen Sharing on before Remote Management, whose file then changes and stays.
+    let w = Watch::new("remote-managed-after");
+    switches(&w, MANAGED);
+    w.run();
+    let file = manage(&w);
+    w.run();
+    std::fs::write(&file, "").unwrap();
+    w.run();
+    assert_eq!(turned_on(&w), ["Remote Management"]);
+    let item = finding_json(&w.store(), &needs_findings(&w.store())[0].0);
+    assert_eq!(item["evidence"]["place_changed"]["change"], "new");
+}
+
+#[test]
+fn a_switch_that_is_not_true_or_false_keeps_what_was_known_of_it_and_its_neighbours_are_compared() {
+    let w = Watch::new("remote-odd");
+    switches(&w, SCREEN_SHARING_OFF);
+    w.run();
+    let id = format!("file:machine:mac//{DISABLED}#/{SSHD}");
+    let known = w.content(&id);
+    assert_eq!(known.len(), 1);
+    // Remote Login was on and Screen Sharing off.
+    let odd = with(APPLE_EVENTS_ON, SSHD, "<false/>", "<string>false</string>");
+    let odd = with(&odd, SCREEN_SHARING, "<true/>", "<integer>0</integer>");
+    switches(&w, &odd);
+    w.run();
+    assert_eq!(turned_on(&w), ["Remote Apple Events"]);
+    assert_eq!(w.content(&id), known);
+    assert!(switches_reading(&w).starts_with("partial|failed|"));
+    let unread =
+        format!("SELECT unit, part FROM part_unread WHERE kind = '{REMOTE_KIND}' ORDER BY part");
+    assert_eq!(
+        rows(&w.store(), &unread),
+        [SCREEN_SHARING, SSHD].map(|label| format!("/{DISABLED}|/{label}"))
+    );
+    assert!(switches_fault(&w));
+    // Read again, each is compared with what was known: only Screen Sharing turned on.
+    let on = with(APPLE_EVENTS_ON, SCREEN_SHARING, "<true/>", "<false/>");
+    switches(&w, &on);
+    w.run();
+    assert_eq!(turned_on(&w), ["Remote Apple Events", "Screen Sharing"]);
+}
+
+#[test]
+fn a_list_of_switches_that_cannot_be_read_keeps_what_was_known_raises_nothing_and_is_told() {
+    let w = Watch::new("remote-unread");
+    switches(&w, SCREEN_SHARING_OFF);
+    w.run();
+    let id = format!("file:machine:mac//{DISABLED}#/{SSHD}");
+    let known = w.content(&id);
+    assert_eq!(known.len(), 1);
+    let list = w.sys.join(DISABLED);
+    let unread = || {
+        w.run();
+        assert!(turned_on(&w).is_empty());
+        assert_eq!(w.content(&id), known);
+        assert_eq!(switches_reading(&w), format!("none|failed|/{DISABLED}"));
+        assert!(switches_fault(&w));
+    };
+    std::fs::write(&list, "\u{0}\u{1} not a property list").unwrap();
+    unread();
+    switches(&w, SCREEN_SHARING_OFF);
+    {
+        let _closed = common::Mode::with_restore(&list, 0o000, 0o644);
+        unread();
+    }
+    // What was turned on meanwhile is told once the list is read again.
+    switches(&w, SWITCHES_ON);
+    w.run();
+    assert_eq!(turned_on(&w), ["Screen Sharing"]);
 }
 
 /// The hook of `login_window`'s first test file in the binary form macOS writes preferences
@@ -10799,7 +11034,7 @@ fn status_json_at(store: &Path, root: &Path) -> serde_json::Value {
 /// The causes that hold on every Mac: the limits of this version, which no reading of this Mac
 /// raises (`covered::LIMITS`), and the places not checked on this macOS while none is checked on
 /// any version.
-const EVERY_MAC: [&str; 8] = [
+const EVERY_MAC: [&str; 9] = [
     "autorun-not-checked-on-this-macos",
     "persistence-not-read",
     "closed-files-not-read",
@@ -10808,6 +11043,7 @@ const EVERY_MAC: [&str; 8] = [
     "package-managers-elsewhere-not-found",
     "accounts-not-read",
     "certificates-not-read",
+    "sharing-not-read",
 ];
 
 /// A cause that a reading of this Mac raised is never marked `every_mac`, which the app leaves
@@ -12729,6 +12965,33 @@ fn login_window(root: &Path, entries: &str) {
     );
 }
 
+/// launchd's list of disabled services as macOS wrote it (`tests/answers/sharing/NOTICE`): with
+/// Screen Sharing and Remote Login on, after Screen Sharing was turned off, and after Remote
+/// Apple Events was turned on.
+const SWITCHES_ON: &str = include_str!("answers/sharing/R0_disabled.plist");
+const SCREEN_SHARING_OFF: &str = include_str!("answers/sharing/R1_disabled.plist");
+const APPLE_EVENTS_ON: &str = include_str!("answers/sharing/R5_disabled.plist");
+/// The same on another Mac: with Screen Sharing off, after Remote Management was turned on, and
+/// after it was turned off again.
+const BEFORE_MANAGEMENT: &str = include_str!("answers/sharing/P2_disabled.plist");
+const MANAGED: &str = include_str!("answers/sharing/P3_disabled.plist");
+const AFTER_MANAGEMENT: &str = include_str!("answers/sharing/P4_disabled.plist");
+const DISABLED: &str = "var/db/com.apple.xpc.launchd/disabled.plist";
+const REMOTE_MANAGEMENT_ON: &str = include_str!("answers/sharing/RemoteManagement.launchd");
+const REMOTE_MANAGEMENT: &str =
+    "Library/Application Support/Apple/Remote Desktop/RemoteManagement.launchd";
+
+fn switches(w: &Watch, plist: &str) {
+    put(&w.sys, DISABLED, plist);
+}
+
+/// A list with the value of one label replaced.
+fn with(list: &str, label: &str, was: &str, now: &str) -> String {
+    let entry = |value| format!("<key>{label}</key>\n\t{value}");
+    assert!(list.contains(&entry(was)), "{label}");
+    list.replace(&entry(was), &entry(now))
+}
+
 /// A launch agent of the home folder that starts `/usr/local/bin/runner`, and that program: a
 /// copy of one macOS ships.
 fn runner(w: &Watch) {
@@ -12760,7 +13023,7 @@ fn runner_rebuilt(w: &Watch) {
     );
 }
 
-const SAMPLES: [Sample; 33] = [
+const SAMPLES: [Sample; 34] = [
     Sample {
         rule: "watched.autostart",
         before: |w| {
@@ -12878,6 +13141,13 @@ const SAMPLES: [Sample; 33] = [
                 &format!("{SUDOERS}example ALL = (ALL) NOPASSWD: ALL\n"),
             );
         },
+    },
+    Sample {
+        rule: "watched.remote-access",
+        before: |w| switches(w, SCREEN_SHARING_OFF),
+        raise: |w| switches(w, SWITCHES_ON),
+        // Remote Login turned off.
+        silent: |w| switches(w, &with(SCREEN_SHARING_OFF, SSHD, "<false/>", "<true/>")),
     },
     Sample {
         rule: "watched.cron",
