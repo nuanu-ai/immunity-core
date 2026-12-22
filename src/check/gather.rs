@@ -37,6 +37,7 @@ pub(super) struct Gathered {
     pub(super) software: GatheredValue<Option<Software>>,
     /// The accounts of this Mac (`accounts::read`).
     pub(super) accounts: GatheredValue<accounts::Found>,
+    pub(super) crontab: crate::look::Look,
     /// The event level's cleanup job, its cap of the log and the limit in force (`events::tidy_job`),
     /// a file read kept out of the run lock.
     pub(super) tidy_job: crate::events::TidyJob,
@@ -82,7 +83,9 @@ pub(super) fn gather(args: &Args) -> Result<Gathered, Box<dyn Error>> {
         let dscl = args.dscl.as_deref().unwrap_or(Path::new(tools::DSCL));
         accounts::read(dscl, &args.system_root)
     });
+    let program = args.crontab.as_deref().unwrap_or(Path::new(tools::CRONTAB));
     Ok(Gathered {
+        crontab: crate::watched::crontab(program, std::time::Duration::from_secs(30)),
         brew,
         accounts,
         session_cursors,
@@ -311,6 +314,7 @@ mod tests {
             sessions_root: None,
             tailscale: None,
             dscl: Some(PathBuf::from(crate::common::DSCL)),
+            crontab: Some(PathBuf::from(crate::common::CRONTAB)),
             threats_input: None,
             osv_crates_input: None,
             osv_npm_input: None,
@@ -421,6 +425,7 @@ mod tests {
             sessions_root: None,
             tailscale: None,
             dscl: Some(PathBuf::from(crate::common::DSCL)),
+            crontab: Some(PathBuf::from(crate::common::CRONTAB)),
             threats_input: None,
             osv_crates_input: None,
             osv_npm_input: None,
@@ -486,6 +491,7 @@ mod tests {
             sessions_root: Some(absent.clone()),
             tailscale: Some(absent.clone()),
             dscl: Some(PathBuf::from(crate::common::DSCL)),
+            crontab: Some(PathBuf::from(crate::common::CRONTAB)),
             threats_input: Some(absent.clone()),
             osv_crates_input: Some(absent.clone()),
             osv_npm_input: Some(absent.clone()),

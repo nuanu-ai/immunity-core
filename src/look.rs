@@ -39,12 +39,20 @@ use std::collections::BTreeSet;
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 
-/// Proof that a path is not there, taken only from the error of looking at it. A unit found
+/// Proof that a path is not there, from the file system or the tool that reads it. A unit found
 /// absent was read in full: it holds nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Absent(());
 
 impl Absent {
+    /// Only this diagnostic from `crontab -l` means there is no table.
+    pub fn crontab(out: &crate::tools::Answered) -> Option<Absent> {
+        (out.status.code() == Some(1)
+            && out.stdout.is_empty()
+            && String::from_utf8_lossy(&out.stderr).contains("no crontab for"))
+        .then_some(Absent(()))
+    }
+
     /// The path is not there.
     pub fn of(e: &Error) -> Option<Absent> {
         (e.kind() == ErrorKind::NotFound).then_some(Absent(()))

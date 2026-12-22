@@ -6,12 +6,12 @@
   },
   "answers_note": "Answer a finding only after the owner has agreed in this conversation, having been told what it is and what the options are. Pass --via agent and the reason the owner agreed to. The app shows every answer given this way.",
   "cannot_judge": [
-    "these places of persistence are not read: login and logout hooks in root's preferences, in ByHost preferences and in Managed Preferences, a PAM policy a device management profile installs, the authorization database, login items and background items, crontabs, launchd jobs with no file on disk, and the applications reopened at login",
+    "these places of persistence are not read: login and logout hooks in root's preferences, in ByHost preferences and in Managed Preferences, a PAM policy a device management profile installs, the authorization database, login items and background items, root's crontab, other accounts' crontabs, jobs scheduled with the at command, launchd jobs with no file on disk, and the applications reopened at login",
     "what a watched file that only root can open says is not read: it is watched by its size, mode, owner, group and modification time, which a program running as root can put back; on every Mac that is /etc/sudoers, and files the sudo policy includes from beyond /etc/sudoers.d cannot be known",
     "what a file that starts by itself runs in turn is not read: a script that a Git hook, a file the terminal runs at start or a startup item calls or sources can change with no finding, except the scripts Husky keeps, which are read",
     "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm and PyPI yet",
     "software installed by a package manager other than Homebrew and npm is not checked, and Homebrew or Tailscale installed outside the places their installers use by default is not found",
-    "none of the 106 places where code can be set to run by itself was checked on macOS 27, the version this Mac runs: a place Apple moved or dropped in this version may be read where it no longer is, or not read where it now is"
+    "none of the 109 places where code can be set to run by itself was checked on macOS 27, the version this Mac runs: a place Apple moved or dropped in this version may be read where it no longer is, or not read where it now is"
   ],
   "check_stage": null,
   "check_stage_started_at": null,
@@ -355,6 +355,16 @@
         "examples_text": [
           "machine:mac"
         ],
+        "kind": "cron tables",
+        "reader": "watched-places",
+        "reason_text": "none of these places is on this machine"
+      },
+      {
+        "class": "read_nothing",
+        "count": 1,
+        "examples_text": [
+          "machine:mac"
+        ],
         "kind": "editor tasks set to run when a checkout's folder is opened",
         "reader": "watched-places",
         "reason_text": "no checkout has an editor task set to run when its folder is opened"
@@ -480,9 +490,9 @@
         "reason_text": "none of the keys read is in ~/Library/Application Support/Claude/claude_desktop_config.json"
       }
     ],
-    "problems_total": 39,
-    "read_nothing": 35,
-    "readings": 68,
+    "problems_total": 40,
+    "read_nothing": 36,
+    "readings": 69,
     "unreached": [],
     "unreached_total": 0
   },
@@ -1175,7 +1185,7 @@
     {
       "advice": "Nothing to do. This is a limit of this version.",
       "class": "no_reader",
-      "count": 106,
+      "count": 109,
       "examples": [],
       "examples_text": [],
       "fault": false,
@@ -1186,7 +1196,7 @@
       "meaning": "This Mac runs macOS 27, and no record says these were checked on it. Apple moves and drops such places between versions, so one moved or dropped in this version may be read where it no longer is, or not read where it now is.",
       "scope": "this_mac",
       "since_at": null,
-      "title": "106 places where code can be set to run by itself were not checked on this version of macOS.",
+      "title": "109 places where code can be set to run by itself were not checked on this version of macOS.",
       "value_text": null,
       "who": "nothing"
     },
@@ -1201,7 +1211,7 @@
       "holds_on": "every_mac",
       "id": "persistence-not-read",
       "kind": "places where something can be set to start by itself that are not read",
-      "meaning": "Login items and background items, scheduled commands, the list of who may act as the administrator, and login scripts kept in the administrator's own settings open only with permissions this app does not ask for. Login scripts set in ByHost preferences, kept for one Mac, or in Managed Preferences, which a device management profile writes, are not read in this version. Jobs started with no file on disk, and the apps reopened at login, which change at every logout, have nothing to compare against. A change in any of them goes unseen.",
+      "meaning": "This version does not read root's crontab, other accounts' crontabs or jobs scheduled with the at command. Login items and background items, the list of who may act as the administrator, and login scripts kept in the administrator's own settings open only with permissions this app does not ask for. Login scripts set in ByHost preferences, kept for one Mac, or in Managed Preferences, which a device management profile writes, are not read in this version. Jobs started with no file on disk, and the apps reopened at login, which change at every logout, have nothing to compare against. A change in any of them goes unseen.",
       "scope": "this_mac",
       "since_at": null,
       "title": "Some places where something can be set to start by itself on this Mac are not checked.",
@@ -1438,6 +1448,11 @@
         "count": 2,
         "how": "live",
         "what": "sudo policy files"
+      },
+      {
+        "count": 1,
+        "how": "hourly",
+        "what": "cron tables"
       },
       {
         "count": 412,
@@ -1754,6 +1769,23 @@
         "reason_text": null,
         "read_at": 1795677917,
         "fresh": true
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "cron table",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1795677917,
+        "readings": {
+          "full": 1,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": "none of these places is on this machine"
       },
       {
         "attributes_only": 0,

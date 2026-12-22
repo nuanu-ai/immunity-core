@@ -107,6 +107,8 @@ impl Env {
                 "run",
                 "--dscl",
                 common::DSCL,
+                "--crontab",
+                common::CRONTAB,
                 "--machine-name",
                 "example-mac",
             ])

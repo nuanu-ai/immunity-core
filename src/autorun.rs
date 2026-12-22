@@ -225,8 +225,8 @@ pub struct Way {
 pub enum Watch {
     /// A watcher subscribes to its files, so that a write to one is read within seconds.
     Live,
-    /// Read at each full run and by a watcher's reading of every place, not at every write to
-    /// its file, for this reason.
+    /// Read at each full run. A watcher's reading of every place includes the developer
+    /// tool rows too. No subscription to individual writes, for this reason.
     Hourly(&'static str),
     /// Not read: whether it is there is looked at by each full run.
     Presence,
@@ -431,7 +431,7 @@ const fn row(
 }
 
 /// A watched place: a file, or with `Entries` a folder whose every entry is watched. Each is
-/// watched live.
+/// watched live unless the row says otherwise.
 const fn place(
     kind: Kind,
     scope: Scope,
@@ -657,7 +657,7 @@ const AUTH_PLUGINS: &str =
 /// exists: what it holds is the baseline, as at an install, and in checkouts it is told once
 /// (`baseline.rs`).
 #[rustfmt::skip]
-pub static POINTS: [Point; 108] = [
+pub static POINTS: [Point; 109] = [
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::Home, &["Library/LaunchAgents"], Entries, LAUNCHD) },
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::System, &["Library/LaunchAgents"], Entries, LAUNCHD) },
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::System, &["Library/LaunchDaemons"], Entries, LAUNCHD) },
@@ -704,6 +704,7 @@ pub static POINTS: [Point; 108] = [
     // is not read.
     place(watched::SUDO_FILES, Scope::System, &["etc/sudoers"], File, SUDOERS),
     place(watched::SUDO_FILES, Scope::System, &["etc/sudoers.d"], Entries, SUDOERS),
+    Point { watch: Watch::Hourly("read with the account's table at full checks"), ..place(watched::CRON_TABLES, Scope::System, &["etc/crontab"], File, "cron(8); MITRE ATT&CK T1053.003, Scheduled Task/Job: Cron") },
     // Each plugin is a bundle: its arrival and departure are seen, a change inside it is not.
     // Which plugins run is said by the authorization database, which is not read.
     place(watched::AUTHS, Scope::System, &["Library/Security/SecurityAgentPlugins"], Entries, AUTH_PLUGINS),
@@ -890,8 +891,8 @@ impl Point {
         self.part != Present
     }
 
-    /// Why the row is read only at each full run and at a watcher's reading of every place, not
-    /// at every write to its file; `None` for a row the watcher subscribes to or one not read.
+    /// Why the row waits for a full run or a reading of every place the watcher can read.
+    /// `None` for a row the watcher subscribes to or one not read.
     pub fn hourly(&self) -> Option<&'static str> {
         match self.watch {
             Watch::Hourly(why) => Some(why),
@@ -1946,7 +1947,7 @@ mod tests {
         actual.sort_unstable();
         assert_eq!(actual, expected);
         // A place with several paths has several rows in the inventory.
-        assert_eq!(places().count(), 39);
+        assert_eq!(places().count(), 40);
     }
 
     #[test]

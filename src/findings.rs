@@ -211,6 +211,24 @@ fn sudo_policy() -> Rule {
     }
 }
 
+fn cron() -> Rule {
+    Rule {
+        id: "watched.cron",
+        kind: watched::CRON,
+        technique: Some("T1053.003"),
+        severity: "medium",
+        confidence: "low",
+        finds: "event",
+        words: Words::fixed(
+            "A table of scheduled commands was added, changed or removed.",
+            "Scheduled commands changed",
+            "A program can use this table to run again at set times or when this Mac starts.",
+            "Run crontab -l in Terminal to see your table, or look at /etc/crontab if that file changed. Check who scheduled any commands you do not recognise.",
+        ),
+        fires: |o| changed_in(o, watched::CRON),
+    }
+}
+
 fn git_hook() -> Rule {
     Rule {
         id: "watched.git-hook",
@@ -960,7 +978,7 @@ const OPEN_WHEN_GONE: [&str; 2] = [MALICIOUS_PACKAGE, MALICIOUS_NAME_REMOVED];
 // ---- End of packages the projects depend on. ----
 
 /// Every rule, in the order they are listed.
-pub fn rules() -> [Rule; 30] {
+pub fn rules() -> [Rule; 31] {
     [
         autostart(),
         login_hook(),
@@ -968,6 +986,7 @@ pub fn rules() -> [Rule; 30] {
         ssh_access(),
         authentication(),
         sudo_policy(),
+        cron(),
         git_hook(),
         startup_target(),
         first_read_rule(),
@@ -2097,13 +2116,14 @@ pub const PUBLISHED_FILE_KIND: &str = "file event matched by a published rule";
 /// case, the one name for it in the app, the pages and the text. `kind` stays the stable name,
 /// stored and matched; the title is only shown. A test walks every kind the program can raise
 /// (`kinds`) and fails for one this table lacks.
-const KIND_TITLES: [(&str, &str); 32] = [
+const KIND_TITLES: [(&str, &str); 33] = [
     (watched::AUTOSTART, "Startup item"),
     (watched::LOGIN_HOOK, "Login hook"),
     (watched::PROFILE, "Shell startup file"),
     (watched::SSH, "SSH file"),
     (watched::AUTH, "Authentication module"),
     (watched::SUDO, "Sudo policy file"),
+    (watched::CRON, "Cron table"),
     (watched::HOOK, "Git hook"),
     (crate::targets::TARGET, "Program a startup item runs"),
     (FIRST_READ_KIND, "Read for the first time"),

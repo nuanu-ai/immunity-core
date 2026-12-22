@@ -60,6 +60,7 @@ pub const PROFILE: &str = "shell profile";
 pub const SSH: &str = "ssh access file";
 pub const AUTH: &str = "authentication module";
 pub const SUDO: &str = "sudo policy file";
+pub const CRON: &str = "cron table";
 pub const HOOK: &str = "git hook";
 pub const AUTOSTART_KIND: &str = "launch agents and daemons";
 pub const LOGIN_HOOK_KIND: &str = "login and logout hooks in the login window's preferences";
@@ -67,6 +68,8 @@ pub const PROFILE_KIND: &str = "shell profiles of zsh and bash";
 pub const SSH_KIND: &str = "ssh access files";
 pub const AUTH_KIND: &str = "PAM policies and modules, and authorization plugins";
 pub const SUDO_KIND: &str = "the sudo policy";
+pub const CRON_KIND: &str = "cron tables";
+pub const TABS: &str = "/private/var/at/tabs";
 pub const HOOK_KIND: &str = "hooks in the checkout's .git folder";
 /// Entries of a hooks folder that git itself never runs.
 const SAMPLE: &str = ".sample";
@@ -79,6 +82,7 @@ pub const PROFILES: Kind = (PROFILE, PROFILE_KIND);
 pub const SSH_FILES: Kind = (SSH, SSH_KIND);
 pub const AUTHS: Kind = (AUTH, AUTH_KIND);
 pub const SUDO_FILES: Kind = (SUDO, SUDO_KIND);
+pub const CRON_TABLES: Kind = (CRON, CRON_KIND);
 pub const HOOKS: Kind = (HOOK, HOOK_KIND);
 
 /// Journals the digest a file that is gone had as the removal of its content, so that the
@@ -324,6 +328,59 @@ pub fn homes(home: &Path) -> [PathBuf; 2] {
 /// A root the readers start from, made real, or as given when it cannot be.
 pub fn real(root: PathBuf) -> PathBuf {
     std::fs::canonicalize(&root).unwrap_or(root)
+}
+
+/// Only root can open the spool. Compare the installed bytes the account can read,
+/// without the header that changes at each install. Keep only their checksum.
+pub fn crontab(program: &Path, limit: std::time::Duration) -> Look {
+    fn failed(reason: String) -> Look {
+        let mut look = Look::default();
+        look.short(Cause::Failed, reason);
+        look.unplaced();
+        look
+    }
+
+    // SAFETY: getuid takes no arguments and always returns the real user id.
+    let uid = unsafe { libc::getuid() };
+    let Some(name) = crate::account::user_database(uid, |e| e.pw_name)
+        .and_then(|s| String::from_utf8(s).ok())
+        .filter(|s| !s.is_empty())
+    else {
+        return failed("cannot name the account's cron table".into());
+    };
+    let mut look = Look::default();
+    let unit = Unit::whole(format!("{TABS}/{name}"));
+    let answer = crate::tools::Run::new(program, limit)
+        .arg("-l")
+        .stdout(open::CAP)
+        .stderr(64 * 1024)
+        .output();
+    match answer {
+        Ok(out) if out.status.success() => {
+            look.present += 1;
+            look.read(unit.clone());
+            look.entries.push(Entry {
+                unit,
+                watched_as: CRON,
+                content: hash(&out.stdout),
+                link: None,
+                bytes: None,
+            });
+        }
+        Ok(out) => match Absent::crontab(&out) {
+            Some(absent) => look.absent(unit, absent),
+            None => {
+                let reason = crate::tools::short(&String::from_utf8_lossy(&out.stderr));
+                return failed(format!("crontab -l exited with {} ({reason})", out.status));
+            }
+        },
+        Err(e) => return failed(format!("crontab -l {e}")),
+    }
+    look
+}
+
+fn hash(bytes: &[u8]) -> Content {
+    Content::Hash(format!("sha256:{}", crate::sha256::hex(bytes)))
 }
 
 /// Looks at every place of one kind on this machine. A system place is named by its path
@@ -712,7 +769,7 @@ fn counted(
         Err(other) => return Examined::Unread(other.literal().unwrap_or_default(), None),
     };
     let Some(keys) = keys else {
-        let hash = Content::Hash(format!("sha256:{}", crate::sha256::hex(&bytes)));
+        let hash = hash(&bytes);
         return Examined::Present(hash, link, Some(bytes));
     };
     match crate::plist::values(&bytes, keys) {
@@ -854,6 +911,42 @@ pub fn field(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crontab_diagnostic_proves_absence_only_with_exit_one_and_no_table_bytes() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut out = crate::tools::Answered {
+            status: std::process::ExitStatus::from_raw(2 << 8),
+            stdout: Vec::new(),
+            stderr: include_bytes!("../tests/answers/crontab/absent.err").to_vec(),
+            stdin_written: true,
+        };
+        assert!(Absent::crontab(&out).is_none());
+        out.status = std::process::ExitStatus::from_raw(1 << 8);
+        out.stdout = include_bytes!("../tests/answers/crontab/table.out").to_vec();
+        assert!(Absent::crontab(&out).is_none());
+    }
+
+    #[test]
+    fn a_crontab_over_the_file_cap_or_out_of_time_fails_without_naming_an_unreadable_file() {
+        use std::time::Duration;
+        let dir = crate::common::Scratch::new("cron-limit");
+        let answer = include_bytes!("../tests/answers/crontab/table.out");
+        let mut bytes = answer.repeat(open::CAP as usize / answer.len() + 1);
+        let program = crate::common::crontab_with_table(&dir, &bytes);
+        let read = || crontab(&program, Duration::from_secs(30));
+        assert_eq!(read().cause(), Some(Cause::Failed));
+        bytes.truncate(open::CAP as usize);
+        std::fs::write(dir.join("table"), bytes).unwrap();
+        let table = read();
+        assert_eq!((table.present, table.entries.len()), (1, 1));
+        std::fs::write(&program, "#!/bin/sh\nexec /bin/cat \"${0%/*}/table\" >&2\n").unwrap();
+        assert_eq!(read().cause(), Some(Cause::Failed));
+        std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 1\n").unwrap();
+        let slow = crontab(&program, Duration::from_millis(20));
+        assert_eq!(slow.cause(), Some(Cause::Failed));
+        assert_eq!(slow.not_read().count(), 0);
+    }
 
     #[test]
     fn one_file_counts_once_in_each_live_kind_and_its_latest_kind_names_past_changes() {

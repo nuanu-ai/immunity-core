@@ -33,7 +33,7 @@
 use crate::observed::Observed;
 use crate::plist::{self, Text};
 use crate::store::Statement;
-use crate::tools::{Failed, Run};
+use crate::tools::{Failed, Run, short};
 use crate::traces::Extract;
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, HashSet};
@@ -108,7 +108,6 @@ const RECORD_CAP: u64 = 1024 * 1024;
 /// Only the first line of an error is kept, cut short, as the readers of `brew` and `tailscale`
 /// keep it.
 const STDERR_CAP: u64 = 64 * 1024;
-const SHORT: usize = 80;
 
 /// One local account as read.
 #[derive(Debug, PartialEq)]
@@ -373,17 +372,6 @@ fn ask(dscl: &Path, args: &[&str], (cap, limit): (u64, Duration)) -> Result<Vec<
         ));
     }
     Ok(out.stdout)
-}
-
-/// The first line of a tool's error, cut short.
-fn short(stderr: &str) -> String {
-    let Some(first) = stderr.lines().map(str::trim).find(|l| !l.is_empty()) else {
-        return "no reason given".to_string();
-    };
-    match first.char_indices().nth(SHORT) {
-        Some((i, _)) => format!("{}…", &first[..i]),
-        None => first.to_string(),
-    }
 }
 
 /// Values kept only by one digest of them all in their order, in the words of a watched value
@@ -966,7 +954,7 @@ mod tests {
         let Found::Failed(why, _) = read(&dscl, &dir.0) else {
             panic!("read")
         };
-        assert_eq!(why.matches('x').count(), SHORT, "{why}");
+        assert_eq!(why.matches('x').count(), crate::tools::SHORT, "{why}");
         assert!(!why.contains("second-line"), "{why}");
     }
 

@@ -271,6 +271,8 @@ impl Mac {
             "run",
             "--dscl",
             common::DSCL,
+            "--crontab",
+            common::CRONTAB,
             "--machine-name",
             "mac",
             "--system-root",

@@ -94,6 +94,10 @@ pub fn deepest_checkout<'a>(
 /// row reads such a thing any more.
 pub fn candidates(kind: &str, name: &str, checkout: impl Fn(&str) -> bool) -> BTreeSet<Unit> {
     let mut candidates = BTreeSet::new();
+    // The account's table has no static path in POINTS.
+    if kind == crate::watched::CRON_KIND && parent(name) == crate::watched::TABS {
+        candidates.insert(Unit::whole(name));
+    }
     for (p, path) in autorun::places()
         .filter(|(_, k)| k.1 == kind)
         .flat_map(|(p, _)| p.paths.iter().map(move |path| (p, *path)))
@@ -596,9 +600,9 @@ impl Judge<'_> {
     /// Whether the reading is of this Mac's own places: of a kind no checkout holds, whether
     /// or not the reading looks into a checkout, as one over checkouts may find none. A build
     /// that knows such a kind writes its coverage at every reading of every place that reads
-    /// the kind (a full check reads every kind, a watcher every kind but the programs startup
-    /// items run), whatever it could read and whether the place is there; and a watcher reads
-    /// some places only after it read every place. So no earlier coverage means that no earlier
+    /// the kind, even if it failed or found nothing. A full check reads every kind. A watcher
+    /// skips cron tables and the programs startup items run, and reads individual places only
+    /// after reading all the places it watches. So no earlier coverage means that no earlier
     /// build read the kind, on every Mac alike. A reading that was stopped before it was written
     /// left nothing, and the one after it is the first, as after a first check that was stopped.
     /// In a checkout no earlier coverage can also mean that no project was there yet.
@@ -832,5 +836,18 @@ mod tests {
             candidates(&kind, &part.to_string(), |p| p == checkout),
             BTreeSet::from([part])
         );
+    }
+
+    #[test]
+    fn only_the_cron_kind_claims_a_table_and_only_in_the_spool() {
+        use crate::watched::{CRON_KIND, SUDO_KIND, TABS};
+        let table = format!("{TABS}/example");
+        let none = |_: &str| false;
+        assert_eq!(
+            candidates(CRON_KIND, &table, none),
+            BTreeSet::from([Unit::whole(table.clone())])
+        );
+        assert!(candidates(SUDO_KIND, &table, none).is_empty());
+        assert!(candidates(CRON_KIND, "/private/var/at/example", none).is_empty());
     }
 }

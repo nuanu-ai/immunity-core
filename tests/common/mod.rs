@@ -22,6 +22,16 @@ pub fn answer(name: &str) -> PathBuf {
 
 /// The stand-in for `dscl` every test's check is given (`--dscl`).
 pub const DSCL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/dscl");
+pub const CRONTAB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/crontab");
+
+/// A private stand-in for a unit test that cannot set the process-wide environment.
+pub fn crontab_with_table(dir: &Path, bytes: &[u8]) -> PathBuf {
+    let program = dir.join("stand-in");
+    std::fs::write(dir.join("table"), bytes).unwrap();
+    std::fs::write(&program, "#!/bin/sh\nexec /bin/cat \"${0%/*}/table\"\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
 
 /// A new folder `immunity-<tag>-<pid>-<nanos>` under the temporary folder, removed when dropped.
 pub struct Scratch(pub PathBuf);

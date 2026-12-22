@@ -5,6 +5,38 @@ use super::{args_in, held, watched_for_a_while};
 use rusqlite::Connection;
 
 #[test]
+fn a_watcher_keeps_the_cron_reading_of_the_full_check() {
+    let dir = crate::common::Scratch::new("watch-cron");
+    let answer = include_bytes!("../../../tests/answers/crontab/table.out");
+    let program = crate::common::crontab_with_table(&dir, answer);
+    let (w, folder) = super::checked_with_crontab(&dir, program);
+    let coverage = || {
+        super::latest_watched(&w.store)
+            .into_iter()
+            .find(|r| r.1 == watched::CRON_KIND)
+            .unwrap()
+    };
+    let digest = || -> String {
+        crate::common::open_store(&w.store)
+            .query_row(
+                "SELECT object FROM assertion WHERE layer = 'live' AND predicate = 'has_content'
+                 AND subject LIKE 'file:machine:mac//private/var/at/tabs/%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let full = coverage();
+    assert_eq!(full.3, "full");
+    let before = digest();
+    let table = w.system_root.join("etc/crontab");
+    std::fs::write(table, "17 3 * * * example /usr/bin/true\n").unwrap();
+    super::read_now(&w, &folder, None, &mut Default::default());
+    assert_eq!(digest(), before);
+    assert_eq!(coverage(), full);
+}
+
+#[test]
 fn the_first_reading_drops_the_previous_watchers_failures_even_if_its_clock_was_ahead() {
     for difference in [0, 60] {
         let (dir, lock) = held("watch-restart-failures");

@@ -39,6 +39,7 @@ fn about(what: &str) -> &'static str {
         covered::SUDO_POLICY => {
             "The files that decide which programs may act as the administrator of this Mac, and whether your password is asked first."
         }
+        watched::CRON_KIND => "Commands scheduled by your account or in /etc/crontab.",
         "git hooks in projects" => {
             "Scripts git runs by itself in your projects, for example before a commit."
         }

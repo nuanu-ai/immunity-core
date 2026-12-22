@@ -691,6 +691,12 @@ const READINGS: u64 = 10_000;
 /// A Mac with a few projects, after its first full run and its watcher's first reading,
 /// with what a reading takes: the watcher's arguments and the store's folder.
 fn watched_for_a_while(dir: &Path) -> (WatchArgs, PathBuf) {
+    let (w, folder) = checked_with_crontab(dir, crate::common::CRONTAB.into());
+    read_now(&w, &folder, None, &mut Default::default());
+    (w, folder)
+}
+
+fn checked_with_crontab(dir: &Path, crontab: PathBuf) -> (WatchArgs, PathBuf) {
     let (home, sys) = (dir.join("home"), dir.join("sys"));
     let put = |p: PathBuf, s: &str| {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -739,6 +745,7 @@ fn watched_for_a_while(dir: &Path) -> (WatchArgs, PathBuf) {
         sessions_root: Some(absent.clone()),
         tailscale: Some(absent.clone()),
         dscl: Some(PathBuf::from(crate::common::DSCL)),
+        crontab: Some(crontab),
         threats_input: Some(absent.clone()),
         osv_crates_input: Some(absent.clone()),
         osv_npm_input: Some(absent.clone()),
@@ -764,7 +771,6 @@ fn watched_for_a_while(dir: &Path) -> (WatchArgs, PathBuf) {
         background: false,
     };
     let folder = store::home(&store);
-    read_now(&w, &folder, None, &mut Default::default());
     (w, folder)
 }
 
@@ -989,26 +995,19 @@ fn a_finding_about_a_file_of_a_project_that_is_gone_keeps_its_own_words_and_is_n
     // A full check discovers `dev/vanished` as a new checkout and opens a finding for each file.
     let absent = dir.join("absent");
     crate::check::run(&crate::check::Args {
-        store: w.store.clone(),
         machine: "mac".into(),
-        brew: None,
         brew_input: Some(dir.join("brew.json")),
         servers_input: Some(dir.join("servers")),
-        home: w.home.clone(),
         checkouts_root: Some(w.home.clone()),
         sessions_root: Some(absent.clone()),
         tailscale: Some(absent.clone()),
         dscl: Some(PathBuf::from(crate::common::DSCL)),
+        crontab: Some(PathBuf::from(crate::common::CRONTAB)),
         threats_input: Some(absent.clone()),
         osv_crates_input: Some(absent.clone()),
         osv_npm_input: Some(absent.clone()),
         osv_pypi_input: Some(absent),
-        curl: None,
-        system_root: w.system_root.clone(),
-        indicators: None,
-        form: crate::answer::Form::Text,
-        #[cfg(debug_assertions)]
-        test_gate: None,
+        ..reader_args(&w)
     })
     .unwrap();
     let snapshot = || -> Vec<(String, String, String, String, Option<i32>)> {
@@ -1325,26 +1324,19 @@ fn a_checkout_that_comes_under_the_home_folder_is_watched_with_no_stream_started
     let absent = dir.join("absent");
     let run_check = || {
         crate::check::run(&crate::check::Args {
-            store: args.store.clone(),
             machine: "mac".into(),
-            brew: None,
             brew_input: Some(dir.join("brew.json")),
             servers_input: Some(absent.clone()),
-            home: args.home.clone(),
             checkouts_root: Some(args.home.clone()),
             sessions_root: Some(absent.clone()),
             tailscale: Some(absent.clone()),
             dscl: Some(PathBuf::from(crate::common::DSCL)),
+            crontab: Some(PathBuf::from(crate::common::CRONTAB)),
             threats_input: Some(absent.clone()),
             osv_crates_input: Some(absent.clone()),
             osv_npm_input: Some(absent.clone()),
             osv_pypi_input: Some(absent.clone()),
-            curl: None,
-            system_root: args.system_root.clone(),
-            indicators: None,
-            form: crate::answer::Form::Text,
-            #[cfg(debug_assertions)]
-            test_gate: None,
+            ..reader_args(&args)
         })
         .unwrap();
     };
