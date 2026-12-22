@@ -1335,6 +1335,59 @@ mod tests {
         );
     }
 
+    /// No false calm: a reading of the trusted certificates that failed, either of the two, is told
+    /// with its reason under that kind, one of the accounts under theirs, and neither under the
+    /// other.
+    #[test]
+    fn a_failed_reading_of_the_trusted_certificates_or_the_accounts_is_told_under_its_own_kind() {
+        let mut r = status(vec![], vec![]);
+        r.this_mac.as_mut().unwrap().fresh = true;
+        for (reader, own, other) in [
+            (watched::TRUST_ADMIN, watched::TRUST, covered::ACCOUNTS),
+            (watched::TRUST_USER, watched::TRUST, covered::ACCOUNTS),
+            (crate::accounts::READER, covered::ACCOUNTS, watched::TRUST),
+        ] {
+            let reason = format!("invented failure of {reader}");
+            let known = v1::Known {
+                coverage: vec![v1::Coverage {
+                    reader: reader.to_string(),
+                    kind: own.to_string(),
+                    scope_text: MAC.to_string(),
+                    completeness: v1::Completeness::None as i32,
+                    reason_text: Some(reason.clone()),
+                    observed_at: Some(NOW - 30),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let said = section(&r, &known, own);
+            assert!(said.contains(&reason), "{said}");
+            let said = section(&r, &known, other);
+            assert!(!said.contains(&reason), "{said}");
+        }
+    }
+
+    /// The count of accounts speaks for now: it is given only while the check that made it is
+    /// fresh. The count of the trusted certificates is of lists, and is never given as one of
+    /// accounts.
+    #[test]
+    fn a_count_of_accounts_is_given_only_while_its_check_is_fresh_and_never_for_the_certificates() {
+        let shows = |what: &str, fresh: bool| {
+            let mut r = status(vec![], vec![]);
+            let mac = r.this_mac.as_mut().unwrap();
+            mac.fresh = fresh;
+            mac.watched.push(v1::WatchedThing {
+                what: what.to_string(),
+                count: 747,
+                how: "hourly".to_string(),
+            });
+            section(&r, &v1::Known::default(), what).contains("747")
+        };
+        assert!(shows(covered::ACCOUNTS, true));
+        assert!(!shows(covered::ACCOUNTS, false));
+        assert!(!shows(watched::TRUST, true));
+    }
+
     #[test]
     fn why_the_counts_of_ways_may_be_short_is_what_the_reading_said_cut_where_it_is_shown() {
         // A reading's reason is its source's words, whole in the message: on the page a secret
