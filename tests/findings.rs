@@ -311,7 +311,7 @@ fn a_place_where_code_runs_by_itself_is_read_whole_with_what_changed_and_what_it
     assert_eq!(whole["where_text"], "~/dev/shop/.vscode/tasks.json");
     assert_eq!(
         whole["evidence"],
-        json!({ "place_changed": { "change": "new", "presence_only": false, "read_as_before_at": null, "runs": [], "started_by": [], "attributes_only": false } })
+        json!({ "place_changed": { "change": "new", "presence_only": false, "read_as_before_at": null, "runs": [], "started_by": [], "attributes_only": false, "proxy": null } })
     );
     let rests = whole["rests_on"].as_array().unwrap();
     assert!(
@@ -385,7 +385,7 @@ fn a_place_where_code_runs_by_itself_is_read_whole_with_what_changed_and_what_it
     let rests = again["rests_on"].as_array().unwrap();
     assert_eq!(
         again["evidence"],
-        json!({ "place_changed": { "change": "changed", "presence_only": false, "read_as_before_at": null, "runs": [], "started_by": [], "attributes_only": false } })
+        json!({ "place_changed": { "change": "changed", "presence_only": false, "read_as_before_at": null, "runs": [], "started_by": [], "attributes_only": false, "proxy": null } })
     );
     assert_eq!(again["first_seen_at"], rests[0]["recorded_at"]);
     assert_eq!(again["last_seen_at"], rests[rests.len() - 1]["recorded_at"]);
