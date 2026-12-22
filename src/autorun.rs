@@ -79,6 +79,7 @@ pub enum Scope {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Format {
     Strict,
+    Toml,
     /// Comments, and no trailing comma: `JSON.parse` after comments are stripped.
     Comments,
     /// Comments and trailing commas: VS Code's reader.
@@ -135,6 +136,7 @@ pub enum Part {
     /// The whole file's checksum, without interpreting its contents.
     Bytes,
     /// JSON pointers into a file of this format; a `*` in a segment is any run of characters.
+    /// `!` before a pointer, with no `*`, leaves that value out of the selected one it is in.
     /// Then the keys of those at which an empty value adds nothing.
     Select(Format, &'static [&'static str], Empties),
     Present,
@@ -342,6 +344,31 @@ const PACKAGE_SCRIPTS: &[&str] = &[
 ];
 /// Every MCP server a file declares, each whole: command, arguments, environment, address.
 const MCP_SERVERS: &[&str] = &["/mcpServers/*"];
+/// What Codex takes from a project's settings: servers, hooks, plugins, which bring both, where
+/// plugins come from, and the environment of the commands it runs.
+const CODEX: &[&str] = &[
+    "/mcp_servers/*",
+    "/hooks",
+    "/plugins/*",
+    "/marketplaces/*/source",
+    "/marketplaces/*/ref",
+    "/shell_environment_policy/set",
+];
+/// The same in the user's settings, with the command helpers Codex ignores in a project. Codex
+/// writes there which hooks the person trusted or turned off.
+const CODEX_USER: &[&str] = &[
+    "/mcp_servers/*",
+    "/hooks",
+    "!/hooks/state",
+    "/plugins/*",
+    "/marketplaces/*/source",
+    "/marketplaces/*/ref",
+    "/shell_environment_policy/set",
+    "/notify",
+    "/model_providers/*/auth",
+    "/model_providers/*/gateway_oauth",
+    "/otel/headers_helper",
+];
 /// Gemini CLI: servers it starts, hooks, and what runs or is allowed without asking.
 const GEMINI: &[&str] = &[
     "/mcpServers/*",
@@ -657,7 +684,7 @@ const AUTH_PLUGINS: &str =
 /// exists: what it holds is the baseline, as at an install, and in checkouts it is told once
 /// (`baseline.rs`).
 #[rustfmt::skip]
-pub static POINTS: [Point; 109] = [
+pub static POINTS: [Point; 111] = [
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::Home, &["Library/LaunchAgents"], Entries, LAUNCHD) },
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::System, &["Library/LaunchAgents"], Entries, LAUNCHD) },
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::System, &["Library/LaunchDaemons"], Entries, LAUNCHD) },
@@ -731,7 +758,8 @@ pub static POINTS: [Point; 109] = [
     row(&["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", ".claude/rules", "AGENTS.md", "GEMINI.md", ".cursor/rules", ".github/copilot-instructions.md"], Present, AgentEvent, "coding agents", Never, (None, "medium", "low"), "https://pillar.security/blog/new-vulnerability-in-github-copilot-and-cursor-how-hackers-can-weaponize-code-agents"),
     row(&[".cursor/mcp.json"], Select(CommentsAndCommas, MCP_SERVERS, &[]), StartAgent, "Cursor", OncePerContent, (EVENT, "high", "medium"), "https://cursor.com/docs/context/mcp"),
     row(&[".cursor/hooks.json"], Select(CommentsAndCommas, &["/hooks"], CURSOR_EMPTY), StartAgent, "Cursor", DependsOnSetting, (EVENT, "high", "medium"), "https://cursor.com/docs/agent/hooks"),
-    row(&[".codex/config.toml", ".codex/hooks.json"], Present, StartAgent, "Codex", OncePerFolder, (EVENT, "high", "medium"), "https://learn.chatgpt.com/docs/config-file/config-reference; https://learn.chatgpt.com/docs/hooks"),
+    row(&[".codex/config.toml"], Select(Toml, CODEX, CURSOR_EMPTY), StartAgent, "Codex", OncePerFolder, (EVENT, "high", "medium"), "https://learn.chatgpt.com/docs/config-file/config-reference"),
+    row(&[".codex/hooks.json"], Select(Strict, &["/hooks"], CURSOR_EMPTY), StartAgent, "Codex", OncePerFolder, (EVENT, "high", "medium"), "https://learn.chatgpt.com/docs/hooks"),
     row(&[".gemini/settings.json"], Select(Comments, GEMINI, GEMINI_EMPTY), StartAgent, "Gemini CLI", DependsOnSetting, (EVENT, "high", "medium"), "https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/trusted-folders.md"),
     row(&[".env", ".gemini/.env"], Present, StartAgent, "Gemini CLI", DependsOnSetting, (EVENT, "medium", "low"), "https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/trusted-folders.md"),
     row(&[".kiro/hooks"], Present, AgentEvent, "Kiro", Never, (EVENT, "high", "medium"), "https://kiro.dev/docs/hooks/"),
@@ -794,7 +822,8 @@ pub static POINTS: [Point; 109] = [
     home(&[".gemini/settings.json"], Select(Comments, GEMINI, GEMINI_EMPTY), StartAgent, "Gemini CLI", Never, (EVENT, "high", "medium"), "https://geminicli.com/docs/reference/configuration/"),
     home(&[".claude/skills", ".claude/commands", ".claude/agents"], Present, AgentEvent, "Claude Code", Never, (EVENT, "high", "low"), "https://code.claude.com/docs/en/settings"),
     home(&[".continue/config.yaml"], Present, StartAgent, "Continue", Never, (EVENT, "high", "medium"), "https://docs.continue.dev/customize/deep-dives/configuration"),
-    home(&[".codex/config.toml"], Present, StartAgent, "Codex", Never, (EVENT, "high", "medium"), "https://learn.chatgpt.com/docs/config-file/config-reference"),
+    home(&[".codex/config.toml"], Select(Toml, CODEX_USER, CURSOR_EMPTY), StartAgent, "Codex", Never, (EVENT, "high", "medium"), "https://learn.chatgpt.com/docs/config-file/config-reference"),
+    home(&[".codex/hooks.json"], Select(Strict, &["/hooks"], CURSOR_EMPTY), StartAgent, "Codex", Never, (EVENT, "high", "medium"), "https://learn.chatgpt.com/docs/hooks"),
     // What Husky sources before every hook of every checkout: Husky 9 the first, unless
     // `XDG_CONFIG_HOME` names another folder, and Husky 8 the second.
     home(&[".config/husky/init.sh", ".huskyrc"], Bytes, GitCommand, "Husky", Never, (None, "medium", "low"), "https://github.com/typicode/husky/blob/v9.1.7/husky; https://github.com/typicode/husky/blob/v8.0.3/husky.sh"),
@@ -1568,6 +1597,30 @@ pub const EQUAL_KEYS: &str = "two equal keys that tools read differently";
 /// Why a file is read whole: it starts with a byte order mark.
 pub const BOM: &str = "starts with a byte order mark, which the tools read differently";
 
+/// A TOML document as the value the selection walks. What JSON has no number for, a date or an
+/// integer past 64 bits, is its text.
+fn toml_value(value: toml::de::DeValue<'_>) -> Value {
+    use toml::de::DeValue;
+    match value {
+        DeValue::Table(t) => Value::Object(
+            t.into_iter()
+                .map(|(k, v)| (k.into_inner().into_owned(), toml_value(v.into_inner())))
+                .collect(),
+        ),
+        DeValue::Array(a) => {
+            Value::Array(a.into_iter().map(|v| toml_value(v.into_inner())).collect())
+        }
+        DeValue::String(s) => Value::String(s.into_owned()),
+        DeValue::Boolean(b) => Value::Bool(b),
+        DeValue::Integer(n) => i64::from_str_radix(n.as_str(), n.radix())
+            .map_or_else(|_| Value::String(n.to_string()), Value::from),
+        DeValue::Float(n) => (n.as_str().parse::<f64>().ok())
+            .and_then(serde_json::Number::from_f64)
+            .map_or_else(|| Value::String(n.to_string()), Value::Number),
+        DeValue::Datetime(d) => Value::String(d.to_string()),
+    }
+}
+
 /// Takes the parts at `keys` from a file in its tool's format, or says why it must be read
 /// whole. A value that is `null` is no part: no tool runs it. Nor is an empty value of the shape
 /// `empty` gives for its key (`Empties`).
@@ -1576,6 +1629,15 @@ pub fn select(bytes: &[u8], format: Format, keys: &[&str], empty: Empties) -> Se
         return Selected::Whole(BOM.to_string());
     }
     let read = match format {
+        // TOML refuses two equal keys, so no reader keeps a different one.
+        Toml => {
+            let table = match std::str::from_utf8(bytes).map(toml::de::DeTable::parse) {
+                Ok(Ok(table)) => table,
+                _ => return Selected::Whole("not TOML".to_string()),
+            };
+            let value = toml_value(toml::de::DeValue::Table(table.into_inner()));
+            return pick(Some(&value), None, keys, empty, |_| false);
+        }
         Strict => {
             if let Err(e) = serde_json::from_slice::<Value>(bytes) {
                 return Selected::Whole(format!("not strict JSON: {e}"));
@@ -1609,7 +1671,7 @@ fn pick(
     };
     let mut pointers = Vec::new();
     for seen in [Some(v), first].into_iter().flatten() {
-        for key in keys {
+        for key in keys.iter().filter(|k| !k.starts_with('!')) {
             expand(seen, key, String::new(), &mut pointers);
         }
     }
@@ -1618,9 +1680,17 @@ fn pick(
         if doubt(&pointer) {
             return Selected::Whole(EQUAL_KEYS.to_string());
         }
-        let Some(at) = v.pointer(&pointer) else {
+        let Some(mut at) = v.pointer(&pointer).cloned() else {
             continue;
         };
+        for left_out in keys.iter().filter_map(|k| k.strip_prefix('!')) {
+            let inside = left_out.strip_prefix(&pointer);
+            if let Some((parent, key)) = inside.and_then(|p| p.rsplit_once('/'))
+                && let Some(Value::Object(map)) = at.pointer_mut(parent)
+            {
+                map.remove(key);
+            }
+        }
         let adds_nothing = |shape| empty.iter().any(|&(k, s)| k == pointer && s == shape);
         if at.is_null()
             || at.as_object().is_some_and(serde_json::Map::is_empty) && adds_nothing(Empty::Object)
@@ -1628,7 +1698,7 @@ fn pick(
         {
             continue;
         }
-        let canonical = serde_json::to_vec(at).unwrap_or_default();
+        let canonical = serde_json::to_vec(&at).unwrap_or_default();
         let list = at
             .as_array()
             .is_some_and(|items| items.iter().all(Value::is_string));
@@ -2129,6 +2199,31 @@ mod tests {
     }
 
     #[test]
+    fn a_server_in_toml_has_the_canonical_value_of_the_same_json_and_a_broken_file_is_read_whole() {
+        let config = br#"
+            [hooks]
+            [mcp_servers.notes]
+            enabled = true
+            command = 'node'
+            args = ["notes.js"]
+            startup_timeout_sec = 3.5
+            tool_timeout_sec = 60
+            [mcp_servers.notes.env]
+            MODE = "quiet"
+        "#;
+        let canonical = r#"{"args":["notes.js"],"command":"node","enabled":true,"env":{"MODE":"quiet"},"startup_timeout_sec":3.5,"tool_timeout_sec":60}"#;
+        assert_eq!(
+            select(config, Toml, CODEX, CURSOR_EMPTY),
+            Selected::Values(vec![("/mcp_servers/notes".into(), hash(canonical), false)])
+        );
+        // A file that is not TOML is compared whole, as a JSON file that does not parse is.
+        assert!(matches!(
+            select(b"[mcp_servers.notes", Toml, CODEX, CURSOR_EMPTY),
+            Selected::Whole(_)
+        ));
+    }
+
+    #[test]
     fn a_selected_part_is_the_checksum_of_its_canonical_value_whatever_the_file_around_it() {
         // The rest of the file changes often and is not read; the order of keys and the
         // spacing of the value are not the part.
@@ -2524,10 +2619,19 @@ mod tests {
             crate::common::temp().join(format!("immunity-autorun-keys-{}", std::process::id()));
         let _removed = crate::common::Scratch::at(dir.clone());
         for p in POINTS.iter() {
-            let Select(_, keys, _) = p.part else { continue };
+            let Select(format, keys, _) = p.part else {
+                continue;
+            };
             let _ = std::fs::remove_dir_all(&dir);
             let mut file = Value::Object(Default::default());
-            for key in keys {
+            let mut toml = String::new();
+            let selected = || keys.iter().filter(|k| !k.starts_with('!'));
+            for key in selected() {
+                if format == Toml {
+                    let dotted = key[1..].replace('/', ".").replace('*', "x");
+                    toml.push_str(&format!("{dotted} = 'set {key}'\n"));
+                    continue;
+                }
                 let mut at = &mut file;
                 for segment in key.trim_start_matches('/').split('/') {
                     let segment = segment.replace('*', "x");
@@ -2541,9 +2645,19 @@ mod tests {
             }
             let path = dir.join(p.paths[0]);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+            let content = if format == Toml {
+                toml
+            } else {
+                file.to_string()
+            };
+            std::fs::write(&path, content).unwrap();
             let looked = look_all(p, [(dir.as_path(), "dev/a")].into_iter(), &dir);
-            assert_eq!(looked.look.entries.len(), keys.len(), "{}", p.name());
+            assert_eq!(
+                looked.look.entries.len(),
+                selected().count(),
+                "{}",
+                p.name()
+            );
             assert!(
                 looked
                     .look
