@@ -48,7 +48,7 @@
 //! leaves the rule not judged wherever a field it reads is not known; such a condition needs
 //! nothing of the prefilter, so the rule is asked wherever it could be.
 
-use super::{Condition, Logic, Schema};
+use super::{Condition, Kind, Logic, Schema};
 use crate::events::{FileEvent, ProcessStart, Signature};
 use crate::parents::Found;
 use serde_norway::{Mapping, Value};
@@ -57,8 +57,9 @@ use std::sync::OnceLock;
 
 /// Which fields an event does not know, or a rule reads: the parent's program, its arguments, and
 /// the effective parent (stood in for by macOS's responsible process), of a program start; and
-/// whether the process is signed and whether it is trusted, of a program start or a file event.
-pub type Unknown = u8;
+/// whether the process is signed and whether it is trusted, of a program start or a file event;
+/// and what `CONNECTION_FIELDS` says of a connection.
+pub type Unknown = u16;
 pub const PROGRAM: Unknown = 1;
 pub const ARGS: Unknown = 2;
 pub const EFFECTIVE_PARENT: Unknown = 4;
@@ -67,6 +68,13 @@ pub const TRUSTED: Unknown = 16;
 const PARENT_SIGNED: Unknown = 32;
 const PARENT_TRUSTED: Unknown = 64;
 const PARENT_IDS: Unknown = 128;
+const PROCESS: Unknown = 256;
+const DOMAIN: Unknown = 512;
+const ADDRESS_TO: Unknown = 1024;
+const PORT_TO: Unknown = 2048;
+const ADDRESS_FROM: Unknown = 4096;
+const PORT_FROM: Unknown = 8192;
+const TRANSPORT: Unknown = 16384;
 pub const SIGNER: Unknown = SIGNED | TRUSTED;
 pub const PARENT_SIGNER: Unknown = PARENT_SIGNED | PARENT_TRUSTED | PARENT_IDS;
 
@@ -89,9 +97,42 @@ const FIELDS: [(&str, Unknown); 14] = [
     ("process.code_signature.trusted", TRUSTED),
 ];
 
-/// Whether `name` is a field of an event that may be not known (`FIELDS`).
-pub fn may_be_not_known(name: &str) -> bool {
-    FIELDS.iter().any(|(n, _)| *n == name)
+/// The same of a connection: its process when it joined no program start, that start's parent and
+/// signer, the name, which only some connections carry, this Mac's end where the line gives
+/// none, and the transport where the protocol is another than TCP and UDP.
+const CONNECTION_FIELDS: [(&str, Unknown); 20] = [
+    ("process.executable", PROCESS),
+    ("process.name", PROCESS),
+    ("process.args", PROCESS),
+    ("process.args_count", PROCESS),
+    ("process.command_line", PROCESS),
+    ("user.id", PROCESS),
+    ("user.name", PROCESS),
+    ("process.code_signature.team_id", PROCESS),
+    ("process.code_signature.signing_id", PROCESS),
+    ("process.parent.executable", PROGRAM),
+    ("process.parent.name", PROGRAM),
+    ("process.code_signature.exists", SIGNED),
+    ("process.code_signature.trusted", TRUSTED),
+    ("destination.domain", DOMAIN),
+    ("destination.ip", ADDRESS_TO),
+    ("destination.address", ADDRESS_TO),
+    ("destination.port", PORT_TO),
+    ("source.ip", ADDRESS_FROM),
+    ("source.port", PORT_FROM),
+    ("network.transport", TRANSPORT),
+];
+
+fn fields(kind: Kind) -> &'static [(&'static str, Unknown)] {
+    match kind {
+        Kind::Connection => &CONNECTION_FIELDS,
+        Kind::Process | Kind::File => &FIELDS,
+    }
+}
+
+/// Whether `name` is a field of an event of `kind` that may be not known (`fields`).
+pub fn may_be_not_known(name: &str, kind: Kind) -> bool {
+    fields(kind).iter().any(|(n, _)| *n == name)
 }
 
 /// Which of `KEEPS` a field that may be not known (`FIELDS`) rests on, the group whose mark tells
@@ -149,11 +190,35 @@ pub fn of(s: &ProcessStart) -> Sides {
 /// What a file event does not know: what its signer leaves not known of the process that acted,
 /// on both sides. A file event that gives rules no process knows everything it gives.
 pub fn of_file(f: &FileEvent) -> Sides {
-    let open = f.signature().map_or(0, |sig| signer(sig, SIGNED, TRUSTED));
+    let open = match &f.connection {
+        Some(c) => of_connection(f, c),
+        None => f.signature().map_or(0, |sig| signer(sig, SIGNED, TRUSTED)),
+    };
     Sides {
         sure: open,
         possible: open,
     }
+}
+
+fn of_connection(f: &FileEvent, c: &crate::event_log::types::Connection) -> Unknown {
+    let went_out = c.direction == crate::event_log::types::Direction::Out;
+    let (address, port) = match went_out {
+        true => (ADDRESS_FROM, PORT_FROM),
+        false => (ADDRESS_TO, PORT_TO),
+    };
+    let signer = f.signature().map_or(0, |s| signer(s, SIGNED, TRUSTED));
+    [
+        (c.start.is_none(), PROCESS),
+        (c.parent.is_none(), PROGRAM),
+        (!went_out || c.remote_name.is_none(), DOMAIN),
+        (c.local_address.is_none(), address),
+        (c.local_port.is_none(), port),
+        (![6, 17].contains(&c.protocol), TRANSPORT),
+    ]
+    .iter()
+    .fold(signer, |open, (not, group)| {
+        open | if *not { *group } else { 0 }
+    })
 }
 
 /// Which of the signer's fields a signature leaves not known.
@@ -173,10 +238,10 @@ pub fn readable(s: &ProcessStart) -> bool {
     })
 }
 
-/// Which of the fields that may be not known the field a rule's key names is, under `schema`, a
-/// folded copy as its field; 0 for any other, and for such a field the schema does not give, which
-/// is absent on every event and so known.
-pub(super) fn group(schema: &Schema, key: &str) -> Unknown {
+/// Which of the fields that may be not known the field a rule's key names is, for events of
+/// `kind`, under `schema`, a folded copy as its field; 0 for any other, and for such a field the
+/// schema does not give, which is absent on every event and so known.
+pub(super) fn group(schema: &Schema, kind: Kind, key: &str) -> Unknown {
     let name = key.split('|').next().unwrap_or_default();
     let base = schema
         .folded
@@ -184,8 +249,9 @@ pub(super) fn group(schema: &Schema, key: &str) -> Unknown {
         .unwrap_or(name);
     let given = (schema.process.iter().map(|(n, _)| *n))
         .chain(schema.file.iter().map(|(n, _)| *n))
+        .chain(schema.connection.iter().map(|(n, _)| *n))
         .any(|n| n == base);
-    FIELDS
+    fields(kind)
         .iter()
         .find(|(n, _)| given && *n == base)
         .map_or(0, |(_, g)| *g)
@@ -251,6 +317,7 @@ pub(super) struct Bounds {
 #[derive(Default)]
 pub(super) struct Open {
     pub reads: Unknown,
+    kind: Option<Kind>,
     text: &'static str,
     /// One cell per non-empty subset of the groups this rule reads. A full table
     /// would reserve 255 cells even for a rule that reads none.
@@ -258,9 +325,9 @@ pub(super) struct Open {
 }
 
 impl Open {
-    /// What the rule `text`, read as `yaml` under `schema`, reads of the fields that may be not
-    /// known.
-    pub fn of(yaml: &Value, schema: &Schema, text: &'static str) -> Open {
+    /// What the rule `text` about events of `kind`, read as `yaml` under `schema`, reads of the
+    /// fields that may be not known.
+    pub fn of(yaml: &Value, schema: &Schema, kind: Option<Kind>, text: &'static str) -> Open {
         let reads = yaml["detection"]
             .as_mapping()
             .into_iter()
@@ -268,9 +335,12 @@ impl Open {
             .flat_map(|(_, selection)| maps(selection).unwrap_or_default())
             .flat_map(Mapping::keys)
             .filter_map(Value::as_str)
-            .fold(0, |r, key| r | group(schema, key));
+            .fold(0, |r, key| {
+                r | kind.map_or(0, |kind| group(schema, kind, key))
+            });
         Open {
             reads,
+            kind,
             text,
             bounds: std::iter::successors(Some(reads), |&set| {
                 set.checked_sub(1).map(|n| n & reads)
@@ -283,7 +353,7 @@ impl Open {
 
     fn bounds_of(&self, open: Unknown, schema: &Schema) -> Option<&Bounds> {
         self.bounds[&open]
-            .get_or_init(|| bounds(self.text, schema, open))
+            .get_or_init(|| bounds(self.text, schema, self.kind?, open))
             .as_ref()
     }
 
@@ -373,7 +443,7 @@ fn constant(field: &str) -> Value {
 
 /// The lower and upper rule of the rule `text` under `schema` where the fields `open` names are
 /// not known; `None` when the rule cannot be taken apart so.
-fn bounds(text: &str, schema: &Schema, open: Unknown) -> Option<Bounds> {
+fn bounds(text: &str, schema: &Schema, kind: Kind, open: Unknown) -> Option<Bounds> {
     let mut yaml: Value = serde_norway::from_str(text).ok()?;
     let detection = yaml["detection"].as_mapping()?.clone();
     let condition = yaml["detection"]["condition"].as_str()?.to_string();
@@ -388,7 +458,10 @@ fn bounds(text: &str, schema: &Schema, open: Unknown) -> Option<Bounds> {
         }
     }
     let polarity = Condition::parse(&condition, &stands)?;
-    let names = |key: &Value| key.as_str().is_some_and(|k| group(schema, k) & open != 0);
+    let names = |key: &Value| {
+        key.as_str()
+            .is_some_and(|k| group(schema, kind, k) & open != 0)
+    };
     let (mut lower, mut upper) = (detection.clone(), detection.clone());
     // The selections on both sides of `not`, each with its sure and its possible part.
     let mut both: Vec<(Value, [Value; 2])> = Vec::new();

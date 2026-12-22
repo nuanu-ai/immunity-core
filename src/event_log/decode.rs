@@ -1,6 +1,8 @@
 //! The decoder of one line of the log, and the instant an event's time names.
 
-use super::types::{FileEvent, Identity, LaunchItem, ProcessStart, Signed, SshSignIn, Users, Who};
+use super::types::{
+    Connection, FileEvent, Identity, LaunchItem, ProcessStart, Signed, SshSignIn, Users, Who,
+};
 use super::{FILE_KINDS, IDENTITY, Keeps, SCHEMA_VERSIONS, SCRIPT, SIGNATURE};
 use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
@@ -92,7 +94,11 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
         });
     }
     let Some(exec) = event.exec else {
-        return Ok(Line::Other);
+        // A line of the connections' folder is none of the collector's.
+        return Ok(match event.connection {
+            true => Line::Unreadable,
+            false => Line::Other,
+        });
     };
     let seq = m.seq_num.ok_or_else(|| changed("seq_num"))?;
     let start = start(m.time, m.process, exec).map_err(changed)?;
@@ -101,6 +107,96 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
         version: m.version,
         start: Box::new(start),
     })
+}
+
+/// One line of the connections' folder, as read.
+#[derive(Debug, PartialEq)]
+pub enum ConnectionLine {
+    /// The writer started at this time, and its numbering begins again after this number.
+    Started {
+        seq: u64,
+        time: i64,
+    },
+    /// A connection: its number, its time, and the event, or `None` when it could not be made out.
+    Connection {
+        seq: u64,
+        time: i64,
+        event: Option<Box<FileEvent>>,
+    },
+    Unreadable,
+}
+
+/// Reads one line of the connections' folder; its times are in milliseconds. Only what
+/// `docs/event-level.md` describes is read: a line of the collector's is not readable here.
+pub fn connection_line(bytes: &[u8]) -> ConnectionLine {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        schema_version: u64,
+        seq_num: u64,
+        time: String,
+        event: serde_json::Map<String, serde_json::Value>,
+    }
+    let read = || {
+        let e: Envelope = serde_json::from_slice(bytes).ok()?;
+        let (secs, nanos) = instant(&e.time)?;
+        let time = secs.checked_mul(1_000)? + i64::from(nanos / 1_000_000);
+        let mut event = e.event.into_iter();
+        let (key, body) = event.next()?;
+        let known = SCHEMA_VERSIONS.contains(&e.schema_version) && event.next().is_none();
+        match key.as_str() {
+            "started" if known => Some(ConnectionLine::Started {
+                seq: e.seq_num,
+                time,
+            }),
+            "connection" if known => Some(ConnectionLine::Connection {
+                seq: e.seq_num,
+                time,
+                event: connection(body).map(|c| {
+                    Box::new(FileEvent {
+                        timestamp: e.time,
+                        action: "connection",
+                        instigator: Identity {
+                            pid: Some(c.pid),
+                            pid_version: Some(c.pid_version),
+                            ..Identity::default()
+                        },
+                        connection: Some(Box::new(c)),
+                        ..FileEvent::default()
+                    })
+                }),
+            }),
+            _ => None,
+        }
+    };
+    read().unwrap_or(ConnectionLine::Unreadable)
+}
+
+/// A connection with its addresses in one form; `None` when a part it needs is missing or is not of
+/// its kind.
+fn connection(body: serde_json::Value) -> Option<Connection> {
+    let mut c: Connection = serde_json::from_value(body).ok()?;
+    c.remote_address = address(&c.remote_address)?;
+    if let Some(local) = &c.local_address {
+        c.local_address = Some(address(local)?);
+    }
+    c.remote_name = c.remote_name.filter(|n| !n.is_empty());
+    // What the core adds is never the writer's to give.
+    (c.args, c.parent) = (Vec::new(), None);
+    Some(c)
+}
+
+/// An address without its scope, an IPv4 one never as a mapped IPv6 one.
+fn address(text: &str) -> Option<String> {
+    let (address, scope) = match text.split_once('%') {
+        Some((address, scope)) => (address, Some(scope)),
+        None => (text, None),
+    };
+    let address = address.parse::<std::net::IpAddr>().ok()?;
+    let named = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    if scope.is_some_and(|s| !address.is_ipv6() || !named(s)) {
+        return None;
+    }
+    Some(address.to_canonical().to_string())
 }
 
 /// The file event a line of one of `FILE_KINDS` describes, as the filter writes it, or `None` when a part it needs is missing or is not an
@@ -142,6 +238,7 @@ fn file(
         attribute,
         launch_item,
         ssh_sign_in,
+        connection: None,
         executable: path(process.executable)?,
         instigator: process.audit_token.into_identity(process.start_time),
         signing_id: process.signing_id,
@@ -774,6 +871,8 @@ impl<'de> JsonKind<'de> for OptExec {
 struct RawEvent {
     files: [Option<Option<RawFile>>; FILE_KINDS.len()],
     exec: Option<Option<RawExec>>,
+    /// It has a key only a line of the connections' folder has.
+    connection: bool,
 }
 
 struct OptEvent;
@@ -794,6 +893,10 @@ impl<'de> JsonKind<'de> for OptEvent {
                 }
                 "openssh_login" => e.files[5] = Some(map.next_value_seed(Forgiving(OptFile))?),
                 "exec" => e.exec = Some(map.next_value_seed(Forgiving(OptExec))?),
+                "connection" | "started" => {
+                    e.connection = true;
+                    map.next_value::<SkipJson>()?;
+                }
                 _ => {
                     map.next_value::<SkipJson>()?;
                 }

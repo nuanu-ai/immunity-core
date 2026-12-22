@@ -457,6 +457,7 @@ fn each_loss_has_a_named_count_and_a_note_and_a_clean_day_has_neither() {
         said: None,
         reason: None,
         version: None,
+        connections: Default::default(),
         since_check: Tally::default(),
         last_day: Tally::default(),
         matches_last_day: BTreeMap::new(),
@@ -543,6 +544,7 @@ fn the_status_serves_the_series_ending_when_asked_and_the_words_a_surface_shows(
         said: None,
         reason: None,
         version: None,
+        connections: Default::default(),
         since_check: Tally::default(),
         last_day: Tally {
             starts: 7,

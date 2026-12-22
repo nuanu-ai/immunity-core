@@ -3,7 +3,7 @@
 // the contract; how a message is read is in `common.proto`.
 //
 // Values that will be added. A reader meets values of `FileAction`, `LaunchItemType`,
-// `SshSignInResult`, `SourceAddressType`, `ParentFound`, `ParentCause` and of a rule's `Level`, and cases of `Event`'s `body`, that it does not know: the core adds
+// `SshSignInResult`, `SourceAddressType`, `ConnectionDirection`, `ParentFound`, `ParentCause` and of a rule's `Level`, and cases of `Event`'s `body`, that it does not know: the core adds
 // them within version 1. It
 // treats one it does not know as something it cannot judge; a rule's level it does not know it
 // reads as the highest, as `common.proto` says, and that level never decides whether a match
@@ -60,6 +60,8 @@ message Event {
     FileEvent file_event = 2;
     // Since 1.79.0.
     SshSignIn ssh_sign_in = 3;
+    // Since 1.80.0.
+    Connection connection = 4;
   }
 }
 
@@ -414,4 +416,44 @@ enum SourceAddressType {
   SOURCE_ADDRESS_TYPE_IPV4 = 2;
   SOURCE_ADDRESS_TYPE_IPV6 = 3;
   SOURCE_ADDRESS_TYPE_NAMED_SOCKET = 4;
+}
+
+// A connection of a process of this Mac, as a writer outside the core gives it
+// (`docs/event-level.md`), with the program start it joined. Since 1.80.0.
+message Connection {
+  // As in ProgramStart.
+  optional int64 happened_at = 1;
+  optional uint32 happened_nanos = 2;
+  ConnectionDirection direction = 3;
+  // The IP protocol number: 6 for TCP, 17 for UDP.
+  uint32 protocol = 4;
+  // The address and the port of the other side, the address in its canonical form without a
+  // scope. Whole.
+  string remote_address_text = 5;
+  uint32 remote_port = 6;
+  // The port on this Mac. Absent when the writer did not know it.
+  optional uint32 local_port = 7;
+  // The name the connection was asked for by. Absent when the system gave none, which says
+  // nothing of whether there was one. Whole.
+  optional string remote_name_text = 8;
+  // The process, from the program start with its pid and pid version. When no such start is in the
+  // log, `executable_text` is empty and only `pid`, `pid_version` and `instance` are given.
+  Process process = 9;
+  // The arguments of that start, as `ProgramStart.args_text` and `ProgramStart.cuts`.
+  repeated string args_text = 10;
+  repeated Cut cuts = 11;
+  // The program of that start's parent. Absent when not known. Whole.
+  optional string parent_executable_text = 12;
+  // The address on this Mac, in the same form. Absent when the writer did not know it. Whole.
+  optional string local_address_text = 13;
+}
+
+// Which side opened a connection. `UNSPECIFIED`, or a value the reader does not know, is not
+// known. Since 1.80.0.
+enum ConnectionDirection {
+  CONNECTION_DIRECTION_UNSPECIFIED = 0;
+  // The other side: it came in to this Mac.
+  CONNECTION_DIRECTION_IN = 1;
+  // The process on this Mac.
+  CONNECTION_DIRECTION_OUT = 2;
 }

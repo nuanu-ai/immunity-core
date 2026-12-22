@@ -27,7 +27,7 @@ use crate::escaped::whole;
 use crate::events::{self, Arrival, Arrivals, AtLine, Evidence, Lacked};
 use crate::outcome::Outcome;
 use crate::secrets::Args;
-use crate::sigma::{self, Kind, Loaded, Meta, Placement, Reason, Rules};
+use crate::sigma::{self, Loaded, Meta, Placement, Reason, Rules};
 use crate::{answer, codesign, findings, known, store, verdict};
 use rusqlite::Connection;
 use std::collections::BTreeMap;
@@ -417,6 +417,7 @@ fn answered(
         }),
         not_judged: not_judged.values().map(|c| n(*c)).sum(),
         sequence_shadowed: n(shadowed),
+        connections: level.as_ref().map(|l| l.connections(now)),
     };
     let delay = delay.filter(|_| source.runs());
     answer.collector = Some(v1::Collector {
@@ -429,11 +430,15 @@ fn answered(
         std::array::from_fn(|_| Err(why.to_string()))
     };
     answer.unevaluated = match &level {
-        _ if matches!(source, events::Source::NotInstalled) => {
-            unevaluated(rules, &all_err(NOT_INSTALLED), None, None)
-        }
+        _ if matches!(source, events::Source::NotInstalled) => unevaluated(
+            rules,
+            &all_err(NOT_INSTALLED),
+            None,
+            None,
+            Some(NOT_INSTALLED),
+        ),
         _ if matches!(source, events::Source::Paused { .. }) => {
-            unevaluated(rules, &all_err(PAUSED), None, None)
+            unevaluated(rules, &all_err(PAUSED), None, None, Some(PAUSED))
         }
         Some(l) => {
             use rusqlite::OptionalExtension;
@@ -469,10 +474,23 @@ fn answered(
                             .unwrap_or_default()),
                     }
                 });
-            unevaluated(rules, &collects, Some(&l.arrivals), Some(&lacked))
+            let connected = l.connections_not_collected();
+            unevaluated(
+                rules,
+                &collects,
+                Some(&l.arrivals),
+                Some(&lacked),
+                connected.as_deref(),
+            )
         }
         // Before any reading of the level, nothing is known of what it records.
-        None => unevaluated(rules, &all_err(NOT_READ), Some(&Arrivals::default()), None),
+        None => unevaluated(
+            rules,
+            &all_err(NOT_READ),
+            Some(&Arrivals::default()),
+            None,
+            Some(NOT_READ),
+        ),
     };
     answer
         .unevaluated
@@ -614,7 +632,7 @@ fn happened(e: &Evidence) -> Option<(i64, u32)> {
 }
 
 use crate::event_log::files::{SensorDelay, sensor_delay};
-use crate::event_log::types::instance;
+use crate::event_log::types::{Direction, instance};
 
 /// A process the log gives the program of, and who it is as far as the log says.
 fn program(executable: &str, who: &events::Identity, run: Option<u64>) -> v1::Process {
@@ -822,6 +840,27 @@ fn event_with(
                 source_address_type: from_zero::<v1::SourceAddressType>(s.source_address_type),
                 instigator: Some(actor(f, run)),
             }),
+            Evidence::File(f) if let Some(c) = &f.connection => {
+                let args = parent_args(&c.args);
+                Body::Connection(v1::Connection {
+                    happened_at,
+                    happened_nanos,
+                    direction: match c.direction {
+                        Direction::In => v1::ConnectionDirection::In,
+                        Direction::Out => v1::ConnectionDirection::Out,
+                    } as i32,
+                    protocol: c.protocol.into(),
+                    remote_address_text: whole(&c.remote_address),
+                    remote_port: c.remote_port.into(),
+                    local_address_text: c.local_address.as_deref().map(whole),
+                    local_port: c.local_port.map(Into::into),
+                    remote_name_text: c.remote_name.as_deref().map(whole),
+                    process: Some(actor(f, run)),
+                    args_text: args.shown(whole),
+                    cuts: cuts(&args),
+                    parent_executable_text: c.parent.as_deref().map(whole),
+                })
+            }
             Evidence::File(f) => Body::FileEvent(v1::FileEvent {
                 happened_at,
                 happened_nanos,
@@ -849,8 +888,16 @@ pub(crate) fn rehydrate_start(
     parent: Option<&crate::parents::Parent>,
     responsible: Option<&std::sync::Arc<str>>,
 ) -> Result<usize, String> {
-    let Evidence::Start(s) = event else {
-        return Ok(0);
+    let s = match event {
+        Evidence::Start(s) => s,
+        // A connection's row names the start it joined.
+        Evidence::File(f) if f.connection.is_some() => {
+            let Some((at, parent)) = parent.and_then(|p| Some((p.at.as_ref()?, &p.program))) else {
+                return Ok(0);
+            };
+            return crate::parents::rejoin(root, f, at, parent.clone());
+        }
+        Evidence::File(_) => return Ok(0),
     };
     let mut len = 0;
     if let Some(p) = parent {
@@ -958,7 +1005,8 @@ fn collector(
 /// the core's latest reading says of what a collector may keep, so that a rule that reads one
 /// that does not arrive judges nothing; `lacked` what the lines this answer judged did not give,
 /// so that a rule that was not asked about some of them, or was asked without what it reads, is
-/// named whatever the store says. Both `None` when no collector is installed.
+/// named whatever the store says, both `None` when no collector is installed; and `connections` why
+/// connections are not collected.
 ///
 /// What this list says rests on the lines read: the store can only add to it. A reading older
 /// than the lines, as after a downgrade with the app closed, never makes a stretch whose lines
@@ -968,6 +1016,7 @@ fn unevaluated(
     collects: &[Result<(), String>; events::FILE_KINDS.len()],
     arrivals: Option<&Arrivals>,
     lacked: Option<&Lacked>,
+    connections: Option<&str>,
 ) -> Vec<v1::Unevaluated> {
     let not_arriving = arrivals.map_or(0, Arrivals::not_arriving);
     let lacked_of = |l: &Loaded| {
@@ -1003,9 +1052,11 @@ fn unevaluated(
         .filter_map(|l| {
             // For a rule a translated set did not take, what the translation said of it.
             let said = l.detail.map(str::to_string);
-            let missing_file = (l.kind == Some(Kind::File))
-                .then(|| missing_file_detail(l.file_kinds))
-                .flatten();
+            let missing_file = match l.file_kinds & events::CONNECTION {
+                0 => None,
+                _ => connections.map(str::to_string),
+            }
+            .or_else(|| missing_file_detail(l.file_kinds));
             let (why, fields, detail): (Why, Vec<String>, Option<String>) =
                 match (&l.placement, missing_file) {
                     (Placement::NotEvaluated(r), _) => match r {

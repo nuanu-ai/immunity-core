@@ -187,6 +187,7 @@ pub(crate) fn level(last_day: Tally) -> Level {
         said: None,
         reason: None,
         version: None,
+        connections: Default::default(),
         since_check: Tally::default(),
         last_day,
         matches_last_day: BTreeMap::new(),

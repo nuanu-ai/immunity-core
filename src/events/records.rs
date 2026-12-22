@@ -3,8 +3,8 @@
 
 use super::counts::give_gone;
 use super::{EVIDENCE, HOUR, READER};
-use crate::event_log::decode::{Line, instant};
-use crate::event_log::files::{Held, PREFIX, SUFFIX, key_of, line_at};
+use crate::event_log::decode::{ConnectionLine, Line, connection_line, instant};
+use crate::event_log::files::{CONNECTIONS_PREFIX, Held, PREFIX, SUFFIX, key_of, line_at};
 use crate::event_log::types::{FileEvent, ProcessStart};
 use crate::sigma::{Judgement, Meta, Rules, Subject};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -211,7 +211,20 @@ impl Matched {
                 s.responsible_program.clone(),
                 crate::sigma::unknown::of(s).sure,
             ),
-            Subject::File(f) => (None, None, crate::sigma::unknown::of_file(f).sure),
+            // A connection's row says where the start it joined is, and that start's parent.
+            Subject::File(f) => {
+                let start = f
+                    .connection
+                    .as_ref()
+                    .and_then(|c| Some((c, c.start.clone()?)));
+                let start = start.map(|(c, at)| RecordedParent {
+                    found: crate::parents::Found::OwnStart,
+                    program: c.parent.as_deref().map(Arc::from),
+                    cause: None,
+                    at: Some(at),
+                });
+                (start, None, crate::sigma::unknown::of_file(f).sure)
+            }
         };
         let why = |reads| crate::sigma::unknown::why(reads, sure);
         let single = (judged.matched.iter().map(|m| (m.meta, None, Vec::new()))).chain(
@@ -683,6 +696,12 @@ fn keep_event(
                     .as_ref()
                     .map(|i| json!(i).to_string())
                     .or_else(|| f.ssh_sign_in.as_ref().map(|s| json!(s).to_string()))
+                    .or_else(|| {
+                        let mut c = f.connection.as_deref()?.clone();
+                        // Kept cut, as a start's own are.
+                        c.args = crate::secrets::Args::raw(&c.args).store();
+                        Some(json!(c).to_string())
+                    })
                     .or_else(|| f.attribute.clone()),
             ],
         ),
@@ -712,14 +731,11 @@ pub struct LineAt {
 /// and `.jsonl`, the file's generation and the offset, such as
 /// `20261004T000013-20261004T000000-17-4096`, or `20261004T00-17-4096` in a file an earlier
 /// collector named by its hour. The core's own words, for a reader to keep and compare whole; a
-/// verdict reads it back.
+/// verdict reads it back. A file of connections keeps its `connections-`.
 impl std::fmt::Display for LineAt {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let hour = self
-            .file
-            .strip_prefix(PREFIX)
-            .and_then(|n| n.strip_suffix(SUFFIX))
-            .unwrap_or(&self.file);
+        let hour = self.file.strip_prefix(PREFIX).unwrap_or(&self.file);
+        let hour = hour.strip_suffix(SUFFIX).unwrap_or(hour);
         write!(f, "{hour}-{}-{}", self.row, self.offset)
     }
 }
@@ -733,7 +749,11 @@ impl LineAt {
         // The generation and the offset are the last two parts: a file's name may hold a dash.
         let (rest, offset) = text.rsplit_once('-')?;
         let (name, row) = rest.rsplit_once('-')?;
-        let file = format!("{PREFIX}{name}{SUFFIX}");
+        let prefix = match name.starts_with(CONNECTIONS_PREFIX) {
+            true => "",
+            false => PREFIX,
+        };
+        let file = format!("{prefix}{name}{SUFFIX}");
         key_of(&file)?;
         // Each number is one the store can hold: SQLite's are signed 64 bits.
         let fits = |n: &str| n.parse::<u64>().ok().filter(|n| i64::try_from(*n).is_ok());
@@ -826,6 +846,14 @@ pub fn at_line(root: &Path, at: &LineAt, inode: u64, line: &str) -> Result<AtLin
         return Ok(AtLine::Gone);
     }
     let n = bytes.len() + 1;
+    if at.file.starts_with(CONNECTIONS_PREFIX) {
+        return Ok(match connection_line(&bytes) {
+            ConnectionLine::Connection { event: Some(e), .. } => {
+                AtLine::Event(Box::new(Evidence::File(*e)), n)
+            }
+            _ => AtLine::NoLine,
+        });
+    }
     Ok(match crate::event_log::decode::line(&bytes)? {
         Line::Exec { start, .. } => AtLine::Event(Box::new(Evidence::Start(*start)), n),
         Line::File {

@@ -282,7 +282,7 @@ fn completions(l: &Loaded, layout: &Layout, unknown: Unknown) -> Completions {
         let Some(key) = key.as_str() else {
             continue;
         };
-        let field = group(schema, key);
+        let field = group(schema, l.kind.unwrap(), key);
         if field & (PROGRAM | ARGS | (unknown & PARENT_SIGNER)) == 0 {
             continue;
         }

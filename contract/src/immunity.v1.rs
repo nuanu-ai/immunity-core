@@ -156,6 +156,18 @@ pub struct NotComputed {
     #[prost(string, tag = "2")]
     pub reason: ::prost::alloc::string::String,
 }
+/// A count since the latest finished full check, and over the last day. `last_day` is summed from
+/// rows that each hold what was read in ten seconds, so it may also hold what was read up to ten
+/// seconds before the day began.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Span {
+    #[prost(uint64, tag = "1")]
+    pub since_check: u64,
+    #[prost(uint64, tag = "2")]
+    pub last_day: u64,
+}
 /// Where a finding stands. `UNSPECIFIED`, or a value the reader does not know, is read as `open`.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
@@ -322,7 +334,7 @@ pub struct Rule {
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Event {
-    #[prost(oneof = "event::Body", tags = "1, 2, 3")]
+    #[prost(oneof = "event::Body", tags = "1, 2, 3, 4")]
     #[serde(flatten)]
     pub body: ::core::option::Option<event::Body>,
 }
@@ -339,6 +351,9 @@ pub mod event {
         /// Since 1.79.0.
         #[prost(message, tag = "3")]
         SshSignIn(super::SshSignIn),
+        /// Since 1.80.0.
+        #[prost(message, tag = "4")]
+        Connection(super::Connection),
     }
 }
 /// A process, as far as the collector keeps it. Only `executable_text` is always there; the rest
@@ -716,6 +731,55 @@ pub struct SshSignIn {
     #[prost(message, optional, tag = "9")]
     pub instigator: ::core::option::Option<Process>,
 }
+/// A connection of a process of this Mac, as a writer outside the core gives it
+/// (`docs/event-level.md`), with the program start it joined. Since 1.80.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Connection {
+    /// As in ProgramStart.
+    #[prost(int64, optional, tag = "1")]
+    pub happened_at: ::core::option::Option<i64>,
+    #[prost(uint32, optional, tag = "2")]
+    pub happened_nanos: ::core::option::Option<u32>,
+    #[prost(enumeration = "ConnectionDirection", tag = "3")]
+    #[serde(
+        serialize_with = "crate::enum_name::<ConnectionDirection, _>",
+        deserialize_with = "crate::enum_from_name::<ConnectionDirection, _>"
+    )]
+    pub direction: i32,
+    /// The IP protocol number: 6 for TCP, 17 for UDP.
+    #[prost(uint32, tag = "4")]
+    pub protocol: u32,
+    /// The address and the port of the other side, the address in its canonical form without a
+    /// scope. Whole.
+    #[prost(string, tag = "5")]
+    pub remote_address_text: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "6")]
+    pub remote_port: u32,
+    /// The port on this Mac. Absent when the writer did not know it.
+    #[prost(uint32, optional, tag = "7")]
+    pub local_port: ::core::option::Option<u32>,
+    /// The name the connection was asked for by. Absent when the system gave none, which says
+    /// nothing of whether there was one. Whole.
+    #[prost(string, optional, tag = "8")]
+    pub remote_name_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The process, from the program start with its pid and pid version. When no such start is in the
+    /// log, `executable_text` is empty and only `pid`, `pid_version` and `instance` are given.
+    #[prost(message, optional, tag = "9")]
+    pub process: ::core::option::Option<Process>,
+    /// The arguments of that start, as `ProgramStart.args_text` and `ProgramStart.cuts`.
+    #[prost(string, repeated, tag = "10")]
+    pub args_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(message, repeated, tag = "11")]
+    pub cuts: ::prost::alloc::vec::Vec<Cut>,
+    /// The program of that start's parent. Absent when not known. Whole.
+    #[prost(string, optional, tag = "12")]
+    pub parent_executable_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The address on this Mac, in the same form. Absent when the writer did not know it. Whole.
+    #[prost(string, optional, tag = "13")]
+    pub local_address_text: ::core::option::Option<::prost::alloc::string::String>,
+}
 /// How the parent of a program start was found. Values are added within version 1;
 /// `UNSPECIFIED`, or a value the reader does not know, is read as not found.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1039,6 +1103,43 @@ impl SourceAddressType {
             "SOURCE_ADDRESS_TYPE_IPV4" => Some(Self::Ipv4),
             "SOURCE_ADDRESS_TYPE_IPV6" => Some(Self::Ipv6),
             "SOURCE_ADDRESS_TYPE_NAMED_SOCKET" => Some(Self::NamedSocket),
+            _ => None,
+        }
+    }
+}
+/// Which side opened a connection. `UNSPECIFIED`, or a value the reader does not know, is not
+/// known. Since 1.80.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ConnectionDirection {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// The other side: it came in to this Mac.
+    #[serde(rename = "in")]
+    In = 1,
+    /// The process on this Mac.
+    #[serde(rename = "out")]
+    Out = 2,
+}
+impl ConnectionDirection {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "CONNECTION_DIRECTION_UNSPECIFIED",
+            Self::In => "CONNECTION_DIRECTION_IN",
+            Self::Out => "CONNECTION_DIRECTION_OUT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CONNECTION_DIRECTION_UNSPECIFIED" => Some(Self::Unspecified),
+            "CONNECTION_DIRECTION_IN" => Some(Self::In),
+            "CONNECTION_DIRECTION_OUT" => Some(Self::Out),
             _ => None,
         }
     }
@@ -1860,6 +1961,10 @@ pub struct Evaluated {
     /// while no sequence rule is loaded. Since 1.44.0.
     #[prost(uint64, tag = "18")]
     pub sequence_shadowed: u64,
+    /// Connections collected as events, as the status gives them: over its own spans, not since
+    /// `after`. Absent before any reading of the event level. Since 1.80.0.
+    #[prost(message, optional, tag = "19")]
+    pub connections: ::core::option::Option<Connections>,
 }
 /// How many program starts had their parent found each way (`ParentFound`). Since 1.42.0.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -2110,6 +2215,49 @@ pub struct Unevaluated {
     /// together, it could not judge for that reason. Since 1.68.0.
     #[prost(uint64, optional, tag = "12")]
     pub events: ::core::option::Option<u64>,
+}
+/// Connections collected as events, from a writer outside the core (`docs/event-level.md`). In its
+/// counts `since_check` is since the latest full check read the log, its own reading included, and
+/// `last_day` is counted by whole hours, so it may hold up to an hour more. Since 1.80.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Connections {
+    /// The event level runs, the writer's folder is there and a line of it was read.
+    #[prost(bool, tag = "1")]
+    pub collected: bool,
+    /// Why not, in the core's words. Absent when they are collected.
+    #[prost(string, optional, tag = "2")]
+    pub not_collected_reason: ::core::option::Option<::prost::alloc::string::String>,
+    /// The time of the first line read, and of the latest: a writer that stopped shows by it.
+    #[prost(int64, optional, tag = "3")]
+    pub since_at: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "4")]
+    pub last_line_at: ::core::option::Option<i64>,
+    #[prost(message, optional, tag = "5")]
+    pub events: ::core::option::Option<Span>,
+    /// Lines missing from the numbering; times the writer started again or the numbering fell back,
+    /// each a loss of unknown size; and lines that could not be read.
+    #[prost(message, optional, tag = "6")]
+    pub lost: ::core::option::Option<Span>,
+    #[prost(message, optional, tag = "7")]
+    pub unknown_losses: ::core::option::Option<Span>,
+    #[prost(message, optional, tag = "8")]
+    pub unreadable_lines: ::core::option::Option<Span>,
+    /// Connections whose pid and pid version joined no program start in the log: a rule that needs
+    /// their process does not match them.
+    #[prost(message, optional, tag = "9")]
+    pub without_program_start: ::core::option::Option<Span>,
+    /// Connections some rule could neither match nor rule out, since something it reads of them, such
+    /// as the process or the name, is not known. No row of the record holds them.
+    #[prost(message, optional, tag = "10")]
+    pub not_judged: ::core::option::Option<Span>,
+    /// The latest span not collected, of the losses of unknown size: from the last line before it to
+    /// the first after.
+    #[prost(int64, optional, tag = "11")]
+    pub not_collected_from_at: ::core::option::Option<i64>,
+    #[prost(int64, optional, tag = "12")]
+    pub not_collected_until_at: ::core::option::Option<i64>,
 }
 /// Why a rule could not judge a start. Values are added within version 1; one the reader does not
 /// know is read as not judged for a reason it cannot judge.
@@ -2409,7 +2557,7 @@ pub enum UnevaluatedReason {
     InPart = 5,
     /// A rule for file events, and the collector here is not installed or not established to
     /// record them; or a rule that reads what the collector here does not keep, its fields in
-    /// `fields_text`.
+    /// `fields_text`. Since 1.80.0 also a rule for connections where they are not collected as events.
     #[serde(rename = "not_collected")]
     NotCollected = 6,
     /// The four below are a translation's reasons for not taking a rule of a set translated into
@@ -4825,6 +4973,12 @@ pub struct RulesNow {
     /// How many rules matched in the last day.
     #[prost(uint64, optional, tag = "16")]
     pub matched_last_day_total: ::core::option::Option<u64>,
+    /// The rules for connections evaluated in full, and of them those that watch now, which are among
+    /// `watching_rules`. The second is absent before any reading of the event level. Since 1.80.0.
+    #[prost(uint64, tag = "17")]
+    pub connection_rules: u64,
+    #[prost(uint64, optional, tag = "18")]
+    pub watching_connection_rules: ::core::option::Option<u64>,
 }
 /// A rule evaluated in full that does not watch while the level runs.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -5127,18 +5281,9 @@ pub struct EventLevel {
     pub sensor_delay_seconds: ::core::option::Option<u64>,
     #[prost(int64, optional, tag = "36")]
     pub sensor_delay_at: ::core::option::Option<i64>,
-}
-/// A count since the latest finished full check, and over the last day. `last_day` is summed from
-/// rows that each hold what was read in ten seconds, so it may also hold what was read up to ten
-/// seconds before the day began.
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct Span {
-    #[prost(uint64, tag = "1")]
-    pub since_check: u64,
-    #[prost(uint64, tag = "2")]
-    pub last_day: u64,
+    /// Connections collected as events. Since 1.80.0.
+    #[prost(message, optional, tag = "37")]
+    pub connections: ::core::option::Option<Connections>,
 }
 /// File events, as the event level records them: `create`, `rename`, `deleteextattr`,
 /// `gatekeeper_user_override`, `btm_launch_item_add` and `openssh_login`.
@@ -6391,6 +6536,9 @@ pub enum NotWatchingReason {
     /// Lines gave what it reads values and then stopped: the collector no longer fills it.
     #[serde(rename = "no_longer_arriving")]
     NoLongerArriving = 5,
+    /// A rule for connections, and they are not collected as events (`Connections`). Since 1.80.0.
+    #[serde(rename = "connections_not_collected")]
+    ConnectionsNotCollected = 6,
 }
 impl NotWatchingReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -6407,6 +6555,9 @@ impl NotWatchingReason {
             Self::KeptNeverFilled => "NOT_WATCHING_REASON_KEPT_NEVER_FILLED",
             Self::NotYetKnown => "NOT_WATCHING_REASON_NOT_YET_KNOWN",
             Self::NoLongerArriving => "NOT_WATCHING_REASON_NO_LONGER_ARRIVING",
+            Self::ConnectionsNotCollected => {
+                "NOT_WATCHING_REASON_CONNECTIONS_NOT_COLLECTED"
+            }
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -6422,6 +6573,9 @@ impl NotWatchingReason {
             "NOT_WATCHING_REASON_KEPT_NEVER_FILLED" => Some(Self::KeptNeverFilled),
             "NOT_WATCHING_REASON_NOT_YET_KNOWN" => Some(Self::NotYetKnown),
             "NOT_WATCHING_REASON_NO_LONGER_ARRIVING" => Some(Self::NoLongerArriving),
+            "NOT_WATCHING_REASON_CONNECTIONS_NOT_COLLECTED" => {
+                Some(Self::ConnectionsNotCollected)
+            }
             _ => None,
         }
     }
@@ -6446,7 +6600,7 @@ pub enum ThisMacState {
     /// level is installed and records no program start (refused, failing or silent); or it runs and
     /// lost part of what it was to record in a reading since the latest finished full check, or,
     /// when none has finished, in a reading still kept, which is one of the last two days or one
-    /// since the start of a check that has not finished: starts or file events missing from the
+    /// since the start of a check that has not finished: starts, file events or connections missing from the
     /// numbering, a restart, lines it could not read, a log file deleted before it was read. A log
     /// file the cap deleted after it was read is no loss. `not_covered`, or the counts `since_check`
     /// of `event_level`, say which.
@@ -6622,6 +6776,9 @@ pub struct Rules {
     pub events: ::prost::alloc::string::String,
     #[prost(string, tag = "6")]
     pub file_events: ::prost::alloc::string::String,
+    /// The same for connections. Since 1.80.0.
+    #[prost(string, tag = "16")]
+    pub connections: ::prost::alloc::string::String,
     #[prost(message, optional, tag = "7")]
     pub totals: ::core::option::Option<RuleTotals>,
     /// The rules evaluated in full, in part, and not at all. Within each, the most severe level
@@ -6686,6 +6843,9 @@ pub struct RuleSet {
     pub file_fields: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(message, optional, tag = "13")]
     pub totals: ::core::option::Option<RuleTotals>,
+    /// The fields its rules are given of a connection. Since 1.80.0.
+    #[prost(string, repeated, tag = "14")]
+    pub connection_fields: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]

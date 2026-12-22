@@ -3,6 +3,16 @@ use crate::events::{NEVER_FILLED, NO_LONGER, NOT_KEPT, NOT_YET_KNOWN};
 
 const NOW: i64 = 1_791_090_000;
 
+/// `super::unevaluated` where connections are collected.
+fn unevaluated(
+    rules: &Rules,
+    collects: &[Result<(), String>; events::FILE_KINDS.len()],
+    arrivals: Option<&Arrivals>,
+    lacked: Option<&Lacked>,
+) -> Vec<v1::Unevaluated> {
+    super::unevaluated(rules, collects, arrivals, lacked, None)
+}
+
 /// A reading of the log under `root` by the core, as `immunity run` makes one, into `store`.
 fn core_reads(store: &std::path::Path, root: &std::path::Path) {
     core_reads_at(store, root, NOW);

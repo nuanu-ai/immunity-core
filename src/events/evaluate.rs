@@ -71,6 +71,10 @@ pub(super) struct Into<'a> {
     /// is read; `None` once it was. A file with no whole line to read never moves it, so a reader
     /// with nothing to read never builds it.
     pub(super) place: Option<Placing<'a>>,
+    /// The connections not read yet, judged as the lines read pass their time (`connections`),
+    /// and the latest time read of the collector's log, in milliseconds.
+    pub(super) feed: Option<super::connections::Feed<'a>>,
+    pub(super) passed: &'a mut i64,
 }
 
 /// The file a reading reads, as `Table::place` takes it: the files as the latest look listed them,
@@ -85,11 +89,12 @@ impl Into<'_> {
     /// whole line read begins, `line` (empty for a line too long to keep), once. The state is built
     /// over the window before that line's time: what is pending then rests only on the events of
     /// the window (`sequences`). A line with no time gives no window, and every line is walked.
-    fn placed(&mut self, from: u64, line: &[u8]) -> std::io::Result<()> {
+    pub(super) fn placed(&mut self, from: u64, line: &[u8]) -> std::io::Result<()> {
         let Some(p) = self.place.take() else {
             return Ok(());
         };
         let window = self.window;
+        let stood = self.seq.clock();
         let mut walk = Walk {
             state: self.seq,
             rules: self.rules,
@@ -97,7 +102,12 @@ impl Into<'_> {
             window,
             from: window.and_then(|w| Some(crate::sequences::facts(line).time? - w)),
         };
-        self.parents.place(p.files, p.k, from, &mut walk)
+        self.parents.place(p.files, p.k, from, &mut walk)?;
+        // A walk reads no connection, and one may have been a step.
+        if self.seq.clock() != stood && self.rules.sequences_connect() {
+            self.lost_line();
+        }
+        Ok(())
     }
 
     /// Before a line's number is counted: when the line's file is of a run other than the one
@@ -158,9 +168,9 @@ impl Into<'_> {
     /// steps are fed to the sequences, and the event is counted when it is judged in a shadow.
     /// `begins` is where the event's line begins, `line` the line, its newline left out, and
     /// `named` the start time of the process its parent token names, when known.
-    fn add(
+    pub(super) fn add(
         &mut self,
-        judged: Judgement<'static>,
+        mut judged: Judgement<'static>,
         subject: Subject,
         begins: u64,
         line: &[u8],
@@ -177,6 +187,12 @@ impl Into<'_> {
                 line: line_hash(line).into(),
             };
             taken = (self.seq).steps(w, self.rules, &judged.steps, subject, named, &mut place);
+        }
+        // Nothing is kept of a connection that matched no rule: that one could not judge it is
+        // counted (`connections::Counts`).
+        if subject.kind() == crate::sigma::Kind::Connection {
+            judged.not_judged.clear();
+            taken.not_judged.clear();
         }
         let none = judged.matched.is_empty() && judged.not_judged.is_empty();
         if none && taken == crate::sequences::Taken::default() {
@@ -436,10 +452,9 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
         }
         let n = match next {
             Next::End => {
-                return Ok(Upto {
-                    to: at,
-                    full: false,
-                });
+                let upto = super::connections::settled(into);
+                let fed = super::connections::feed(into, upto, at, &[]).map_err(Stop::Io)?;
+                return Ok(Upto { to: at, full: !fed });
             }
             Next::Long(n) => {
                 into.batch.tally.unreadable += 1;
@@ -451,6 +466,12 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
             Next::Line(n) => n,
         };
         let begins = at;
+        if let Some(t) = crate::sequences::facts(&buf[..n - 1]).time {
+            if !super::connections::feed(into, t, at, &buf[..n - 1]).map_err(Stop::Io)? {
+                return Ok(Upto { to: at, full: true });
+            }
+            *into.passed = t.max(*into.passed);
+        }
         at += n as u64;
         judge_line(into, begins, n as u64, &buf[..n - 1])?;
     }

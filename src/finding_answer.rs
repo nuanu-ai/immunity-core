@@ -961,11 +961,16 @@ fn rule_events(
             let attribute: Option<String> = r.get(12)?;
             // The column holds what the kind of event adds (`rule_file_evidence`).
             let kept = attribute.as_deref();
+            let mut connection = None;
             let (attribute, launch_item, ssh_sign_in) = match action.as_str() {
                 "btm_launch_item_add" => {
                     (None, kept.and_then(|i| serde_json::from_str(i).ok()), None)
                 }
                 "openssh_login" => (None, None, kept.and_then(|s| serde_json::from_str(s).ok())),
+                "connection" => {
+                    connection = kept.and_then(|c| serde_json::from_str(c).ok());
+                    (None, None, None)
+                }
                 _ => (attribute, None, None),
             };
             let event = Evidence::File(FileEvent {
@@ -982,6 +987,7 @@ fn rule_events(
                 attribute,
                 launch_item,
                 ssh_sign_in,
+                connection,
                 executable: r.get(4)?,
                 signing_id: r.get(5)?,
                 team_id: r.get(6)?,

@@ -8412,6 +8412,68 @@ fn a_collector_that_lost_part_of_what_it_was_to_record_leaves_this_mac_watched_i
     assert_eq!(dir.status()["this_mac"]["state"], "watched");
 }
 
+#[test]
+fn a_loss_of_connections_leaves_this_mac_watched_in_part_while_their_folder_is_there() {
+    // As for the collector's own lines, until a later full check: a gap, a writer that started
+    // again, and a line that could not be read. A writer that only began is no loss.
+    let line = |seq: u64, event: Value| {
+        json!({"schema_version": 1, "seq_num": seq, "time": "2026-10-04T00:00:03.000003Z",
+            "event": event})
+        .to_string()
+            + "\n"
+    };
+    let one = |seq: u64| {
+        line(
+            seq,
+            json!({"connection": {"pid": 402, "pid_version": 9002, "direction": "out",
+                "protocol": 6, "remote_address": "203.0.113.5", "remote_port": 443}}),
+        )
+    };
+    let started = || line(0, json!({"started": {}}));
+    let folder = |dir: &Dir| dir.log().with_file_name("connections");
+    let with = |tag: &str, text: &str| {
+        let dir = Dir::new(tag);
+        dir.install();
+        dir.append("exec-20261004T00.jsonl", &exec(1));
+        std::fs::create_dir_all(folder(&dir)).unwrap();
+        let name = "connections-20261004T000013-20261004T000000.jsonl";
+        std::fs::write(folder(&dir).join(name), text).unwrap();
+        dir.run();
+        dir
+    };
+    let state = |dir: &Dir| dir.status()["this_mac"]["state"].clone();
+    for (tag, text, expected) in [
+        ("whole", started() + &one(1) + &one(2), "watched"),
+        ("gap", started() + &one(1) + &one(4), "watched_in_part"),
+        ("again", one(1) + &started() + &one(1), "watched_in_part"),
+        (
+            "unreadable",
+            one(1) + "no line\n" + &one(2),
+            "watched_in_part",
+        ),
+    ] {
+        let dir = with(&format!("connections-{tag}"), &text);
+        let r = dir.status();
+        assert_eq!(r["this_mac"]["state"], expected, "{tag}: {r:#}");
+        let given = &r["event_level"]["connections"];
+        assert_eq!(given["collected"], true, "{tag}");
+        let because: Vec<&Value> = (r["conditions"].as_array().into_iter().flatten())
+            .filter(|c| c["reason"] == "events_lost_since_check")
+            .collect();
+        assert_eq!(because.len(), usize::from(expected != "watched"), "{r:#}");
+    }
+    let dir = with("connections-checked", &(one(1) + &one(4)));
+    dir.run_apart();
+    let r = dir.status();
+    assert_eq!(r["this_mac"]["state"], "watched");
+    assert_eq!(r["event_level"]["connections"]["lost"]["last_day"], 2);
+    let dir = with("connections-gone", &(one(1) + &one(4)));
+    assert_eq!(state(&dir), "watched_in_part");
+    std::fs::remove_dir_all(folder(&dir)).unwrap();
+    dir.run_apart();
+    assert_eq!(state(&dir), "watched");
+}
+
 /// The status after a full check read a file of the log to its end, the cap deleted that file
 /// with a note of its size `unread` bytes off what was read, and a later full check read the
 /// next.

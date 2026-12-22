@@ -1,7 +1,7 @@
 //! The fields of an event the published rules read, under Sigma's names and under the Elastic
 //! Common Schema's, and which of them a line keeps.
 
-use crate::event_log::types::{FileEvent, ProcessStart};
+use crate::event_log::types::{Connection, Direction, FileEvent, ProcessStart};
 use crate::event_log::{IDENTITY, Keeps, SCRIPT, SIGNATURE};
 /// Where a line marks each of `KEEPS`, by the kind of event it is about: a program start carries
 /// all three, a file event who the process that acted is and its signer. Each is marked by one
@@ -435,7 +435,7 @@ impl FileEvent {
     /// one: none on a Gatekeeper override, where no process is given to rules.
     pub fn signature(&self) -> Option<Signature> {
         match self.action {
-            "create" | "rename" | "deleteextattr" => Some(signature(
+            "create" | "rename" | "deleteextattr" | "connection" => Some(signature(
                 self.signing_id.as_deref(),
                 self.team_id.as_deref(),
                 self.platform_binary,
@@ -526,3 +526,89 @@ pub const FILE_ECS_FIELDS: [(&str, FileTake); 12] = [
         f.signature().and_then(|s| boolean(s.trusted))
     }),
 ];
+
+/// The fields a connection gives the rules translated from Elastic's: those of its process from
+/// the program start it joined, as `ECS_FIELDS` gives them, and which of them are not known is in
+/// `crate::sigma::unknown`. The source is the side that opened it.
+pub const CONNECTION_ECS_FIELDS: [(&str, FileTake); 23] = [
+    ("event.type", |_, _| Some("start".into())),
+    ("event.action", |f, _| {
+        Some(match f.connection.as_ref()?.direction {
+            Direction::Out => "connection_attempted".into(),
+            Direction::In => "connection_accepted".into(),
+        })
+    }),
+    ("network.direction", |f, _| {
+        Some(match f.connection.as_ref()?.direction {
+            Direction::Out => "egress".into(),
+            Direction::In => "ingress".into(),
+        })
+    }),
+    ("network.transport", |f, _| {
+        match f.connection.as_ref()?.protocol {
+            6 => Some("tcp".into()),
+            17 => Some("udp".into()),
+            _ => None,
+        }
+    }),
+    ("destination.ip", |f, _| end(f, Direction::Out).0),
+    ("destination.address", |f, _| end(f, Direction::Out).0),
+    ("destination.port", |f, _| end(f, Direction::Out).1),
+    // The name is the other side's.
+    ("destination.domain", |f, _| {
+        let c = f.connection.as_ref()?;
+        (c.remote_name.clone()).filter(|_| c.direction == Direction::Out)
+    }),
+    ("source.ip", |f, _| end(f, Direction::In).0),
+    ("source.port", |f, _| end(f, Direction::In).1),
+    ("process.executable", |f, _| {
+        start(f).map(|_| f.executable.clone())
+    }),
+    ("process.name", |f, _| {
+        start(f).map(|_| basename(&f.executable).to_string())
+    }),
+    ("process.args", |f, _| nul_joined(&start(f)?.args)),
+    ("process.args_count", |f, _| {
+        Some(start(f)?.args.len().to_string())
+    }),
+    ("process.command_line", |f, _| joined(&start(f)?.args)),
+    ("process.parent.executable", |f, _| {
+        f.connection.as_ref()?.parent.clone()
+    }),
+    ("process.parent.name", |f, _| {
+        let c = f.connection.as_ref()?;
+        c.parent.as_deref().map(|p| basename(p).to_string())
+    }),
+    ("user.id", |f, _| {
+        f.instigator.user_id.map(|u| u.to_string())
+    }),
+    ("user.name", |f, _| f.instigator.user_id.and_then(user_name)),
+    ("process.code_signature.team_id", |f, _| f.team_id.clone()),
+    ("process.code_signature.signing_id", |f, _| {
+        f.signing_id.clone()
+    }),
+    ("process.code_signature.exists", |f, _| {
+        f.signature().and_then(|s| boolean(s.exists))
+    }),
+    ("process.code_signature.trusted", |f, _| {
+        f.signature().and_then(|s| boolean(s.trusted))
+    }),
+];
+
+/// The connection, when it joined a program start.
+fn start(f: &FileEvent) -> Option<&Connection> {
+    (f.connection.as_deref()).filter(|c| c.start.is_some())
+}
+
+/// The address and the port of the end that is the other side when the connection went `remote`,
+/// and this Mac's when it went the other way.
+fn end(f: &FileEvent, remote: Direction) -> (Option<String>, Option<String>) {
+    let Some(c) = &f.connection else {
+        return (None, None);
+    };
+    let (address, port) = match c.direction == remote {
+        true => (Some(c.remote_address.clone()), Some(c.remote_port)),
+        false => (c.local_address.clone(), c.local_port),
+    };
+    (address, port.map(|p| p.to_string()))
+}

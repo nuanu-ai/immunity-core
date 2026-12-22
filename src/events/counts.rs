@@ -703,6 +703,8 @@ fn kind_name(kind: crate::sigma::Kind) -> &'static str {
     match kind {
         crate::sigma::Kind::Process => "program_start",
         crate::sigma::Kind::File => "file_event",
+        // No line of a connection keeps one of them.
+        crate::sigma::Kind::Connection => "connection",
     }
 }
 
@@ -822,5 +824,6 @@ pub(super) fn left(tx: &Connection) -> rusqlite::Result<Left> {
         counted: row.and_then(|r| r.2),
         arrivals: arrivals(tx)?,
         pending: pending.map_or(0, |p| p as u64),
+        connections: super::connections::stored(tx)?,
     })
 }

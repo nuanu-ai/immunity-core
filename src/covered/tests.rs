@@ -713,6 +713,7 @@ fn missing_optional_file_event_kinds_while_recording_are_a_non_fault_limit_with_
         said: None,
         reason: None,
         version: None,
+        connections: Default::default(),
         since_check: Tally::default(),
         last_day: Tally::default(),
         matches_last_day: BTreeMap::new(),

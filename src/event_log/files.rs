@@ -55,6 +55,11 @@ pub const SWITCH_SOCKET: &str =
     "Library/Application Support/ai.nuanu.immunity.core/event-level/switch/sock";
 /// The log folder, under the system root.
 pub const LOG: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/log";
+/// The folder of the connections, beside the log's: a writer outside this repository writes its
+/// files there, `connections-<run>-<start>.jsonl`, each line as `docs/event-level.md` gives it.
+pub const CONNECTIONS: &str =
+    "Library/Application Support/ai.nuanu.immunity.core/event-level/connections";
+pub(crate) const CONNECTIONS_PREFIX: &str = "connections-";
 /// What `eslogger` prints, and what the root side's own scripts print, in the log folder.
 pub const ESLOGGER_SAID: &str = "eslogger.err";
 pub const SCRIPTS_SAID: &str = "scripts.err";
@@ -548,9 +553,12 @@ fn stamp(b: &[u8], t: usize) -> Option<u64> {
 
 /// Where a log file's name puts it (`Key`), for a name in exactly a form a collector writes,
 /// of a real date and time; `None` for any other name: such a file is not the collector's and
-/// is never read.
+/// is never read. A file of connections is named as a later collector's, with its own prefix.
 pub(crate) fn key_of(name: &str) -> Option<Key> {
-    let b = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?.as_bytes();
+    let b = (name.strip_prefix(PREFIX))
+        .or_else(|| name.strip_prefix(CONNECTIONS_PREFIX))?
+        .strip_suffix(SUFFIX)?
+        .as_bytes();
     let key = match b.len() {
         11 => Key {
             run: 0,
@@ -563,6 +571,14 @@ pub(crate) fn key_of(name: &str) -> Option<Key> {
         _ => return None,
     };
     key.real().then_some(key)
+}
+
+/// The folder, under the system root, a log file of this name lies in.
+fn folder_of(name: &str) -> &'static str {
+    match name.starts_with(CONNECTIONS_PREFIX) {
+        true => CONNECTIONS,
+        false => LOG,
+    }
 }
 
 /// Whether `YYYYMMDDHH` is an hour of a date: a month from 1 to 12, a day from 1 to 31, an hour
@@ -664,9 +680,14 @@ pub(crate) fn open_files_most() -> Option<libc::rlim_t> {
     (r == 0).then_some(most as libc::rlim_t)
 }
 
-/// The collector's log files in the log folder `dir`, in the order of their names, each told
-/// whether it is over (`LogFile::over`), and how many files there are not the collector's.
+/// The collector's log files in the log folder `dir` (`list_of`).
 pub(crate) fn list(dir: &Path) -> std::io::Result<(Vec<LogFile>, u64)> {
+    list_of(dir, PREFIX)
+}
+
+/// The log files in the folder `dir` whose names begin with `prefix`, in the order of their names,
+/// each told whether it is over (`LogFile::over`), and how many other files there are.
+pub(crate) fn list_of(dir: &Path, prefix: &str) -> std::io::Result<(Vec<LogFile>, u64)> {
     static RAISED: std::sync::Once = std::sync::Once::new();
     RAISED.call_once(raise_open_files);
     let mut files: Vec<LogFile> = Vec::new();
@@ -675,7 +696,7 @@ pub(crate) fn list(dir: &Path) -> std::io::Result<(Vec<LogFile>, u64)> {
         let name = entry?.file_name();
         // A log file's name is ASCII, so a name that is not text is another file.
         let name = name.to_string_lossy();
-        let Some(key) = key_of(&name) else {
+        let Some(key) = key_of(&name).filter(|_| name.starts_with(prefix)) else {
             let side = |s: &&str| name == *s || name.strip_suffix(".new") == Some(*s);
             if !SIDE_FILES.iter().any(side) {
                 foreign += 1;
@@ -742,7 +763,7 @@ pub enum Held {
 /// words.
 pub fn line_at(root: &Path, file: &str, inode: u64, offset: u64) -> Result<Held, String> {
     let failed = |e: &dyn std::fmt::Display| format!("{file} in the event level's log: {e}");
-    let dir = root.join(LOG);
+    let dir = root.join(folder_of(file));
     let opened = match std::fs::File::open(dir.join(file)) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Held::Gone),

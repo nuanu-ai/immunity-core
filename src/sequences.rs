@@ -199,7 +199,7 @@ impl Field {
 /// known the key would be taken for absent, and the step would never match, silently.
 fn field(name: &str, kind: Kind, schema: &Schema) -> Option<Field> {
     let given = |names: Vec<&str>| names.iter().position(|n| *n == name).map(Field::Given);
-    if crate::sigma::unknown::may_be_not_known(name) {
+    if crate::sigma::unknown::may_be_not_known(name, kind) {
         return None;
     }
     match (name, kind) {
@@ -208,9 +208,11 @@ fn field(name: &str, kind: Kind, schema: &Schema) -> Option<Field> {
         ("host.id" | "host.hostname" | "agent.id", _) => Some(Field::Host),
         ("process.pid", _) => Some(Field::Pid),
         ("process.parent.pid", Kind::Process) => Some(Field::ParentPid),
-        ("user.id", Kind::File) => Some(Field::User),
+        ("user.id", Kind::File | Kind::Connection) => Some(Field::User),
         (_, Kind::Process) => given(schema.process.iter().map(|(n, _)| *n).collect()),
-        (_, Kind::File) => given(schema.file.iter().map(|(n, _)| *n).collect()),
+        (_, Kind::File | Kind::Connection) => {
+            given(schema.acted(kind).iter().map(|(n, _)| *n).collect())
+        }
     }
 }
 
@@ -345,7 +347,8 @@ fn key(fields: &[Field], schema: &Schema, subject: Subject, named: Option<i64>) 
                 }
             }
             (Field::Given(i), Subject::File(e)) => {
-                match (schema.file.get(*i)).and_then(|(_, take)| take(e, &e.path)) {
+                match (schema.acted(subject.kind()).get(*i)).and_then(|(_, take)| take(e, &e.path))
+                {
                     Some(v) => value(&v),
                     None => return Keyed::Absent,
                 }
@@ -512,6 +515,12 @@ impl State {
     /// As before any line.
     pub fn reset(&mut self) {
         *self = State::default();
+    }
+
+    /// Takes in the time of an event of another log, read beside this one: its steps are taken at
+    /// its own time, and the clock and the numbering, which are this log's, stand.
+    pub fn beside(&mut self, at: i64) {
+        self.at = Some(at);
     }
 
     /// Takes in what a line's head says (`facts`), the line read in a file of the filter's run

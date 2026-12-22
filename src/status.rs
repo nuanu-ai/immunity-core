@@ -1693,12 +1693,19 @@ pub(crate) fn rules_now_of(
     let files = watching.is_some_and(|l| l.files_watched());
     let starts_whole = watching.is_none_or(|l| l.last_day.whole());
     let files_whole = watching.is_none_or(crate::events::Level::files_whole);
+    let connections_lost = watching.is_some_and(|l| !l.connections_whole(l.starts_by_hour.ends_at));
     let (judged, note) = match watching {
         None => (
             v1::Judged::None,
             Some("The event level is not running, so no event is judged now."),
         ),
         Some(_) => match (starts_whole, files_whole) {
+            (true, true) if connections_lost => (
+                v1::Judged::Part,
+                Some(
+                    "Over the last day some connections were lost or could not be read, so the rules judged only those that were read.",
+                ),
+            ),
             (true, true) => (v1::Judged::All, None),
             (false, true) => (
                 v1::Judged::Part,
@@ -1729,8 +1736,10 @@ pub(crate) fn rules_now_of(
         let level = watching?;
         if now.watches(l) {
             None
-        } else if l.kind == Some(Kind::File)
-            && (l.file_kinds == 0 || l.file_kinds & !now.files != 0)
+        } else if l.kind == Some(Kind::Connection) && !now.connections {
+            Some(("connections_not_collected", Vec::new()))
+        } else if l.kind != Some(Kind::Process)
+            && (l.file_kinds == 0 || l.file_kinds & !(now.files | crate::events::CONNECTION) != 0)
         {
             Some(("file_events_not_collected", Vec::new()))
         } else {
@@ -1748,7 +1757,9 @@ pub(crate) fn rules_now_of(
             .count()
     };
     let watching_file_rules = watching_of(Kind::File);
-    let watching_rules = watching_of(Kind::Process) + watching_file_rules;
+    let watching_connection_rules = watching_of(Kind::Connection);
+    let watching_rules =
+        watching_of(Kind::Process) + watching_file_rules + watching_connection_rules;
     let not_watching = evaluated
         .iter()
         .filter_map(|l| Some((l, l.meta.as_ref()?, unwatched(l)?)))
@@ -1774,6 +1785,8 @@ pub(crate) fn rules_now_of(
         file_rules: n(rules.evaluated(Kind::File)),
         watching_file_rules: level.map(|_| n(watching_file_rules)),
         file_events_collected: watching.map(|_| files),
+        connection_rules: n(rules.evaluated(Kind::Connection)),
+        watching_connection_rules: level.map(|_| n(watching_connection_rules)),
         not_watching,
         judged: judged as i32,
         judged_note: note.map(str::to_string),

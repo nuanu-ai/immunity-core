@@ -915,6 +915,7 @@ fn a_signer_value_of_the_wrong_shape_is_absent_and_the_line_is_still_read_judged
             v1::event::Body::ProgramStart(s) => s.instigator.unwrap(),
             v1::event::Body::FileEvent(f) => f.instigator.unwrap(),
             v1::event::Body::SshSignIn(s) => s.instigator.unwrap(),
+            v1::event::Body::Connection(c) => c.process.unwrap(),
         };
         let (_, team, platform, flags) = signer_of_binary(&p);
         assert_eq!((team, platform, flags), (None, None, None), "{p:?}");

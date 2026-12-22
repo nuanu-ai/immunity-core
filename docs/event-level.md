@@ -98,7 +98,7 @@ The path of a `btm_launch_item_add` is its `item_url`, or, where that is relativ
 
 A `pid` with its `pidversion` names one execution within a boot (`start_time` marks fork time; `exec` advances `pidversion`).
 
-Never written: process environments, file descriptors, and file contents. Not collected: files modified in place, closed, or deleted; `fork` and `exit`; and network connections (`eslogger` emits no network events).
+Never written: process environments, file descriptors, and file contents. Not collected: files modified in place, closed, or deleted; `fork` and `exit`; and network connections, which `eslogger` does not give and another writer can ([Connections](#connections)).
 
 Malformed or `path_truncated` file events become empty event objects with sequence numbers kept so the reader counts them as unreadable file events. Non-JSON lines (such as raw control characters), non-objects, lines without an event, a lone UTF-16 surrogate in a kept value, a kept field or the event's kind given twice, a number JSON does not allow or that is past what a double holds (such as `01` or `1e400`), and a line that begins with a byte-order mark become `{"unreadable":true}` and count once as unreadable. A lone surrogate in a value the filter skips, such as the environment, changes nothing. The filter never stops on a line it cannot read.
 
@@ -147,6 +147,37 @@ What the reader takes and refuses:
 
 The store keeps no copy of the log. It keeps counts, the place reached in each file, and for each match where its line is. Only a finding's evidence stores arguments from the log (the first match and up to five latest), with recognised secrets cut out before storage and again on output ([reference.md](reference.md#secrets-in-what-immunity-core-keeps-and-prints)). Rules are evaluated on the lines as written, in memory.
 
+## Connections
+
+`eslogger` gives no connections. A program outside this repository, such as a content filter, can write them as events, and Immunity Core reads them beside the collector's log while the event level is `running`. This section is the format such a writer has to produce.
+
+The folder is `/Library/Application Support/ai.nuanu.immunity.core/event-level/connections`, readable by the account Immunity Core runs as. Its files are named `connections-<run>-<start>.jsonl`, both in UTC as `YYYYMMDDTHHMMSS`: `<run>` is when the writer started and `<start>` when the file did. The writer appends whole lines in the order of time, each ended by a newline, never goes back to an earlier file, and deletes its old files itself. Files with other names are not read.
+
+Each line is one JSON object with `schema_version` (`1`), `seq_num`, `time` (UTC, as `2026-10-04T00:00:02.000002Z`) and `event`, an object with exactly one key:
+
+```json
+{"schema_version":1,"seq_num":0,"time":"2026-10-04T00:00:01.000000Z","event":{"started":{}}}
+{"schema_version":1,"seq_num":1,"time":"2026-10-04T00:00:02.000002Z","event":{"connection":{"pid":402,"pid_version":9002,"direction":"out","protocol":6,"remote_address":"203.0.113.5","remote_port":443,"local_address":"192.0.2.10","local_port":50000,"remote_name":"www.example.com"}}}
+```
+
+- `started` is the first line of every run of the writer. The numbering begins again after it: the next line's `seq_num` is one more than this line's.
+- `connection` is one connection. `seq_num` rises by one for each connection the writer saw, whether or not it could write it, so a gap is what was lost.
+
+| Field of `connection` | What it holds |
+|---|---|
+| `pid`, `pid_version` | The process, from its audit token |
+| `direction` | `out` when this Mac opened it, `in` when the other side did |
+| `protocol` | The IP protocol number: 6 for TCP, 17 for UDP |
+| `remote_address`, `remote_port` | The other side; the address as text, IPv4 or IPv6 |
+| `local_address`, `local_port` | This Mac's side; optional |
+| `remote_name` | The name the connection was asked for by; optional |
+
+A writer leaves out what the system did not give it, and never writes a stand-in such as a zero address: what is left out is not known, and a zero address would be taken for one. A line without a required field, with an address that is none, with another `schema_version` or with another event counts as not readable. So does a line of one folder found in the other. It moves nothing else.
+
+Connections are read in the order of time together with the collector's lines, each once the log has passed its time, or after three minutes. Each is joined to the program start in the log with its `pid` and `pid_version`, which gives the process, its arguments, account, signer and parent. Nothing is kept of a connection that matched no rule but its count.
+
+`event_level.connections` says whether they are collected: the folder is there and a line of it was read. Until then no rule about connections counts as watching, and no answer rests on there having been none. Its counts and spans are defined in `contract/immunity/v1/matches.proto` (`Connections`).
+
 ## The parent of a program start
 
 The parent of a program start is the process named by `event.exec.target.parent_audit_token` (Elastic's `process.parent`). The pre-`exec` image (`process.executable.path`, Elastic's `process.previous`) is the instigator, not the parent. Rules read the parent (`ParentImage`, `process.parent.*`).
@@ -193,6 +224,8 @@ Every loss is counted, and a loss of unknown size is never counted as zero.
 - Restarts: a `seq_num` at or below the previous one, or a new run of the filter, means `eslogger` started again (crash, reboot, a filter restart, or the filter ending its run past its bound in [When the collector falls behind](#when-the-collector-falls-behind)), counted as one unknown-size loss (`restarts` / `unknown_losses`). A new run counts one for program starts and one for file events whenever anything was read before, whichever of them the run before it wrote.
 - Unread deletions: a file deleted, replaced, or truncated before read to end counts in `files_removed_unread` (`deleted_unread`), reconciled against `removed` (by note hash). Cap deletions after full reading count in `files_removed_by_cap` (`deleted_early`) and are not a detection loss; they only shorten re-reads for `immunity matches` and verdicts.
 - Unreadable lines and events: `{"unreadable":true}` markers absorb into the next sequence gap so they count once as unreadable (one count may shift between kinds while the total stays exact). Oversized or non-JSON lines and file events that were malformed, truncated, or let go when the collector fell behind are also counted.
+
+- Connections: a gap in the writer's numbering, a `started` line after others were read and a line not readable count under `event_level.connections`. They hold `this_mac.state` as the losses above do, while the folder is there.
 
 Coverage is judged over 24 hours; any loss, unreadable line, or unread deletion marks it partial (`not_given`). A loss keeps `this_mac.state` at `watched_in_part` only while read since the latest finished full check (by journal sequence, not wall clock). A subsequent finished full check clears `watched_in_part`, while `last_day` counts and caveats keep the loss for 24 hours.
 
@@ -266,6 +299,16 @@ Translated Elastic rules receive ECS fields (no `/private` aliasing; case-folded
 | `process.parent.code_signature.team_id`, `process.parent.code_signature.signing_id`, `process.parent.code_signature.exists`, `process.parent.code_signature.trusted` | On starts, the same identifiers and booleans as for the program started, from the parent's own start line |
 | `process.code_signature.exists`, `process.code_signature.trusted` | Booleans from the signer's `codesigning_flags`, `signing_id`, `team_id` and `is_platform_binary` (requires `signature`): of the program started, and on `create`, `rename` and `deleteextattr` of the acting process; absent on `gatekeeper_user_override`. Not signed (`CS_SIGNED` off): `false`, `false`. Ad hoc or linker-signed (`CS_ADHOC`), no team, not a platform binary: `true`, `false`. A platform binary the kernel holds valid (`CS_PLATFORM_BINARY`, `CS_VALID`), no team, not ad hoc: `true`, `true`. A team's signature, a certificate with no team, a platform binary not valid, or values that contradict each other: `trusted` not known, and `exists` too where `CS_SIGNED` is off. Flags not given: both not known ([When a field is not known](#when-a-field-is-not-known)) |
 
+A rule about a [connection](#connections) receives these, and of the table above the fields of the process its connection joined, with its parent's program and without its parent's arguments and signer:
+
+| Elastic field | From a connection |
+|---|---|
+| `event.type`, `event.action` | `start`; `connection_attempted` for one that went out, `connection_accepted` for one that came in |
+| `network.direction`, `network.transport` | `egress` or `ingress`; `tcp` or `udp`, not known for another protocol |
+| `source.ip`, `source.port` | The side that opened it: this Mac's for one that went out |
+| `destination.ip`, `destination.address`, `destination.port` | The side it was opened to: this Mac's for one that came in |
+| `destination.domain` | The name of the other side of one that went out. A rule that reads it by value is evaluated in part, and one that asks whether it is there is not evaluated |
+
 Why 25 rules evaluate in part: 1 SigmaHQ rule reads Windows-only `OriginalFileName` in an OR branch; 12 Elastic detection and 12 Elastic behaviour rules omit branches for fields left out of the translation (`process.Ext.effective_parent.*`, `process.pe.original_file_name`, `file.Ext.header_bytes`, and `process.parent.code_signature.*` in a sequence's step), unrecorded events (file modify/open/overwrite, `fork`), wildcard backslashes, EQL regexes, or `descendant of` (4 of them sequences).
 
 What a match does:
@@ -314,7 +357,7 @@ A completed sequence is one match, at its last event, with its earlier steps. A 
 
 Main gaps across SigmaHQ (`d7c9da1`), Elastic detection (`032ac5e`), and Elastic behaviour (`a87715d`) for macOS:
 
-- Network connections (`eslogger` has none; requires an Apple-entitled network extension).
+- Network connections, unless another program writes them ([Connections](#connections)).
 - Matchable `process.entity_id` (`(pid, start_time)` is used only for sequence keys).
 - Certificate trust for a team's signature (`code_signature.trusted`; `eslogger` gives signing IDs and `CS_*` flags, not chain trust).
 - Unrecorded events: `fork`, library loads, and files modified, opened, closed, or deleted.
@@ -354,6 +397,7 @@ They are populated only while the parent's `exec` line remains in the same run's
 ## Limits
 
 - Sign-ins over SSH: only macOS's own SSH server tells of them, so one through another server is not told. An attempt that offers no key and no password leaves no event. An address handed out anew reads as a computer not seen before, and a computer that takes over a known address reads as the known one. A link-local address is told apart by the interface of this Mac it came by, so the same computer by another interface reads as another. A sign-in with no address given is known by its account alone.
+- Connections: not seen are those of the kernel, those made before their writer started, and the names of connections not made through the system's own networking interfaces. A connection whose program start has left the log, or came before the log began, joins no process. No rule that needs its process matches it, and it is counted. A writer that stops without a word shows only by the time of its latest line.
 - Full Disk Access auto-listing: Apple does not document adding `/usr/bin/eslogger` to System Settings automatically on first refusal.
 - Backups and secrets: installing the event level with this version or later asks Time Machine (`/usr/bin/tmutil addexclusion`) to skip `/Library/Application Support/ai.nuanu.immunity.core/event-level/log` in backups made from then on. When Time Machine does not confirm it, the installer says so in one line and goes on. Earlier backups, local APFS snapshots, other backup tools, and disk clones may still hold unredacted command lines; a log folder made anew, as after a removal, is asked for again by its install; and an install made by an earlier version has not asked, until the event level is installed again ([Who can read the log](#who-can-read-the-log); output redaction limits live in [reference.md](reference.md#secrets-in-what-immunity-core-keeps-and-prints)).
 - Install and uninstall races: concurrent `install` and `uninstall` can break installation. Both scripts treat a job `launchctl print` cannot query as not loaded, so an uninstall unable to query `launchd` deletes files and reports success while a job may stay loaded.

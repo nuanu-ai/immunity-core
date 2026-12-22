@@ -385,7 +385,7 @@ CREATE TABLE rule_file_evidence (
     read_at         INTEGER NOT NULL,
     timestamp       TEXT NOT NULL,
     action          TEXT NOT NULL,  -- a kind of `FILE_KINDS`
-    path            TEXT NOT NULL,  -- the file created, renamed to, whose attribute was removed or whose Gatekeeper check was overridden, or the item added to what starts by itself; empty for openssh_login, which names no file
+    path            TEXT NOT NULL,  -- the file created, renamed to, whose attribute was removed or whose Gatekeeper check was overridden, or the item added to what starts by itself; empty for openssh_login and connection, which name no file
     source          TEXT,           -- a rename's source
     executable      TEXT NOT NULL,  -- the program that did it
     signing_id      TEXT,
@@ -395,7 +395,7 @@ CREATE TABLE rule_file_evidence (
     instigator      TEXT NOT NULL,  -- who the program is, `Identity` as JSON
     occurrence      INTEGER,        -- as in `rule_evidence`
     step            INTEGER,
-    attribute       TEXT            -- the extended attribute removed, for deleteextattr; the item, `LaunchItem` as JSON, for btm_launch_item_add; the sign-in, `SshSignIn` as JSON, for openssh_login
+    attribute       TEXT            -- the extended attribute removed, for deleteextattr; the item, `LaunchItem` as JSON, for btm_launch_item_add; the sign-in, `SshSignIn` as JSON, for openssh_login; the connection, `Connection` as JSON, for connection
 );
 -- What the lines read say of each of `KEEPS`, by kind of event (`MARKS`): a row once a line of
 -- the kind was read, none before.

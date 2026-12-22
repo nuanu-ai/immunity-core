@@ -135,6 +135,11 @@ fn windows(
                             && p.pid_version == raw["process"]["audit_token"]["pidversion"].as_i64()
                             && exec.is_null()
                     }),
+                    Some(Body::Connection(c)) => c.process.as_ref().is_some_and(|p| {
+                        p.pid.is_some()
+                            && p.pid == raw["event"]["connection"]["pid"].as_i64()
+                            && p.pid_version == raw["event"]["connection"]["pid_version"].as_i64()
+                    }),
                     None => false,
                 };
                 if !valid {

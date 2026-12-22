@@ -356,9 +356,11 @@ pub mod unknown;
 use unknown::{Answer, Sides, Unknown};
 
 /// The kinds of event a rule's logsource must name for this level to evaluate it: Sigma's
-/// `process_creation` for a program start, `file_event` for a file created or renamed.
+/// `process_creation` for a program start, `file_event` for a file created or renamed,
+/// `network_connection` for a connection.
 pub const CATEGORY: &str = "process_creation";
 pub const FILE_CATEGORY: &str = "file_event";
+pub const CONNECTION_CATEGORY: &str = "network_connection";
 
 /// The kind of event a rule is about, by its logsource category. A program start is asked
 /// only of process rules, a file event only of file rules.
@@ -366,13 +368,17 @@ pub const FILE_CATEGORY: &str = "file_event";
 pub enum Kind {
     Process,
     File,
+    Connection,
 }
 
 impl Kind {
+    const ALL: [Kind; 3] = [Kind::Process, Kind::File, Kind::Connection];
+
     fn of(category: &str) -> Option<Kind> {
         match category {
             CATEGORY => Some(Kind::Process),
             FILE_CATEGORY => Some(Kind::File),
+            CONNECTION_CATEGORY => Some(Kind::Connection),
             _ => None,
         }
     }
@@ -381,6 +387,7 @@ impl Kind {
         match self {
             Kind::Process => CATEGORY,
             Kind::File => FILE_CATEGORY,
+            Kind::Connection => CONNECTION_CATEGORY,
         }
     }
 
@@ -388,6 +395,7 @@ impl Kind {
         match self {
             Kind::Process => 0,
             Kind::File => 1,
+            Kind::Connection => 2,
         }
     }
 }
@@ -405,6 +413,8 @@ pub struct Schema {
     pub process: &'static [(&'static str, crate::events::Take)],
     /// The same for a file event.
     pub file: &'static [(&'static str, crate::events::FileTake)],
+    /// The same for a connection; none where the set has no rule about one yet.
+    pub connection: &'static [(&'static str, crate::events::FileTake)],
     /// The fields whose value is a number, given to the evaluator as one, so that a rule can
     /// compare it.
     pub numbers: &'static [&'static str],
@@ -424,12 +434,23 @@ pub struct Schema {
     pub kept: &'static [(Kind, &'static str, crate::events::Keeps)],
 }
 
+impl Schema {
+    /// The names of a file event's parts or a connection's, both given as a `FileEvent`.
+    pub fn acted(&self, kind: Kind) -> &'static [(&'static str, crate::events::FileTake)] {
+        match kind {
+            Kind::Connection => self.connection,
+            Kind::Process | Kind::File => self.file,
+        }
+    }
+}
+
 /// SigmaHQ's taxonomy, as `docs/event-level.md` maps it. A path in `/private` is given under
 /// its short name too, since rule authors write `/tmp/...` and Endpoint Security gives the path
 /// it resolved.
 pub static SIGMA_TAXONOMY: Schema = Schema {
     process: &FIELDS,
     file: &FILE_FIELDS,
+    connection: &[],
     numbers: &[],
     booleans: &["item.legacy", "success"],
     links: true,
@@ -443,7 +464,13 @@ pub static SIGMA_TAXONOMY: Schema = Schema {
 pub static ECS: Schema = Schema {
     process: &crate::events::ECS_FIELDS,
     file: &crate::events::FILE_ECS_FIELDS,
-    numbers: &["process.args_count", "process.parent.args_count"],
+    connection: &crate::events::CONNECTION_ECS_FIELDS,
+    numbers: &[
+        "process.args_count",
+        "process.parent.args_count",
+        "destination.port",
+        "source.port",
+    ],
     booleans: &[
         "process.code_signature.exists",
         "process.code_signature.trusted",
@@ -668,8 +695,8 @@ pub static IMMUNITY: Source = Source {
 pub static SOURCES: [&Source; 4] = [&SIGMAHQ, &ELASTIC, &ELASTIC_BEHAVIOUR, &IMMUNITY];
 
 /// Where each field of a schema stands among the values of an event: a program start's
-/// fields first, then a file event's, each followed by its folded companions where the schema
-/// has them, so that one search over the values serves both kinds.
+/// fields first, then a file event's and a connection's, each followed by its folded companions where the schema
+/// has them, so that one search over the values serves every kind.
 struct Layout {
     schema: &'static Schema,
     names: Vec<String>,
@@ -677,8 +704,8 @@ struct Layout {
     numbers: Vec<bool>,
     /// Which of `names` are booleans.
     booleans: Vec<bool>,
-    /// Where a file event's fields begin.
-    file_at: usize,
+    /// Where the fields of each kind begin (`Kind::index`), and the end of the last.
+    at: [usize; 4],
     /// For each field in `names`, the index of its base field when it is a folded companion, or
     /// `None` when it is a base field.
     folded_of: Vec<Option<usize>>,
@@ -690,11 +717,11 @@ struct Layout {
     /// Those texts searched for once per event; `None` asks every rule. Built at the first
     /// event, so that an answer that evaluates nothing never builds them.
     texts: std::sync::OnceLock<Option<Texts>>,
-    /// Evaluated rules and steps of this layout, partitioned by `Kind` (`[Process, File]`),
+    /// Evaluated rules and steps of this layout, partitioned by `Kind::index`,
     /// stored by their place in `Rules::rules` then `Rules::steps`, in ascending order.
-    by_kind: [Vec<usize>; 2],
+    by_kind: [Vec<usize>; 3],
     /// Where the steps (`i >= rules.len()`) start in each `by_kind[k]`.
-    steps_at: [usize; 2],
+    steps_at: [usize; 3],
 }
 
 /// Lazily extracted base fields of one event form in a `Layout`.
@@ -706,14 +733,12 @@ struct Form<'a> {
 
 impl Form<'_> {
     fn get(&mut self, layout: &Layout, base_idx: usize) -> Option<&str> {
-        let offset = match self.subject {
-            Subject::Start(_) => base_idx,
-            Subject::File(_) => base_idx - layout.file_at,
-        };
+        let kind = self.subject.kind();
+        let offset = base_idx - layout.range(kind).start;
         self.base[offset]
             .get_or_insert_with(|| match self.subject {
                 Subject::Start(s) => (layout.schema.process[offset].1)(s),
-                Subject::File(f) => (layout.schema.file[offset].1)(f, self.file_name),
+                Subject::File(f) => (layout.schema.acted(kind)[offset].1)(f, self.file_name),
             })
             .as_deref()
     }
@@ -750,30 +775,40 @@ impl Layout {
             names.len()
         };
         let file_at = kind(schema.process.iter().map(|(n, _)| *n).collect());
-        kind(schema.file.iter().map(|(n, _)| *n).collect());
+        let connection_at = kind(schema.file.iter().map(|(n, _)| *n).collect());
+        let end = kind(schema.connection.iter().map(|(n, _)| *n).collect());
+        let at = [0, file_at, connection_at, end];
         assert!(
-            file_at <= 64 && names.len() - file_at <= 64,
+            at.windows(2).all(|w| w[1] - w[0] <= 64),
             "event exceeds 64-field bitmask"
         );
-        let parent = names.iter().map(|n| unknown::group(schema, n)).collect();
+        let parent = Kind::ALL
+            .into_iter()
+            .flat_map(|k| {
+                names[at[k.index()]..at[k.index() + 1]]
+                    .iter()
+                    .map(move |n| (k, n))
+            })
+            .map(|(k, n)| unknown::group(schema, k, n))
+            .collect();
         Layout {
             schema,
             names,
             numbers,
             booleans,
-            file_at,
+            at,
             folded_of,
             parent,
             wanted: Wanted::new(),
             texts: std::sync::OnceLock::new(),
-            by_kind: [Vec::new(), Vec::new()],
-            steps_at: [0; 2],
+            by_kind: Default::default(),
+            steps_at: [0; 3],
         }
     }
 
     fn texts(&self) -> Option<&Texts> {
         self.texts
-            .get_or_init(|| Texts::new(&self.wanted, self.names.len(), self.file_at))
+            .get_or_init(|| Texts::new(&self.wanted, self.at))
             .as_ref()
     }
 
@@ -808,7 +843,7 @@ impl Layout {
                     .map(|file_name| Form {
                         subject,
                         file_name,
-                        base: vec![None; self.schema.file.len()],
+                        base: vec![None; self.schema.acted(subject.kind()).len()],
                     })
                     .collect()
             }
@@ -847,10 +882,7 @@ impl Layout {
 
     /// Where the fields of `kind` stand among the values.
     fn range(&self, kind: Kind) -> std::ops::Range<usize> {
-        match kind {
-            Kind::Process => 0..self.file_at,
-            Kind::File => self.file_at..self.names.len(),
-        }
+        self.at[kind.index()]..self.at[kind.index() + 1]
     }
 
     /// The names of what an event of `kind` gives under this schema.
@@ -890,7 +922,6 @@ impl Layout {
             values
         };
         let process_numbers = &texts[..schema.process.len()];
-        let file_numbers = &texts[self.file_at..self.file_at + schema.file.len()];
         match subject {
             Subject::Start(s) => {
                 let base = schema.process.iter().map(|(_, take)| take(s)).collect();
@@ -899,6 +930,8 @@ impl Layout {
                 vec![values]
             }
             Subject::File(f) => {
+                let acted = schema.acted(subject.kind());
+                let range = self.range(subject.kind());
                 let names = if schema.links {
                     f.names()
                 } else {
@@ -907,9 +940,10 @@ impl Layout {
                 names
                     .into_iter()
                     .map(|name| {
-                        let mut values = vec![None; self.file_at];
-                        let base = schema.file.iter().map(|(_, take)| take(f, name)).collect();
-                        values.extend(with_folded(base, file_numbers));
+                        let mut values = vec![None; range.start];
+                        let base = acted.iter().map(|(_, take)| take(f, name)).collect();
+                        values.extend(with_folded(base, &texts[range.start..][..acted.len()]));
+                        values.resize(self.names.len(), None);
                         values
                     })
                     .collect()
@@ -964,6 +998,7 @@ impl Subject<'_> {
     pub fn kind(&self) -> Kind {
         match self {
             Subject::Start(_) => Kind::Process,
+            Subject::File(f) if f.connection.is_some() => Kind::Connection,
             Subject::File(_) => Kind::File,
         }
     }
@@ -1318,8 +1353,8 @@ pub struct Loaded {
     pub kind: Option<Kind>,
     /// For a rule or step about file events (`Kind::File`), which kinds in `events::FILE_KINDS`
     /// it reads (from the translation record's `kinds`, or `create` and `rename` for SigmaHQ's
-    /// `file_event` rules). For a sequence rule, the union of its file steps' kinds. 0 for any
-    /// other rule.
+    /// `file_event` rules). For a sequence rule, the union of its steps' kinds. `CONNECTION`
+    /// for a rule about connections, and 0 for any other.
     pub file_kinds: crate::events::FileKinds,
     /// For an upstream rule not taken, what the translation said of it, as it said it.
     pub detail: Option<&'static str>,
@@ -1667,6 +1702,12 @@ impl Rules {
         })
     }
 
+    /// Whether a step of a sequence rule is about a connection.
+    pub(crate) fn sequences_connect(&self) -> bool {
+        self.sequences()
+            .any(|(r, _)| self.rules[r].kind == Some(Kind::Connection))
+    }
+
     /// The window a reader builds the sequences' state over, and how long a shadow lasts: the
     /// longest `maxspan` of the sequence rules and τ (`crate::sequences::TAU`), in milliseconds.
     /// `None` without a sequence rule: nothing of the sequences is done.
@@ -1901,6 +1942,7 @@ impl Rules {
                     translated: s.translation.is_some(),
                     process_fields: names(Kind::Process),
                     file_fields: names(Kind::File),
+                    connection_fields: names(Kind::Connection),
                     totals: Some(totals(&mine)),
                 }
             })
@@ -1911,6 +1953,7 @@ impl Rules {
             sources,
             events: CATEGORY.to_string(),
             file_events: FILE_CATEGORY.to_string(),
+            connections: CONNECTION_CATEGORY.to_string(),
             totals: Some(totals(&all)),
             evaluated: evaluated.into_iter().map(|l| shipped(l, true)).collect(),
             in_part: in_part.into_iter().map(|l| shipped(l, true)).collect(),
@@ -2124,11 +2167,11 @@ impl Loading {
             }
         }
         for layout in &mut self.layouts {
-            for k in 0..2 {
+            for k in 0..3 {
                 layout.steps_at[k] = layout.by_kind[k].partition_point(|&i| i < rules_len);
             }
             let mut used = vec![false; layout.wanted.len()];
-            for &i in layout.by_kind[0].iter().chain(&layout.by_kind[1]) {
+            for &i in layout.by_kind.iter().flatten() {
                 let l = match i.checked_sub(rules_len) {
                     Some(step) => &self.steps[step],
                     None => &self.rules[i],
@@ -2151,7 +2194,7 @@ impl Loading {
                     false
                 }
             });
-            for &i in layout.by_kind[0].iter().chain(&layout.by_kind[1]) {
+            for &i in layout.by_kind.iter().flatten() {
                 let l = match i.checked_sub(rules_len) {
                     Some(step) => &mut self.steps[step],
                     None => &mut self.rules[i],
@@ -2355,7 +2398,7 @@ fn built(
         fields,
         needs,
         needs_fields,
-        open: unknown::Open::of(yaml, source.schema, text),
+        open: unknown::Open::of(yaml, source.schema, kind, text),
         ..Loaded::bare(file, source, n)
     })
 }
@@ -2370,8 +2413,10 @@ fn file_kinds_of(
     source: &Source,
     kind: Option<Kind>,
 ) -> Result<crate::events::FileKinds, String> {
-    if kind != Some(Kind::File) {
-        return Ok(0);
+    match kind {
+        Some(Kind::File) => {}
+        Some(Kind::Connection) => return Ok(crate::events::CONNECTION),
+        _ => return Ok(0),
     }
     if source.translation.is_none()
         && let Some(service) = yaml["logsource"].get("service")
@@ -2593,10 +2638,11 @@ fn sequence(
             true => Placement::Evaluated,
             false => Placement::InPart(branches),
         },
-        kind: Some(match steps.iter().any(|s| s.kind == Some(Kind::File)) {
-            true => Kind::File,
-            false => Kind::Process,
-        }),
+        // Of the kinds of its steps, the one collected on the fewest Macs.
+        kind: steps
+            .iter()
+            .filter_map(|s| s.kind)
+            .max_by_key(|k| k.index()),
         file_kinds: steps.iter().fold(0, |mask, s| mask | s.file_kinds),
         needs: steps.iter().fold(seq.needs, |k, s| k | s.needs),
         needs_fields: needs_fields.into_iter().collect(),
@@ -3129,8 +3175,8 @@ fn glob(pattern: &str, name: &str) -> bool {
 struct Texts {
     count: usize,
     fields: Vec<FieldTexts>,
-    /// Field indices with at least one wanted text, partitioned by `Kind` (`[Process, File]`).
-    active: [Vec<usize>; 2],
+    /// Field indices with at least one wanted text, partitioned by `Kind::index`.
+    active: [Vec<usize>; 3],
 }
 
 struct FieldTexts {
@@ -3140,11 +3186,12 @@ struct FieldTexts {
 }
 
 impl Texts {
-    /// For `count` fields (`file_at` where file fields start); `None` when an automaton cannot be
+    /// For the fields of each kind from `at` on (`Layout::at`); `None` when an automaton cannot be
     /// built, and then every rule is asked.
-    fn new(texts: &Wanted, count: usize, file_at: usize) -> Option<Texts> {
+    fn new(texts: &Wanted, at: [usize; 4]) -> Option<Texts> {
+        let count = at[3];
         let mut fields = Vec::with_capacity(count);
-        let mut active = [Vec::new(), Vec::new()];
+        let mut active: [Vec<usize>; 3] = Default::default();
         for field in 0..count {
             let mine = || texts.iter().filter(move |((f, _, _), _)| *f == field);
             let (needles, ids): (Vec<&String>, Vec<usize>) = mine()
@@ -3171,7 +3218,7 @@ impl Texts {
                 .map(|((_, place, text), id)| (*place, text.clone(), *id))
                 .collect();
             if within.is_some() || !exact.is_empty() || !ends.is_empty() {
-                active[usize::from(field >= file_at)].push(field);
+                active[at[1..3].iter().filter(|a| field >= **a).count()].push(field);
             }
             fields.push(FieldTexts {
                 within,
@@ -3370,6 +3417,9 @@ fn meta(yaml: &Value, source: &'static Source, steps: usize) -> Result<Meta, Str
     })
 }
 
+/// The field of a connection known for some connections alone.
+const DOMAIN: &str = "destination.domain";
+
 /// Places a parsed rule. A selection is a map of fields, all of which must match, or a list of
 /// such maps, one of which must. A map that names a field a program start does not give can
 /// never match: the evaluator takes an absent field as not matching. If every map of some
@@ -3380,11 +3430,29 @@ fn meta(yaml: &Value, source: &'static Source, steps: usize) -> Result<Meta, Str
 /// out (`left`) never match either, and make a rule that is otherwise whole evaluated in part.
 fn place(yaml: &Value, layout: &Layout, left: Vec<Branch>) -> Placement {
     let category = yaml["logsource"]["category"].as_str().unwrap_or_default();
-    let Some(kind) = Kind::of(category) else {
+    // A set that gives a kind no fields has no rule this build can ask about it.
+    let kind = Kind::of(category).filter(|k| !layout.names(*k).is_empty());
+    let Some(kind) = kind else {
         return Placement::NotEvaluated(Reason::NeedsEvents(category.to_string()));
     };
     let fields = layout.names(kind);
     let given = |f: &&str| fields.iter().any(|n| n == f);
+    // A connection's name is given for some alone. A rule that asks for one to be absent would
+    // match what is only not known.
+    let name_of = |(key, value): (&Value, &Value)| {
+        let mut parts = key.as_str().unwrap_or_default().split('|');
+        let field = parts.next().unwrap_or_default();
+        let field = (layout.schema.folded)
+            .and_then(|p| field.strip_prefix(p))
+            .unwrap_or(field);
+        let named = kind == Kind::Connection && field == DOMAIN;
+        let absent = value.is_null()
+            || value
+                .as_sequence()
+                .is_some_and(|v| v.iter().any(Value::is_null))
+            || parts.any(|m| m == "exists");
+        named.then_some(absent)
+    };
     let mut dead = left;
     let mut lacking_all = BTreeSet::new();
     let mut a_selection_is_dead = false;
@@ -3407,6 +3475,17 @@ fn place(yaml: &Value, layout: &Layout, left: Vec<Branch>) -> Placement {
                 .filter_map(|k| k.split('|').next())
                 .filter(|f| !given(f))
                 .collect();
+            let by_name = map.iter().find_map(name_of);
+            if by_name == Some(true) {
+                return Placement::NotEvaluated(Reason::NeedsFields(vec![DOMAIN.to_string()]));
+            }
+            if by_name == Some(false) {
+                dead.push(Branch {
+                    selection: Some(name.to_string()),
+                    fields: vec![DOMAIN.to_string()],
+                    said: None,
+                });
+            }
             if lacking.is_empty() {
                 alive = true;
             } else {
@@ -3438,6 +3517,7 @@ pub(crate) mod testing {
     static SCHEMA: Schema = Schema {
         process: &crate::events::ECS_FIELDS,
         file: &crate::events::FILE_ECS_FIELDS,
+        connection: &[],
         numbers: &[],
         booleans: &[],
         links: false,
@@ -7430,6 +7510,7 @@ mod tests {
                 action,
                 path: path.into(),
                 source: None,
+                connection: None,
                 attribute: attr.map(String::from),
                 launch_item: None,
                 ssh_sign_in: None,
@@ -7497,6 +7578,7 @@ mod tests {
             action,
             path: "/Users/example/tool.dmg".into(),
             source: None,
+            connection: None,
             attribute: (action == "deleteextattr").then(|| "com.apple.quarantine".into()),
             launch_item: None,
             ssh_sign_in: None,
@@ -7594,6 +7676,7 @@ mod tests {
             said: None,
             reason: None,
             version: None,
+            connections: Default::default(),
             since_check: crate::events::Tally::default(),
             last_day: crate::events::Tally::default(),
             matches_last_day: BTreeMap::new(),
@@ -7935,7 +8018,7 @@ mod tests {
             layout
                 .names(Kind::File)
                 .iter()
-                .zip(&forms[0][layout.file_at..])
+                .zip(&forms[0][layout.at[1]..])
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect()
         };

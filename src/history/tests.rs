@@ -217,6 +217,7 @@ fn event_tags(h: &v1::History) -> Vec<(&'static str, String)> {
             }
             v1::event::Body::FileEvent(f) => ("file", f.path_text.clone()),
             v1::event::Body::SshSignIn(s) => ("sign-in", s.account_text.clone().unwrap()),
+            v1::event::Body::Connection(c) => ("connection", c.remote_address_text.clone()),
         })
         .collect()
 }

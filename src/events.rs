@@ -104,6 +104,7 @@
 
 mod arrivals;
 mod collector;
+pub(crate) mod connections;
 mod counts;
 mod evaluate;
 mod fields;
@@ -135,8 +136,8 @@ pub use collector::{Source, TidyJob, collector_job, own_collector_daemon, source
 pub use counts::{Counted, FileTally, TOTALS, Tally, basis, counted_between, totals};
 pub(crate) use evaluate::{Walk, scan};
 pub use fields::{
-    ECS_FIELDS, ECS_KEPT, FILE_ECS_FIELDS, FILE_SIGMA_FIELDS, FileTake, SIGMA_FIELDS, SIGMA_KEPT,
-    Signature, Take,
+    CONNECTION_ECS_FIELDS, ECS_FIELDS, ECS_KEPT, FILE_ECS_FIELDS, FILE_SIGMA_FIELDS, FileTake,
+    SIGMA_FIELDS, SIGMA_KEPT, Signature, Take,
 };
 #[cfg(test)]
 pub use level::{Files, HOURS, KindCollected, MINUTES};
@@ -173,6 +174,9 @@ pub const FILE_DELETEEXTATTR: FileKinds = 1 << 2;
 pub const FILE_GATEKEEPER_OVERRIDE: FileKinds = 1 << 3;
 pub const FILE_LAUNCH_ITEM: FileKinds = 1 << 4;
 pub const FILE_SSH_SIGN_IN: FileKinds = 1 << 5;
+/// What a rule about connections has in `Loaded::file_kinds`, beside the bits of `FILE_KINDS`: a
+/// connection is given as a file event is, and is none of the collector's kinds.
+pub const CONNECTION: FileKinds = 1 << 6;
 /// Files created and renamed: the pair `FileEvents.collected` and `FILES_NOT_COLLECTED` speak of.
 pub const FILE_CREATE_RENAME: FileKinds = FILE_CREATE | FILE_RENAME;
 
@@ -278,6 +282,9 @@ pub const CANNOT_SEE: [&str; 6] = [
     "program starts and file events deleted to keep the log under its size cap before they were read: counted, not seen",
     "a program's environment: it is never written",
 ];
+/// What it cannot see of connections where they are collected as events, in place of the first of
+/// `CANNOT_SEE`.
+pub const CONNECTIONS_NOT_SEEN: &str = "connections of the kernel, connections made before their writer started, the program of a connection whose start has left the log, and the names of connections not made through the system's own networking interfaces";
 /// What it cannot see while the collector installed here does not record files created and renamed.
 pub const FILES_NOT_SEEN: &str =
     "files created and renamed: the collector installed here does not record them";
@@ -338,6 +345,7 @@ mod tests {
 
     mod arriving;
     mod batch;
+    mod connections;
     mod evidence;
     mod join;
     mod lines;
