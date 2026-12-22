@@ -2300,7 +2300,7 @@ pub struct ListedFinding {
     #[prost(string, tag = "3")]
     pub title: ::prost::alloc::string::String,
     /// Where the thing is, as a person recognises it: a path under the home folder as `~/…`, a
-    /// machine by its name. Whole. Since 1.73.0, for `watched.remote-access`, the switch's name in
+    /// machine by its name. Whole. Since 1.75.0, for `watched.remote-access`, the switch's name in
     /// System Settings, such as `Screen Sharing`; `about_text` holds its file, with its key for all
     /// but Remote Management.
     #[prost(string, tag = "4")]
@@ -5202,7 +5202,7 @@ pub struct PlaceCounts {
 pub struct WatchedKind {
     /// The kind of place, the store's word, such as `shell profile`.
     /// Since 1.71.0, `cron table` covers the account's table and `/etc/crontab` at full checks.
-    /// Since 1.73.0, `remote access setting` covers Remote Login, Screen Sharing, Remote Apple
+    /// Since 1.75.0, `remote access setting` covers Remote Login, Screen Sharing, Remote Apple
     /// Events and Remote Management; `files` counts those that are on, Screen Sharing not while
     /// Remote Management, which then controls it, is.
     #[prost(string, tag = "1")]

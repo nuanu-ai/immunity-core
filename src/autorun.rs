@@ -729,7 +729,7 @@ const AUTH_PLUGINS: &str =
 /// exists: what it holds is the baseline, as at an install, and in checkouts it is told once
 /// (`baseline.rs`).
 #[rustfmt::skip]
-pub static POINTS: [Point; 111] = [
+pub static POINTS: [Point; 113] = [
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::Home, &["Library/LaunchAgents"], Entries, LAUNCHD) },
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::System, &["Library/LaunchAgents"], Entries, LAUNCHD) },
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::System, &["Library/LaunchDaemons"], Entries, LAUNCHD) },
