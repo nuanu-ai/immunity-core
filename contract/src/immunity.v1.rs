@@ -1763,13 +1763,13 @@ pub struct Collector {
     /// collector is not installed, is paused or does not run, the log cannot be read, no whole line
     /// at the log's end holds a time, or the event's second is later than the write's, as after the
     /// clock was set. It is the sensor's delay and says nothing of how far the evaluator has read
-    /// (`Evaluated`). Since 1.77.0.
+    /// (`Evaluated`). Since 1.76.0.
     #[prost(uint64, optional, tag = "14")]
     pub sensor_delay_seconds: ::core::option::Option<u64>,
     /// When the log was last written to, in seconds since the epoch: the write the delay is measured
     /// to. The collector starts a program every minute, whose line can itself be late, so on a quiet
     /// Mac this is seldom much older than a minute. Absent when `sensor_delay_seconds` is. Since
-    /// 1.77.0.
+    /// 1.76.0.
     #[prost(int64, optional, tag = "15")]
     pub sensor_delay_at: ::core::option::Option<i64>,
 }
@@ -4865,7 +4865,7 @@ pub struct EventLevel {
     /// taken in whole seconds, measured at the answer, and absent when the delay is not known, as
     /// `Collector.sensor_delay_seconds` and `Collector.sensor_delay_at` in `matches.proto`. It is the
     /// sensor's delay and says nothing of how far the evaluator has read (`evaluator_state`). Since
-    /// 1.77.0.
+    /// 1.76.0.
     #[prost(uint64, optional, tag = "35")]
     pub sensor_delay_seconds: ::core::option::Option<u64>,
     #[prost(int64, optional, tag = "36")]
