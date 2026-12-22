@@ -1525,7 +1525,7 @@ fn rehydrate_start_attaches_parent_and_responsible_and_event_vs_event_cut_keep_r
     // `event` cuts raw parent arguments read from the log.
     let v1::Event {
         body: Some(v1::event::Body::ProgramStart(raw_msg)),
-    } = event(&child, None)
+    } = event(&child, None, &Default::default())
     else {
         panic!("expected ProgramStart");
     };
@@ -1548,7 +1548,7 @@ fn rehydrate_start_attaches_parent_and_responsible_and_event_vs_event_cut_keep_r
     }
     let v1::Event {
         body: Some(v1::event::Body::ProgramStart(cut_msg)),
-    } = event_cut(&child, &Args::raw(&["dd".to_string()]))
+    } = event_cut(&child, &Args::raw(&["dd".to_string()]), &Default::default())
     else {
         panic!("expected ProgramStart");
     };
@@ -1687,13 +1687,13 @@ fn process_instance_joins_same_image_within_one_run_and_is_absent_without_run_or
     });
     let v1::Event {
         body: Some(v1::event::Body::ProgramStart(ps)),
-    } = event(&start, run1)
+    } = event(&start, run1, &Default::default())
     else {
         panic!("expected ProgramStart");
     };
     let v1::Event {
         body: Some(v1::event::Body::FileEvent(fe)),
-    } = event(&file_ev, run1)
+    } = event(&file_ev, run1, &Default::default())
     else {
         panic!("expected FileEvent");
     };
@@ -1715,7 +1715,7 @@ fn process_instance_joins_same_image_within_one_run_and_is_absent_without_run_or
     // Stored finding evidence has no line place, so `event_cut` leaves `instance` absent.
     let v1::Event {
         body: Some(v1::event::Body::ProgramStart(cut)),
-    } = event_cut(&start, &Args::raw(&["dd".to_string()]))
+    } = event_cut(&start, &Args::raw(&["dd".to_string()]), &Default::default())
     else {
         panic!("expected ProgramStart");
     };
@@ -1725,7 +1725,7 @@ fn process_instance_joins_same_image_within_one_run_and_is_absent_without_run_or
     assert_eq!(cut.responsible.as_ref().unwrap().instance, None);
     let v1::Event {
         body: Some(v1::event::Body::FileEvent(cut_fe)),
-    } = event_cut(&file_ev, &Args(Vec::new()))
+    } = event_cut(&file_ev, &Args(Vec::new()), &Default::default())
     else {
         panic!("expected FileEvent");
     };
@@ -1857,7 +1857,7 @@ fn rare_file_kind_rules_are_unevaluated_with_their_kind_named_until_collected_an
     });
     let v1::Event {
         body: Some(v1::event::Body::FileEvent(fe)),
-    } = event(&del_ev, None)
+    } = event(&del_ev, None, &Default::default())
     else {
         panic!("expected FileEvent");
     };
@@ -1880,7 +1880,7 @@ fn rare_file_kind_rules_are_unevaluated_with_their_kind_named_until_collected_an
     });
     let v1::Event {
         body: Some(v1::event::Body::FileEvent(fe)),
-    } = event(&gk_ev, None)
+    } = event(&gk_ev, None, &Default::default())
     else {
         panic!("expected FileEvent");
     };

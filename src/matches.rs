@@ -261,6 +261,7 @@ fn answered(
         now,
     );
     let refs = finding_refs(tx, now)?;
+    let checkouts = checkouts(tx)?;
     let mut answer = v1::Matches {
         format: FORMAT,
         answered_at: now,
@@ -290,7 +291,7 @@ fn answered(
                     Ok(parent_len) => bytes += parent_len,
                     Err(why) => return Ok(Err(Failure::Log(why))),
                 }
-                Some(self::event(&e, row.at.run()))
+                Some(self::event(&e, row.at.run(), &checkouts))
             }
             // The line judged went from the log a moment ago, or another line is in its place:
             // the match is given, and that its event is gone said.
@@ -333,7 +334,7 @@ fn answered(
             let event = match events::at_line(&args.system_root, &at, inode, &line) {
                 Ok(AtLine::Event(e, len)) => {
                     bytes += len;
-                    Some(self::event(&e, at.run()))
+                    Some(self::event(&e, at.run(), &checkouts))
                 }
                 Ok(AtLine::Gone | AtLine::NoLine) => None,
                 Err(why) => return Ok(Err(Failure::Log(why))),
@@ -635,23 +636,52 @@ fn identity(who: &events::Identity, run: Option<u64>) -> Option<v1::Identity> {
     })
 }
 
+/// This Mac's live checkout ids by the path of their folders, for one answer. One in the home
+/// folder is under the home folder's real path too, as macOS gives a path in an event.
+pub(crate) type Checkouts = BTreeMap<std::ffi::OsString, String>;
+
+pub(crate) fn checkouts(conn: &Connection) -> rusqlite::Result<Checkouts> {
+    let Some(machine) = store::this_machine(conn)? else {
+        return Ok(Checkouts::new());
+    };
+    let homes = crate::watched::homes(&store::user_home().unwrap_or_default());
+    let mut held = Checkouts::new();
+    for rel in store::live_checkouts(conn, &machine, None)? {
+        let id = whole(&format!("checkout:{machine}/{rel}"));
+        for home in &homes {
+            let folder = crate::checkouts::path_of(home, &rel);
+            held.insert(folder.into_os_string(), id.clone());
+        }
+    }
+    Ok(held)
+}
+
+/// Try the recorded path itself, then each enclosing folder, without following links.
+pub(crate) fn checkout(checkouts: &Checkouts, path: &str) -> Option<String> {
+    let parents = path.rmatch_indices('/').map(|(i, _)| &path[..i]);
+    std::iter::once(path)
+        .chain(parents)
+        .find_map(|folder| checkouts.get(std::ffi::OsStr::new(folder)))
+        .cloned()
+}
+
 /// An event as the contract gives it: every field the log holds, each whole, but for the
 /// secrets cut out of the arguments. `run` is the collector's run from the line's file name,
 /// which scopes each process's `instance`; `None` leaves `instance` absent.
-pub fn event(e: &Evidence, run: Option<u64>) -> v1::Event {
+pub fn event(e: &Evidence, run: Option<u64>, checkouts: &Checkouts) -> v1::Event {
     let args = match e {
         Evidence::Start(s) => Args::raw(&s.args),
         Evidence::File(_) => Args(Vec::new()),
     };
-    event_with(e, &args, Args::raw, run)
+    event_with(e, &args, Args::raw, run, checkouts)
 }
 
 /// The same, with a program start's arguments as given, already cut: a stored row's are read
 /// back from the store (`finding_answer`). The start's own `args` are not read; a parent it
 /// carries is given with its arguments as the store keeps them (`events::keep`). The line's
 /// place is not stored, so `instance` is absent.
-pub fn event_cut(e: &Evidence, args: &Args) -> v1::Event {
-    event_with(e, args, Args::stored, None)
+pub fn event_cut(e: &Evidence, args: &Args, checkouts: &Checkouts) -> v1::Event {
+    event_with(e, args, Args::stored, None, checkouts)
 }
 
 /// Converts `e` to a contract event using `args` for a program start's arguments and
@@ -662,8 +692,10 @@ fn event_with(
     args: &Args,
     parent_args: fn(&[String]) -> Args,
     run: Option<u64>,
+    checkouts: &Checkouts,
 ) -> v1::Event {
     use v1::event::Body;
+    let project = |path: &str| checkout(checkouts, path);
     let when = happened(e);
     let (happened_at, happened_nanos) = (when.map(|w| w.0), when.map(|w| w.1));
     v1::Event {
@@ -671,6 +703,7 @@ fn event_with(
             Evidence::Start(s) => Body::ProgramStart(v1::ProgramStart {
                 happened_at,
                 happened_nanos,
+                executable_checkout_id_text: project(&s.executable),
                 process: Some(codesign::with_signature(
                     program(
                         &s.executable,
@@ -704,8 +737,13 @@ fn event_with(
                 parent_pid: s.parent_pid,
                 args_text: args.shown(whole),
                 cuts: cuts(args),
+                working_directory_checkout_id_text: s
+                    .working_directory
+                    .as_deref()
+                    .and_then(project),
                 working_directory_text: s.working_directory.as_deref().map(whole),
                 parent: identity(&s.who.parent, run),
+                script_checkout_id_text: s.who.script.as_deref().and_then(project),
                 script_text: s.who.script.as_deref().map(whole),
                 responsible: identity(&s.who.responsible, run),
                 process_group_id: s.who.process_group,
@@ -719,7 +757,9 @@ fn event_with(
                 happened_at,
                 happened_nanos,
                 action: value_of::<v1::FileAction>(f.action),
+                path_checkout_id_text: project(&f.path),
                 path_text: whole(&f.path),
+                source_checkout_id_text: f.source.as_deref().and_then(project),
                 source_text: f.source.as_deref().map(whole),
                 attribute_text: f.attribute.as_deref().map(whole),
                 instigator: Some(codesign::with_signature(

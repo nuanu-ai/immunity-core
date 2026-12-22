@@ -1702,6 +1702,7 @@ mod tests {
                     attribute_text: None,
                     happened_nanos: None,
                     instigator: Some(process(odd)),
+                    ..Default::default()
                 })),
             },
         ]
@@ -3343,6 +3344,7 @@ mod tests {
                         source_text: None,
                         attribute_text: Some("com.apple.quarantine".into()),
                         instigator: Some(test_v1::process("/usr/bin/xattr")),
+                        ..Default::default()
                     })),
                 }],
                 ..Default::default()
@@ -3377,6 +3379,7 @@ mod tests {
                         source_text: None,
                         attribute_text: None,
                         instigator: Some(test_v1::process("/usr/sbin/spctl")),
+                        ..Default::default()
                     })),
                 }],
                 ..Default::default()

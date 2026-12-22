@@ -118,6 +118,7 @@ fn list_of_with(
         (!ids.is_empty()).then(|| ids.iter().map(String::as_str).collect());
     let whole = if include_whole || wanted.is_some() {
         let catalogue_current = Cell::new(None);
+        let checkouts = matches::checkouts(conn)?;
         let mut built = Vec::new();
         for item in &items {
             if wanted
@@ -130,8 +131,8 @@ fn list_of_with(
             built.push(of_resolved(
                 conn,
                 f,
-                store_id.clone(),
-                journal_seq,
+                (store_id.clone(), journal_seq),
+                &checkouts,
                 &lookup,
                 Some((&packages, &catalogue_current)),
                 now,
@@ -161,6 +162,7 @@ pub(crate) struct Prepared<'a> {
     by_id: HashMap<&'a str, usize>,
     store_id: String,
     journal_seq: i64,
+    checkouts: matches::Checkouts,
     now: i64,
     affecting: Option<&'a [vulnerabilities::Affecting]>,
     packages: RefCell<Option<Packages>>,
@@ -189,6 +191,7 @@ impl<'a> Prepared<'a> {
             by_id,
             store_id: store::id(conn)?,
             journal_seq: findings::journal_seq(conn)?,
+            checkouts: matches::checkouts(conn)?,
             now,
             affecting,
             packages: RefCell::new(None),
@@ -219,8 +222,8 @@ impl<'a> Prepared<'a> {
             of_resolved(
                 conn,
                 f,
-                self.store_id.clone(),
-                self.journal_seq,
+                (self.store_id.clone(), self.journal_seq),
+                &self.checkouts,
                 &lookup,
                 Some((p, &self.catalogue_current)),
                 self.now,
@@ -229,8 +232,8 @@ impl<'a> Prepared<'a> {
             of_resolved(
                 conn,
                 f,
-                self.store_id.clone(),
-                self.journal_seq,
+                (self.store_id.clone(), self.journal_seq),
+                &self.checkouts,
                 &lookup,
                 None,
                 self.now,
@@ -280,7 +283,15 @@ pub fn one(
     };
     let store_id = store::id(conn)?;
     let journal_seq = findings::journal_seq(conn)?;
-    let mut one = of_resolved(conn, f, store_id, journal_seq, &lookup, None, now)?;
+    let mut one = of_resolved(
+        conn,
+        f,
+        (store_id, journal_seq),
+        &matches::checkouts(conn)?,
+        &lookup,
+        None,
+        now,
+    )?;
     one.answered_together = with.iter().filter_map(|w| lookup(w).map(ref_of)).collect();
     one.answered_with = one.answered_together.first().cloned().filter(|_| pair);
     Ok(Ok(one))
@@ -289,15 +300,15 @@ pub fn one(
 fn of_resolved<'a>(
     conn: &Connection,
     f: &Found,
-    store_id: String,
-    journal_seq: i64,
+    (store_id, journal_seq): (String, i64),
+    checkouts: &matches::Checkouts,
     lookup: &impl Fn(&str) -> Option<&'a Found>,
     pkgs: Option<(&Packages, &Cell<Option<bool>>)>,
     now: i64,
 ) -> rusqlite::Result<v1::Finding> {
     let i = findings::item(f);
     let basis = findings::basis(conn, &f.id)?;
-    let ev = evidence_with(conn, f, Some(&basis), pkgs, now)?
+    let ev = evidence_with(conn, f, Some(&basis), checkouts, pkgs, now)?
         .map(|body| v1::Evidence { body: Some(body) });
     let rests_on = basis
         .into_iter()
@@ -562,16 +573,20 @@ pub(crate) fn evidence_with(
     conn: &Connection,
     f: &Found,
     basis: Option<&[findings::Basis]>,
+    checkouts: &matches::Checkouts,
     pkgs: Option<(&Packages, &Cell<Option<bool>>)>,
     now: i64,
 ) -> rusqlite::Result<Option<v1::evidence::Body>> {
     use v1::evidence::Body;
     if let Some(l) = findings::published(&f.rule) {
-        return Ok(published(conn, &f.id, l)?.map(Body::PublishedRuleMatched));
+        return Ok(published(conn, &f.id, l, checkouts)?.map(Body::PublishedRuleMatched));
     }
     if let Some(subject) = f.rule.strip_prefix(verdict::PREFIX) {
         let events = match findings::published(subject).and_then(|l| l.kind) {
-            Some(_) => rule_events(conn, &f.id)?.into_iter().map(|k| k.2).collect(),
+            Some(_) => rule_events(conn, &f.id, checkouts)?
+                .into_iter()
+                .map(|k| k.2)
+                .collect(),
             None => Vec::new(),
         };
         return Ok(Some(Body::VerdictGiven(v1::VerdictGiven {
@@ -621,7 +636,7 @@ pub(crate) fn evidence_with(
                 let note = f.sampled.as_ref();
                 Body::IndicatorMatched(v1::IndicatorMatched {
                     indicators_text: became(),
-                    process: note.map(process),
+                    process: note.map(|n| process(n, checkouts)),
                     port: note.and_then(|n| u32::try_from(n["port"].as_u64()?).ok()),
                     // The core's own word, as `processes::sampled` wrote it.
                     transport: note.and_then(|n| n["transport"].as_str().map(str::to_string)),
@@ -629,6 +644,7 @@ pub(crate) fn evidence_with(
             }
             Some("processes") => Body::DetachedProcess(process(
                 f.sampled.as_ref().unwrap_or(&serde_json::Value::Null),
+                checkouts,
             )),
             Some("lockfiles") => {
                 let current_of = || match pkgs {
@@ -832,12 +848,13 @@ pub fn published(
     conn: &Connection,
     finding: &str,
     l: &sigma::Loaded,
+    checkouts: &matches::Checkouts,
 ) -> rusqlite::Result<Option<v1::PublishedRuleMatched>> {
     let (Some(meta), Some(_)) = (&l.meta, l.kind) else {
         return Ok(None);
     };
     let (mut events, mut occurrences) = (Vec::new(), Vec::new());
-    for kept in rule_events(conn, finding)?.chunk_by(|a, b| a.0 == b.0) {
+    for kept in rule_events(conn, finding, checkouts)?.chunk_by(|a, b| a.0 == b.0) {
         let (_, last, event) = kept.last().expect("a chunk is never empty");
         events.push(event.clone());
         let Some(last) = last else {
@@ -876,6 +893,7 @@ pub fn published(
 fn rule_events(
     conn: &Connection,
     finding: &str,
+    checkouts: &matches::Checkouts,
 ) -> rusqlite::Result<Vec<(i64, Option<i64>, v1::Event)>> {
     // A row's arguments are read back cut, and cut again, so a set newer than the one that kept
     // them applies; the start made from the row holds none. Who the processes are is kept as
@@ -967,14 +985,14 @@ fn rule_events(
     read.sort_by_key(|(occurrence, step, ..)| (std::cmp::Reverse(*occurrence), *step));
     Ok(read
         .iter()
-        .map(|(o, step, e, args)| (*o, *step, matches::event_cut(e, args)))
+        .map(|(o, step, e, args)| (*o, *step, matches::event_cut(e, args, checkouts)))
         .collect())
 }
 
 /// The process the latest sample that raised or found again a finding saw, as the journal entry
 /// `sampled` keeps it (`Found::sampled`): its pid and start, its command line, cut again as a
 /// published rule's evidence is (`rule_events`), its folder, its parent and its leaders.
-fn process(note: &serde_json::Value) -> v1::DetachedProcess {
+fn process(note: &serde_json::Value, checkouts: &matches::Checkouts) -> v1::DetachedProcess {
     let args: Vec<String> = serde_json::from_value(note["args"].clone()).unwrap_or_default();
     let args = Args::stored(&args);
     let leader = |l: &serde_json::Value| {
@@ -984,12 +1002,14 @@ fn process(note: &serde_json::Value) -> v1::DetachedProcess {
             signed_by_text: l["signed_by"].as_str().map(whole),
         })
     };
+    let folder = note["working_directory"].as_str();
     v1::DetachedProcess {
         pid: note["pid"].as_i64(),
         start_micros: note["start"].as_i64(),
         args_text: args.shown(whole),
         cuts: matches::cuts(&args),
-        working_directory_text: note["working_directory"].as_str().map(whole),
+        working_directory_text: folder.map(whole),
+        working_directory_checkout_id_text: folder.and_then(|f| matches::checkout(checkouts, f)),
         session_leader: leader(&note["session_leader"]),
         process_group_leader: leader(&note["process_group_leader"]),
         parent: leader(&note["parent"]),
@@ -1009,7 +1029,11 @@ pub const ANCESTORS_WITHIN: Duration = Duration::from_secs(10);
 /// Completes `m`, the answer about one finding read from the store, with the ancestor chain of
 /// its detached process, read from the event log under `system_root` within `ANCESTORS_WITHIN`
 /// (`ancestors::read`). The caller has let the store go. Any other finding is left as it is.
-pub fn with_ancestors(m: &mut v1::Finding, system_root: &std::path::Path) {
+pub fn with_ancestors(
+    m: &mut v1::Finding,
+    system_root: &std::path::Path,
+    checkouts: &matches::Checkouts,
+) {
     let deadline = Instant::now().checked_add(ANCESTORS_WITHIN);
     let Some(v1::evidence::Body::DetachedProcess(p)) =
         m.evidence.as_mut().and_then(|e| e.body.as_mut())
@@ -1026,10 +1050,12 @@ pub fn with_ancestors(m: &mut v1::Finding, system_root: &std::path::Path) {
     };
     // Each entry as a published rule's evidence gives a program start, its arguments cut.
     p.ancestors = (a.chain.into_iter())
-        .filter_map(|s| match matches::event(&Evidence::Start(s), None).body {
-            Some(v1::event::Body::ProgramStart(start)) => Some(start),
-            _ => None,
-        })
+        .filter_map(
+            |s| match matches::event(&Evidence::Start(s), None, checkouts).body {
+                Some(v1::event::Body::ProgramStart(start)) => Some(start),
+                _ => None,
+            },
+        )
         .collect();
     p.ancestors_cause = Some(value_of::<v1::AncestorsCause>(a.cause.word()));
 }
@@ -1598,7 +1624,7 @@ mod tests {
                   '{}', NULL, NULL, NULL);",
         )
         .unwrap();
-        let events = super::rule_events(&conn, "f0000000010").unwrap();
+        let events = super::rule_events(&conn, "f0000000010", &Default::default()).unwrap();
         assert_eq!(events.len(), 2);
         let actions: Vec<(i32, Option<String>)> = events
             .into_iter()

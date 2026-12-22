@@ -30,6 +30,7 @@
             "node"
           ],
           "cuts": [],
+          "executable_checkout_id_text": null,
           "happened_at": 1795674318,
           "happened_nanos": 123456000,
           "instigator": {
@@ -74,7 +75,9 @@
           "process_group_id": null,
           "responsible": null,
           "responsible_program_text": null,
+          "script_checkout_id_text": null,
           "script_text": null,
+          "working_directory_checkout_id_text": null,
           "working_directory_text": "/Users/example/dev/tool"
         }
       ],
@@ -94,6 +97,7 @@
       },
       "session_leader": null,
       "start_micros": 1795674318123456,
+      "working_directory_checkout_id_text": null,
       "working_directory_text": "/Users/example/dev/tool"
     }
   },

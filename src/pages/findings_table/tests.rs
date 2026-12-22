@@ -1212,6 +1212,7 @@ fn rare_file_event_actions_draw_their_own_words_and_escaped_attribute() {
                 executable_text: "/usr/bin/xattr".into(),
                 ..Default::default()
             }),
+            ..Default::default()
         })),
     };
     let facts = super::event_facts(&del_ev, now);
@@ -1240,6 +1241,7 @@ fn rare_file_event_actions_draw_their_own_words_and_escaped_attribute() {
                 executable_text: "/usr/sbin/spctl".into(),
                 ..Default::default()
             }),
+            ..Default::default()
         })),
     };
     let facts = super::event_facts(&gk_ev, now);

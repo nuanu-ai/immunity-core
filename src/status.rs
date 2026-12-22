@@ -1243,6 +1243,7 @@ pub fn message(
             kept.push(i);
         }
     }
+    let checkouts = crate::matches::checkouts(conn)?;
     let mut shown = Vec::new();
     for i in kept {
         let f = by_id.get(i.id.as_str()).copied();
@@ -1252,7 +1253,7 @@ pub fn message(
                     .rule
                     .starts_with("lockfiles.")
                     .then_some((&packages, &catalogue_current));
-                crate::finding_answer::evidence_with(conn, f, None, pkgs, now)?
+                crate::finding_answer::evidence_with(conn, f, None, &checkouts, pkgs, now)?
                     .map(|body| v1::Evidence { body: Some(body) })
             }
             None => None,

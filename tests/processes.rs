@@ -104,6 +104,33 @@ fn identity(f: &Value) -> (i64, i64) {
     )
 }
 
+/// Has the store hold this Mac's name, as a full run gives it, and a project in `folder`,
+/// outside the home folder. Gives the project's id.
+fn project_at(dir: &Dir, folder: &str) -> String {
+    let conn = common::open_store(&dir.store());
+    let machine = "machine:mac";
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('machine', ?1), ('machine_name', 'mac')",
+        [machine],
+    )
+    .unwrap();
+    let id = format!("checkout:{machine}/{folder}");
+    conn.execute(
+        "INSERT OR IGNORE INTO entity (id, type) VALUES (?1, 'checkout'), (?2, 'machine')",
+        [id.as_str(), machine],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                source_ref, basis, observed_at, run_id)
+         VALUES ('live', ?1, 'located_on', ?2, 'checkouts', ?2,
+                 'checkouts under the home folder', 's', 'observed', 1, 'r1')",
+        [id.as_str(), machine],
+    )
+    .unwrap();
+    id
+}
+
 /// A process as a reading gives it.
 fn process(pid: i64, start: i64, parent: i64, exe: &str, args: &[&str], terminal: bool) -> Value {
     json!({ "pid": pid, "start": start, "parent": parent, "executable": exe,
@@ -534,6 +561,7 @@ fn the_finding_of_a_process_that_has_ended_still_says_what_the_sample_that_raise
     assert_eq!(rows(&dir, not_looked), ["not looked into: ~/Documents"]);
     sample(&dir, T + 120, &[]);
     let id = the_finding(&dir);
+    let site = project_at(&dir, "/Users/example/dev/site");
     let whole = contract(&dir, &["finding", &id]);
     // Its advice is the rule's own, not that of a connection, which a sample raises too.
     let advice = whole["advice"].as_str().unwrap();
@@ -541,6 +569,7 @@ fn the_finding_of_a_process_that_has_ended_still_says_what_the_sample_that_raise
     let p = whole["evidence"]["detached_process"].clone();
     assert_eq!(p["args_text"], json!(["zsh", "-c", "sleep 600"]));
     assert_eq!(p["working_directory_text"], "/Users/example/dev/site");
+    assert_eq!(p["working_directory_checkout_id_text"], site);
     let group = &p["process_group_leader"];
     assert_eq!(
         (&group["pid"], &group["executable_text"]),
@@ -1202,6 +1231,7 @@ fn detached_finding(dir: &Dir) -> String {
 fn a_detached_finding_read_whole_carries_its_ancestors_from_the_log_nearest_first() {
     let dir = Dir::new("ancestors-chain");
     let id = detached_finding(&dir);
+    let project = project_at(&dir, "/Users/example/dev");
     let secret = ["invented", "-ancestor", "-secret"].concat();
     let flag = format!("--password={secret}");
     ancestor_log(
@@ -1243,6 +1273,10 @@ fn a_detached_finding_read_whole_carries_its_ancestors_from_the_log_nearest_firs
         assert_eq!(chain, ["/bin/sh", "/bin/zsh"], "{form}");
         assert_eq!(dp["ancestors_cause"], "reached_launchd", "{form}");
         assert_eq!(dp["ancestors"][0]["cuts"][0]["kind"], "immunity:flag-value");
+        assert_eq!(
+            dp["ancestors"][0]["working_directory_checkout_id_text"],
+            project
+        );
         assert!(!f.to_string().contains(&secret), "{form}");
     }
 }
