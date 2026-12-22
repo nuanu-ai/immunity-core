@@ -2585,6 +2585,7 @@ pub mod evidence {
 /// A watched place that changed. What was read of it before and after is in `rests_on`, as
 /// `has_content` (a SHA-256, or `attributes: ` and the attributes of a file closed to this account,
 /// never the content), `links_to` and `watched_as`.
+/// For the account's `cron table`, `has_content` hashes the output of `crontab -l` (since 1.71.0).
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -5159,6 +5160,7 @@ pub struct PlaceCounts {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchedKind {
     /// The kind of place, the store's word, such as `shell profile`.
+    /// Since 1.71.0, `cron table` covers the account's table and `/etc/crontab` at full checks.
     #[prost(string, tag = "1")]
     pub kind: ::prost::alloc::string::String,
     #[prost(uint64, tag = "2")]

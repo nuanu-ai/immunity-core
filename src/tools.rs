@@ -82,6 +82,7 @@ pub const HOSTNAME: &str = "/bin/hostname";
 pub const OPEN: &str = "/usr/bin/open";
 pub const PS: &str = "/bin/ps";
 pub const DSCL: &str = "/usr/bin/dscl";
+pub const CRONTAB: &str = "/usr/bin/crontab";
 
 /// Whether `path` may be run: a regular file, after following links, with an execute bit.
 pub fn runnable(path: &Path) -> io::Result<bool> {
@@ -170,6 +171,19 @@ impl std::fmt::Display for Stream {
             Stream::Stdout => f.write_str("standard output"),
             Stream::Stderr => f.write_str("standard error"),
         }
+    }
+}
+
+pub const SHORT: usize = 80;
+
+/// The first line of a tool's error, cut short.
+pub fn short(stderr: &str) -> String {
+    let Some(first) = stderr.lines().map(str::trim).find(|l| !l.is_empty()) else {
+        return "no reason given".to_string();
+    };
+    match first.char_indices().nth(SHORT) {
+        Some((i, _)) => format!("{}…", &first[..i]),
+        None => first.to_string(),
     }
 }
 

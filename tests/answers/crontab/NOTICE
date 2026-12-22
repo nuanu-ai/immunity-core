@@ -1,0 +1,7 @@
+macOS 26.6.2
+The account's name is replaced by example.
+
+table.out    crontab -l with a table, stdout, exit 0
+table-changed.out    The same answer with one invented line changed from 17 3 to 18 3.
+absent.err   crontab -l without a table, stderr, exit 1
+denied.err   crontab -l -u root as the account, stderr, exit 1

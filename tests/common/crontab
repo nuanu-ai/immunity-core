@@ -1,0 +1,9 @@
+#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = -l ] || exit 2
+answers="${0%/*}/../answers/crontab"
+case "${IMMUNITY_TEST_CRONTAB:-absent}" in
+table) exec /bin/cat "$answers/table.out" ;;
+changed) exec /bin/cat "$answers/table-changed.out" ;;
+absent|denied) /bin/cat "$answers/${IMMUNITY_TEST_CRONTAB:-absent}.err" >&2 || exit 2; exit 1 ;;
+*) exit 2 ;;
+esac

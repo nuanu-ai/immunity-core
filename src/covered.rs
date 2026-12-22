@@ -33,6 +33,7 @@ pub fn watched() -> Vec<(Count, &'static str, bool)> {
         (Count::Files(watched::SSH), "SSH files", true),
         (Count::Files(watched::AUTH), LOGIN_MODULES, true),
         (Count::Files(watched::SUDO), SUDO_POLICY, true),
+        (Count::Files(watched::CRON), watched::CRON_KIND, false),
         (Count::Files(watched::HOOK), "git hooks in projects", true),
         (
             Count::Files(crate::targets::TARGET),

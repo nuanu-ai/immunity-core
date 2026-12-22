@@ -137,6 +137,8 @@ fn immunity_run(home: &Path, store: &Path) -> Command {
         "run",
         "--dscl",
         common::DSCL,
+        "--crontab",
+        common::CRONTAB,
         "--machine-name",
         "mac",
         "--store",
@@ -222,6 +224,8 @@ fn immunity_run_curl(home: &Path, store: &Path, curl: &Path) -> Command {
         "run",
         "--dscl",
         common::DSCL,
+        "--crontab",
+        common::CRONTAB,
         "--machine-name",
         "mac",
         "--store",
@@ -786,7 +790,14 @@ fn a_program_in_the_current_folder_or_reached_through_a_relative_path_entry_is_n
     let absent = dir.0.join("absent");
     let printed = ok(immunity_cmd(&dir.0)
         .env("PATH", "bin::.:/usr/bin:/bin")
-        .args(["run", "--dscl", common::DSCL, "--store"])
+        .args([
+            "run",
+            "--dscl",
+            common::DSCL,
+            "--crontab",
+            common::CRONTAB,
+            "--store",
+        ])
         .arg(&store)
         .arg("--brew")
         .arg(dir.0.join("nowhere").join("brew"))
@@ -1416,6 +1427,8 @@ fn by_default_nothing_is_written_to_the_working_folder_and_the_store_is_in_the_u
             "run",
             "--dscl",
             common::DSCL,
+            "--crontab",
+            common::CRONTAB,
             "--machine-name",
             "mac",
             "--brew-input",
@@ -9020,6 +9033,20 @@ impl Watch {
         ok(&mut self.cmd())
     }
 
+    fn cron(&self, answer: &str) {
+        ok(self.cmd().env("IMMUNITY_TEST_CRONTAB", answer));
+    }
+
+    fn only_cron_table(&self) -> String {
+        let held = rows(
+            &self.store(),
+            "SELECT subject FROM assertion WHERE layer = 'live'
+             AND predicate = 'watched_as' AND object = 'cron table'",
+        );
+        let [id] = held.try_into().unwrap();
+        id
+    }
+
     /// Check both output streams and the saved report of this same run.
     fn run_without(&self, private: &[&str]) {
         let out = self.cmd().output().unwrap();
@@ -9145,6 +9172,120 @@ fn within(cmd: &mut Command, secs: u64) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn an_accounts_cron_table_is_baselined_on_upgrade_and_compared_by_installed_bytes() {
+    let w = Watch::new("cron");
+    w.run();
+    // As an earlier build left the store, with no reading of either table.
+    common::open_store(&w.store())
+        .execute_batch(
+            "DELETE FROM coverage WHERE kind = 'cron tables';
+             DELETE FROM unit_read WHERE kind = 'cron tables';",
+        )
+        .unwrap();
+    w.cron("table");
+    assert!(needs_findings(&w.store()).is_empty());
+    let rules = catalogue(&w.store());
+    let rule = rules["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "watched.cron")
+        .unwrap();
+    assert_eq!(rule["technique"], "T1053.003");
+    assert_eq!(rule["severity"], "medium");
+    assert_eq!(rule["confidence"], "low");
+    let id = &w.only_cron_table();
+    let path = id.strip_prefix("file:machine:mac/").unwrap();
+    assert_eq!(
+        Path::new(path).parent().unwrap(),
+        Path::new("/private/var/at/tabs")
+    );
+    assert_eq!(
+        w.content(id),
+        ["sha256:5ac2f0409d8a07397e9799d0155356e18700184f54e3734caeb097f6de279930"]
+    );
+    assert_private_on_disk(&w, "invented for a trial");
+    let change = |kind: &str| {
+        assert_eq!(
+            watched_rows(&w.store()),
+            sorted(&[&[kind, "cron table", path]])
+        );
+        assert_eq!(open_of(&w, "watched.cron"), [path]);
+    };
+    w.cron("changed");
+    change("changed");
+    assert_eq!(
+        w.content(id),
+        ["sha256:362964e78b2cab120874b97aeedafd445a20f2c156c861ee26b1d0bdb2840b12"]
+    );
+    w.cron("absent");
+    change("gone");
+    assert!(w.content(id).is_empty());
+    w.cron("table");
+    change("new");
+    w.cron("table");
+    assert!(watched_rows(&w.store()).is_empty());
+    assert_eq!(
+        rows(
+            &w.store(),
+            "SELECT occurrence, change FROM finding WHERE rule = 'watched.cron'"
+        ),
+        ["1|new"]
+    );
+}
+
+fn failed_crontab(w: &Watch, answer: &str) {
+    w.cron(answer);
+    assert_eq!(
+        rows(
+            &w.store(),
+            "SELECT completeness, cause, length(reason) > 0 FROM coverage
+             WHERE kind = 'cron tables' ORDER BY id DESC LIMIT 1"
+        ),
+        ["partial|failed|1"]
+    );
+    let status = status_json(&w.store());
+    assert_eq!(status["this_mac"]["state"], "watched_in_part");
+}
+
+#[test]
+fn a_failed_crontab_keeps_the_table_and_still_compares_the_system_file() {
+    for answer in ["exit-2", "denied"] {
+        let w = Watch::new("cron-failure");
+        w.cron("table");
+        let id = &w.only_cron_table();
+        let path = id.strip_prefix("file:machine:mac/").unwrap();
+        let before = w.content(id);
+        assert_eq!(before.len(), 1);
+        put(&w.sys, "etc/crontab", "17 3 * * * example /usr/bin/true\n");
+        failed_crontab(&w, answer);
+        assert_eq!(w.content(id), before);
+        assert_eq!(
+            watched_rows(&w.store()),
+            sorted(&[&["new", "cron table", "/etc/crontab"]])
+        );
+        assert_eq!(open_of(&w, "watched.cron"), ["/etc/crontab"]);
+        w.cron("changed");
+        assert_eq!(
+            watched_rows(&w.store()),
+            sorted(&[&["changed", "cron table", path]])
+        );
+        assert!(open_of(&w, "watched.cron").iter().any(|p| p == path));
+    }
+}
+
+#[test]
+fn a_failed_crontab_after_proven_absence_raises_nothing() {
+    let w = Watch::new("cron-absent");
+    w.cron("absent");
+    for answer in ["exit-2", "denied"] {
+        failed_crontab(&w, answer);
+        assert!(watched_rows(&w.store()).is_empty());
+        assert!(needs_findings(&w.store()).is_empty());
+    }
 }
 
 #[test]
@@ -9922,6 +10063,7 @@ fn a_second_run_on_unchanged_watched_places_reports_no_changes() {
             ".vscode/mcp.json of each checkout, the part that runs by itself",
             ".vscode/settings.json of each checkout, the part that runs by itself",
             "PAM policies and modules, and authorization plugins",
+            "cron tables",
             "editor tasks set to run when a checkout's folder is opened",
             "launch agents and daemons",
             "lefthook.yml, lefthook.yaml, lefthook.json, lefthook.jsonc, lefthook.toml, .lefthook.yml, .lefthook.yaml, .lefthook.json, .lefthook.jsonc, .lefthook.toml, .config/lefthook.yml, .config/lefthook.yaml, .config/lefthook.json, .config/lefthook.jsonc, .config/lefthook.toml, lefthook-local.yml, lefthook-local.yaml, lefthook-local.json, lefthook-local.jsonc, lefthook-local.toml, .lefthook-local.yml, .lefthook-local.yaml, .lefthook-local.json, .lefthook-local.jsonc, .lefthook-local.toml, .config/lefthook-local.yml, .config/lefthook-local.yaml, .config/lefthook-local.json, .config/lefthook-local.jsonc, .config/lefthook-local.toml of each checkout, the part that runs by itself",
@@ -12450,7 +12592,7 @@ fn runner_rebuilt(w: &Watch) {
     );
 }
 
-const SAMPLES: [Sample; 29] = [
+const SAMPLES: [Sample; 30] = [
     Sample {
         rule: "watched.autostart",
         before: |w| {
@@ -12567,6 +12709,18 @@ const SAMPLES: [Sample; 29] = [
                 "etc/sudoers.tmp",
                 &format!("{SUDOERS}example ALL = (ALL) NOPASSWD: ALL\n"),
             );
+        },
+    },
+    Sample {
+        rule: "watched.cron",
+        before: |w| {
+            put(&w.sys, "etc/crontab", "17 3 * * * example /usr/bin/true\n");
+        },
+        raise: |w| {
+            put(&w.sys, "etc/crontab", "18 3 * * * example /usr/bin/true\n");
+        },
+        silent: |w| {
+            put(&w.sys, "etc/crontab", "17 3 * * * example /usr/bin/true\n");
         },
     },
     Sample {

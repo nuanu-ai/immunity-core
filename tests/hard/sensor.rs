@@ -1013,6 +1013,8 @@ pub fn read_by_the_core(root: &Path) -> Value {
             "run",
             "--dscl",
             common::DSCL,
+            "--crontab",
+            common::CRONTAB,
             "--machine-name",
             "mac",
             "--store",

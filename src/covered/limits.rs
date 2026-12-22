@@ -59,7 +59,7 @@ pub const PERSISTENCE_NOT_READ: Cause = Cause {
         "Some places where something can be set to start by itself on this Mac are not checked.",
         "Some places where something can be set to start by itself on this Mac are not checked.",
     ],
-    meaning: "Login items and background items, scheduled commands, the list of who may act as the administrator, and login scripts kept in the administrator's own settings open only with permissions this app does not ask for. Login scripts set in ByHost preferences, kept for one Mac, or in Managed Preferences, which a device management profile writes, are not read in this version. Jobs started with no file on disk, and the apps reopened at login, which change at every logout, have nothing to compare against. A change in any of them goes unseen.",
+    meaning: "This version does not read root's crontab, other accounts' crontabs or jobs scheduled with the at command. Login items and background items, the list of who may act as the administrator, and login scripts kept in the administrator's own settings open only with permissions this app does not ask for. Login scripts set in ByHost preferences, kept for one Mac, or in Managed Preferences, which a device management profile writes, are not read in this version. Jobs started with no file on disk, and the apps reopened at login, which change at every logout, have nothing to compare against. A change in any of them goes unseen.",
     meaning_none: None,
     advice: "Nothing to do. This is a limit of this version.",
 };

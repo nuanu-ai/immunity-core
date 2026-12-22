@@ -1812,11 +1812,11 @@ fn read_held(
         readers: 0,
         settle: Default::default(),
     };
-    // The reading and the rules of `immunity run`: a change seen here is a finding at once. It
-    // settles what it read alone. Each marks progress, and so does each checkout and place it
-    // reads.
+    // The reading and the rules of `immunity run`: a change seen here is a finding at once, and
+    // it settles what it read alone. No cron table comes here: both stay as a full check read.
+    let places = reader_args(args);
     let (mut rows, mut opened) =
-        crate::check::watch_places(&mut run, &reader_args(args), &found, only, None, parsed)?;
+        crate::check::watch_places(&mut run, &places, &found, only, None, parsed, None)?;
     crate::progress::mark(crate::progress::Place::Step);
     opened += crate::check::settled(&mut run, &mut rows)?;
     crate::progress::mark(crate::progress::Place::Step);
@@ -1863,6 +1863,7 @@ fn reader_args(args: &WatchArgs) -> crate::check::Args {
         sessions_root: None,
         tailscale: None,
         dscl: None,
+        crontab: None,
         threats_input: None,
         osv_crates_input: None,
         osv_npm_input: None,

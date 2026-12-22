@@ -70,6 +70,8 @@ impl Estate {
                 "run",
                 "--dscl",
                 common::DSCL,
+                "--crontab",
+                common::CRONTAB,
                 "--machine-name",
                 "mac",
                 "--store",

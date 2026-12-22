@@ -980,7 +980,15 @@ fn a_check_whose_store_is_replaced_after_start_ends_as_moved_and_writes_nothing_
     std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     let run_command = |extra: &[&str]| {
-        let mut c = s.cmd(&["run", "--dscl", common::DSCL, "--machine-name", "mac"]);
+        let mut c = s.cmd(&[
+            "run",
+            "--dscl",
+            common::DSCL,
+            "--crontab",
+            common::CRONTAB,
+            "--machine-name",
+            "mac",
+        ]);
         c.args(extra)
             .arg("--curl")
             .arg(&curl)

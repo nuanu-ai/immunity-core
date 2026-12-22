@@ -693,7 +693,7 @@ fn for_each_place(
             reading: Arc::clone(reading),
         });
     };
-    for (p, (_, kind)) in autorun::places() {
+    for (p, (_, kind)) in autorun::places().filter(|(p, _)| p.watch == autorun::Watch::Live) {
         let folder = p.part == autorun::Part::Entries;
         match p.scope {
             autorun::Scope::Home => {

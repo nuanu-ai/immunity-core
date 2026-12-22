@@ -1,0 +1,4 @@
+# invented for a trial
+MAILTO=""
+18 3 * * * /usr/bin/true
+@reboot /usr/bin/true

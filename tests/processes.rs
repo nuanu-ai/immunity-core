@@ -763,6 +763,8 @@ fn run(dir: &Dir) {
             "run",
             "--dscl",
             common::DSCL,
+            "--crontab",
+            common::CRONTAB,
             "--machine-name",
             "mac",
             "--store",

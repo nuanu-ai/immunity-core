@@ -67,7 +67,15 @@ impl Estate {
     fn run(&self) {
         let (empty, none) = (self.0.join("empty"), self.0.join("none"));
         let (system, brew, home) = (self.system(), self.0.join("brew.json"), self.home());
-        let mut args = vec!["run", "--dscl", common::DSCL, "--machine-name", "mac"];
+        let mut args = vec![
+            "run",
+            "--dscl",
+            common::DSCL,
+            "--crontab",
+            common::CRONTAB,
+            "--machine-name",
+            "mac",
+        ];
         for (flag, value) in [
             ("--system-root", &system),
             ("--brew-input", &brew),

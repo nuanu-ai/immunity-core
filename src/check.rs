@@ -58,6 +58,7 @@ pub(crate) struct Args {
     pub(crate) tailscale: Option<PathBuf>,
     /// The `dscl` to read the accounts with instead of the system's (`accounts.rs`).
     pub(crate) dscl: Option<PathBuf>,
+    pub(crate) crontab: Option<PathBuf>,
     /// A saved copy of the threat catalogue to read instead of fetching it.
     pub(crate) threats_input: Option<PathBuf>,
     /// Saved archives of the vulnerability data to read instead of fetching them: crates.io's,
@@ -219,8 +220,15 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     };
     check.stage(CheckStage::Places, now_secs());
     let parsed = &mut git_hooks::Parsed::default();
-    let (mut watched, mut opened) =
-        watch_places(&mut run, args, &found, None, walk_failure, parsed)?;
+    let (mut watched, mut opened) = watch_places(
+        &mut run,
+        args,
+        &found,
+        None,
+        walk_failure,
+        parsed,
+        Some(gathered.crontab),
+    )?;
     // What was set aside as no longer read, by this run or by a watcher since the last run's
     // line, is said once, here: a watcher's own line is not where a person is told.
     let set_aside = lifecycle::set_aside(run.tx, run.run_id, Some(watched::READER))?;
