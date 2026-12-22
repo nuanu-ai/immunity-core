@@ -527,7 +527,11 @@ fn file_changes(
             {
                 ("changed", &e.scope, kind_of.get(&e.scope).cloned())
             }
-            ("changed", watched::EXECUTABLE) if e.new.as_deref() == Some(watched::YES) => {
+            // The same of a hook that became executable: one that came back in this run is new.
+            ("changed", watched::EXECUTABLE)
+                if e.new.as_deref() == Some(watched::YES)
+                    && !new.contains(&(e.run_id.as_str(), e.scope.as_str())) =>
+            {
                 ("changed", &e.scope, kind_of.get(&e.scope).cloned())
             }
             _ => continue,
