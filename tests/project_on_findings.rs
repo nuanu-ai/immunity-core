@@ -299,7 +299,7 @@ fn each_vulnerability_place_names_a_distinct_checkout_that_project_accepts() {
             "package-lock.json",
             r#"{"lockfileVersion":3,"packages":{}}"#,
         ),
-        ("unread", "go.sum", "example.org/lib v1.0.0 h1:AAAA=\n"),
+        ("unread", "bun.lockb", "invented\n"),
     ] {
         let folder = e.home().join(project);
         e.put(&folder.join(".git/HEAD"), "ref: refs/heads/main\n");
