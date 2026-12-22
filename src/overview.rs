@@ -20,7 +20,7 @@
 
 use crate::contract::v1;
 use crate::escaped;
-use crate::figures::{count, unstopped};
+use crate::figures::{count, unstopped, utc};
 use crate::findings::SHORT_MAX;
 use crate::screen::{
     self, BOLD, CYAN, Cell, Column, Cut, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW,
@@ -1642,6 +1642,14 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
             _ => PLAIN,
         };
         lines.push(("Event level", event_level_long(l), style));
+        if let (Some(delay), Some(at)) = (l.sensor_delay_seconds, l.sensor_delay_at) {
+            let text = format!(
+                "{} from the newest event with a time in the log to the log's last write, at {}",
+                count(delay, "second", "seconds"),
+                utc(at)
+            );
+            lines.push(("Event delay", text, PLAIN));
+        }
     }
     match &s.needs_a_look {
         None => lines.push((
