@@ -327,7 +327,8 @@ fn read_watched(
     } else {
         None
     };
-    // The raw copy: kind, path, checksum and link target, one line per entry; never content.
+    // The raw copy: kind, path, checksum with, of a git hook, whether it is executable, and
+    // link target, one line per entry; never content.
     let mut raw = String::new();
     let mut lines: Vec<Vec<usize>> = Vec::new();
     let mut n = 0;
@@ -339,8 +340,13 @@ fn read_watched(
                 other => other.literal().unwrap_or_default(),
             };
             let link = e.link.as_deref().unwrap_or_default();
+            let executable = match e.executable {
+                Some(true) => ", executable",
+                Some(false) => ", not executable",
+                None => "",
+            };
             raw.push_str(&format!(
-                "{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}{executable}\t{}\n",
                 e.watched_as,
                 watched::field(&e.unit.to_string()),
                 watched::field(&content),
@@ -693,7 +699,7 @@ fn read_watched(
                     subject: id.clone(),
                     predicate: "links_to",
                     object: link.clone(),
-                    source_ref,
+                    source_ref: source_ref.clone(),
                 });
             }
             let read_before =
@@ -748,7 +754,7 @@ fn read_watched(
             // new in this run; a change of what the entry holds, by the entry's
             // (`autorun::Apart`). One observation for each kind and thing: the entry's own kind
             // of a new entry was decided at its arrival, told or the same as in a sibling.
-            let changed: BTreeSet<&str> = events
+            let mut changed: BTreeSet<&str> = events
                 .iter()
                 .filter(|(_, v)| *v == Verdict::Change)
                 .map(|(ev, _)| match ev.predicate.as_str() {
@@ -756,6 +762,51 @@ fn read_watched(
                     _ => e.watched_as,
                 })
                 .collect();
+            // A hook that became executable is told with it. What is said first of a hook whose
+            // content was known before, as one an earlier build read, is its baseline; of any
+            // other it is judged as its content is. Not known now, what was known stays.
+            if let Some(executable) = e.executable {
+                let said = Statement {
+                    subject: id.clone(),
+                    predicate: watched::EXECUTABLE,
+                    object: if executable {
+                        watched::YES
+                    } else {
+                        watched::NO
+                    }
+                    .to_string(),
+                    source_ref,
+                };
+                let first = (events.iter())
+                    .find(|(ev, _)| (ev.kind, ev.predicate.as_str()) == ("added", "has_content"))
+                    .map_or(Verdict::Baseline, |(_, v)| *v);
+                let reading = Reading {
+                    reader: watched::HOOK_READER,
+                    kind: watched::HOOK_EXECUTABLE,
+                    ..reading
+                };
+                let applied = Applied {
+                    completeness: "full",
+                    reason: None,
+                    gap: &Gap::default(),
+                    compared: "full",
+                };
+                let (differs, _) = run.apply_judged(
+                    &reading,
+                    &applied,
+                    &[(watched::BASIS, &said)],
+                    &|_| true,
+                    &mut |ev| {
+                        Ok(match ev.kind {
+                            "added" => first,
+                            _ => Verdict::Change,
+                        })
+                    },
+                )?;
+                if executable && differs.iter().any(|(ev, _)| ev.kind == "changed") {
+                    changed.insert(e.watched_as);
+                }
+            }
             // A program a startup item runs, updated by its publisher, or one of the collector's
             // own launch daemons matching what this build installs, raises nothing: the journal
             // holds the change.
