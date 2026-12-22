@@ -308,6 +308,10 @@ message Evidence {
 // Since 1.72.0, `watched.trust` names a domain in `about_text`, `trust:machine:<name>/admin`
 // or `trust:machine:<name>/user`. Its `has_digest` is the SHA-256 of the trust settings dump
 // or `none` for a domain without settings. The domain has no file path.
+// Since 1.76.1, `executable` says of a Git hook whether this account may execute it, `yes` or
+// `no`. An entry `changed` from `no` to `yes` is a hook that became executable, as Git needs it
+// to run it; when its content did not change, no `has_content` entry stands beside it. A hook that
+// is no longer executable raises nothing by that alone.
 // Since 1.80.0, for `watched.proxy`, `has_content` is `proxy ` and the JSON of its `ProxySet`: one
 // kind of proxy with one value on one network service is one finding, named in `about_text` by a
 // digest of the three, so an answer to it covers no other proxy.

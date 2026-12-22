@@ -1242,7 +1242,7 @@ fn raise(
     tx.execute(
         "INSERT INTO finding_basis (finding, journal)
          SELECT ?1, seq FROM journal
-         WHERE run_id = ?2 AND reader IN (?3, ?5, ?6, ?7, ?8, ?9, ?10)
+         WHERE run_id = ?2 AND reader IN (?3, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
            AND entry IN ('added', 'changed', 'removed', 'sampled', 'not_read') AND subject = ?4",
         params![
             id,
@@ -1254,7 +1254,8 @@ fn raise(
             crate::processes::READER,
             accounts::READER,
             watched::TRUST_ADMIN,
-            watched::TRUST_USER
+            watched::TRUST_USER,
+            watched::HOOK_READER
         ],
     )?;
     Ok(opened)

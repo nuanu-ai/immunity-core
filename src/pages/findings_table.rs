@@ -874,6 +874,10 @@ fn evidence(
                 let said = crate::finding_text::proxy_said(proxy).into_iter();
                 facts.extend(said.map(|(label, value)| (label, value.html())));
             }
+            if let Some(at) = crate::finding_text::became_executable(f) {
+                let said = word(crate::finding_text::NOW_EXECUTABLE);
+                facts.push(("Executable", format!("{said} {}", view::when(at, now))));
+            }
             if p.presence_only == Some(true) {
                 facts.push((
                     "Watched",

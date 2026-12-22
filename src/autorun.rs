@@ -1588,6 +1588,7 @@ fn push(
             unit,
             content,
             link: link.clone(),
+            executable: None,
             bytes: None,
         });
     }
