@@ -2,8 +2,8 @@
 // (`matches.proto`) and a finding of a published rule (`findings.proto`) give them. Version 1 of
 // the contract; how a message is read is in `common.proto`.
 //
-// Values that will be added. A reader meets values of `FileAction`, `LaunchItemType`, `ParentFound`, `ParentCause`
-// and of a rule's `Level`, and cases of `Event`'s `body`, that it does not know: the core adds
+// Values that will be added. A reader meets values of `FileAction`, `LaunchItemType`,
+// `SshSignInResult`, `SourceAddressType`, `ParentFound`, `ParentCause` and of a rule's `Level`, and cases of `Event`'s `body`, that it does not know: the core adds
 // them within version 1. It
 // treats one it does not know as something it cannot judge; a rule's level it does not know it
 // reads as the highest, as `common.proto` says, and that level never decides whether a match
@@ -58,6 +58,8 @@ message Event {
   oneof body {
     ProgramStart program_start = 1;
     FileEvent file_event = 2;
+    // Since 1.79.0.
+    SshSignIn ssh_sign_in = 3;
   }
 }
 
@@ -359,4 +361,57 @@ enum FileAction {
   FILE_ACTION_GATEKEEPER_USER_OVERRIDE = 4;
   // An item added to what starts by itself (`btm_launch_item_add`). Since 1.78.0.
   FILE_ACTION_BTM_LAUNCH_ITEM_ADD = 5;
+}
+
+// A sign-in to this Mac over SSH, accepted or refused: an `openssh_login` message from
+// `eslogger`, as macOS's own SSH server gives it. It is counted among the file events
+// (`Evaluated.file_events`, `FileEvents`) and names no file. Since 1.79.0.
+message SshSignIn {
+  // As in ProgramStart.
+  optional int64 happened_at = 1;
+  optional uint32 happened_nanos = 2;
+  // Whether it was accepted, `success`.
+  bool accepted = 3;
+  // How it ended, `result_type`: for a refused one, why.
+  SshSignInResult result = 4;
+  // The account asked for, `username`. In a refused sign-in it is whatever the other side typed.
+  // Whole.
+  optional string account_text = 5;
+  // The account's user id, `uid`; absent where the event gives none.
+  optional int64 user_id = 6;
+  // Where it came from, `source_address`, as the event gives it, and what kind of address that
+  // is. Whole.
+  optional string source_address_text = 7;
+  SourceAddressType source_address_type = 8;
+  // The process that told of it, macOS's SSH session program, as `FileEvent.instigator`.
+  Process instigator = 9;
+}
+
+// How a sign-in over SSH ended, as `es_openssh_login_result_type_t` of Endpoint Security names
+// it. `UNSPECIFIED`, or a value the reader does not know, is not known; `accepted` still says
+// whether it was accepted. Since 1.79.0.
+enum SshSignInResult {
+  SSH_SIGN_IN_RESULT_UNSPECIFIED = 0;
+  SSH_SIGN_IN_RESULT_LOGIN_EXCEED_MAXTRIES = 1;
+  SSH_SIGN_IN_RESULT_LOGIN_ROOT_DENIED = 2;
+  SSH_SIGN_IN_RESULT_AUTH_SUCCESS = 3;
+  SSH_SIGN_IN_RESULT_AUTH_FAIL_NONE = 4;
+  SSH_SIGN_IN_RESULT_AUTH_FAIL_PASSWD = 5;
+  SSH_SIGN_IN_RESULT_AUTH_FAIL_KBDINT = 6;
+  SSH_SIGN_IN_RESULT_AUTH_FAIL_PUBKEY = 7;
+  SSH_SIGN_IN_RESULT_AUTH_FAIL_HOSTBASED = 8;
+  SSH_SIGN_IN_RESULT_AUTH_FAIL_GSSAPI = 9;
+  // No account has the name asked for.
+  SSH_SIGN_IN_RESULT_INVALID_USER = 10;
+}
+
+// The kind of a source address, as `es_address_type_t` of Endpoint Security names it.
+// `UNSPECIFIED`, or a value the reader does not know, is not known. Since 1.79.0.
+enum SourceAddressType {
+  SOURCE_ADDRESS_TYPE_UNSPECIFIED = 0;
+  // No address was available.
+  SOURCE_ADDRESS_TYPE_NONE = 1;
+  SOURCE_ADDRESS_TYPE_IPV4 = 2;
+  SOURCE_ADDRESS_TYPE_IPV6 = 3;
+  SOURCE_ADDRESS_TYPE_NAMED_SOCKET = 4;
 }

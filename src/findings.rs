@@ -2124,7 +2124,8 @@ impl This {
 /// Where a thing is, from its entity id, as a person recognises it: a path under the home
 /// folder as `~/…`, a path outside it as it is, a switch of remote access by its name in System
 /// Settings (`autorun::remote_switch`), a machine by its name, this Mac by its name
-/// now, a container with its machine, an account by its name, and the machine first for a file,
+/// now, a container with its machine, an account by its name, an account signed in to over SSH with
+/// the address it was from, and the machine first for a file,
 /// checkout or account on a machine other than `this`. Anything else is shown as its id.
 pub fn place(id: &str, this: Option<&This>) -> String {
     // A check is shown by the machine it read.
@@ -2165,6 +2166,18 @@ pub fn place(id: &str, this: Option<&This>) -> String {
         return match this.is_some_and(|t| t.id != machine) {
             true => format!("{}: {name}", place(machine, this)),
             false => name.to_string(),
+        };
+    }
+    if let Some((machine, who)) = (id.strip_prefix("ssh_sign_in:")).and_then(|r| r.split_once('/'))
+        && let Some((account, address)) = who.rsplit_once('@')
+    {
+        let from = match address.parse::<std::net::IpAddr>() {
+            Ok(_) => address,
+            Err(_) => "an address not known",
+        };
+        return match this.is_some_and(|t| t.id != machine) {
+            true => format!("{}: {account} from {from}", place(machine, this)),
+            false => format!("{account} from {from}"),
         };
     }
     let Some((machine, path)) = ["file:", "checkout:"]
@@ -2266,13 +2279,14 @@ pub fn kind_title(kind: &str) -> &str {
 
 /// The title for a person of a published file rule's finding, by the file event kinds the rule
 /// reads: `"Extended attribute removed"` for `deleteextattr`, `"Gatekeeper override"` for
-/// `gatekeeper_user_override`, `"Set to start by itself"` for `btm_launch_item_add`, and
-/// `"File created or renamed"` otherwise.
+/// `gatekeeper_user_override`, `"Set to start by itself"` for `btm_launch_item_add`,
+/// `"Sign-in over SSH"` for `openssh_login`, and `"File created or renamed"` otherwise.
 pub fn file_kind_title(file_kinds: crate::events::FileKinds) -> &'static str {
     match file_kinds {
         crate::events::FILE_DELETEEXTATTR => "Extended attribute removed",
         crate::events::FILE_GATEKEEPER_OVERRIDE => "Gatekeeper override",
         crate::events::FILE_LAUNCH_ITEM => "Set to start by itself",
+        crate::events::FILE_SSH_SIGN_IN => "Sign-in over SSH",
         _ => kind_title(PUBLISHED_FILE_KIND),
     }
 }
@@ -2362,6 +2376,21 @@ const LAUNCH_ITEM_WORDS: Words = Words {
     ),
 };
 
+/// The words for a finding of the rule about accepted sign-ins over SSH, and of the one about
+/// refused ones.
+const SSH_ACCEPTED_WORDS: Words = Words::fixed(
+    "Someone signed in to this Mac over SSH.",
+    "Signed in to this Mac over SSH",
+    "Usual when you or a tool of yours connects from a computer you know; otherwise someone else can use this account here.",
+    "If you do not know who signed in, turn off Remote Login in System Settings, under General, Sharing, and change the password of the account named here. If you cannot tell, ask your coding agent to look into it.",
+);
+const SSH_REFUSED_WORDS: Words = Words::fixed(
+    "An attempt to sign in to this Mac over SSH was refused.",
+    "Sign-in to this Mac over SSH refused",
+    "Usual when you or a tool of yours made a mistake; strangers also try to get in this way, often if the internet can reach this Mac.",
+    "If you do not sign in to this Mac from other computers, turn off Remote Login in System Settings, under General, Sharing. If you do and cannot tell whose attempts these are, ask your coding agent to look into them.",
+);
+
 /// The meanings of a set's findings, for a rule about program starts, about file events and
 /// a sequence rule, each naming the set.
 fn meanings(source: &crate::sigma::Source) -> [Cow<'static, str>; 3] {
@@ -2380,6 +2409,11 @@ fn published_kind_and_words(
     let (kind, words) = match l.kind {
         Some(crate::sigma::Kind::File) if l.file_kinds == crate::events::FILE_LAUNCH_ITEM => {
             (PUBLISHED_FILE_KIND, LAUNCH_ITEM_WORDS)
+        }
+        Some(crate::sigma::Kind::File) if l.file_kinds == crate::events::FILE_SSH_SIGN_IN => {
+            let accepted = l.file == "ssh_sign_in_accepted.yml";
+            let words = [SSH_REFUSED_WORDS, SSH_ACCEPTED_WORDS][usize::from(accepted)].clone();
+            (PUBLISHED_FILE_KIND, words)
         }
         Some(crate::sigma::Kind::File) => (PUBLISHED_FILE_KIND, files),
         _ => (PUBLISHED_KIND, starts),
@@ -3233,6 +3267,8 @@ mod tests {
             crate::verdict::WORDS_EVENT_GONE,
             super::KEPT_WORDS,
             super::LAUNCH_ITEM_WORDS,
+            super::SSH_ACCEPTED_WORDS,
+            super::SSH_REFUSED_WORDS,
         ]);
         // A place of any kind that could not be read is listed under a name of its own.
         let mut kinds: Vec<&'static str> = super::rules().iter().map(|r| r.kind).collect();

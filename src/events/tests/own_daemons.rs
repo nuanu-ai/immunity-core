@@ -444,7 +444,7 @@ impl Mac {
         }
         std::fs::write(
             root.join(COLLECTS),
-            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add"]"#,
+            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add","openssh_login"]"#,
         )
         .unwrap();
         // A recent exec event so the collector reads as running.
@@ -752,7 +752,7 @@ fn a_look_can_withdraw_a_file_event_kind_and_a_reading_can_restore_it() {
     let before = mac.status();
     std::fs::write(
         &collects,
-        br#"["exec","create","rename","deleteextattr","btm_launch_item_add"]"#,
+        br#"["exec","create","rename","deleteextattr","btm_launch_item_add","openssh_login"]"#,
     )
     .unwrap();
     let msg = mac.status();
@@ -760,7 +760,13 @@ fn a_look_can_withdraw_a_file_event_kind_and_a_reading_can_restore_it() {
     assert!(files.collected);
     assert_eq!(
         files.kinds,
-        ["create", "rename", "deleteextattr", "btm_launch_item_add"]
+        [
+            "create",
+            "rename",
+            "deleteextattr",
+            "btm_launch_item_add",
+            "openssh_login"
+        ]
     );
     assert_eq!(files.kinds_not_collected.len(), 1);
     assert_eq!(
@@ -784,14 +790,20 @@ fn a_look_can_withdraw_a_file_event_kind_and_a_reading_can_restore_it() {
     );
     std::fs::write(
         &collects,
-        br#"["exec","create","rename","deleteextattr","btm_launch_item_add"]"#,
+        br#"["exec","create","rename","deleteextattr","btm_launch_item_add","openssh_login"]"#,
     )
     .unwrap();
     mac.read();
     std::fs::write(&collects, full).unwrap();
     assert_eq!(
         mac.status().event_level.unwrap().file_events.unwrap().kinds,
-        ["create", "rename", "deleteextattr", "btm_launch_item_add"]
+        [
+            "create",
+            "rename",
+            "deleteextattr",
+            "btm_launch_item_add",
+            "openssh_login"
+        ]
     );
     mac.read();
     assert_eq!(

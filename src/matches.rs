@@ -634,6 +634,49 @@ fn program(executable: &str, who: &events::Identity, run: Option<u64>) -> v1::Pr
     }
 }
 
+/// The process behind a file event, with its signer.
+fn actor(f: &events::FileEvent, run: Option<u64>) -> v1::Process {
+    codesign::with_signature(
+        program(&f.executable, &f.instigator, run),
+        codesign::Signed {
+            signing_id: f.signing_id.as_deref(),
+            team_id: f.team_id.as_deref(),
+            platform_binary: f.platform_binary,
+            codesigning_flags: f.codesigning_flags,
+        },
+    )
+}
+
+/// `es_openssh_login_result_type_t`, which counts from 0, as the contract gives it.
+fn ssh_result(n: Option<i64>) -> v1::SshSignInResult {
+    use v1::SshSignInResult as R;
+    match n {
+        Some(0) => R::LoginExceedMaxtries,
+        Some(1) => R::LoginRootDenied,
+        Some(2) => R::AuthSuccess,
+        Some(3) => R::AuthFailNone,
+        Some(4) => R::AuthFailPasswd,
+        Some(5) => R::AuthFailKbdint,
+        Some(6) => R::AuthFailPubkey,
+        Some(7) => R::AuthFailHostbased,
+        Some(8) => R::AuthFailGssapi,
+        Some(9) => R::InvalidUser,
+        _ => R::Unspecified,
+    }
+}
+
+/// `es_address_type_t`, which counts from 0, as the contract gives it.
+fn address_type(n: Option<i64>) -> v1::SourceAddressType {
+    use v1::SourceAddressType as T;
+    match n {
+        Some(0) => T::None,
+        Some(1) => T::Ipv4,
+        Some(2) => T::Ipv6,
+        Some(3) => T::NamedSocket,
+        _ => T::Unspecified,
+    }
+}
+
 /// An item added to what starts by itself, as the contract gives it.
 fn launch_item(i: &crate::event_log::types::LaunchItem) -> v1::LaunchItem {
     let signed = |s: &crate::event_log::types::Signed| v1::Process {
@@ -791,6 +834,17 @@ fn event_with(
                 }),
                 responsible_program_text: s.responsible_program.as_deref().map(whole),
             }),
+            Evidence::File(f) if let Some(s) = &f.ssh_sign_in => Body::SshSignIn(v1::SshSignIn {
+                happened_at,
+                happened_nanos,
+                accepted: s.success,
+                result: ssh_result(s.result_type) as i32,
+                account_text: s.username.as_deref().map(whole),
+                user_id: s.user_id,
+                source_address_text: s.source_address.as_deref().map(whole),
+                source_address_type: address_type(s.source_address_type) as i32,
+                instigator: Some(actor(f, run)),
+            }),
             Evidence::File(f) => Body::FileEvent(v1::FileEvent {
                 happened_at,
                 happened_nanos,
@@ -801,15 +855,7 @@ fn event_with(
                 source_text: f.source.as_deref().map(whole),
                 attribute_text: f.attribute.as_deref().map(whole),
                 launch_item: f.launch_item.as_deref().map(launch_item),
-                instigator: Some(codesign::with_signature(
-                    program(&f.executable, &f.instigator, run),
-                    codesign::Signed {
-                        signing_id: f.signing_id.as_deref(),
-                        team_id: f.team_id.as_deref(),
-                        platform_binary: f.platform_binary,
-                        codesigning_flags: f.codesigning_flags,
-                    },
-                )),
+                instigator: Some(actor(f, run)),
             }),
         }),
     }

@@ -192,7 +192,8 @@ message CoreRule {
 }
 
 // What a finding of a published rule says, for every set that raises findings. A finding of a
-// rule about `btm_launch_item_add` says words of its own, in the finding alone (since 1.78.0).
+// rule about `btm_launch_item_add` says words of its own, in the finding alone (since
+// 1.78.0), and so does one of each rule about `openssh_login` (since 1.79.0).
 message PublishedWords {
   // How such a rule is named: its set and its id.
   string rule = 1;

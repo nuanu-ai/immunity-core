@@ -1283,3 +1283,20 @@ fn rare_file_event_actions_draw_their_own_words_and_escaped_attribute() {
     );
     assert!(!facts.iter().any(|(k, _)| *k == "Attribute"), "{facts:?}");
 }
+
+#[test]
+fn a_sign_in_over_ssh_is_drawn_with_the_account_and_the_address_escaped() {
+    let event = v1::Event {
+        body: Some(v1::event::Body::SshSignIn(v1::SshSignIn {
+            account_text: Some("invented<b>".into()),
+            source_address_text: Some("192.0.2.10".into()),
+            ..Default::default()
+        })),
+    };
+    let facts = super::event_facts(&event, 1_791_000_060);
+    let drawn = |text: &str| facts.iter().any(|(_, v)| v.contains(text));
+    assert!(
+        drawn("invented&lt;b&gt;") && drawn("192.0.2.10"),
+        "{facts:?}"
+    );
+}

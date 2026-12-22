@@ -126,7 +126,10 @@ fn windows(
                             && p.pid == exec["target"]["audit_token"]["pid"].as_i64()
                             && p.pid_version == exec["target"]["audit_token"]["pidversion"].as_i64()
                     }),
-                    Some(Body::FileEvent(file)) => file.instigator.as_ref().is_some_and(|p| {
+                    Some(
+                        Body::FileEvent(v1::FileEvent { instigator, .. })
+                        | Body::SshSignIn(v1::SshSignIn { instigator, .. }),
+                    ) => instigator.as_ref().is_some_and(|p| {
                         p.pid.is_some()
                             && p.pid == raw["process"]["audit_token"]["pid"].as_i64()
                             && p.pid_version == raw["process"]["audit_token"]["pidversion"].as_i64()

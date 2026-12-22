@@ -432,6 +432,8 @@ INSERT OR IGNORE INTO entity_type (name, status) VALUES ('admin_entry', 'used');
 INSERT OR IGNORE INTO coverage_kind (name) VALUES ('local accounts');
 INSERT OR IGNORE INTO entity_type (name, status) VALUES ('trust', 'used');
 INSERT OR IGNORE INTO coverage_kind (name) VALUES ('trusted certificates');
+-- An account signed in to over SSH from one address (`events::records::Thing`).
+INSERT OR IGNORE INTO entity_type (name, status) VALUES ('ssh_sign_in', 'used');
 -- Folders macOS asks the owner's permission for, see src/guarded.rs.
 INSERT OR IGNORE INTO coverage_kind (name) VALUES ('folders macOS asks permission for');
 -- How a thing a reading did not read was not read: the words of `look::Said::word` for a unit,

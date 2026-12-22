@@ -1,0 +1,27 @@
+title: Sign-in to This Mac over SSH
+id: f5534eb6-5beb-4c87-b48f-54ea83a91ebd
+status: test
+description: |
+    Someone signed in to an account of this Mac over SSH, through macOS's own SSH server. This is ordinary for a person who works on this Mac from another one, and it is also how someone who has the password or a key gets in.
+    Remote Login in System Settings, General, Sharing, turns SSH sign-ins to this Mac on and off.
+references:
+    - https://developer.apple.com/documentation/endpointsecurity/es_event_openssh_login_t
+author: Immunity Core
+date: 2026-12-22
+tags:
+    - attack.initial-access
+    - attack.persistence
+    - attack.lateral-movement
+    - attack.t1021.004
+    - attack.t1078
+logsource:
+    product: macos
+    category: file_event
+    service: openssh_login
+detection:
+    selection:
+        success: true
+    condition: selection
+falsepositives:
+    - A person or a tool that signs in to this Mac from another computer
+level: high

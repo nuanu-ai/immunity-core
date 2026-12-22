@@ -43,7 +43,8 @@
 //! of which the named numbers are kept, or the eight numbers of audit_token_t, kept as they are
 //! under the same rule.
 //!
-//! A file event (create, rename, deleteextattr, gatekeeper_user_override, btm_launch_item_add)
+//! A file event (create, rename, deleteextattr, gatekeeper_user_override, btm_launch_item_add,
+//! openssh_login)
 //! keeps less than a program start: schema_version, seq_num and time, the path of the program that did it
 //! (process.executable.path) and who it is, and of the event only its path and what names it. For
 //! create and rename, eslogger gives a destination as an existing file, `existing_file.path`, or
@@ -54,7 +55,8 @@
 //! project, so the shape is taken from the header's union and not from a sample: it takes a
 //! non-empty text under `file`, or an object with a path, and keeps `sha256` only when it arrives
 //! as a text. For btm_launch_item_add, it keeps `item` and `executable_path` as they are, and of
-//! `instigator` and `app` the path, signing_id and team_id. A file event whose shape this does not know, or whose path eslogger marks as
+//! `instigator` and `app` the path, signing_id and team_id. For openssh_login, a sign-in to this Mac
+//! over SSH, it keeps the six fields of the event. A file event whose shape this does not know, or whose path eslogger marks as
 //! truncated, is written as its kind with nothing in it, the numbers kept, so the reader counts it
 //! as an unreadable file event and never as nothing.
 //!
@@ -456,6 +458,18 @@ struct FileBody<'a> {
     instigator: Option<Val<'a, Process<'a>>>,
     #[serde(borrow, default)]
     app: Option<Val<'a, Process<'a>>>,
+    #[serde(borrow, default)]
+    success: Option<Scalar<'a>>,
+    #[serde(borrow, default)]
+    result_type: Option<Scalar<'a>>,
+    #[serde(borrow, default)]
+    username: Option<Scalar<'a>>,
+    #[serde(borrow, default)]
+    uid: Option<Scalar<'a>>,
+    #[serde(borrow, default)]
+    source_address: Option<Scalar<'a>>,
+    #[serde(borrow, default)]
+    source_address_type: Option<Scalar<'a>>,
 }
 
 /// `item` of a btm_launch_item_add (`es_btm_launch_item_t`).
@@ -483,6 +497,7 @@ enum Kind {
     DeleteExtattr,
     Gatekeeper,
     LaunchItem,
+    SshLogin,
     Other,
 }
 
@@ -494,6 +509,7 @@ fn kind_of(name: &str) -> Kind {
         "deleteextattr" => Kind::DeleteExtattr,
         "gatekeeper_user_override" => Kind::Gatekeeper,
         "btm_launch_item_add" => Kind::LaunchItem,
+        "openssh_login" => Kind::SshLogin,
         _ => Kind::Other,
     }
 }
@@ -756,6 +772,14 @@ enum FileEventOut<'b> {
         instigator: Option<SignedOut<'b>>,
         app: Option<SignedOut<'b>>,
     },
+    SshLogin {
+        success: bool,
+        result_type: Option<u64>,
+        username: Option<&'b str>,
+        uid: Option<u64>,
+        source_address: Option<&'b str>,
+        source_address_type: Option<u64>,
+    },
 }
 
 #[derive(Serialize)]
@@ -848,6 +872,14 @@ fn file_event<'b>(kind: Kind, body: &'b Val<'_, FileBody<'_>>) -> Option<FileEve
                 app: signed_out(&b.app),
             }
         }
+        Kind::SshLogin => FileEventOut::SshLogin {
+            success: flag(&b.success)?,
+            result_type: whole(&b.result_type),
+            username: text(&b.username),
+            uid: whole(&b.uid),
+            source_address: text(&b.source_address),
+            source_address_type: whole(&b.source_address_type),
+        },
         _ => FileEventOut::Gatekeeper {
             file: match &b.file {
                 Some(Val::Str(s)) if !s.is_empty() => s,

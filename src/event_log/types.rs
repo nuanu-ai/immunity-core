@@ -158,6 +158,8 @@ pub struct FileEvent {
     pub attribute: Option<String>,
     /// The item registered to start by itself, for `btm_launch_item_add`; `path` is the item's.
     pub launch_item: Option<Box<LaunchItem>>,
+    /// The sign-in, for `openssh_login`, which names no file: `path` is then empty.
+    pub ssh_sign_in: Option<Box<SshSignIn>>,
     pub executable: String,
     pub instigator: Identity,
     pub signing_id: Option<String>,
@@ -187,6 +189,46 @@ pub struct LaunchItem {
     /// Who asked for the item to be added, and the app that registered it.
     pub instigator: Option<Signed>,
     pub app: Option<Signed>,
+}
+
+/// A sign-in to this Mac over SSH, accepted or refused, as macOS's SSH server tells it
+/// (`openssh_login`), each part but the first absent where the line does not give it. A finding's
+/// evidence keeps it as JSON, as it does a `LaunchItem`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SshSignIn {
+    pub success: bool,
+    /// `es_openssh_login_result_type_t`, by its number.
+    pub result_type: Option<i64>,
+    /// The account asked for. In a refused sign-in it is whatever the other side typed.
+    pub username: Option<String>,
+    pub user_id: Option<i64>,
+    pub source_address: Option<String>,
+    /// `es_address_type_t`, by its number.
+    pub source_address_type: Option<i64>,
+}
+
+impl SshSignIn {
+    /// Who came in and from where, `<account>@<address>`, for an accepted sign-in; `None` for a
+    /// refused one. The address is written in one form, without the name of this Mac's own
+    /// interface a link-local one carries. Where the source gives none that parses, the word for
+    /// its type stands in its place, never the text.
+    pub fn who(&self) -> Option<String> {
+        use std::net::{IpAddr, Ipv6Addr};
+        let account = self.username.as_ref().filter(|_| self.success)?;
+        let given = self.source_address.as_deref().unwrap_or_default();
+        let scoped = |(address, _): (&str, &str)| address.parse::<Ipv6Addr>().ok();
+        let address = (given.parse::<IpAddr>().ok())
+            .or_else(|| given.split_once('%').and_then(scoped).map(IpAddr::V6));
+        let address = match (address, self.source_address_type) {
+            (Some(address), _) => address.to_canonical().to_string(),
+            (None, Some(0)) => "none".into(),
+            (None, Some(1)) => "ipv4".into(),
+            (None, Some(2)) => "ipv6".into(),
+            (None, Some(3)) => "named_socket".into(),
+            (None, _) => "unspecified".into(),
+        };
+        Some(format!("{account}@{address}"))
+    }
 }
 
 /// A program by its path, with the identifiers of its signer.

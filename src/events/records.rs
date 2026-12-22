@@ -13,10 +13,41 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
-/// A rule, by its id or its name, and what its finding is about: `None` for this Mac, or the path
-/// of the item for a rule that raises over an item added to what starts by itself
-/// (`Evidence::item`).
-pub type Of = (&'static str, Option<Arc<str>>);
+/// A rule, by its id or its name, and what its finding is about: `None` for this Mac.
+pub type Of = (&'static str, Option<Thing>);
+
+/// What an event is about when it is not the Mac, so that an answer to one such thing says
+/// nothing of another.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Thing {
+    /// An item added to what starts by itself, by its path.
+    Item(Arc<str>),
+    /// An accepted sign-in over SSH, by its account and the address it came from
+    /// (`SshSignIn::who`). A refused one is about the Mac: its name is whatever was typed.
+    SignIn(Arc<str>),
+}
+
+impl Thing {
+    fn of(f: &FileEvent) -> Option<Thing> {
+        if f.launch_item.is_some() {
+            return Some(Thing::Item(f.path.as_str().into()));
+        }
+        Some(Thing::SignIn(f.ssh_sign_in.as_ref()?.who()?.into()))
+    }
+
+    /// The thing as the store names it.
+    fn id(&self, machine: &str) -> String {
+        match self {
+            Thing::Item(path) => item_id(machine, path),
+            Thing::SignIn(who) => format!("ssh_sign_in:{machine}/{who}"),
+        }
+    }
+
+    fn len(&self) -> usize {
+        let (Thing::Item(text) | Thing::SignIn(text)) = self;
+        text.len()
+    }
+}
 
 /// What the published rules matched in a reading: per rule, how many events, and for a rule
 /// that raises a finding the first of them and the latest `EVIDENCE`; and every match, in the
@@ -73,8 +104,8 @@ pub struct Judged {
     pub not_judged: Option<crate::sigma::unknown::Why>,
     /// For a sequence the line completed, where its earlier events are, oldest first (`rule_step`).
     pub steps: Vec<crate::sequences::Place>,
-    /// The item its finding is about, as in `Of`.
-    pub item: Option<Arc<str>>,
+    /// The thing its finding is about, as in `Of`.
+    pub item: Option<Thing>,
 }
 
 impl Judged {
@@ -88,7 +119,7 @@ impl Judged {
             .map_or(0, |a| a.file.len());
         let steps = self.steps.len() * std::mem::size_of::<crate::sequences::Place>()
             + self.steps.iter().map(|p| p.line.len()).sum::<usize>();
-        let item = self.item.as_ref().map_or(0, |i| i.len());
+        let item = self.item.as_ref().map_or(0, Thing::len);
         (std::mem::size_of::<Judged>()
             + self.at.file.len()
             + self.line.len()
@@ -137,14 +168,14 @@ pub enum Evidence {
 }
 
 impl Evidence {
-    /// The thing a finding raised by this event is about: the item added to what starts by
-    /// itself, as the store names a file, so that an answer to one item says nothing of another;
-    /// for any other event the Mac.
+    /// What a finding raised by this event is about, as the store names it: its `Thing`, or the
+    /// Mac.
     pub fn about(&self, machine: &str) -> String {
-        match self {
-            Evidence::File(f) if f.launch_item.is_some() => item_id(machine, &f.path),
-            _ => machine.to_string(),
-        }
+        let thing = match self {
+            Evidence::File(f) => Thing::of(f),
+            Evidence::Start(_) => None,
+        };
+        thing.map_or(machine.to_string(), |t| t.id(machine))
     }
 }
 
@@ -201,13 +232,13 @@ impl Matched {
                     .map(|r| (r, Some(why(rules.rules[r].reads())), Vec::new())),
             )
             .filter_map(|(r, nj, steps)| Some((rules.rules[r].meta.as_ref()?, nj, steps)));
-        let added: Option<Arc<str>> = match subject {
-            Subject::File(f) if f.launch_item.is_some() => Some(f.path.as_str().into()),
-            _ => None,
+        let thing = match subject {
+            Subject::File(f) => Thing::of(f),
+            Subject::Start(_) => None,
         };
         for (meta, not_judged, steps) in single.chain(sequences) {
             // A sequence is about the Mac, whatever its last event.
-            let item = added.clone().filter(|_| meta.raises() && steps.is_empty());
+            let item = thing.clone().filter(|_| meta.raises() && steps.is_empty());
             let hits = not_judged.is_none().then(|| self.hits(meta, item.clone()));
             if let Some(hits) = hits.filter(|_| meta.raises()) {
                 hits.kept(Occurrence {
@@ -239,7 +270,7 @@ impl Matched {
     }
 
     /// One more match of the rule `meta`, about `item` when its finding is, counted.
-    fn hits(&mut self, meta: &'static Meta, item: Option<Arc<str>>) -> &mut Hits {
+    fn hits(&mut self, meta: &'static Meta, item: Option<Thing>) -> &mut Hits {
         let hits = self.rules.entry((meta.id.as_str(), item)).or_insert(Hits {
             meta,
             count: 0,
@@ -327,13 +358,10 @@ pub(super) fn record_rules(
         if !hits.meta.raises() {
             continue;
         }
-        // One finding per rule on this Mac, or per item: a repeated match of a rule whose finding
+        // One finding per rule on this Mac, or per `Thing`: a repeated match of a rule whose finding
         // stands adds to its count and its examples and raises nothing new.
         let rule = hits.meta.name.as_str();
-        let about = match item {
-            Some(path) => item_id(machine, path),
-            None => machine.to_string(),
-        };
+        let about = (item.as_ref()).map_or(machine.to_string(), |t| t.id(machine));
         crate::store::put_entity(tx, &about)?;
         let (finding, raised) = crate::findings::occur(tx, rule, &about, "new", run_id, now)?;
         // A journal entry naming the rule and how many starts matched it, never what they were,
@@ -654,6 +682,7 @@ fn keep_event(
                 f.launch_item
                     .as_ref()
                     .map(|i| json!(i).to_string())
+                    .or_else(|| f.ssh_sign_in.as_ref().map(|s| json!(s).to_string()))
                     .or_else(|| f.attribute.clone()),
             ],
         ),
