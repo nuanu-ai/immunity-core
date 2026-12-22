@@ -484,3 +484,145 @@ fn an_unreadable_or_missing_log_folder_keeps_status_in_part_with_the_reason_and_
         assert!(reason.is_some_and(|r| !r.is_empty()), "{gone}");
     }
 }
+
+/// `line`, one line of these tests, as of an event that happened `ago` seconds before `NOW`.
+fn happened(line: &str, ago: i64) -> String {
+    let (before, rest) = line.split_once(r#""time":""#).unwrap();
+    let (_, after) = rest.split_once('"').unwrap();
+    let time = crate::figures::iso(NOW - ago).replace('Z', ".000002Z");
+    format!(r#"{before}"time":"{time}"{after}"#)
+}
+
+/// The sensor's delay and when it was measured, as `immunity matches` and `immunity status`
+/// both give them.
+fn sensor_delay_of(dir: &Path, root: &Path) -> (Option<u64>, Option<i64>) {
+    let c = asked(dir, root, None, LIMIT, NOW).collector.unwrap();
+    let s = crate::status_answer(&dir.join("store.db"), root, NOW).unwrap();
+    let l = s.event_level.unwrap();
+    let matches = (c.sensor_delay_seconds, c.sensor_delay_at);
+    assert_eq!((l.sensor_delay_seconds, l.sensor_delay_at), matches);
+    matches
+}
+
+#[test]
+fn both_answers_give_the_time_from_the_newest_event_to_the_log_s_last_write() {
+    let (dir, root, ..) = calm_scene("sensor-delay");
+    let old = happened(&git(1, "kept"), 900);
+    log_file(
+        &root,
+        NAME,
+        &(old.clone() + &happened(&git(2, "kept"), 32)),
+        10,
+    );
+    assert_eq!(sensor_delay_of(&dir, &root), (Some(22), Some(NOW - 10)));
+    // Written in the second it happened: a delay of 0 is known.
+    log_file(
+        &root,
+        NAME,
+        &(old.clone() + &happened(&git(2, "kept"), 10)),
+        10,
+    );
+    assert_eq!(sensor_delay_of(&dir, &root), (Some(0), Some(NOW - 10)));
+    // A file event the filter let go while the sensor held too much holds its time alone.
+    let let_go = r#"{"schema_version":1,"seq_num":2,"time":"","event":{"create":{}}}"#;
+    let text = old + &happened(let_go, 32) + "\n";
+    log_file(&root, NAME, &text, 10);
+    assert_eq!(sensor_delay_of(&dir, &root), (Some(22), Some(NOW - 10)));
+}
+
+#[test]
+fn the_delay_is_of_the_last_whole_line_with_a_time_however_long_what_follows_it() {
+    let (dir, root, ..) = calm_scene("sensor-delay-tail");
+    let whole = happened(&git(1, "kept"), 900) + &happened(&git(2, "kept"), 32);
+    let cut = happened(&git(3, "kept"), 11);
+    let half = &cut[..cut.len() / 2];
+    // A long line, and one still being written, each longer than the first part of the end read.
+    let long = |n: usize| "a".repeat(n);
+    let marker = "{\"unreadable\":true}\n";
+    for after in [
+        half.to_string(),
+        cut.trim_end().to_string(),
+        marker.to_string(),
+        format!("{half}{}", long(1 << 20)),
+        format!("{marker}{}", long(5 << 20)),
+    ] {
+        log_file(&root, NAME, &(whole.clone() + &after), 10);
+        assert_eq!(sensor_delay_of(&dir, &root).0, Some(22), "{}", after.len());
+    }
+}
+
+#[test]
+fn the_delay_is_of_the_file_written_last_that_holds_anything() {
+    let (dir, root, ..) = calm_scene("sensor-delay-files");
+    let next = "exec-20261004T000013-20261004T040000.jsonl";
+    log_file(&root, NAME, &happened(&git(1, "kept"), 300), 100);
+    log_file(&root, next, &happened(&git(2, "kept"), 15), 10);
+    assert_eq!(sensor_delay_of(&dir, &root), (Some(5), Some(NOW - 10)));
+    // The collector went on to a new file and has written nothing there.
+    log_file(&root, next, "", 10);
+    assert_eq!(sensor_delay_of(&dir, &root), (Some(200), Some(NOW - 100)));
+}
+
+#[test]
+fn a_delay_that_cannot_be_established_is_absent_and_never_0() {
+    let (dir, root, ..) = calm_scene("sensor-delay-unknown");
+    let line = happened(&git(1, "kept"), 32);
+    let absent = (None, None);
+    for (what, text) in [
+        ("an empty log", String::new()),
+        ("no whole line", line.trim_end().to_string()),
+        ("no time", "{\"unreadable\":true}\n".to_string()),
+        ("a time ahead of the file's", happened(&git(1, "kept"), 9)),
+        (
+            "nothing with a time in the longest line's length",
+            format!("{line}{}", "a".repeat(crate::event_log::files::LINE)),
+        ),
+    ] {
+        log_file(&root, NAME, &text, 10);
+        assert_eq!(sensor_delay_of(&dir, &root), absent, "{what}");
+    }
+    log_file(&root, NAME, &line, 10);
+    let file = root.join(events::LOG).join(NAME);
+    let mode = std::os::unix::fs::PermissionsExt::from_mode;
+    std::fs::set_permissions(&file, mode(0o000)).unwrap();
+    assert_eq!(sensor_delay_of(&dir, &root), absent, "a log not readable");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(sensor_delay_of(&dir, &root), absent, "no log file");
+}
+
+#[test]
+fn a_collector_that_does_not_run_gives_no_delay() {
+    let (dir, root, ..) = calm_scene("sensor-delay-stopped");
+    let line = happened(&git(1, "kept"), 32);
+    log_file(&root, NAME, &line, 10);
+    assert_eq!(sensor_delay_of(&dir, &root).0, Some(22));
+    let state = || {
+        let c = asked(&dir, &root, None, LIMIT, NOW).collector.unwrap();
+        c.state()
+    };
+    // Refused: `eslogger` printed it after the last write.
+    let said = root.join(events::LOG).join(events::ESLOGGER_SAID);
+    std::fs::write(&said, "ES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED\n").unwrap();
+    assert_eq!(state(), v1::CollectorState::Refused);
+    assert_eq!(sensor_delay_of(&dir, &root), (None, None));
+    std::fs::remove_file(&said).unwrap();
+    // Silent: nothing written for longer than the limit, by the calendar alone.
+    let conn = store::open(&dir.join("store.db")).unwrap();
+    conn.execute("DELETE FROM meta WHERE key = 'event_level_awake'", [])
+        .unwrap();
+    log_file(&root, NAME, &happened(&line, 7200), 3600);
+    assert_eq!(state(), v1::CollectorState::Silent);
+    assert_eq!(sensor_delay_of(&dir, &root), (None, None));
+    // Paused, then removed whole.
+    log_file(&root, NAME, &line, 10);
+    let tidy = root.join(events::TIDY_PLIST);
+    std::fs::write(&tidy, "<plist/>").unwrap();
+    for plist in [events::PLIST, events::FILTER_PLIST] {
+        std::fs::remove_file(root.join(plist)).unwrap();
+    }
+    assert_eq!(state(), v1::CollectorState::Paused);
+    assert_eq!(sensor_delay_of(&dir, &root), (None, None));
+    std::fs::remove_file(&tidy).unwrap();
+    assert_eq!(state(), v1::CollectorState::NotInstalled);
+    assert_eq!(sensor_delay_of(&dir, &root), (None, None));
+}

@@ -1755,6 +1755,23 @@ pub struct Collector {
     /// first of them.
     #[prost(message, repeated, tag = "13")]
     pub no_longer_arriving: ::prost::alloc::vec::Vec<NoLongerArriving>,
+    /// How late the sensor's events reach the collector's log, in seconds: the time from the newest
+    /// event with a time in the log to the log's last write. A line without a time, written after that
+    /// event, moves the write and not the event. Both times are taken in whole seconds. Measured at the
+    /// answer, and given whenever the collector's own files say it runs, also while `state` is
+    /// `behind` or `failed` for the evaluator. Absent when it is not known, which is never 0: the
+    /// collector is not installed, is paused or does not run, the log cannot be read, no whole line
+    /// at the log's end holds a time, or the event's second is later than the write's, as after the
+    /// clock was set. It is the sensor's delay and says nothing of how far the evaluator has read
+    /// (`Evaluated`). Since 1.76.0.
+    #[prost(uint64, optional, tag = "14")]
+    pub sensor_delay_seconds: ::core::option::Option<u64>,
+    /// When the log was last written to, in seconds since the epoch: the write the delay is measured
+    /// to. The collector starts a program every minute, whose line can itself be late, so on a quiet
+    /// Mac this is seldom much older than a minute. Absent when `sensor_delay_seconds` is. Since
+    /// 1.76.0.
+    #[prost(int64, optional, tag = "15")]
+    pub sensor_delay_at: ::core::option::Option<i64>,
 }
 /// One of what a collector may keep that no longer arrives.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -4843,6 +4860,16 @@ pub struct EventLevel {
     /// remain for one buffered write. Absent if the volume query fails. Since 1.70.0.
     #[prost(uint64, optional, tag = "34")]
     pub log_free_bytes: ::core::option::Option<u64>,
+    /// How late the sensor's events reach the collector's log, in seconds: the time from the newest
+    /// event with a time in the log to the log's last write; and when that write was. Both times are
+    /// taken in whole seconds, measured at the answer, and absent when the delay is not known, as
+    /// `Collector.sensor_delay_seconds` and `Collector.sensor_delay_at` in `matches.proto`. It is the
+    /// sensor's delay and says nothing of how far the evaluator has read (`evaluator_state`). Since
+    /// 1.76.0.
+    #[prost(uint64, optional, tag = "35")]
+    pub sensor_delay_seconds: ::core::option::Option<u64>,
+    #[prost(int64, optional, tag = "36")]
+    pub sensor_delay_at: ::core::option::Option<i64>,
 }
 /// A count since the latest finished full check, and over the last day. `last_day` is summed from
 /// rows that each hold what was read in ten seconds, so it may also hold what was read up to ten
