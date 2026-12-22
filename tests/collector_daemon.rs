@@ -999,6 +999,36 @@ fn either_lock_or_an_incomplete_switch_blocks_install_before_any_stop() {
 }
 
 #[test]
+fn install_and_uninstall_take_an_earlier_collector_that_has_no_switch_and_made_no_lock() {
+    for removal in [false, true] {
+        let stand = Stand::new();
+        let root = &stand.dir;
+        let scripts = fixture(root, "on");
+        fs::remove_file(scripts.lib().join("run/switch.lock")).unwrap();
+        // A collector with a switch always has the lock.
+        assert!(!install(root, &[]).status.success());
+        assert!(!root.join("stops").exists());
+        // The collector of 0.4.7 and earlier: three jobs, no switch.
+        fs::remove_file(root.join("daemons/ai.nuanu.immunity.core.event-switch.plist")).unwrap();
+        fs::remove_file(root.join("loaded-event-switch")).unwrap();
+        let done = if removal {
+            Command::new("/bin/sh")
+                .arg(scripts.ready(&root.join("uninstall")))
+                .output()
+                .unwrap()
+        } else {
+            install(root, &[])
+        };
+        assert!(done.status.success(), "{done:?}");
+        for job in OLD {
+            assert!(!root.join(format!("loaded-{job}")).exists());
+        }
+        let left = fs::read_dir(root.join("daemons")).unwrap().count();
+        assert_eq!(left, usize::from(!removal));
+    }
+}
+
+#[test]
 fn an_update_keeps_the_cap_and_the_off_it_had_and_association_is_optional() {
     let stand = Stand::new();
     let root = &stand.dir;
