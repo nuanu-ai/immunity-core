@@ -136,12 +136,17 @@ fn replace(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
 // during a blocking read. Nobody can signal a pid after wait has released it.
 struct Control {
     enabled: bool,
+    /// A person turned the recording on and no sensor has started since. The wait
+    /// between starts is for a sensor that fails. One a person stopped has not
+    /// failed, so their on starts it at once.
+    asked: bool,
     ending: bool,
     pid: Option<libc::pid_t>,
 }
 
 static CONTROL: Mutex<Control> = Mutex::new(Control {
     enabled: false,
+    asked: false,
     ending: false,
     pid: None,
 });
@@ -211,6 +216,8 @@ impl Sensor {
         if !state.enabled || state.ending {
             return Err(io::ErrorKind::Interrupted.into());
         }
+        // An on that came while the kinds were listed is answered by this start.
+        state.asked = false;
         // eslogger(1): "eslogger automatically suppresses events for all processes
         // that are part of its process group." It numbers an event before it leaves it
         // out (macOS 26.6.2), and every reader counts a gap in a kind's numbers as events
@@ -290,6 +297,7 @@ fn change(path: &Path, byte: u8) -> io::Result<&'static str> {
     let mut state = CONTROL.lock().unwrap();
     let already = state.enabled;
     state.enabled = true;
+    state.asked |= !already;
     CHANGED.notify_all();
     Ok(if already {
         "already_recording"
@@ -647,7 +655,9 @@ fn main() -> io::Result<()> {
         while !state.ending {
             if !state.enabled {
                 state = CHANGED.wait(state).unwrap();
-            } else if let Some(left) = delay.checked_sub(since.elapsed()) {
+            } else if !state.asked
+                && let Some(left) = delay.checked_sub(since.elapsed())
+            {
                 state = CHANGED.wait_timeout(state, left).unwrap().0;
             } else {
                 break;
@@ -656,6 +666,8 @@ fn main() -> io::Result<()> {
         if state.ending {
             break;
         }
+        // Taken here too: a listing that fails never reaches the sensor's start.
+        state.asked = false;
         drop(state);
         delay = match collect(&settings, &rotated, &mut last) {
             Ok(filter::End::Bound) => Duration::ZERO,
@@ -707,6 +719,7 @@ mod tests {
         pulse.join().unwrap();
         *CONTROL.lock().unwrap() = Control {
             enabled: false,
+            asked: false,
             ending: false,
             pid: None,
         };

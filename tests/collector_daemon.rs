@@ -28,6 +28,7 @@ use strict;
 use warnings;
 $SIG{TERM} = 'IGNORE';
 if ($ARGV[0] eq '--list-events') {
+    while (-e 'wait-list') { select undef, undef, undef, 0.01 }
     open my $list, '<', 'list' or die $!;
     while (<$list>) {
         next if -e 'no-exec' && /^exec$/;
@@ -102,7 +103,8 @@ impl Stand {
             .unwrap();
         until(|| {
             assert!(child.try_wait().unwrap().is_none());
-            self.dir.join("switch/sock").exists()
+            // The file is there a moment before the daemon listens on it.
+            UnixStream::connect(self.dir.join("switch/sock")).is_ok()
         });
         self.child = Some(child);
     }
@@ -110,7 +112,8 @@ impl Stand {
     fn start_installed(&mut self) {
         let lib = self.dir.join(LIB);
         std::os::unix::fs::symlink(lib.join("switch"), self.dir.join("switch")).unwrap();
-        self.start(&["--dir", lib.to_str().unwrap()]);
+        // No test can wait this delay out, so a sensor that comes back came at once.
+        self.start(&["--dir", lib.to_str().unwrap(), "--restart-ms", "60000"]);
     }
 
     fn pause(&self, args: &[&str]) {
@@ -284,7 +287,7 @@ fn the_log_is_kept_under_the_cap_given_and_under_two_gib_without_one() {
 }
 
 #[test]
-fn each_end_stops_the_child_and_only_the_bound_restarts_it_at_once() {
+fn each_end_stops_the_child_and_only_the_bound_or_a_persons_on_restarts_it_at_once() {
     for cause in ["eof", "bound", "log", "switch"] {
         let mut stand = Stand::new();
         fs::write(stand.dir.join("wait"), []).unwrap();
@@ -296,10 +299,10 @@ fn each_end_stops_the_child_and_only_the_bound_restarts_it_at_once() {
         if cause == "eof" {
             fs::write(stand.dir.join("eof"), []).unwrap();
         }
-        let (bound, restart) = if cause == "bound" {
-            ("0", "60000")
-        } else {
-            (common::UNBOUNDED, "400")
+        let (bound, restart) = match cause {
+            "bound" => ("0", "60000"),
+            "switch" => (common::UNBOUNDED, "60000"),
+            _ => (common::UNBOUNDED, "400"),
         };
         stand.start(&["--restart-ms", restart, "--bound", bound]);
         let pid = stand.pid(0);
@@ -324,12 +327,51 @@ fn each_end_stops_the_child_and_only_the_bound_restarts_it_at_once() {
             }
         }
         stand.pid(1);
-        if cause == "bound" {
-            assert!(release.elapsed() < Duration::from_secs(10));
-        } else {
+        // With the long delay the pid itself says the start came at once.
+        if restart == "400" {
             assert!(release.elapsed() >= Duration::from_millis(400), "{cause}");
         }
     }
+}
+
+#[test]
+fn an_on_cancels_one_wait_and_an_off_after_it_still_stops() {
+    let mut stand = Stand::new();
+    // Off and on both come while the kinds are listed, so this start answers the on.
+    fs::write(stand.dir.join("wait-list"), []).unwrap();
+    fs::write(stand.dir.join("eof"), []).unwrap();
+    stand.start(&["--restart-ms", "1500"]);
+    assert_eq!(stand.switch(b"0"), "stopped");
+    assert_eq!(stand.switch(b"1"), "started");
+    let release = Instant::now();
+    fs::remove_file(stand.dir.join("wait-list")).unwrap();
+    // The sensor ends by itself, and an on that turns nothing on leaves the wait as it is.
+    let first = stand.pid(0);
+    until(|| gone(&first));
+    assert_eq!(stand.switch(b"1"), "already_recording");
+    stand.pid(1);
+    assert!(release.elapsed() >= Duration::from_millis(1500));
+    stand.end("-TERM");
+
+    // A listing that fails after an on is tried once, and an off after the on holds.
+    fs::remove_file(stand.dir.join("eof")).unwrap();
+    stand.start(&["--restart-ms", "60000"]);
+    stand.pid(2);
+    assert_eq!(stand.switch(b"0"), "stopped");
+    fs::write(stand.dir.join("no-exec"), []).unwrap();
+    assert_eq!(stand.switch(b"1"), "started");
+    let errors = stand.dir.join("log/scripts.err");
+    let failures = || fs::read_to_string(&errors).map_or(0, |s| s.lines().count());
+    until(|| failures() > 0);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(failures(), 1);
+    fs::remove_file(stand.dir.join("no-exec")).unwrap();
+    assert_eq!(stand.switch(b"0"), "stopped");
+    assert_eq!(stand.switch(b"1"), "started");
+    assert_eq!(stand.switch(b"0"), "stopped");
+    let starts = stand.starts();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(stand.starts(), starts);
 }
 
 #[test]
@@ -675,6 +717,7 @@ fn lifting_a_new_or_carried_pause_starts_the_sensor() {
         assert!(install(&stand.dir, &[]).status.success());
         stand.start_installed();
         if earlier == "none" {
+            stand.pid(0);
             assert_eq!(stand.switch(b"0"), "stopped");
             stand.pause(&[]);
         }
