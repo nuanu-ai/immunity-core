@@ -8,6 +8,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Added
 
+- A full check tells of a local account that is no longer among this Mac's accounts (`accounts.gone`, T1531, low severity, low confidence) and an account other than root that gains the number 0 (`accounts.root-number`, T1136.001, high severity, medium confidence). Contract 1.73.0.
 - A check reads which certificates this Mac was told to trust beyond Apple's own, for every account and for this account. A change after the first reading raises `watched.trust` (T1553.004, medium severity, low confidence), and the finding says so when the settings read as before again. `immunity status` lists `trusted certificates` among what is watched and `certificates-not-read` among the limits, and `immunity run` takes `--security <path>`. Contract 1.72.0.
 - Full checks compare the account's `crontab -l` output and `/etc/crontab` as `cron table` entries under `cron tables`. The first reading sets a silent baseline. An addition, edit or removal raises `watched.cron` (T1053.003, medium severity, low confidence). Contract 1.71.0.
 - A person's pause for Immunity Events. `sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/pause"` stops the recording and keeps the log until `pause --lift`; `immunity on`, an install over the installed collector and a restart leave it, and a pause carried over from the earlier collector is lifted the same way. `scripts/collector/install` installs the script beside `uninstall`.
@@ -15,6 +16,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 ### Fixed
 
 - Turning Watch events off and on again, or lifting a pause, within ten seconds starts the recording again at once. Before, it could take up to ten seconds to come back.
+- An administrator's account that is removed or renamed while its identifier stays in the administrators' group no longer raises `accounts.administrator`.
 - The install and the removal of Immunity Events work over a collector of 0.4.7 or earlier. That collector has no recording switch and made no lock for one, and both commands stopped at the missing lock.
 
 ## 0.4.9 (2026-12-21)

@@ -11,6 +11,7 @@
     "what a file that starts by itself runs in turn is not read: a script that a Git hook, a file the terminal runs at start or a startup item calls or sources can change with no finding, except the scripts Husky keeps, which are read",
     "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm and PyPI yet",
     "software installed by a package manager other than Homebrew and npm is not checked, and Homebrew or Tailscale installed outside the places their installers use by default is not found",
+    "an account whose name begins with an underscore, as the accounts macOS makes for its own services are named, is not told as new or gone; network and mobile accounts are not read; an account hidden by a number under 500 or by the login window's own list is not told as hidden; an account made and removed between two checks is not seen; and the guest account turned on by a profile that manages this Mac is not seen",
     "Apple's own list of trusted certificates and the certificates themselves are not read. A replacement with the same name and settings between checks goes unseen.",
     "none of the 109 places where code can be set to run by itself was checked on macOS 27, the version this Mac runs: a place Apple moved or dropped in this version may be read where it no longer is, or not read where it now is"
   ],
@@ -1289,6 +1290,24 @@
       "since_at": null,
       "title": "Software installed by a package manager other than Homebrew and npm is not checked.",
       "value_text": null,
+      "who": "nothing"
+    },
+    {
+      "advice": "Nothing to do. This is a limit of this version.",
+      "class": "no_reader",
+      "count": 1,
+      "examples": [],
+      "examples_text": [],
+      "fault": false,
+      "holds_on": "every_mac",
+      "id": "accounts-not-read",
+      "kind": "accounts this version does not tell about",
+      "meaning": "An account whose name begins with an underscore, as macOS names the accounts it makes for its own services, is not told as new or gone. Network and mobile accounts are not read. An account hidden by a number under 500 or by the login window's own list of hidden accounts is not told as hidden, an account made and removed between two checks is not seen, and the guest account turned on by a profile that manages this Mac is not seen.",
+      "scope": "this_mac",
+      "since_at": null,
+      "title": "Some changes to the accounts of this Mac are not told.",
+      "value_text": null,
+      "watched_kinds": [],
       "who": "nothing"
     },
     {
