@@ -1396,6 +1396,7 @@ fn status_answer_with(
     mut in_progress: impl FnMut(&str) -> std::io::Result<bool>,
 ) -> Result<contract::v1::Status, Outcome> {
     let space = event_log::files::log_free_bytes(root);
+    let delay = event_log::files::sensor_delay(root, now);
     let mut free = status::stopped_before(store, &mut in_progress);
     let mut before = None;
     loop {
@@ -1411,7 +1412,15 @@ fn status_answer_with(
             )
         });
         let m = match (read, before.take()) {
-            (Ok((_, m)), _) => m,
+            (Ok((st, mut m)), _) => {
+                if let Some(level) = &mut m.event_level
+                    && let Some(delay) = delay.filter(|_| st.collector_runs)
+                {
+                    level.sensor_delay_seconds = Some(delay.seconds);
+                    level.sensor_delay_at = Some(delay.at);
+                }
+                m
+            }
             (Err(_), Some(earlier)) => return Ok(earlier),
             (Err(e), None) => return Err(e),
         };

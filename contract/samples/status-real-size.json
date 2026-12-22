@@ -798,6 +798,8 @@
     "reason_text": null,
     "said_by": null,
     "said_text": null,
+    "sensor_delay_at": 1795677917,
+    "sensor_delay_seconds": 1,
     "silent_after_seconds": 900,
     "state": "running",
     "unknown_losses": {

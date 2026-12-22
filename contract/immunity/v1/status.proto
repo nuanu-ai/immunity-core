@@ -555,6 +555,14 @@ message EventLevel {
   // Free bytes on the log volume, only when silent or failing and fewer than 64 KiB
   // remain for one buffered write. Absent if the volume query fails. Since 1.70.0.
   optional uint64 log_free_bytes = 34;
+  // How late the sensor's events reach the collector's log, in seconds: the time from the newest
+  // event with a time in the log to the log's last write; and when that write was. Both times are
+  // taken in whole seconds, measured at the answer, and absent when the delay is not known, as
+  // `Collector.sensor_delay_seconds` and `Collector.sensor_delay_at` in `matches.proto`. It is the
+  // sensor's delay and says nothing of how far the evaluator has read (`evaluator_state`). Since
+  // 1.76.0.
+  optional uint64 sensor_delay_seconds = 35;
+  optional int64 sensor_delay_at = 36;
 }
 
 // A count since the latest finished full check, and over the last day. `last_day` is summed from
