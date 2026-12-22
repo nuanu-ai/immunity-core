@@ -293,7 +293,8 @@ fn parse_args_with(
             let (mut system_root, mut indicators, mut dscl) = (None, None, None);
             let mut crontab = None;
             let mut security = None;
-            let (mut osv_crates_input, mut osv_npm_input, mut osv_pypi_input) = (None, None, None);
+            let (mut osv_crates_input, mut osv_npm_input) = (None, None);
+            let (mut osv_pypi_input, mut osv_go_input) = (None, None);
             #[cfg(debug_assertions)]
             let mut test_gate = None;
             options.read(it, |arg, it| {
@@ -303,6 +304,7 @@ fn parse_args_with(
                     }
                     "--osv-npm-input" => osv_npm_input = Some(answer::value(it, &arg)?.into()),
                     "--osv-pypi-input" => osv_pypi_input = Some(answer::value(it, &arg)?.into()),
+                    "--osv-go-input" => osv_go_input = Some(answer::value(it, &arg)?.into()),
                     "--tailscale" => tailscale = Some(answer::value(it, &arg)?.into()),
                     "--dscl" => dscl = Some(answer::value(it, &arg)?.into()),
                     "--crontab" => crontab = Some(answer::value(it, &arg)?.into()),
@@ -345,6 +347,7 @@ fn parse_args_with(
                 osv_crates_input,
                 osv_npm_input,
                 osv_pypi_input,
+                osv_go_input,
                 curl,
                 // Made real, since every place is opened by a path with no link in it.
                 system_root: watched::real(system_root.unwrap_or_else(|| PathBuf::from("/"))),

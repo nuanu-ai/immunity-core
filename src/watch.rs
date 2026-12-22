@@ -140,12 +140,11 @@ use crate::fsevents;
 use crate::outcome::{Code, Outcome};
 use crate::progress::Turn;
 use crate::secrets::Text;
-use crate::watched::Reading;
 use crate::watcher::{
     self, ALIVE, CANNOT_SEE, EVENTS, FULL_CHECK, Lock, LockState, PLACES, READ, RESUBSCRIBE,
     SAMPLE, SAMPLED, STALLED, UNRECORDED_CAP,
 };
-use crate::{status, store, watched};
+use crate::{status, store, watched, watched::Reading};
 use due::{Due, due_now, every_place, look_every, merge_due, to_read};
 use held::{holds, holds_raw};
 use roots::{Changed, Derived, Index, Table};
@@ -1868,6 +1867,7 @@ fn reader_args(args: &WatchArgs) -> crate::check::Args {
         osv_crates_input: None,
         osv_npm_input: None,
         osv_pypi_input: None,
+        osv_go_input: None,
         curl: None,
         system_root: args.system_root.clone(),
         indicators: None,

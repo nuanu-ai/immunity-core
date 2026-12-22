@@ -235,7 +235,8 @@ Where proven names, formats or rule sets exist, Immunity Core adopts them and wr
 | Linked worktree sharing | Git worktree links (`gitdir`, `commondir`) | Shared checksums require two-way verified linked worktrees |
 | Unchanged lockfile skip | Bazel action cache, Cargo fingerprints | `coverage_file` beside coverage, dropped with facts |
 | Lockfile discovery | OSV-Scanner list, `pyvenv.cfg`, `conda-meta`, `CACHEDIR.TAG`, `.git` | Unopened lockfiles named, making project reading partial |
-| Lockfile parsers | `serde_json`, `serde_norway`, `jsonc-parser`, `toml` | Yarn 1 port (`src/yarn1.rs`) refusing repairs, guesses and YAML fallback |
+| Lockfile parsers | `serde_json`, `serde_norway`, `jsonc-parser`, `toml` | Yarn 1 port (`src/yarn1.rs`) refusing repairs, guesses and YAML fallback; a strict `go.mod` parser (`src/lockfiles/gomod.rs`) tested on Go's own samples |
+| Go projects | `go.mod` as the list of what is built from `go 1.17` on, with `replace` applied (OSV-Scanner, Trivy) | Below 1.17, or with a `go.work` in it or above it, the project is read in part; records of one vulnerability are compared by what all of them name; Go itself is not judged, as Node.js and CPython are not. Turned down: Go itself as a dependency with no version, since every Go project would then hold answers nobody can settle; `go.sum` as the list, since it holds modules that are not built; the standard library by the `go` line, which names the least version and not the Go installed; running `go list`, which runs a tool of the project's and may ask the network |
 | Same-filesystem walk | `find -xdev` | None |
 | Safe file opening | `open(2)` (`O_NOFOLLOW_ANY`, `O_NONBLOCK`, `O_NOCTTY`), post-open check, cap (osquery `--read_max`) | Hand-resolved path (`src/open.rs`) avoiding protected-folder dialogs |
 | External tools | Go `os/exec` (`Cmd.Cancel`, `Cmd.WaitDelay`) | Caller process group, timeout/byte caps (`src/tools.rs`), wait for exit and EOF |

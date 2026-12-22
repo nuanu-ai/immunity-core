@@ -122,6 +122,8 @@ impl Mac {
             .arg(&absent)
             .arg("--osv-pypi-input")
             .arg(&absent)
+            .arg("--osv-go-input")
+            .arg(&absent)
             .arg("--system-root")
             .arg(self.sys());
         cmd
@@ -4469,6 +4471,7 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
             "closed-files-not-read",
             "run-in-turn-not-read",
             "vulnerabilities-not-compared",
+            "go-beyond-go-mod",
             "package-managers-elsewhere-not-found",
             "accounts-not-read",
             "certificates-not-read",

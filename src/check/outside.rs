@@ -88,6 +88,7 @@ pub(super) fn get_feeds(
         &args.osv_crates_input,
         &args.osv_npm_input,
         &args.osv_pypi_input,
+        &args.osv_go_input,
     ];
     let mut got = Vec::new();
     for (feed, input) in osv::FEEDS.iter().zip(inputs) {

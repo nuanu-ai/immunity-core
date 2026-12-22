@@ -806,6 +806,7 @@ fn run(dir: &Dir) {
         .args(["--tailscale", "absent", "--threats-input", "absent"])
         .args(["--osv-crates-input", "absent", "--osv-npm-input", "absent"])
         .args(["--osv-pypi-input", "absent"])
+        .args(["--osv-go-input", "absent"])
         .arg("--system-root")
         .arg(&absent)
         .arg("--servers-input")

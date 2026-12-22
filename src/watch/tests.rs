@@ -750,7 +750,8 @@ fn checked_with_crontab(dir: &Path, crontab: PathBuf) -> (WatchArgs, PathBuf) {
         threats_input: Some(absent.clone()),
         osv_crates_input: Some(absent.clone()),
         osv_npm_input: Some(absent.clone()),
-        osv_pypi_input: Some(absent),
+        osv_pypi_input: Some(absent.clone()),
+        osv_go_input: Some(absent),
         curl: None,
         system_root: sys.clone(),
         indicators: None,
@@ -1008,7 +1009,8 @@ fn a_finding_about_a_file_of_a_project_that_is_gone_keeps_its_own_words_and_is_n
         threats_input: Some(absent.clone()),
         osv_crates_input: Some(absent.clone()),
         osv_npm_input: Some(absent.clone()),
-        osv_pypi_input: Some(absent),
+        osv_pypi_input: Some(absent.clone()),
+        osv_go_input: Some(absent),
         ..reader_args(&w)
     })
     .unwrap();
@@ -1339,6 +1341,7 @@ fn a_checkout_that_comes_under_the_home_folder_is_watched_with_no_stream_started
             osv_crates_input: Some(absent.clone()),
             osv_npm_input: Some(absent.clone()),
             osv_pypi_input: Some(absent.clone()),
+            osv_go_input: Some(absent.clone()),
             ..reader_args(&args)
         })
         .unwrap();

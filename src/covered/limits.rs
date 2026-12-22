@@ -68,9 +68,24 @@ pub const NOT_COMPARED: Cause = Cause {
         "Known vulnerabilities are not yet compared with your installed software, your servers or projects of other kinds.",
         "Known vulnerabilities are not yet compared with your installed software, your servers or projects of other kinds.",
     ],
-    meaning: "The packages your projects list in their crates.io, npm and PyPI lockfiles are compared. Applications, Homebrew packages, what your servers run, and projects in other languages are not yet, so this version does not tell you which vulnerabilities affect them.",
+    meaning: "The packages your projects list in their crates.io, npm, PyPI and Go lockfiles are compared. Applications, Homebrew packages, what your servers run, and projects in other languages are not yet, so this version does not tell you which vulnerabilities affect them.",
     meaning_none: None,
     advice: "Nothing to do. This comes in a later version.",
+};
+
+pub const GO_BEYOND_GO_MOD: Cause = Cause {
+    id: "go-beyond-go-mod",
+    who: NOTHING,
+    class: store::Cause::NoReader,
+    scope: "threats",
+    kind: "what a Go project is built with that its go.mod does not say",
+    title: [
+        "Go's own standard library and command are not compared with known vulnerabilities.",
+        "Go's own standard library and command are not compared with known vulnerabilities.",
+    ],
+    meaning: "A Go project is compared by the modules its go.mod lists. Go's own version is not looked at, so a vulnerability of Go itself, in its standard library or its go command, is not judged. A go.mod with no go line, or one below go 1.17, does not list every module, and a go.work file, in the project or in a folder above it, chooses versions for several modules at once, so such a project is read in part. What a project keeps in its vendor folder is not checked against its go.mod. A vulnerability record that names a package in place of its module is compared only through another record of the same vulnerability that names the module.",
+    meaning_none: None,
+    advice: "Nothing to do. This is a limit of this version.",
 };
 
 pub const PERSISTENCE_NOT_READ: Cause = Cause {
@@ -120,14 +135,15 @@ pub const RUN_IN_TURN_NOT_READ: Cause = Cause {
 
 /// Each sentence of `status::CANNOT_JUDGE`, told for a person, one for one: the builder who
 /// closes a gap deletes the sentence and its line here, and the item goes with them.
-pub const LIMITS: [(&str, &Cause); 8] = [
+pub const LIMITS: [(&str, &Cause); 9] = [
     (crate::status::PERSISTENCE_UNREAD, &PERSISTENCE_NOT_READ),
     (status::CLOSED_FILES_UNREAD, &CLOSED_FILES_NOT_READ),
     (status::RUN_IN_TURN_UNREAD, &RUN_IN_TURN_NOT_READ),
     (
-        "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm and PyPI yet",
+        "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm, PyPI and Go yet",
         &NOT_COMPARED,
     ),
+    (status::GO_MOD_ONLY, &GO_BEYOND_GO_MOD),
     (status::OTHER_MANAGERS, &MANAGERS_ELSEWHERE),
     (status::ACCOUNTS_UNREAD, &ACCOUNTS_NOT_READ),
     (status::CERTIFICATES_UNREAD, &CERTIFICATES_NOT_READ),

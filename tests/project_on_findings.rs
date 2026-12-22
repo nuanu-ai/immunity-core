@@ -114,6 +114,8 @@ impl Estate {
             .arg(npm)
             .arg("--osv-pypi-input")
             .arg(&none)
+            .arg("--osv-go-input")
+            .arg(&none)
             .arg("--tailscale")
             .arg(&none)
             .arg("--threats-input")

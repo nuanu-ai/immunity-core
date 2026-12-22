@@ -9,7 +9,8 @@
     "these places of persistence are not read: login and logout hooks in root's preferences, in ByHost preferences and in Managed Preferences, a PAM policy a device management profile installs, the authorization database, login items and background items, root's crontab, other accounts' crontabs, jobs scheduled with the at command, launchd jobs with no file on disk, and the applications reopened at login",
     "what a watched file that only root can open says is not read: it is watched by its size, mode, owner, group and modification time, which a program running as root can put back; on every Mac that is /etc/sudoers, and files the sudo policy includes from beyond /etc/sudoers.d cannot be known",
     "what a file that starts by itself runs in turn is not read: a script that a Git hook, a file the terminal runs at start or a startup item calls or sources can change with no finding, except the scripts Husky keeps, which are read",
-    "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm and PyPI yet",
+    "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm, PyPI and Go yet",
+    "a Go project is compared by what its go.mod lists: Go's own version is not read, so a vulnerability of Go itself, its standard library or its toolchain, is not judged; a project with no go line or one below 1.17, or with a go.work in it or in a folder above it, is read in part; its vendor folder is not checked against its go.mod; and a record that names a package in place of its module is matched only through another record of the same vulnerability that names the module",
     "software installed by a package manager other than Homebrew and npm is not checked, and Homebrew or Tailscale installed outside the places their installers use by default is not found",
     "an account whose name begins with an underscore, as the accounts macOS makes for its own services are named, is not told as new or gone; network and mobile accounts are not read; an account hidden by a number under 500 or by the login window's own list is not told as hidden; an account made and removed between two checks is not seen; and the guest account turned on by a profile that manages this Mac is not seen",
     "Apple's own list of trusted certificates and the certificates themselves are not read. A replacement with the same name and settings between checks goes unseen.",
@@ -75,7 +76,7 @@
       "not_covered_id": "vulnerability-data-old",
       "reason": "not_read",
       "recovery": null,
-      "said_text": "crates.io: cannot read none: No such file or directory (os error 2); PyPI: cannot read none: No such file or directory (os error 2)",
+      "said_text": "crates.io: cannot read none: No such file or directory (os error 2); PyPI: cannot read none: No such file or directory (os error 2); Go: cannot read none: No such file or directory (os error 2)",
       "since_at": null,
       "words": "The list of known vulnerabilities could not be updated since 2026-11-26 07:25 UTC"
     }
@@ -1160,11 +1161,11 @@
       "holds_on": "this_mac",
       "id": "vulnerability-data-old",
       "kind": "list of known vulnerabilities not current",
-      "meaning": "Why: crates.io: the download failed; what failed is listed with this; npm: its newest record changed 2025-09-12 01:13 UTC, more than 7 days before this check; PyPI: the download failed; what failed is listed with this. It is downloaded again at every check. Until it is, a vulnerability published after that date is not known here. The download uses a proxy only when the environment names one; it does not read the macOS proxy settings.",
+      "meaning": "Why: crates.io: the download failed; what failed is listed with this; npm: its newest record changed 2025-09-12 01:13 UTC, more than 7 days before this check; PyPI: the download failed; what failed is listed with this; Go: the download failed; what failed is listed with this. It is downloaded again at every check. Until it is, a vulnerability published after that date is not known here. The download uses a proxy only when the environment names one; it does not read the macOS proxy settings.",
       "scope": "threats",
       "since_at": 1795677917,
       "title": "The list of known vulnerabilities could not be updated since 2026-11-26 07:25 UTC.",
-      "value_text": "crates.io: cannot read none: No such file or directory (os error 2); PyPI: cannot read none: No such file or directory (os error 2)",
+      "value_text": "crates.io: cannot read none: No such file or directory (os error 2); PyPI: cannot read none: No such file or directory (os error 2); Go: cannot read none: No such file or directory (os error 2)",
       "who": "nothing"
     },
     {
@@ -1268,11 +1269,29 @@
       "holds_on": "every_mac",
       "id": "vulnerabilities-not-compared",
       "kind": "vulnerabilities not yet compared with installed software and servers",
-      "meaning": "The packages your projects list in their crates.io, npm and PyPI lockfiles are compared. Applications, Homebrew packages, what your servers run, and projects in other languages are not yet, so this version does not tell you which vulnerabilities affect them.",
+      "meaning": "The packages your projects list in their crates.io, npm, PyPI and Go lockfiles are compared. Applications, Homebrew packages, what your servers run, and projects in other languages are not yet, so this version does not tell you which vulnerabilities affect them.",
       "scope": "threats",
       "since_at": null,
       "title": "Known vulnerabilities are not yet compared with your installed software, your servers or projects of other kinds.",
       "value_text": null,
+      "who": "nothing"
+    },
+    {
+      "advice": "Nothing to do. This is a limit of this version.",
+      "class": "no_reader",
+      "count": 1,
+      "examples": [],
+      "examples_text": [],
+      "fault": false,
+      "holds_on": "every_mac",
+      "id": "go-beyond-go-mod",
+      "kind": "what a Go project is built with that its go.mod does not say",
+      "meaning": "A Go project is compared by the modules its go.mod lists. Go's own version is not looked at, so a vulnerability of Go itself, in its standard library or its go command, is not judged. A go.mod with no go line, or one below go 1.17, does not list every module, and a go.work file, in the project or in a folder above it, chooses versions for several modules at once, so such a project is read in part. What a project keeps in its vendor folder is not checked against its go.mod. A vulnerability record that names a package in place of its module is compared only through another record of the same vulnerability that names the module.",
+      "scope": "threats",
+      "since_at": null,
+      "title": "Go's own standard library and command are not compared with known vulnerabilities.",
+      "value_text": null,
+      "watched_kinds": [],
       "who": "nothing"
     },
     {
@@ -1635,6 +1654,14 @@
         "not_current_why": "it has never been read",
         "read_at": null,
         "source": "osv-pypi"
+      },
+      {
+        "current": false,
+        "ecosystem": "Go",
+        "matched": true,
+        "not_current_why": "it has never been read",
+        "read_at": null,
+        "source": "osv-go"
       }
     ],
     "informational_records": 0,
@@ -1715,6 +1742,22 @@
         "records": null,
         "since_last_reading": null,
         "source": "osv-pypi",
+        "withdrawn_records": null
+      },
+      {
+        "asked_this_run": true,
+        "changed_at": null,
+        "checked_at": 1795677917,
+        "ecosystem": "Go",
+        "first_reading": null,
+        "malicious_records": null,
+        "matched": true,
+        "outcome": "failed",
+        "read_at": null,
+        "reason_text": "cannot read none: No such file or directory (os error 2)",
+        "records": null,
+        "since_last_reading": null,
+        "source": "osv-go",
         "withdrawn_records": null
       }
     ],

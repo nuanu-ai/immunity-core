@@ -142,6 +142,8 @@ impl Estate {
             .arg(at("osv-npm.zip"))
             .arg("--osv-pypi-input")
             .arg(at("osv-pypi.zip"))
+            .arg("--osv-go-input")
+            .arg(at("osv-go.zip"))
             .output()
             .unwrap();
         assert!(

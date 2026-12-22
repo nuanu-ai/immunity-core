@@ -228,6 +228,7 @@ impl Dir {
             .args(["--tailscale", "absent"])
             .args(["--osv-crates-input", "absent", "--osv-npm-input", "absent"])
             .args(["--osv-pypi-input", "absent"])
+            .args(["--osv-go-input", "absent"])
             .arg("--system-root")
             .arg(self.root())
             .arg("--servers-input")

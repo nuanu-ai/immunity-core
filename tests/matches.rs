@@ -196,6 +196,8 @@ impl Dir {
                     "absent",
                     "--osv-pypi-input",
                     "absent",
+                    "--osv-go-input",
+                    "absent",
                 ],
                 &[
                     "--brew-input".as_ref(),
