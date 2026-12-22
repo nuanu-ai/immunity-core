@@ -913,36 +913,20 @@ pub(crate) fn log_free_bytes(root: &Path) -> Option<u64> {
     volume.f_bfree.checked_mul(u64::from(volume.f_bsize))
 }
 
-/// How late the sensor's events reach the log, measured on the newest one there.
+/// How far the log's last write is from the newest event with a time in the log.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SensorDelay {
-    /// From when the event happened to when the log was last written to.
+    /// From the event to the write, both taken in whole seconds.
     pub(crate) seconds: u64,
     /// When the log was last written to.
     pub(crate) at: i64,
 }
 
-/// What an answer reads of the log before it takes the store.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct LogNow {
-    pub(crate) free_bytes: Option<u64>,
-    pub(crate) delay: Option<SensorDelay>,
-}
-
-impl LogNow {
-    pub(crate) fn look(root: &Path, now: i64) -> LogNow {
-        LogNow {
-            free_bytes: log_free_bytes(root),
-            delay: sensor_delay(root, now),
-        }
-    }
-}
-
 /// The delay of the newest event in the log under `root`: in the file written last, of those that
 /// hold bytes and whose time is not ahead of `now` (as `last_write` takes them). `None` when the
-/// log cannot be read, when no whole line near the file's end holds a time, and when that time is
-/// later than the file's, as after the clock was set. It says nothing of whether the collector
-/// runs.
+/// log cannot be read, when no whole line near the file's end holds a time, and when that time's
+/// second is later than the file's, as after the clock was set. It says nothing of whether the
+/// collector runs.
 pub(crate) fn sensor_delay(root: &Path, now: i64) -> Option<SensorDelay> {
     let (files, _) = list(&root.join(LOG)).ok()?;
     let newest = files

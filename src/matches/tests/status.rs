@@ -505,7 +505,7 @@ fn sensor_delay_of(dir: &Path, root: &Path) -> (Option<u64>, Option<i64>) {
 }
 
 #[test]
-fn both_answers_say_how_long_after_it_happened_the_newest_event_was_written() {
+fn both_answers_give_the_time_from_the_newest_event_to_the_log_s_last_write() {
     let (dir, root, ..) = calm_scene("sensor-delay");
     let old = happened(&git(1, "kept"), 900);
     log_file(

@@ -1644,7 +1644,7 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
         lines.push(("Event level", event_level_long(l), style));
         if let (Some(delay), Some(at)) = (l.sensor_delay_seconds, l.sensor_delay_at) {
             let text = format!(
-                "the newest event in the log was written {} after it happened, at {}",
+                "{} from the newest event with a time in the log to the log's last write, at {}",
                 count(delay, "second", "seconds"),
                 utc(at)
             );
