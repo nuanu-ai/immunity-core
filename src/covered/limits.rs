@@ -41,7 +41,7 @@ pub const ACCOUNTS_NOT_READ: Cause = Cause {
         "Some changes to the accounts of this Mac are not told.",
         "Some changes to the accounts of this Mac are not told.",
     ],
-    meaning: "A new account whose name begins with an underscore, as macOS names the accounts it makes for its own services, is kept in the list but raises nothing, unless it is made an administrator. Network and mobile accounts are not read. An account hidden by a number under 500 or by the login window's own list of hidden accounts is not told as hidden, an account made and removed between two checks is not seen, and the guest account turned on by a profile that manages this Mac is not seen.",
+    meaning: "An account whose name begins with an underscore, as macOS names the accounts it makes for its own services, is not told as new or gone. Network and mobile accounts are not read. An account hidden by a number under 500 or by the login window's own list of hidden accounts is not told as hidden, an account made and removed between two checks is not seen, and the guest account turned on by a profile that manages this Mac is not seen.",
     meaning_none: None,
     advice: "Nothing to do. This is a limit of this version.",
 };

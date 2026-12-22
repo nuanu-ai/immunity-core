@@ -575,6 +575,44 @@ fn guest_on() -> Rule {
     }
 }
 
+fn account_gone() -> Rule {
+    Rule {
+        id: "accounts.gone",
+        kind: accounts::GONE,
+        // Account Access Removal.
+        technique: Some("T1531"),
+        severity: "low",
+        confidence: "low",
+        finds: "event",
+        words: Words::fixed(
+            "An account is no longer among the accounts of this Mac.",
+            "Account no longer on this Mac",
+            "This is normal when you or whoever manages this Mac removed or renamed the account; when someone else did, the person who used it can no longer sign in.",
+            "If nobody you know removed or renamed it, open Users & Groups in System Settings and see which accounts are there now.",
+        ),
+        fires: |o| o.place == accounts::GONE,
+    }
+}
+
+fn root_number() -> Rule {
+    Rule {
+        id: "accounts.root-number",
+        kind: accounts::ROOT_NUMBER,
+        // Create Account: Local Account.
+        technique: Some("T1136.001"),
+        severity: "high",
+        confidence: "medium",
+        finds: "event",
+        words: Words::fixed(
+            "An account other than root now has the number 0 on this Mac.",
+            "Another account has root's number",
+            "macOS gives full control of this Mac to the number 0, whatever the account is called, and only root should have it.",
+            "Before anything is changed, find out with whoever manages this Mac who gave the account named here this number. It may not show in Users & Groups; Terminal lists the accounts with their numbers with dscl . -list /Users UniqueID.",
+        ),
+        fires: |o| o.place == accounts::ROOT_NUMBER,
+    }
+}
+
 // ---- End of the accounts of this Mac. ----
 
 // ---- What runs by itself and indicators: see `autorun` and `indicators`. ----
@@ -996,7 +1034,7 @@ const OPEN_WHEN_GONE: [&str; 2] = [MALICIOUS_PACKAGE, MALICIOUS_NAME_REMOVED];
 // ---- End of packages the projects depend on. ----
 
 /// Every rule, in the order they are listed.
-pub fn rules() -> [Rule; 32] {
+pub fn rules() -> [Rule; 34] {
     [
         autostart(),
         login_hook(),
@@ -1018,6 +1056,8 @@ pub fn rules() -> [Rule; 32] {
         new_administrator(),
         root_sign_in(),
         guest_on(),
+        account_gone(),
+        root_number(),
         folder_open_task(),
         editor_open(),
         package_install(),
@@ -2145,7 +2185,7 @@ pub const PUBLISHED_FILE_KIND: &str = "file event matched by a published rule";
 /// case, the one name for it in the app, the pages and the text. `kind` stays the stable name,
 /// stored and matched; the title is only shown. A test walks every kind the program can raise
 /// (`kinds`) and fails for one this table lacks.
-const KIND_TITLES: [(&str, &str); 34] = [
+const KIND_TITLES: [(&str, &str); 36] = [
     (watched::AUTOSTART, "Startup item"),
     (watched::LOGIN_HOOK, "Login hook"),
     (watched::PROFILE, "Shell startup file"),
@@ -2169,6 +2209,8 @@ const KIND_TITLES: [(&str, &str); 34] = [
     (accounts::ADMINISTRATOR_NEW, "Administrators' group"),
     (accounts::ROOT_CHANGED, "Root account"),
     (accounts::GUEST_ON, "Guest account"),
+    (accounts::GONE, "Account no longer on this Mac"),
+    (accounts::ROOT_NUMBER, "Account with root's number"),
     (autorun::RUNS_ON_OPEN, "Task run when a project opens"),
     (autorun::EDITOR_OPEN.0, "Editor setting in a project"),
     (autorun::PACKAGE_INSTALL.0, "Package install script or hook"),

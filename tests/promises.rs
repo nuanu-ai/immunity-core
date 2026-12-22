@@ -12756,7 +12756,7 @@ fn runner_rebuilt(w: &Watch) {
     );
 }
 
-const SAMPLES: [Sample; 31] = [
+const SAMPLES: [Sample; 33] = [
     Sample {
         rule: "watched.autostart",
         before: |w| {
@@ -13081,6 +13081,31 @@ const SAMPLES: [Sample; 31] = [
         },
     },
     Sample {
+        rule: "accounts.gone",
+        before: |w| {
+            accounts(
+                w,
+                &[DAEMON, PEOPLE[0], PEOPLE[1], OTHER],
+                &ADMINS,
+                &ROOT_CLOSED,
+            )
+        },
+        raise: |w| accounts(w, &[DAEMON, PEOPLE[0], PEOPLE[1]], &ADMINS, &ROOT_CLOSED),
+        silent: |w| accounts(w, &[PEOPLE[0], PEOPLE[1], OTHER], &ADMINS, &ROOT_CLOSED),
+    },
+    Sample {
+        rule: "accounts.root-number",
+        before: |w| accounts(w, &PEOPLE, &ADMINS, &ROOT_CLOSED),
+        raise: |w| {
+            let zero = (PEOPLE[1].0, "0", false);
+            accounts(w, &[PEOPLE[0], zero], &ADMINS, &ROOT_CLOSED)
+        },
+        silent: |w| {
+            let other = (PEOPLE[1].0, "502", false);
+            accounts(w, &[PEOPLE[0], other], &ADMINS, &ROOT_CLOSED)
+        },
+    },
+    Sample {
         rule: "autorun.folder-open",
         before: |w| {
             checkout(w.home(), "dev/shop");
@@ -13303,6 +13328,9 @@ const ROOT_OPEN: [(&str, &str); 2] = [
 /// Another person, not an administrator.
 const OTHER: Account = ("example-other", "502", false);
 
+/// An account named as macOS names one of its own services'.
+const DAEMON: Account = ("_example-daemon", "280", false);
+
 /// Text as a property list holds it.
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -13449,10 +13477,18 @@ fn a_reading_of_the_accounts_that_failed_keeps_what_was_known_and_raises_and_ret
     w.run();
     let held = accounts_held(&w);
     assert_eq!(held.len(), 3, "{held:?}");
-    // Meanwhile a new administrator, which a reading that failed must not hide or tell.
+    // A partial reading lacks OTHER, gives a person root's number and adds an administrator.
+    // An account seen only in this partial reading must never be reported as gone.
+    let person_zero = (PEOPLE[1].0, "0", false);
+    let admin = ("example-new", "503", false);
     accounts(
         &w,
-        &[PEOPLE[0], PEOPLE[1], OTHER, ("example-new", "503", false)],
+        &[
+            PEOPLE[0],
+            person_zero,
+            admin,
+            ("example-partial", "504", false),
+        ],
         &["root", "example-person", "example-new"],
         &ROOT_CLOSED,
     );
@@ -13572,11 +13608,18 @@ fn a_reading_of_the_accounts_that_failed_keeps_what_was_known_and_raises_and_ret
     assert_eq!(accounts_reading(&w).0, "none");
     assert_eq!(accounts_held(&w), held);
     // Read again in full: what changed since the last whole reading is told.
-    dscl_answers(&w, "");
+    accounts(
+        &w,
+        &[PEOPLE[0], person_zero, admin],
+        &["root", "example-person", "example-new"],
+        &ROOT_CLOSED,
+    );
     w.run();
     assert_eq!(accounts_reading(&w).0, "full");
     assert_eq!(open_of(&w, "accounts.new"), ["example-new"]);
     assert_eq!(open_of(&w, "accounts.administrator"), ["example-new"]);
+    assert_eq!(open_of(&w, "accounts.gone"), [OTHER.0]);
+    assert_eq!(open_of(&w, "accounts.root-number"), [PEOPLE[1].0]);
 }
 
 #[test]
@@ -13585,12 +13628,13 @@ fn the_first_whole_reading_of_the_accounts_is_the_baseline_even_after_one_that_f
     // reading that failed in part is no baseline, and the first whole one after it raises
     // nothing, on a store checked before as on a new one.
     let w = Watch::new("accounts-first");
-    accounts(&w, &PEOPLE, &ADMINS, &ROOT_OPEN);
+    let second = (PEOPLE[1].0, "0", false);
+    accounts(&w, &[PEOPLE[0], second, OTHER], &ADMINS, &ROOT_OPEN);
     dscl_answers(&w, "case \"$*\" in *Groups*) exit 56 ;; esac");
     w.run();
     assert_eq!(accounts_reading(&w).0, "none");
     assert!(accounts_held(&w).is_empty());
-    dscl_answers(&w, "");
+    accounts(&w, &[PEOPLE[0], second], &ADMINS, &ROOT_OPEN);
     w.run();
     assert_eq!(accounts_reading(&w), ("full".to_string(), String::new()));
     assert_eq!(accounts_held(&w).len(), 2);
@@ -13614,9 +13658,10 @@ fn the_first_whole_reading_of_the_accounts_is_the_baseline_even_after_one_that_f
     }
     assert!(needs_findings(&w.store()).is_empty());
     // From it on, a change is told.
-    accounts(&w, &[PEOPLE[0], PEOPLE[1], OTHER], &ADMINS, &ROOT_OPEN);
+    accounts(&w, &[PEOPLE[0], second, OTHER], &ADMINS, &ROOT_OPEN);
     w.run();
     assert_eq!(open_of(&w, "accounts.new"), ["example-other"]);
+    assert!(open_of(&w, "accounts.root-number").is_empty());
 }
 
 #[test]
@@ -13636,7 +13681,7 @@ fn the_guest_turned_on_is_one_finding_with_the_account_macos_adds_for_it() {
 }
 
 #[test]
-fn an_account_named_guest_while_the_guest_is_off_is_a_new_account() {
+fn an_account_named_guest_while_the_guest_is_off_is_reported_when_it_comes_and_goes() {
     let w = Watch::new("accounts-guest-named");
     accounts(&w, &PEOPLE, &ADMINS, &ROOT_CLOSED);
     login_window(&w.sys, "<key>GuestEnabled</key><false/>");
@@ -13646,6 +13691,9 @@ fn an_account_named_guest_while_the_guest_is_off_is_a_new_account() {
     w.run();
     assert_eq!(open_of(&w, "accounts.new").len(), 1);
     assert!(open_of(&w, "accounts.guest").is_empty());
+    accounts(&w, &PEOPLE, &ADMINS, &ROOT_CLOSED);
+    w.run();
+    assert_eq!(open_of(&w, "accounts.gone"), ["Guest"]);
 }
 
 #[test]
@@ -13672,8 +13720,7 @@ fn a_new_account_that_is_hidden_is_one_finding_and_one_shown_again_raises_nothin
 }
 
 #[test]
-fn an_account_gone_an_administrator_removed_and_the_guest_turned_off_are_journaled_and_raise_nothing()
- {
+fn missing_accounts_are_reported_but_guest_switch_off_and_leaving_admin_are_silent() {
     let w = Watch::new("accounts-gone");
     accounts(&w, &[PEOPLE[0], PEOPLE[1], OTHER], &ADMINS, &ROOT_CLOSED);
     login_window(&w.sys, "<key>GuestEnabled</key><true/>");
@@ -13681,7 +13728,8 @@ fn an_account_gone_an_administrator_removed_and_the_guest_turned_off_are_journal
     accounts(&w, &PEOPLE, &["root"], &ROOT_CLOSED);
     login_window(&w.sys, "<key>GuestEnabled</key><false/>");
     w.run();
-    assert!(open_findings(&w.store(), &[]).is_empty());
+    assert_eq!(open_findings(&w.store(), &[]).len(), 1);
+    assert_eq!(open_of(&w, "accounts.gone"), [OTHER.0]);
     let journaled = accounts_journaled(&w);
     for entry in [
         "removed account:machine:mac/example-other account_on",
@@ -13926,19 +13974,117 @@ fn the_count_of_accounts_is_the_latest_full_check_s_and_a_narrowed_run_does_not_
 }
 
 #[test]
-fn a_second_account_with_root_s_number_is_a_new_account() {
+fn new_accounts_with_root_s_number_are_told_by_that_rule_alone_even_when_hidden() {
     let w = Watch::new("accounts-uid-0");
     accounts(&w, &PEOPLE, &ADMINS, &ROOT_CLOSED);
     w.run();
-    let second_root: Account = ("example-toor", "0", false);
+    // Root's number however it is written.
+    let (shown, hidden) = ((OTHER.0, "00", false), ("example-hidden", "0", true));
     accounts(
         &w,
-        &[PEOPLE[0], PEOPLE[1], second_root],
+        &[PEOPLE[0], PEOPLE[1], shown, hidden],
         &ADMINS,
         &ROOT_CLOSED,
     );
     w.run();
-    assert_eq!(open_of(&w, "accounts.new"), ["example-toor"]);
+    let mut told = open_of(&w, "accounts.root-number");
+    told.sort();
+    assert_eq!(told, ["example-hidden", OTHER.0]);
+    let open = open_findings(&w.store(), &[]);
+    assert_eq!(open.len(), 2, "{open:?}");
+    let changes = rows(&w.store(), "SELECT DISTINCT change FROM finding");
+    assert_eq!(changes, ["new"]);
+}
+
+#[test]
+fn accounts_with_an_underscore_getting_zero_are_told_but_root_getting_zero_is_silent() {
+    let w = Watch::new("accounts-zero");
+    let root = ("root", "505", false);
+    accounts(&w, &[root, PEOPLE[1], DAEMON], &ADMINS, &ROOT_CLOSED);
+    w.run();
+    let zero = (DAEMON.0, "0", false);
+    accounts(&w, &[PEOPLE[0], PEOPLE[1], zero], &ADMINS, &ROOT_CLOSED);
+    w.run();
+    assert_eq!(open_of(&w, "accounts.root-number"), [DAEMON.0]);
+}
+
+/// Root, a person who is an administrator by name and identifier, and another who is not.
+fn administrators_by_identifier(w: &Watch) {
+    dscl_users(w, &[(PEOPLE[0], ROOT_ID), (PEOPLE[1], A), (OTHER, B)]);
+    admin_group(w, &ADMINS, &[ROOT_ID, A]);
+    dscl_record_of(w, "root", &[("Password", &["*"])]);
+    dscl_answers(w, "");
+    w.run();
+}
+
+fn admin_group(w: &Watch, names: &[&str], ids: &[&str]) {
+    let lists = [("GroupMembership", names), ("GroupMembers", ids)];
+    dscl_record_of(w, "admin", &lists);
+}
+
+const ROOT_ID: &str = "FFFFEEEE-DDDD-CCCC-BBBB-AAAA00000000";
+const A: &str = "00000000-0000-4000-8000-00000000A001";
+const B: &str = "00000000-0000-4000-8000-00000000B002";
+
+#[test]
+fn an_administrator_gone_with_its_identifier_left_in_the_group_is_told_as_gone_alone() {
+    let w = Watch::new("accounts-admin-gone");
+    administrators_by_identifier(&w);
+    dscl_users(&w, &[(PEOPLE[0], ROOT_ID), (OTHER, B)]);
+    w.run();
+    let open = open_findings(&w.store(), &[]);
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open_of(&w, "accounts.gone"), [PEOPLE[1].0]);
+    assert_eq!(rows(&w.store(), "SELECT change FROM finding"), ["gone"]);
+    // An identifier that was never a member is a new entry still.
+    admin_group(&w, &ADMINS, &[ROOT_ID, A, "example-never-a-member"]);
+    w.run();
+    let told = open_of(&w, "accounts.administrator");
+    assert_eq!(told, ["example-never-a-member"]);
+}
+
+#[test]
+fn an_administrator_renamed_is_no_new_administrator() {
+    let w = Watch::new("accounts-admin-renamed");
+    administrators_by_identifier(&w);
+    let renamed = ("example-renamed", "501", false);
+    dscl_users(&w, &[(PEOPLE[0], ROOT_ID), (renamed, A), (OTHER, B)]);
+    admin_group(&w, &["root", renamed.0], &[ROOT_ID, A]);
+    w.run();
+    assert_eq!(open_of(&w, "accounts.gone"), [PEOPLE[1].0]);
+    assert_eq!(open_of(&w, "accounts.new"), [renamed.0]);
+    assert!(open_of(&w, "accounts.administrator").is_empty());
+}
+
+#[test]
+fn an_account_that_takes_an_identifier_left_in_the_group_is_a_new_administrator() {
+    // No false calm: a name with an underscore is not told as new, so nothing else would say it.
+    let w = Watch::new("accounts-admin-leftover");
+    administrators_by_identifier(&w);
+    dscl_users(&w, &[(PEOPLE[0], ROOT_ID), (OTHER, B)]);
+    w.run();
+    assert!(open_of(&w, "accounts.administrator").is_empty());
+    dscl_users(&w, &[(PEOPLE[0], ROOT_ID), (OTHER, B), (DAEMON, A)]);
+    w.run();
+    assert_eq!(open_of(&w, "accounts.administrator"), [DAEMON.0]);
+}
+
+#[test]
+fn an_account_given_an_administrator_s_identifier_is_a_new_administrator() {
+    // No false calm: the identifier was a member before, and the account was not.
+    let w = Watch::new("accounts-admin-taken");
+    administrators_by_identifier(&w);
+    dscl_users(&w, &[(PEOPLE[0], ROOT_ID), (OTHER, A)]);
+    w.run();
+    assert_eq!(open_of(&w, "accounts.administrator"), [OTHER.0]);
+    // Nor when a new account shares it with the administrator that stays.
+    let w = Watch::new("accounts-admin-shared");
+    administrators_by_identifier(&w);
+    let twin = ("example-twin", "503", false);
+    let users = [(PEOPLE[0], ROOT_ID), (PEOPLE[1], A), (OTHER, B), (twin, A)];
+    dscl_users(&w, &users);
+    w.run();
+    assert_eq!(open_of(&w, "accounts.administrator"), [twin.0]);
 }
 
 #[test]
