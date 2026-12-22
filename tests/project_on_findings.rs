@@ -286,6 +286,39 @@ fn find_by_rule<'a>(list: &'a Value, rule: &str) -> &'a Value {
 }
 
 #[test]
+fn each_vulnerability_place_names_a_distinct_checkout_that_project_accepts() {
+    let e = Estate::new("vulnerability-checkouts");
+    let npm = malicious_npm_zip(&e.0);
+    let lock = npm_lock_with_example_pkg();
+    for (project, file, contents) in [
+        ("shop", "package-lock.json", lock.as_str()),
+        (
+            r"other\tools",
+            "package-lock.json",
+            r#"{"lockfileVersion":3,"packages":{}}"#,
+        ),
+        ("unread", "go.sum", "example.org/lib v1.0.0 h1:AAAA=\n"),
+    ] {
+        let folder = e.home().join(project);
+        e.put(&folder.join(".git/HEAD"), "ref: refs/heads/main\n");
+        e.put(&folder.join(file), contents);
+    }
+    e.put(&e.home().join("unread/flake.lock"), "{}");
+    e.run(Some(&npm));
+    let answer = e.json(&["vulnerability", "MAL-2026-90001"]);
+    let places = answer["records"][0]["answers"].as_array().unwrap();
+    assert_eq!(places.len(), 3, "{answer:#}");
+    for (place, folder) in places.iter().zip([r"other\u{5c}tools", "shop", "unread"]) {
+        let id = place["checkout_id_text"].as_str().unwrap();
+        assert_eq!(id, format!("checkout:machine:mac/{folder}"));
+        let project = e.json(&["project", id]);
+        assert_eq!(project["presence"], "held");
+        assert_eq!(project["thing"]["id_text"], id);
+        assert_eq!(project["store_id"], answer["store_id"]);
+    }
+}
+
+#[test]
 fn a_hook_a_package_install_script_and_a_lockfile_package_in_one_checkout_name_the_same_project_and_a_shell_profile_names_none()
  {
     let e = Estate::new("same-project");

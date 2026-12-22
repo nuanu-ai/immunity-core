@@ -36,6 +36,9 @@ import "immunity/v1/findings.proto";
 //   nowhere.
 // - One process whose own events pass the answer's limit (`1,000` events or `4 MiB`) cannot be
 //   read past it.
+//
+// It does not look up the checkout ids of `ProgramStart` and `FileEvent`: they are absent here,
+// which says nothing about a project.
 message History {
   // The numbers of `Failure`'s fields, so that a failure never reads as an answer.
   reserved 1000 to 1099;

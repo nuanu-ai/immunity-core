@@ -7,6 +7,7 @@
         "node"
       ],
       "cuts": [],
+      "executable_checkout_id_text": null,
       "happened_at": 1791075601,
       "happened_nanos": 123456000,
       "instigator": {
@@ -51,7 +52,9 @@
       "process_group_id": null,
       "responsible": null,
       "responsible_program_text": null,
+      "script_checkout_id_text": null,
       "script_text": null,
+      "working_directory_checkout_id_text": null,
       "working_directory_text": "/Users/example/dev/tool"
     }
   ],
@@ -74,6 +77,7 @@
             "length": 18
           }
         ],
+        "executable_checkout_id_text": null,
         "happened_at": 1791075601,
         "happened_nanos": 123456000,
         "instigator": {
@@ -118,7 +122,9 @@
         "process_group_id": null,
         "responsible": null,
         "responsible_program_text": null,
+        "script_checkout_id_text": null,
         "script_text": null,
+        "working_directory_checkout_id_text": null,
         "working_directory_text": "/Users/example/dev/tool"
       }
     },
@@ -144,7 +150,9 @@
           "team_id_text": null,
           "user_id": 501
         },
+        "path_checkout_id_text": null,
         "path_text": "/Users/example/dev/tool/out.tmp",
+        "source_checkout_id_text": null,
         "source_text": null
       }
     }
@@ -159,6 +167,7 @@
         "console.log(1)"
       ],
       "cuts": [],
+      "executable_checkout_id_text": null,
       "happened_at": 1791075601,
       "happened_nanos": 123456000,
       "instigator": {
@@ -203,7 +212,9 @@
       "process_group_id": null,
       "responsible": null,
       "responsible_program_text": null,
+      "script_checkout_id_text": null,
       "script_text": null,
+      "working_directory_checkout_id_text": null,
       "working_directory_text": "/Users/example/dev/tool"
     }
   ]
