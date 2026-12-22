@@ -333,7 +333,7 @@ CREATE TABLE rule_evidence (
 CREATE TABLE event_files (
     kind      TEXT PRIMARY KEY,
     collected INTEGER NOT NULL,
-    why       TEXT,              -- why it is not counted as collected, the program's words
+    why       TEXT,              -- why it is not counted as collected, the program's words; of a connection collected, since when, in seconds
     last_seq  INTEGER
 );
 -- The record: every match of every rule, of every level, in the order it was judged, by a
@@ -360,7 +360,7 @@ CREATE TABLE rule_line (
     parent_file    TEXT,     -- for own_start, its own line: the log file's name,
     parent_inode   INTEGER,  -- its inode
     parent_offset  INTEGER,  -- and where the line begins
-    not_judged     TEXT,     -- NULL for a match; why the rule could not judge it: parent_not_known or effective_parent_not_known
+    not_judged     TEXT,     -- NULL for a match; why the rule could not judge it: parent_not_known, effective_parent_not_known or connection_not_known
     responsible_program TEXT, -- the responsible process's program, when found; NULL for a file event
     UNIQUE (file, offset, rule)
 );

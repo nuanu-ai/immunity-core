@@ -448,7 +448,7 @@ enum ThisMacState {
   // level is installed and records no program start (refused, failing or silent); or it runs and
   // lost part of what it was to record in a reading since the latest finished full check, or,
   // when none has finished, in a reading still kept, which is one of the last two days or one
-  // since the start of a check that has not finished: starts, file events or connections missing from the
+  // since the start of a check that has not finished: starts or file events missing from the
   // numbering, a restart, lines it could not read, a log file deleted before it was read. A log
   // file the cap deleted after it was read is no loss. `not_covered`, or the counts `since_check`
   // of `event_level`, say which.
@@ -573,6 +573,26 @@ message EventLevel {
   Connections connections = 37;
 }
 
+// A count since the latest finished full check, and over the last day. `last_day` is summed from
+// rows that each hold what was read in ten seconds, so it may also hold what was read up to ten
+// seconds before the day began.
+message Span {
+  uint64 since_check = 1;
+  uint64 last_day = 2;
+}
+
+// Connections, which a program outside the core gives the collector as events
+// (`docs/event-level.md`). How many were read and lost is among the counts of `FileEvents`, with
+// the kinds the collector takes from macOS. Since 1.80.0.
+message Connections {
+  // The event level runs, and by the latest line of its log on it that program is there now.
+  bool collected = 1;
+  // Why not, in the core's words. Absent when they are collected.
+  optional string not_collected_reason = 2;
+  // Since when that program is there. Absent when they are not collected.
+  optional int64 since_at = 3;
+}
+
 // File events, as the event level records them: `create`, `rename`, `deleteextattr`,
 // `gatekeeper_user_override`, `btm_launch_item_add` and `openssh_login`.
 message FileEvents {
@@ -584,6 +604,7 @@ message FileEvents {
   // `gatekeeper_user_override`, since 1.78.0 `btm_launch_item_add`, and since 1.79.0 `openssh_login`).
   // Before 1.58.0 this was always `create` and `rename`.
   repeated string kinds = 3;
+  // Since 1.80.0 the four counts hold the connections as well (`Connections`).
   Span events = 4;
   Span lost = 5;
   Span unknown_losses = 6;

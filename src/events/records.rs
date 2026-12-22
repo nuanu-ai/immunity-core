@@ -3,8 +3,8 @@
 
 use super::counts::give_gone;
 use super::{EVIDENCE, HOUR, READER};
-use crate::event_log::decode::{ConnectionLine, Line, connection_line, instant};
-use crate::event_log::files::{CONNECTIONS_PREFIX, Held, PREFIX, SUFFIX, key_of, line_at};
+use crate::event_log::decode::{Line, instant};
+use crate::event_log::files::{Held, PREFIX, SUFFIX, key_of, line_at};
 use crate::event_log::types::{FileEvent, ProcessStart};
 use crate::sigma::{Judgement, Meta, Rules, Subject};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -731,11 +731,14 @@ pub struct LineAt {
 /// and `.jsonl`, the file's generation and the offset, such as
 /// `20261004T000013-20261004T000000-17-4096`, or `20261004T00-17-4096` in a file an earlier
 /// collector named by its hour. The core's own words, for a reader to keep and compare whole; a
-/// verdict reads it back. A file of connections keeps its `connections-`.
+/// verdict reads it back.
 impl std::fmt::Display for LineAt {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let hour = self.file.strip_prefix(PREFIX).unwrap_or(&self.file);
-        let hour = hour.strip_suffix(SUFFIX).unwrap_or(hour);
+        let hour = self
+            .file
+            .strip_prefix(PREFIX)
+            .and_then(|n| n.strip_suffix(SUFFIX))
+            .unwrap_or(&self.file);
         write!(f, "{hour}-{}-{}", self.row, self.offset)
     }
 }
@@ -749,11 +752,7 @@ impl LineAt {
         // The generation and the offset are the last two parts: a file's name may hold a dash.
         let (rest, offset) = text.rsplit_once('-')?;
         let (name, row) = rest.rsplit_once('-')?;
-        let prefix = match name.starts_with(CONNECTIONS_PREFIX) {
-            true => "",
-            false => PREFIX,
-        };
-        let file = format!("{prefix}{name}{SUFFIX}");
+        let file = format!("{PREFIX}{name}{SUFFIX}");
         key_of(&file)?;
         // Each number is one the store can hold: SQLite's are signed 64 bits.
         let fits = |n: &str| n.parse::<u64>().ok().filter(|n| i64::try_from(*n).is_ok());
@@ -846,14 +845,6 @@ pub fn at_line(root: &Path, at: &LineAt, inode: u64, line: &str) -> Result<AtLin
         return Ok(AtLine::Gone);
     }
     let n = bytes.len() + 1;
-    if at.file.starts_with(CONNECTIONS_PREFIX) {
-        return Ok(match connection_line(&bytes) {
-            ConnectionLine::Connection { event: Some(e), .. } => {
-                AtLine::Event(Box::new(Evidence::File(*e)), n)
-            }
-            _ => AtLine::NoLine,
-        });
-    }
     Ok(match crate::event_log::decode::line(&bytes)? {
         Line::Exec { start, .. } => AtLine::Event(Box::new(Evidence::Start(*start)), n),
         Line::File {
@@ -877,8 +868,8 @@ pub struct Recorded {
     pub finding: Option<String>,
     pub parent: Option<crate::parents::Parent>,
     pub responsible: Option<Arc<str>>,
-    /// Why the rule could not judge the line (`PARENT_NOT_KNOWN`, `EFFECTIVE_PARENT_NOT_KNOWN` or
-    /// `SIGNER_NOT_KNOWN`); `None` for a match.
+    /// Why the rule could not judge the line (`PARENT_NOT_KNOWN`, `EFFECTIVE_PARENT_NOT_KNOWN`,
+    /// `SIGNER_NOT_KNOWN` or `CONNECTION_NOT_KNOWN`); `None` for a match.
     pub not_judged: Option<String>,
 }
 
@@ -912,6 +903,10 @@ pub const EFFECTIVE_PARENT_NOT_KNOWN: &str = "effective_parent_not_known";
 /// signed or trusted, which its signer does not settle, and what it reads of the rest does not
 /// settle it either (`crate::sigma::unknown`).
 pub const SIGNER_NOT_KNOWN: &str = "signer_not_known";
+
+/// Why a rule could not judge a connection: what it reads of it, as its process or its name, is not
+/// known, and what it reads of the rest does not settle it (`crate::sigma::unknown`).
+pub const CONNECTION_NOT_KNOWN: &str = "connection_not_known";
 
 const RECORDED: &str = "SELECT r.seq, f.name, f.id, r.offset, f.inode, r.line, r.rule, r.finding,
          r.parent_found, r.parent_program, r.parent_cause, r.parent_file, r.parent_inode,

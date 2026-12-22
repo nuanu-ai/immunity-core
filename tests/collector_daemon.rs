@@ -51,6 +51,14 @@ if (-e 'emit') {
     my $data = <$emit>;
     syswrite(STDOUT, $data);
 }
+# A sensor that keeps speaking, for what is written only with a line of its own.
+while (-e 'again') {
+    open my $again, '<', 'again' or die $!;
+    local $/;
+    my $data = <$again>;
+    syswrite(STDOUT, $data);
+    select undef, undef, undef, 0.01;
+}
 close STDOUT if -e 'eof';
 sleep 60;
 "#;
@@ -249,6 +257,44 @@ fn file_events_without_exec_are_reported_before_any_sensor_starts() {
             .is_ok_and(|m| m.len() > 0)
     });
     assert!(stand.starts().is_empty());
+}
+
+#[test]
+fn connections_come_by_a_pipe_of_the_daemons_own_and_each_run_begins_with_their_writer() {
+    let mut stand = Stand::new();
+    let first = format!("{}\n", collector::full(7, &["git"], collector::token(222)));
+    fs::write(stand.dir.join("again"), first).unwrap();
+    stand.start(&["--restart-ms", "0", "--bound", common::UNBOUNDED]);
+    let pipe = stand.dir.join("run/connections.fifo");
+    let mut writer = collector::connections_writer(&pipe);
+    for (path, mode) in [(pipe.parent().unwrap(), 0o700), (&pipe, 0o600)] {
+        let made = path.symlink_metadata().unwrap().permissions().mode();
+        assert_eq!(made & 0o777, mode);
+    }
+    let said = |run: usize| -> Vec<Value> {
+        let logs = stand.logs();
+        let text = logs.get(run).map(|p| fs::read_to_string(p).unwrap());
+        (text.unwrap_or_default().lines())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let came = |l: &Value| l["event"]["connections"]["attached"] == true;
+    let one = |l: &Value| l["event"]["connection"]["remote_port"] == 443;
+    // Between two runs nothing is taken, and the first may not have begun.
+    until(|| said(0).iter().any(came));
+    writeln!(writer, "{}", collector::connection(1)).unwrap();
+    until(|| said(0).iter().any(one));
+    assert_eq!(said(0).iter().filter(|l| came(l)).count(), 1);
+    assert_eq!(stand.switch(b"0"), "stopped");
+    // Nothing is written of what comes while nothing is recorded.
+    writeln!(writer, "{}", collector::connection(2)).unwrap();
+    let before = said(0);
+    assert_eq!(stand.switch(b"1"), "started");
+    until(|| said(1).len() >= 2);
+    assert_eq!(said(0), before);
+    let second = said(1);
+    assert!(came(&second[0]), "{second:?}");
+    assert!(!said(1).iter().any(one), "{:?}", said(1));
 }
 
 #[test]

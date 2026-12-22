@@ -9,10 +9,10 @@ use super::{
     REFUSED, RUNNING, SILENT, SILENT_AFTER, SWITCH_PLIST, SWITCH_TEMPLATE, TIDY_PLIST,
     TIDY_TEMPLATE,
 };
-use crate::event_log::FILE_KINDS;
 use crate::event_log::files::{
     self, COLLECTOR_PLIST, ESLOGGER_SAID, PLIST, SCRIPTS_SAID, head_of, tail, whole_line_from,
 };
+use crate::event_log::{CONNECTION_AT, FILE_KINDS};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -26,7 +26,7 @@ const RUNS: i64 = 3;
 
 /// Every minute the daemon starts a program whose line must pass the sensor, filter
 /// and log. Allow three such starts while awake, regardless of the plist's contents.
-pub(super) const COLLECTOR_SILENT_AFTER: i64 = 180;
+const COLLECTOR_SILENT_AFTER: i64 = 180;
 const COLLECTOR_NAME: &str = "Immunity Events";
 
 /// Settings from the active collector or its cleanup job (`tidy_job`).
@@ -536,8 +536,8 @@ pub struct Looked {
     pub written: Option<i64>,
     pub collects: bool,
     /// Whether the collector's record as it is now establishes that each kind in `FILE_KINDS`
-    /// is collected, and why not when it does not.
-    pub(crate) kinds: [Result<(), crate::event_log::files::NotCollected>; FILE_KINDS.len()],
+    /// that is eslogger's is collected, and why not when it does not.
+    pub(crate) kinds: [Result<(), crate::event_log::files::NotCollected>; CONNECTION_AT],
     /// Whether a whole line waits past where the store says its file was read: a file the store
     /// holds no place for, or holds one for another generation of, from its start.
     pub waiting: bool,

@@ -3,27 +3,27 @@
 
 use super::arrivals::{Arrivals, Lacked};
 use super::collector::{Awake, TidyJob, judge, last_write, put_awake, tidy_job};
-use super::connections::{self, Connections, Feed};
 use super::counts::{
     FileTally, Parents, Tally, conclude_level, give_gone, left, put_arrivals, put_cap, put_counts,
     put_failed, put_files, put_level, state,
 };
 use super::evaluate::{Into, Placing, read_file, unwritten};
+use super::level::KindCollected;
 #[cfg(test)]
 use super::records::Judged;
 use super::records::{
     Hits, Matched, Of, Write, insert_order, record, record_evidence, record_rules,
 };
 use super::{BATCH_BUDGET, EVIDENCE, FAILED, NOT_INSTALLED, PAUSED};
-use crate::event_log::FILE_KINDS;
 #[cfg(test)]
 use crate::event_log::files::open_hook;
 use crate::event_log::files::{
-    CONNECTIONS_PREFIX, FileCollects, HEAD, Key, LOG, LogFile, Note, Presence, REMOVED, collects,
-    list, listed_len, next_of, notes, presence, unread, writing,
+    FileCollects, HEAD, Key, LOG, LogFile, Note, Presence, REMOVED, collects, list, listed_len,
+    next_of, notes, presence, unread, writing,
 };
 #[cfg(test)]
 pub(super) use crate::event_log::files::{OpenStep, with_open_hook};
+use crate::event_log::{CONNECTION_AT, FILE_KINDS};
 use crate::sigma::{Meta, Rules};
 use rusqlite::{Connection, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -72,7 +72,7 @@ pub(super) struct FileAt {
 impl FileAt {
     /// The file of `inode` whose first bytes are `first` (at most `HEAD`), read to `offset`; the
     /// write that takes it in gives its generation (`Reader::write`).
-    pub(super) fn of(inode: u64, first: &[u8], offset: u64, ended: bool) -> FileAt {
+    fn of(inode: u64, first: &[u8], offset: u64, ended: bool) -> FileAt {
         let n = first.len().min(HEAD).min(offset as usize);
         FileAt {
             id: 0,
@@ -107,6 +107,9 @@ pub(super) struct Left {
     pub(super) files: BTreeMap<String, FileAt>,
     pub(super) last_seq: Option<u64>,
     pub(super) file_seq: [Option<u64>; FILE_KINDS.len()],
+    /// Whether connections are collected, by the last line of the run that a writer of them came
+    /// or went: since when, or why not, as text; neither before such a line.
+    pub(super) connected: KindCollected,
     /// The run of the filter (`Key::run`) that the held sequence numbers were last taken in;
     /// `None` before any line is read or after migrating from an earlier store format.
     pub(super) last_run: Option<u64>,
@@ -114,7 +117,6 @@ pub(super) struct Left {
     pub(super) counted: Option<String>,
     pub(super) arrivals: Arrivals,
     pub(super) pending: u64,
-    pub(super) connections: Connections,
 }
 
 /// What a reader read since it last wrote to the store.
@@ -217,10 +219,6 @@ pub struct Reader {
     parents: crate::parents::Table,
     /// The log files as the latest look listed them, which the memory of processes is placed by.
     listed: Vec<LogFile>,
-    /// The files of the connections' folder, as the latest look listed them, and the latest time
-    /// read of the collector's log, in milliseconds.
-    connected: Vec<LogFile>,
-    passed: i64,
     /// The index in `listed` of the next log file for `read_listed` to read.
     next_file: usize,
     /// The state of the sequences, which stands where the memory of processes stands and is
@@ -270,8 +268,6 @@ impl Reader {
             evaluator: None,
             parents: crate::parents::Table::default(),
             listed: Vec::new(),
-            connected: Vec::new(),
-            passed: 0,
             next_file: 0,
             sequences: crate::sequences::State::default(),
         }
@@ -372,8 +368,7 @@ impl Reader {
                 // Neither `eslogger`'s nor the cleanup job's property list is on disk (as after
                 // `uninstall` without arguments): let go of every file held, never charged as
                 // deleted unread.
-                self.settle(&[], Some(&[]), false);
-                self.connected.clear();
+                self.settle(&[], false);
                 self.found = Found::NotInstalled;
                 self.installed_at = None;
                 self.writing = None;
@@ -385,14 +380,7 @@ impl Reader {
             }
             Err(Some((why, errno))) => return self.fail(why, errno),
         };
-        let connected = connections::look(&self.root);
-        let known = match &connected {
-            Ok(files) => Some(files.as_slice()),
-            Err((_, unread)) => (!unread).then_some(&[][..]),
-        };
-        self.settle(&opened.files, known, true);
-        (self.left.connections).looked(connected.as_ref().err().map(|(why, _)| *why));
-        self.connected = connected.unwrap_or_default();
+        self.settle(&opened.files, true);
         let Opened {
             installed_at,
             collects,
@@ -460,17 +448,6 @@ impl Reader {
             }
         }
         self.next_file = self.listed.len();
-        // Connections are read beside the log, also when nothing of it is left to read.
-        if let Some(last) = self.listed.last()
-            && !self.waiting
-            && !unread(last, self.place(last))
-            && connections::waiting(&self.connected, &self.left.files)
-        {
-            let (name, over) = (last.name.clone(), last.over);
-            if let Err((why, errno)) = self.read(&name, over, false, now, limit) {
-                self.fail(why, errno);
-            }
-        }
     }
 
     /// A look at the source (`look`) followed by one batch read from what it listed
@@ -532,21 +509,16 @@ impl Reader {
     /// it go says nothing was lost. When unsure, the loss is counted. A file that left stays marked
     /// gone until the next look, so the note the root side writes just after it deletes is not
     /// counted again; one that comes back is another file, read from its start. A file over and
-    /// read to its length is ended. `connected` are the files of the connections' folder, `None`
-    /// when it could not be listed: what became of those is not known, and nothing is let go. One of theirs is never charged: the
-    /// numbering of the lines after it tells what was lost with it.
-    fn settle(&mut self, files: &[LogFile], connected: Option<&[LogFile]>, charge: bool) {
-        let known = |name: &&String| connected.is_some() || !name.starts_with(CONNECTIONS_PREFIX);
-        let names: Vec<String> = self.left.files.keys().filter(known).cloned().collect();
-        let all = files.iter().chain(connected.unwrap_or_default());
-        let listed: BTreeMap<&str, &LogFile> = all.map(|f| (f.name.as_str(), f)).collect();
+    /// read to its length is ended.
+    fn settle(&mut self, files: &[LogFile], charge: bool) {
+        let listed: BTreeMap<&str, &LogFile> = files.iter().map(|f| (f.name.as_str(), f)).collect();
+        let names: Vec<String> = self.left.files.keys().cloned().collect();
         for name in names {
             let at = self.left.files[&name].clone();
             let f = listed.get(name.as_str());
             let other = f.is_some_and(|f| at.gone || at.inode != f.inode || at.offset > f.len);
             if f.is_none() || other {
                 // One marked gone was let go when it was seen to go.
-                let charge = charge && !name.starts_with(CONNECTIONS_PREFIX);
                 self.batch.lets_go(&name, !at.gone && !at.ended, charge);
             }
             if at.gone || other {
@@ -577,8 +549,6 @@ impl Reader {
             batch,
             parents,
             listed,
-            connected,
-            passed,
             sequences,
             ..
         } = self;
@@ -595,6 +565,7 @@ impl Reader {
             inode: 0,
             last_seq: &mut left.last_seq,
             file_seq: &mut left.file_seq,
+            connected: &mut left.connected,
             last_run: &mut left.last_run,
             arrivals: arrivals.then_some(&mut left.arrivals),
             pending: &mut left.pending,
@@ -604,13 +575,9 @@ impl Reader {
             budget,
             parents,
             place: Some(Placing { files: listed, k }),
-            feed: Some(Feed::new(&mut left.connections, connected, &left.files)),
-            passed,
         };
         let next = next_of(listed, k).map(|g| (g, left.files.get(&g.name)));
         let read = read_file(&listed[k], left.files.get(name), next, over, &mut into)?;
-        let fed = into.feed.take().map(|f| f.read).unwrap_or_default();
-        self.left.files.extend(fed);
         self.times[k] = read.mtime;
         self.left.files.insert(
             name.to_string(),
@@ -776,7 +743,10 @@ impl Reader {
                 // Whether each kind of file event is collected is part of the conclusion: a write
                 // that concludes nothing leaves it as the last conclusion did.
                 for (k, kind) in FILE_KINDS.iter().enumerate() {
+                    // Whether connections are is no part of it: the lines read say that.
+                    let by_lines = k == CONNECTION_AT;
                     let (collected, why) = match self.installed_at {
+                        _ if by_lines => (l.connected.collected, l.connected.why.as_deref()),
                         Some(_) => {
                             let c = &self.collects.0[k];
                             (c.is_ok(), c.as_ref().err().map(|e| e.why))
@@ -795,7 +765,7 @@ impl Reader {
                             collected,
                             why,
                             l.file_seq[k].map(|s| s as i64),
-                            conclude,
+                            conclude || by_lines,
                         ],
                     )?;
                 }
@@ -817,9 +787,6 @@ impl Reader {
                     [self.left.pending as i64],
                 )?;
             }
-        }
-        if self.left.connections != self.base.connections {
-            connections::put(tx, &self.left.connections)?;
         }
         let at = Write {
             run_id,
@@ -1189,7 +1156,6 @@ fn read_whole(
     mut observe: impl FnMut(u64),
 ) -> rusqlite::Result<Outcome> {
     r.look(|_, _| {});
-    r.left.connections.check = Default::default();
     let mut drain: Option<Drain> = None;
     loop {
         r.read_listed(now, budget);

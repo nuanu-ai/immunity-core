@@ -1,7 +1,9 @@
 //! One file of the log read line by line: each line judged, its parent placed and its number
 //! counted, and the walk that builds the memory of processes.
 
+use super::CONNECTIONS_ENDED;
 use super::arrivals::Arrivals;
+use super::level::KindCollected;
 use super::reader::{Batch, FileAt};
 use super::records::{LineAt, line_hash};
 use crate::event_log::decode::{Line, filled_file, filled_start, line, second_of};
@@ -9,7 +11,7 @@ use crate::event_log::files::{
     At, Ended, HEAD, Joined, LogFile, Next, head_of, join_line, next_line, walk_file,
 };
 use crate::event_log::types::ProcessStart;
-use crate::event_log::{FILE_KINDS, Keeps};
+use crate::event_log::{CONNECTION_AT, FILE_KINDS, Keeps};
 use crate::sigma::{Judgement, Rules, Subject};
 use std::io::{BufRead, BufReader};
 use std::ops::ControlFlow;
@@ -50,6 +52,8 @@ pub(super) struct Into<'a> {
     pub(super) inode: u64,
     pub(super) last_seq: &'a mut Option<u64>,
     pub(super) file_seq: &'a mut [Option<u64>; FILE_KINDS.len()],
+    /// What the lines of the run say of the writer of connections (`Left::connected`).
+    pub(super) connected: &'a mut KindCollected,
     /// The run of the filter that the held sequence numbers were last taken in (`Left::last_run`).
     pub(super) last_run: &'a mut Option<u64>,
     /// What the lines say of each of `KEEPS`, taken on line by line, while the reading reads the
@@ -71,10 +75,6 @@ pub(super) struct Into<'a> {
     /// is read; `None` once it was. A file with no whole line to read never moves it, so a reader
     /// with nothing to read never builds it.
     pub(super) place: Option<Placing<'a>>,
-    /// The connections not read yet, judged as the lines read pass their time (`connections`),
-    /// and the latest time read of the collector's log, in milliseconds.
-    pub(super) feed: Option<super::connections::Feed<'a>>,
-    pub(super) passed: &'a mut i64,
 }
 
 /// The file a reading reads, as `Table::place` takes it: the files as the latest look listed them,
@@ -89,12 +89,11 @@ impl Into<'_> {
     /// whole line read begins, `line` (empty for a line too long to keep), once. The state is built
     /// over the window before that line's time: what is pending then rests only on the events of
     /// the window (`sequences`). A line with no time gives no window, and every line is walked.
-    pub(super) fn placed(&mut self, from: u64, line: &[u8]) -> std::io::Result<()> {
+    fn placed(&mut self, from: u64, line: &[u8]) -> std::io::Result<()> {
         let Some(p) = self.place.take() else {
             return Ok(());
         };
         let window = self.window;
-        let stood = self.seq.clock();
         let mut walk = Walk {
             state: self.seq,
             rules: self.rules,
@@ -102,12 +101,7 @@ impl Into<'_> {
             window,
             from: window.and_then(|w| Some(crate::sequences::facts(line).time? - w)),
         };
-        self.parents.place(p.files, p.k, from, &mut walk)?;
-        // A walk reads no connection, and one may have been a step.
-        if self.seq.clock() != stood && self.rules.sequences_connect() {
-            self.lost_line();
-        }
-        Ok(())
+        self.parents.place(p.files, p.k, from, &mut walk)
     }
 
     /// Before a line's number is counted: when the line's file is of a run other than the one
@@ -134,6 +128,7 @@ impl Into<'_> {
             self.batch.file_tally.unknown_gaps += 1;
         }
         *self.pending = 0;
+        *self.connected = KindCollected::default();
         *self.last_run = Some(self.run);
     }
 
@@ -168,9 +163,9 @@ impl Into<'_> {
     /// steps are fed to the sequences, and the event is counted when it is judged in a shadow.
     /// `begins` is where the event's line begins, `line` the line, its newline left out, and
     /// `named` the start time of the process its parent token names, when known.
-    pub(super) fn add(
+    fn add(
         &mut self,
-        mut judged: Judgement<'static>,
+        judged: Judgement<'static>,
         subject: Subject,
         begins: u64,
         line: &[u8],
@@ -187,12 +182,6 @@ impl Into<'_> {
                 line: line_hash(line).into(),
             };
             taken = (self.seq).steps(w, self.rules, &judged.steps, subject, named, &mut place);
-        }
-        // Nothing is kept of a connection that matched no rule: that one could not judge it is
-        // counted (`connections::Counts`).
-        if subject.kind() == crate::sigma::Kind::Connection {
-            judged.not_judged.clear();
-            taken.not_judged.clear();
         }
         let none = judged.matched.is_empty() && judged.not_judged.is_empty();
         if none && taken == crate::sequences::Taken::default() {
@@ -214,6 +203,18 @@ fn load_parent_args(root: &Path, s: &mut ProcessStart) -> std::io::Result<()> {
     let token = s.who.parent.clone();
     if let Some(p) = s.parent_seen.as_deref_mut() {
         crate::parents::read_args(root, p, &token).map_err(std::io::Error::other)?;
+    }
+    Ok(())
+}
+
+/// Gives a connection the program start of its process, when the log holds it.
+fn join(
+    table: &crate::parents::Table,
+    root: &Path,
+    e: &mut crate::event_log::types::FileEvent,
+) -> std::io::Result<()> {
+    if e.connection.is_some() {
+        table.join(root, e).map_err(std::io::Error::other)?;
     }
     Ok(())
 }
@@ -330,11 +331,16 @@ impl<'a> Walk<'a> {
                     &mut place,
                 );
             }
-            Ok(Line::File { event: Some(e), .. }) => {
+            Ok(Line::File {
+                event: Some(mut e), ..
+            }) => {
+                join(table, self.root, &mut e)?;
                 let steps = rules.judge_steps(&*e).steps;
                 state.steps(w, rules, &steps, Subject::File(&e), None, &mut place);
             }
-            Ok(Line::File { event: None, .. } | Line::Unreadable) => state.unreadable(w),
+            Ok(Line::File { event: None, .. } | Line::Started { .. } | Line::Unreadable) => {
+                state.unreadable(w)
+            }
             _ => {}
         }
         Ok(())
@@ -403,10 +409,16 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
                 count_seq(seq, last, (&mut t.lost, &mut t.unknown_gaps), into.pending);
             }
             match event {
-                Some(e) => {
+                Some(mut e) => {
                     t.files += 1;
-                    let kind = crate::sigma::Kind::File;
-                    into.keeps(kind, e.kept, filled_file(&e), &e.timestamp);
+                    // A connection's line keeps nothing of `KEEPS`: its process comes of a start.
+                    match e.connection {
+                        Some(_) => join(into.parents, into.root, &mut e).map_err(Stop::Io)?,
+                        None => {
+                            let kind = crate::sigma::Kind::File;
+                            into.keeps(kind, e.kept, filled_file(&e), &e.timestamp);
+                        }
+                    }
                     let judged = into.rules.judge(&*e);
                     into.add(judged, Subject::File(&e), begins, bytes, None)
                 }
@@ -414,6 +426,19 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
                     t.unreadable += 1;
                     into.unread_line();
                 }
+            }
+        }
+        Line::Started { seq } => {
+            // What passed while no writer ran was not seen, when one was read before.
+            if into.file_seq[CONNECTION_AT].replace(seq).is_some() {
+                into.batch.file_tally.unknown_gaps += 1;
+                into.unread_line();
+            }
+        }
+        Line::Attached(since) => {
+            *into.connected = KindCollected {
+                collected: since.is_some(),
+                why: Some(since.map_or(CONNECTIONS_ENDED.to_string(), |t| t.to_string())),
             }
         }
         Line::Other => into.batch.tally.other += 1,
@@ -452,9 +477,10 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
         }
         let n = match next {
             Next::End => {
-                let upto = super::connections::settled(into);
-                let fed = super::connections::feed(into, upto, at, &[]).map_err(Stop::Io)?;
-                return Ok(Upto { to: at, full: !fed });
+                return Ok(Upto {
+                    to: at,
+                    full: false,
+                });
             }
             Next::Long(n) => {
                 into.batch.tally.unreadable += 1;
@@ -466,12 +492,6 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
             Next::Line(n) => n,
         };
         let begins = at;
-        if let Some(t) = crate::sequences::facts(&buf[..n - 1]).time {
-            if !super::connections::feed(into, t, at, &buf[..n - 1]).map_err(Stop::Io)? {
-                return Ok(Upto { to: at, full: true });
-            }
-            *into.passed = t.max(*into.passed);
-        }
         at += n as u64;
         judge_line(into, begins, n as u64, &buf[..n - 1])?;
     }

@@ -481,63 +481,72 @@ fn event_loss_before_check(l: &v1::EventLevel) -> bool {
         || file_events.is_some_and(|f| {
             before(&f.lost) || before(&f.unreadable_events) || before(&f.unknown_losses)
         })
-        || (l.connections.as_ref().filter(|c| c.collected)).is_some_and(|c| {
-            before(&c.lost) || before(&c.unreadable_lines) || before(&c.unknown_losses)
-        })
 }
 
 /// Each non-zero loss since the latest full check, in the terminal's present wording.
 fn event_losses(l: &v1::EventLevel) -> Vec<String> {
     let since = |s: &Option<v1::Span>| s.as_ref().map_or(0, |s| s.since_check);
-    let (files, connections) = (l.file_events.as_ref(), l.connections.as_ref());
+    let file_events = l.file_events.as_ref();
+    let unreadable = l.unreadable_lines.unwrap_or_default();
     let counted = |n: u64, one: &str, many: &str| {
-        let count = crate::figures::count(n, one, many);
-        (n, format!("{count} since the latest check"))
+        format!(
+            "{} since the latest check",
+            crate::figures::count(n, one, many)
+        )
     };
     let restarted = |n: u64, what: &str, after: &str| {
-        let times = times(n);
-        (n, format!("{what} {times} since the latest check{after}"))
+        format!("{what} {} since the latest check{after}", times(n))
     };
+    let file_missed = file_events.map_or(0, |f| since(&f.lost) + since(&f.unreadable_events));
+    let file_restarted = file_events.map_or(0, |f| since(&f.unknown_losses));
     [
-        counted(
+        (
             since(&l.lost),
-            "program start was missed",
-            "program starts were missed",
+            counted(
+                since(&l.lost),
+                "program start was missed",
+                "program starts were missed",
+            ),
         ),
-        restarted(
+        (
             since(&l.unknown_losses),
-            "The collector restarted",
-            ", and program starts in those moments were not seen",
+            restarted(
+                since(&l.unknown_losses),
+                "The collector restarted",
+                ", and program starts in those moments were not seen",
+            ),
         ),
-        counted(
-            since(&l.unreadable_lines),
-            "line of the event log could not be read",
-            "lines of the event log could not be read",
+        (
+            unreadable.since_check,
+            counted(
+                unreadable.since_check,
+                "line of the event log could not be read",
+                "lines of the event log could not be read",
+            ),
         ),
-        counted(
+        (
             since(&l.files_removed_unread),
-            "file of the event log was deleted before it was read",
-            "files of the event log were deleted before they were read",
+            counted(
+                since(&l.files_removed_unread),
+                "file of the event log was deleted before it was read",
+                "files of the event log were deleted before they were read",
+            ),
         ),
-        counted(
-            files.map_or(0, |f| since(&f.lost) + since(&f.unreadable_events)),
-            "file event was missed",
-            "file events were missed",
+        (
+            file_missed,
+            counted(
+                file_missed,
+                "file event was missed",
+                "file events were missed",
+            ),
         ),
-        restarted(
-            files.map_or(0, |f| since(&f.unknown_losses)),
-            "The numbering of file events started again",
-            "",
-        ),
-        counted(
-            connections.map_or(0, |c| since(&c.lost) + since(&c.unreadable_lines)),
-            "connection was missed",
-            "connections were missed",
-        ),
-        restarted(
-            connections.map_or(0, |c| since(&c.unknown_losses)),
-            "The writer of connections restarted",
-            ", and connections in those moments were not seen",
+        (
+            file_restarted,
+            restarted(
+                file_restarted,
+                "The numbering of file events started again",
+                "",
+            ),
         ),
     ]
     .into_iter()

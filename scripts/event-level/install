@@ -480,7 +480,8 @@ This installs the event level, and changes nothing else on this Mac:
       immunity-log-cleanup and immunity-event-switch (root, 755); collects, the arguments
       eslogger is started with (root, 644); uninstall, which removes all of this (root, 755)
   $RUN
-      root, 700: events.fifo, the pipe from eslogger to the filter (root, 600); switch.lock,
+      root, 700: events.fifo, the pipe from eslogger to the filter, and connections.fifo, the
+      one a program may give connections by, made by collect.sh (root, 600); switch.lock,
       the lock held while stopping, starting or replacing the collector
   $OFF
       root, 700: holds the two recording property lists while stopped by \`immunity off\`

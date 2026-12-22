@@ -1702,12 +1702,6 @@ impl Rules {
         })
     }
 
-    /// Whether a step of a sequence rule is about a connection.
-    pub(crate) fn sequences_connect(&self) -> bool {
-        self.sequences()
-            .any(|(r, _)| self.rules[r].kind == Some(Kind::Connection))
-    }
-
     /// The window a reader builds the sequences' state over, and how long a shadow lasts: the
     /// longest `maxspan` of the sequence rules and τ (`crate::sequences::TAU`), in milliseconds.
     /// `None` without a sequence rule: nothing of the sequences is done.
@@ -2422,7 +2416,9 @@ fn file_kinds_of(
         && let Some(service) = yaml["logsource"].get("service")
     {
         return match service.as_str().map_or(0, crate::events::file_kind_bit) {
-            0 => Err("the logsource's `service` names a kind this build does not know".into()),
+            0 | crate::events::CONNECTION => {
+                Err("the logsource's `service` names a kind this build does not know".into())
+            }
             bit => Ok(bit),
         };
     }
@@ -2446,7 +2442,8 @@ fn file_kinds_of(
             return Err("the translation's `kinds` is not a list of strings".into());
         };
         let bit = crate::events::file_kind_bit(name);
-        if bit == 0 {
+        // A connection is no file event: its rules have a category of their own.
+        if [0, crate::events::CONNECTION].contains(&bit) {
             return Err(format!(
                 "the translation's `kinds` names a kind this build does not know: {name}"
             ));
@@ -3475,11 +3472,11 @@ fn place(yaml: &Value, layout: &Layout, left: Vec<Branch>) -> Placement {
                 .filter_map(|k| k.split('|').next())
                 .filter(|f| !given(f))
                 .collect();
-            let by_name = map.iter().find_map(name_of);
-            if by_name == Some(true) {
+            let by_name: Vec<bool> = map.iter().filter_map(name_of).collect();
+            if by_name.contains(&true) {
                 return Placement::NotEvaluated(Reason::NeedsFields(vec![DOMAIN.to_string()]));
             }
-            if by_name == Some(false) {
+            if !by_name.is_empty() {
                 dead.push(Branch {
                     selection: Some(name.to_string()),
                     fields: vec![DOMAIN.to_string()],
@@ -7676,7 +7673,6 @@ mod tests {
             said: None,
             reason: None,
             version: None,
-            connections: Default::default(),
             since_check: crate::events::Tally::default(),
             last_day: crate::events::Tally::default(),
             matches_last_day: BTreeMap::new(),

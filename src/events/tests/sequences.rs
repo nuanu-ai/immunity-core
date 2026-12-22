@@ -159,7 +159,7 @@ struct Event {
 /// What the rows of the sequence rules are, from the meaning alone: in the order of the log, an
 /// event of a step takes, for its key, the newest sequence that reached the step before, and every
 /// older one goes; a sequence spans from its first event's own time to its last's, at most the
-/// rule's span; an event is taken for the later steps first; a time more
+/// rule's span and no less than nothing; an event is taken for the later steps first; a time more
 /// than τ before the latest is the clock set back, and nothing pending before it is joined. Every
 /// pending sequence is kept in a list, none dropped. With the rows, each rule's completions in the
 /// order of the log, each its events by their place in `events`.
@@ -182,11 +182,14 @@ fn naive(events: &[Event]) -> (Vec<String>, BTreeMap<String, Vec<Vec<usize>>>) {
             {
                 let (first, mut seq) = match k {
                     0 => (e.ms, Vec::new()),
-                    _ => match lists.get_mut(&(k - 1, key)).and_then(|l| {
-                        let newest = l.pop();
-                        l.clear();
-                        newest
-                    }) {
+                    // One that began after this event is left to a later one.
+                    _ => match (lists.get_mut(&(k - 1, key)))
+                        .filter(|l| l.last().is_some_and(|(first, _)| *first <= e.ms))
+                        .and_then(|l| {
+                            let newest = l.pop();
+                            l.clear();
+                            newest
+                        }) {
                         Some((first, seq)) if e.ms - first <= span => (first, seq),
                         _ => continue,
                     },

@@ -814,35 +814,8 @@
     "written_at": 1795677917,
     "connections": {
       "collected": false,
-      "events": {
-        "last_day": 0,
-        "since_check": 0
-      },
-      "last_line_at": null,
-      "lost": {
-        "last_day": 0,
-        "since_check": 0
-      },
-      "not_collected_from_at": null,
-      "not_collected_reason": "nothing on this Mac writes connections as events",
-      "not_collected_until_at": null,
-      "not_judged": {
-        "last_day": 0,
-        "since_check": 0
-      },
-      "since_at": null,
-      "unknown_losses": {
-        "last_day": 0,
-        "since_check": 0
-      },
-      "unreadable_lines": {
-        "last_day": 0,
-        "since_check": 0
-      },
-      "without_program_start": {
-        "last_day": 0,
-        "since_check": 0
-      }
+      "not_collected_reason": "no program on this Mac gives connections as events",
+      "since_at": null
     }
   },
   "format": 1,

@@ -537,6 +537,8 @@ impl Table {
     fn start_of(&self, pid: i64, version: i64) -> Option<LinePlace> {
         let e = self.entries.get(&pid).filter(|e| e.version == version)?;
         let c = &self.files[e.file?.get() as usize - 1];
+        // A run that has no start yet may be of another boot, which counts the versions anew.
+        (c.key.run == self.files.last()?.key.run).then_some(())?;
         Some(LinePlace {
             file: c.name.clone(),
             inode: c.inode,
@@ -584,8 +586,10 @@ fn read_start(
     e: &FileEvent,
 ) -> Result<Option<(Box<ProcessStart>, usize)>, String> {
     let read = own_start(root, at, &e.instigator)?.ok();
+    // A time that is none is not known to be before the other.
+    let instant = crate::events::instant;
     Ok(read.filter(|(s, _)| {
-        crate::events::instant(&s.timestamp) <= crate::events::instant(&e.timestamp)
+        (instant(&s.timestamp).zip(instant(&e.timestamp))).is_some_and(|(s, c)| s <= c)
     }))
 }
 

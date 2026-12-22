@@ -407,7 +407,7 @@ impl ProcessStart {
 /// `pw_name` in the system's user database, looked up when the log is read, so an account
 /// renamed since is given its new name. None for an id that is no account's, and for one that
 /// is no user id at all, which is never taken for another by wrapping.
-fn user_name(uid: i64) -> Option<String> {
+pub(crate) fn user_name(uid: i64) -> Option<String> {
     let name = crate::account::user_database(u32::try_from(uid).ok()?, |e| e.pw_name)?;
     String::from_utf8(name).ok()
 }

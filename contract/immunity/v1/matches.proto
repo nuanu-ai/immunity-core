@@ -168,6 +168,10 @@ enum NotJudgedReason {
   // Since 1.69.0 also when the parent's own start keeps no signer or the rule needs to
   // know whether the parent's team signature is trusted.
   NOT_JUDGED_REASON_SIGNER_NOT_KNOWN = 3;
+  // The event is a connection, and something of it that the rule reads is not known, such as its
+  // process, whose start is not in the log, its name or its account; what the rule reads of the
+  // rest does not settle it. Since 1.80.0.
+  NOT_JUDGED_REASON_CONNECTION_NOT_KNOWN = 4;
 }
 
 // How far the evaluator has read the log, whether it is reading it now, and what the lines it
@@ -237,9 +241,6 @@ message Evaluated {
   // sequence may be in what was lost, so a sequence rule's silence over these says nothing. 0
   // while no sequence rule is loaded. Since 1.44.0.
   uint64 sequence_shadowed = 18;
-  // Connections collected as events, as the status gives them: over its own spans, not since
-  // `after`. Absent before any reading of the event level. Since 1.80.0.
-  Connections connections = 19;
 }
 
 // How many program starts had their parent found each way (`ParentFound`). Since 1.42.0.
@@ -550,33 +551,7 @@ enum UnevaluatedReason {
   // Since 1.69.0 also when the parent's own start keeps no signer or the rule needs to
   // know whether the parent's team signature is trusted.
   UNEVALUATED_REASON_SIGNER_NOT_KNOWN = 17;
-}
-
-// Connections collected as events, from a writer outside the core (`docs/event-level.md`). In its
-// counts `since_check` is since the latest full check read the log, its own reading included, and
-// `last_day` is counted by whole hours, so it may hold up to an hour more. Since 1.80.0.
-message Connections {
-  // The event level runs, the writer's folder is there and a line of it was read.
-  bool collected = 1;
-  // Why not, in the core's words. Absent when they are collected.
-  optional string not_collected_reason = 2;
-  // The time of the first line read, and of the latest: a writer that stopped shows by it.
-  optional int64 since_at = 3;
-  optional int64 last_line_at = 4;
-  Span events = 5;
-  // Lines missing from the numbering; times the writer started again or the numbering fell back,
-  // each a loss of unknown size; and lines that could not be read.
-  Span lost = 6;
-  Span unknown_losses = 7;
-  Span unreadable_lines = 8;
-  // Connections whose pid and pid version joined no program start in the log: a rule that needs
-  // their process does not match them.
-  Span without_program_start = 9;
-  // Connections some rule could neither match nor rule out, since something it reads of them, such
-  // as the process or the name, is not known. No row of the record holds them.
-  Span not_judged = 10;
-  // The latest span not collected, of the losses of unknown size: from the last line before it to
-  // the first after.
-  optional int64 not_collected_from_at = 11;
-  optional int64 not_collected_until_at = 12;
+  // It could not judge the connections counted in `events`, because something it reads of them is
+  // not known. See `Matches.not_judged`. Since 1.80.0.
+  UNEVALUATED_REASON_CONNECTION_NOT_KNOWN = 18;
 }

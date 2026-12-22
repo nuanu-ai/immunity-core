@@ -457,7 +457,6 @@ fn a_conclusion_with_a_loss_since_the_latest_check_asks_for_a_full_check_only_wh
         said: None,
         reason: None,
         version: None,
-        connections: Default::default(),
         since_check: crate::events::Tally {
             unknown_gaps: i64::from(lost),
             ..Default::default()

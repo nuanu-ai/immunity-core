@@ -417,7 +417,6 @@ fn answered(
         }),
         not_judged: not_judged.values().map(|c| n(*c)).sum(),
         sequence_shadowed: n(shadowed),
-        connections: level.as_ref().map(|l| l.connections(now)),
     };
     let delay = delay.filter(|_| source.runs());
     answer.collector = Some(v1::Collector {
@@ -430,15 +429,11 @@ fn answered(
         std::array::from_fn(|_| Err(why.to_string()))
     };
     answer.unevaluated = match &level {
-        _ if matches!(source, events::Source::NotInstalled) => unevaluated(
-            rules,
-            &all_err(NOT_INSTALLED),
-            None,
-            None,
-            Some(NOT_INSTALLED),
-        ),
+        _ if matches!(source, events::Source::NotInstalled) => {
+            unevaluated(rules, &all_err(NOT_INSTALLED), None, None)
+        }
         _ if matches!(source, events::Source::Paused { .. }) => {
-            unevaluated(rules, &all_err(PAUSED), None, None, Some(PAUSED))
+            unevaluated(rules, &all_err(PAUSED), None, None)
         }
         Some(l) => {
             use rusqlite::OptionalExtension;
@@ -463,6 +458,10 @@ fn answered(
             };
             let collects: [Result<(), String>; events::FILE_KINDS.len()] =
                 std::array::from_fn(|k| {
+                    if k == events::CONNECTION_AT {
+                        let why = l.connections_not_collected();
+                        return why.map_or(Ok(()), |why| Err(why.to_string()));
+                    }
                     if let Some(Err(not_collected)) = now_kinds.map(|ks| &ks[k]) {
                         return Err(not_collected.reason());
                     }
@@ -474,23 +473,10 @@ fn answered(
                             .unwrap_or_default()),
                     }
                 });
-            let connected = l.connections_not_collected();
-            unevaluated(
-                rules,
-                &collects,
-                Some(&l.arrivals),
-                Some(&lacked),
-                connected.as_deref(),
-            )
+            unevaluated(rules, &collects, Some(&l.arrivals), Some(&lacked))
         }
         // Before any reading of the level, nothing is known of what it records.
-        None => unevaluated(
-            rules,
-            &all_err(NOT_READ),
-            Some(&Arrivals::default()),
-            None,
-            Some(NOT_READ),
-        ),
+        None => unevaluated(rules, &all_err(NOT_READ), Some(&Arrivals::default()), None),
     };
     answer
         .unevaluated
@@ -1005,8 +991,7 @@ fn collector(
 /// the core's latest reading says of what a collector may keep, so that a rule that reads one
 /// that does not arrive judges nothing; `lacked` what the lines this answer judged did not give,
 /// so that a rule that was not asked about some of them, or was asked without what it reads, is
-/// named whatever the store says, both `None` when no collector is installed; and `connections` why
-/// connections are not collected.
+/// named whatever the store says. Both `None` when no collector is installed.
 ///
 /// What this list says rests on the lines read: the store can only add to it. A reading older
 /// than the lines, as after a downgrade with the app closed, never makes a stretch whose lines
@@ -1016,7 +1001,6 @@ fn unevaluated(
     collects: &[Result<(), String>; events::FILE_KINDS.len()],
     arrivals: Option<&Arrivals>,
     lacked: Option<&Lacked>,
-    connections: Option<&str>,
 ) -> Vec<v1::Unevaluated> {
     let not_arriving = arrivals.map_or(0, Arrivals::not_arriving);
     let lacked_of = |l: &Loaded| {
@@ -1052,11 +1036,7 @@ fn unevaluated(
         .filter_map(|l| {
             // For a rule a translated set did not take, what the translation said of it.
             let said = l.detail.map(str::to_string);
-            let missing_file = match l.file_kinds & events::CONNECTION {
-                0 => None,
-                _ => connections.map(str::to_string),
-            }
-            .or_else(|| missing_file_detail(l.file_kinds));
+            let missing_file = missing_file_detail(l.file_kinds);
             let (why, fields, detail): (Why, Vec<String>, Option<String>) =
                 match (&l.placement, missing_file) {
                     (Placement::NotEvaluated(r), _) => match r {
@@ -1149,12 +1129,16 @@ fn not_judged_unevaluated(
             events::SIGNER_NOT_KNOWN,
             v1::UnevaluatedReason::SignerNotKnown,
         ),
+        (
+            events::CONNECTION_NOT_KNOWN,
+            v1::UnevaluatedReason::ConnectionNotKnown,
+        ),
     ];
-    // The signer's reason counts starts and file events together, which the record does not
+    // The signer's reason counts starts and the other events together, which the record does not
     // tell apart; the parent's reasons are of starts alone.
     let counted = |word: &str, c: &i64, mut u: v1::Unevaluated| {
         let count = Some(c.max(&0).unsigned_abs());
-        match word == events::SIGNER_NOT_KNOWN {
+        match [events::SIGNER_NOT_KNOWN, events::CONNECTION_NOT_KNOWN].contains(&word) {
             true => u.events = count,
             false => u.starts = count,
         }

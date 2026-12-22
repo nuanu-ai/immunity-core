@@ -62,6 +62,9 @@
 # until launchd ends the job at its exit timeout. The script never writes into the pipe. An
 # eslogger that ended between the look and the read leaves no writer, immunity-filter reads the
 # end at once, and the script ends.
+# Beside eslogger's pipe the script makes another, connections.fifo, for a program that gives
+# connections as events (docs/event-level.md): with the same mode, and refused as the first is when
+# anything else is there, but the recording then goes on without it. immunity-filter opens it.
 # When eslogger stops, the pipe ends and so does this script, with the exit status of rotatelogs;
 # launchd starts it again, no sooner than its ThrottleInterval, and it starts eslogger again.
 # Apple's launchd.plist(5) prefers starting a job on demand to watching the file system; this is
@@ -166,6 +169,16 @@ if [ ! -d "$log" ]; then
     echo "collect.sh: $log is not a folder; install the event level again" >&2
     exit 66
 fi
+case "$fifo" in
+    */*) connections=${fifo%/*}/connections.fifo ;;
+    *) connections=./connections.fifo ;;
+esac
+if [ -L "$connections" ] || { [ -e "$connections" ] && [ ! -p "$connections" ]; }; then
+    echo "collect.sh: $connections is not a FIFO, so no connections are taken" >&2
+    connections=
+elif [ ! -e "$connections" ]; then
+    /usr/bin/mkfifo -m 600 -- "$connections" || connections=
+fi
 run=$(/bin/date -u +%Y%m%dT%H%M%S) || exit 70
 exec 3<>"$fifo" || {
     echo "collect.sh: $fifo could not be opened; install the event level again" >&2
@@ -203,6 +216,6 @@ done
 # the first end is closed, so that eslogger's end is the pipe's. The pipeline runs in the
 # background so a stop signal wakes wait at once and runs the trap.
 exec 4<"$fifo" 3>&-
-"$lib/immunity-filter" --sensor "$pid" --bound "$HELD_MIB" <&4 |
+"$lib/immunity-filter" --sensor "$pid" --bound "$HELD_MIB" ${connections:+--connections "$connections"} <&4 |
     /usr/sbin/rotatelogs -p "$lib/rotated.sh" "$log/exec-$run-%Y%m%dT%H%M%S.jsonl" 3600 "${SEGMENT_MIB}M" &
 wait "$!"

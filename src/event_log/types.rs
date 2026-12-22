@@ -160,7 +160,7 @@ pub struct FileEvent {
     pub launch_item: Option<Box<LaunchItem>>,
     /// The sign-in, for `openssh_login`, which names no file: `path` is then empty.
     pub ssh_sign_in: Option<Box<SshSignIn>>,
-    /// The connection, for a line of the connections' folder, which names no file either: the
+    /// The connection, for `connection`, which names no file either: the
     /// process below is then the program start the connection joined, and `executable` is empty
     /// when it joined none.
     pub connection: Option<Box<Connection>>,

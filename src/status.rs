@@ -1693,19 +1693,12 @@ pub(crate) fn rules_now_of(
     let files = watching.is_some_and(|l| l.files_watched());
     let starts_whole = watching.is_none_or(|l| l.last_day.whole());
     let files_whole = watching.is_none_or(crate::events::Level::files_whole);
-    let connections_lost = watching.is_some_and(|l| !l.connections_whole(l.starts_by_hour.ends_at));
     let (judged, note) = match watching {
         None => (
             v1::Judged::None,
             Some("The event level is not running, so no event is judged now."),
         ),
         Some(_) => match (starts_whole, files_whole) {
-            (true, true) if connections_lost => (
-                v1::Judged::Part,
-                Some(
-                    "Over the last day some connections were lost or could not be read, so the rules judged only those that were read.",
-                ),
-            ),
             (true, true) => (v1::Judged::All, None),
             (false, true) => (
                 v1::Judged::Part,
@@ -1734,13 +1727,12 @@ pub(crate) fn rules_now_of(
     // does not keep it, keeps it and never filled it, or no line that would carry it was read.
     let unwatched = |l: &crate::sigma::Loaded| -> Option<(&'static str, Vec<&'static str>)> {
         let level = watching?;
+        let not_collected = l.file_kinds & !now.files;
         if now.watches(l) {
             None
-        } else if l.kind == Some(Kind::Connection) && !now.connections {
+        } else if not_collected & crate::events::CONNECTION != 0 {
             Some(("connections_not_collected", Vec::new()))
-        } else if l.kind != Some(Kind::Process)
-            && (l.file_kinds == 0 || l.file_kinds & !(now.files | crate::events::CONNECTION) != 0)
-        {
+        } else if l.kind != Some(Kind::Process) && (l.file_kinds == 0 || not_collected != 0) {
             Some(("file_events_not_collected", Vec::new()))
         } else {
             let missing = l.needs & now.missing;

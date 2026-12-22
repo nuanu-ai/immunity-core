@@ -104,7 +104,6 @@
 
 mod arrivals;
 mod collector;
-pub(crate) mod connections;
 mod counts;
 mod evaluate;
 mod fields;
@@ -126,7 +125,7 @@ pub(crate) use crate::event_log::files::{Key, LogFile};
 #[cfg(test)]
 pub use crate::event_log::types::Who;
 pub use crate::event_log::types::{FileEvent, Identity, ProcessStart};
-pub use crate::event_log::{FILE_KINDS, IDENTITY, Keeps};
+pub use crate::event_log::{CONNECTION_AT, FILE_KINDS, IDENTITY, Keeps};
 #[cfg(test)]
 pub use crate::event_log::{SCRIPT, SIGNATURE};
 pub use arrivals::{Arrival, Arrivals, Lacked, names};
@@ -135,6 +134,7 @@ pub use collector::Looked;
 pub use collector::{Source, TidyJob, collector_job, own_collector_daemon, source_now, tidy_job};
 pub use counts::{Counted, FileTally, TOTALS, Tally, basis, counted_between, totals};
 pub(crate) use evaluate::{Walk, scan};
+pub(crate) use fields::user_name;
 pub use fields::{
     CONNECTION_ECS_FIELDS, ECS_FIELDS, ECS_KEPT, FILE_ECS_FIELDS, FILE_SIGMA_FIELDS, FileTake,
     SIGMA_FIELDS, SIGMA_KEPT, Signature, Take,
@@ -150,9 +150,9 @@ pub(crate) use reader::replay_rows;
 pub use reader::{Outcome, Reader, Replay, read, replay};
 pub(crate) use records::line_hash;
 pub use records::{
-    AtLine, EFFECTIVE_PARENT_NOT_KNOWN, Evidence, Generation, Kept, LineAt, PARENT_NOT_KNOWN,
-    SIGNER_NOT_KNOWN, at_line, evaluated_at, evaluator, generation, keep, marks, not_judged_after,
-    raised_first, recorded, recorded_after, steps_of,
+    AtLine, CONNECTION_NOT_KNOWN, EFFECTIVE_PARENT_NOT_KNOWN, Evidence, Generation, Kept, LineAt,
+    PARENT_NOT_KNOWN, SIGNER_NOT_KNOWN, at_line, evaluated_at, evaluator, generation, keep, marks,
+    not_judged_after, raised_first, recorded, recorded_after, steps_of,
 };
 
 /// The reader's name in coverage.
@@ -174,9 +174,7 @@ pub const FILE_DELETEEXTATTR: FileKinds = 1 << 2;
 pub const FILE_GATEKEEPER_OVERRIDE: FileKinds = 1 << 3;
 pub const FILE_LAUNCH_ITEM: FileKinds = 1 << 4;
 pub const FILE_SSH_SIGN_IN: FileKinds = 1 << 5;
-/// What a rule about connections has in `Loaded::file_kinds`, beside the bits of `FILE_KINDS`: a
-/// connection is given as a file event is, and is none of the collector's kinds.
-pub const CONNECTION: FileKinds = 1 << 6;
+pub const CONNECTION: FileKinds = 1 << CONNECTION_AT;
 /// Files created and renamed: the pair `FileEvents.collected` and `FILES_NOT_COLLECTED` speak of.
 pub const FILE_CREATE_RENAME: FileKinds = FILE_CREATE | FILE_RENAME;
 
@@ -282,6 +280,9 @@ pub const CANNOT_SEE: [&str; 6] = [
     "program starts and file events deleted to keep the log under its size cap before they were read: counted, not seen",
     "a program's environment: it is never written",
 ];
+/// Why connections are not collected: no line of the run says a writer came, and one went.
+pub const CONNECTIONS_NEVER: &str = "no program on this Mac gives connections as events";
+pub const CONNECTIONS_ENDED: &str = "the program that gave connections as events has stopped";
 /// What it cannot see of connections where they are collected as events, in place of the first of
 /// `CANNOT_SEE`.
 pub const CONNECTIONS_NOT_SEEN: &str = "connections of the kernel, connections made before their writer started, the program of a connection whose start has left the log, and the names of connections not made through the system's own networking interfaces";

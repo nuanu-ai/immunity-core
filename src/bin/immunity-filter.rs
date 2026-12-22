@@ -1,7 +1,7 @@
 //! The event level's filter, run as root by `scripts/event-level/collect.sh` between Apple's
 //! eslogger and Apple's rotatelogs:
 //!
-//!   immunity-filter --sensor <pid> --bound <MiB>
+//!   immunity-filter --sensor <pid> --bound <MiB> [--connections <FIFO>]
 //!
 //! One line of eslogger in, one line out that keeps only what the reader uses: what follows is a
 //! list of what is kept, not of what is removed. A program's environment and file descriptors,
@@ -93,6 +93,16 @@
 //! counts the new run as a loss of unknown size for program starts and for file events. One look
 //! is enough: a footprint is measured now, where a line's time may be an old line's.
 //!
+//! Connections. eslogger gives none. A writer outside this repository may write them into a named
+//! pipe, `--connections`, one line each in the form docs/event-level.md gives, and what is kept of
+//! them is a list as above (`ConnectionLine`). They go into the log in the order they came, each
+//! held in memory until a line of eslogger with a later time was read, so the start of its process
+//! stands before it, and written only with a line of eslogger, so that a log eslogger no longer
+//! writes to is not kept fresh by them (`Connections`). Whether a writer is there is what the kernel says: the open
+//! of the pipe returns when one opens it, and a read of nothing is that it went. Each is a line
+//! of its own in the log, `{"schema_version":1,"event":{"connections":{"at":N,"attached":B}}}`,
+//! and a run that begins with a writer there says so first.
+//!
 //! It writes what it holds whenever what its input had ready holds no whole line more, so no
 //! line waits for a later one, and lines that arrive together leave together.
 //!
@@ -121,15 +131,21 @@
 
 #![deny(unsafe_code)]
 
+#[path = "filter/connections.rs"]
+mod connections;
+
+use connections::instant;
+pub(crate) use connections::{Connections, HOLD};
 use serde::Serialize;
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::marker::PhantomData;
+use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: immunity-filter --sensor <pid> --bound <MiB>";
+const USAGE: &str = "usage: immunity-filter --sensor <pid> --bound <MiB> [--connections <FIFO>]";
 
 /// The largest whole number the reader holds exactly: 2^53 - 1.
 const MAX_WHOLE: u64 = 9_007_199_254_740_991;
@@ -1006,9 +1022,10 @@ fn write_kept(m: &Msg<'_>, letting: bool, out: &mut Vec<u8>) -> bool {
     }
 }
 
-/// Writes the line kept of one line read into `out`, the short line when `letting`. False when
-/// the marker is to be written in its place.
-fn filter_line(line: &[u8], letting: bool, out: &mut Vec<u8>) -> bool {
+/// Writes the line kept of one line read into `out`, the short line when `letting`, and its time
+/// into `at` as times are compared (`instant`), nothing when it has none. False when the marker is
+/// to be written in its place.
+fn filter_line(line: &[u8], letting: bool, out: &mut Vec<u8>, at: &mut String) -> bool {
     // Bytes that are not UTF-8 are read as U+FFFD. The lossy reading goes a byte at a time, so
     // it is taken only for a line that is not UTF-8.
     let line = match std::str::from_utf8(line) {
@@ -1018,6 +1035,7 @@ fn filter_line(line: &[u8], letting: bool, out: &mut Vec<u8>) -> bool {
     let Ok(Val::Obj(m)) = serde_json::from_str::<Val<'_, Msg<'_>>>(&line) else {
         return false;
     };
+    at.push_str(text(&m.time).and_then(instant).unwrap_or_default());
     write_kept(&m, letting, out)
 }
 
@@ -1067,16 +1085,36 @@ fn failure_of(e: std::io::Error) -> Failure {
 }
 
 /// Filters every line of `input` into `output` with the bound `bound`, in bytes, on what the
-/// sensor holds, which `held` measures, until the input ends or a look finds it over the bound.
+/// sensor holds, which `held` measures, until the input ends or a look finds it over the bound,
+/// with the connections that come meanwhile in their place.
 pub(crate) fn run<R: Read, W: Write>(
     input: &mut BufReader<R>,
     output: &mut W,
     bound: u64,
     held: impl Fn() -> Option<u64>,
+    connections: &Connections,
+) -> Result<End, Failure> {
+    connections.begin();
+    let ended = lines(input, output, bound, held, connections);
+    let mut out = Vec::new();
+    connections.end(&mut out);
+    let ended = ended?;
+    output.write_all(&out).map_err(failure_of)?;
+    output.flush().map_err(failure_of)?;
+    Ok(ended)
+}
+
+fn lines<R: Read, W: Write>(
+    input: &mut BufReader<R>,
+    output: &mut W,
+    bound: u64,
+    held: impl Fn() -> Option<u64>,
+    connections: &Connections,
 ) -> Result<End, Failure> {
     let half = bound / 2;
     let mut line = Vec::new();
     let mut out = Vec::new();
+    let (mut at, mut before) = (String::new(), Vec::new());
     // Between lines: whether create and rename are let go, and how many lines are left before
     // the next look.
     let mut letting = false;
@@ -1093,9 +1131,11 @@ pub(crate) fn run<R: Read, W: Write>(
             line.pop();
         }
         out.clear();
+        at.clear();
+        before.clear();
         let look = left == 0;
         left = if look { LOOK_EVERY - 1 } else { left - 1 };
-        if !filter_line(&line, letting && !look, &mut out) {
+        if !filter_line(&line, letting && !look, &mut out, &mut at) {
             out.clear();
             out.extend_from_slice(MARKER);
         }
@@ -1109,6 +1149,8 @@ pub(crate) fn run<R: Read, W: Write>(
             }
         }
         out.push(b'\n');
+        connections.pass(&at, &mut before);
+        output.write_all(&before).map_err(failure_of)?;
         output.write_all(&out).map_err(failure_of)?;
         // What is ready holds no whole line more: one begun waits for the rest of it, and what
         // was kept goes out before.
@@ -1120,8 +1162,8 @@ pub(crate) fn run<R: Read, W: Write>(
         }
         given_back(&mut line);
         given_back(&mut out);
+        given_back(&mut before);
     }
-    output.flush().map_err(failure_of)?;
     Ok(End::Eof)
 }
 
@@ -1132,17 +1174,24 @@ fn given_back(buffer: &mut Vec<u8>) {
     }
 }
 
-/// The sensor's pid and the bound in bytes from the arguments: `--sensor <pid> --bound <MiB>`, a
-/// pid above 0 and a whole number of MiB from 0 up. A bound past what a count of bytes holds is
+/// The sensor's pid, the bound in bytes and the connections' pipe, if any, from the arguments
+/// (`USAGE`): a pid above 0 and a whole number of MiB from 0 up. A bound past what a count of bytes holds is
 /// the most it holds.
-fn args_of(args: &[String]) -> Option<(libc::pid_t, u64)> {
-    match args {
-        [sensor, pid, bound, mib] if sensor == "--sensor" && bound == "--bound" => Some((
-            pid.parse::<libc::pid_t>().ok().filter(|p| *p > 0)?,
-            mib.parse::<u64>().ok()?.saturating_mul(1 << 20),
-        )),
-        _ => None,
-    }
+fn args_of(args: &[String]) -> Option<(libc::pid_t, u64, Option<&Path>)> {
+    let [sensor, pid, bound, mib, rest @ ..] = args else {
+        return None;
+    };
+    let pipe = match rest {
+        [] => None,
+        [name, path] if name == "--connections" => Some(Path::new(path)),
+        _ => return None,
+    };
+    (sensor == "--sensor" && bound == "--bound").then_some(())?;
+    Some((
+        pid.parse::<libc::pid_t>().ok().filter(|p| *p > 0)?,
+        mib.parse::<u64>().ok()?.saturating_mul(1 << 20),
+        pipe,
+    ))
 }
 
 fn said(what: fmt::Arguments) {
@@ -1155,7 +1204,7 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let Some((sensor, bound)) = args_of(&args) else {
+    let Some((sensor, bound, pipe)) = args_of(&args) else {
         said(format_args!(
             "{USAGE}, with the pid of the process whose memory is bounded and a whole number of \
              MiB from 0 up"
@@ -1163,8 +1212,17 @@ fn main() -> ExitCode {
         return ExitCode::from(64);
     };
     let mut input = BufReader::with_capacity(BUFFER, std::io::stdin().lock());
-    let mut output = std::io::BufWriter::with_capacity(BUFFER, std::io::stdout().lock());
-    match run(&mut input, &mut output, bound, || footprint(sensor)) {
+    let mut output = std::io::BufWriter::with_capacity(BUFFER, std::io::stdout());
+    static CONNECTIONS: Connections = Connections::new(HOLD);
+    if let Some(pipe) = pipe.map(Path::to_owned) {
+        std::thread::spawn(move || {
+            if let Err(e) = CONNECTIONS.listen(&pipe) {
+                said(format_args!("reading the connections' pipe: {e}"));
+            }
+        });
+    }
+    let held = || footprint(sensor);
+    match run(&mut input, &mut output, bound, held, &CONNECTIONS) {
         Ok(_) => ExitCode::SUCCESS,
         Err(Failure::Gone) => ExitCode::from(74),
         Err(Failure::Read(e)) => {
@@ -1180,7 +1238,11 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use super::connections::{CONNECTION_LINE, connection_line};
     use super::*;
+    use std::fs::File;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     /// A program start as eslogger writes one, keys in its order, with invented content and an
     /// environment.
@@ -1254,7 +1316,14 @@ mod tests {
             held.get(n).copied().flatten()
         };
         let mut output = Vec::new();
-        let ended = run(&mut BufReader::new(input), &mut output, bound, measure);
+        let none = Connections::new(HOLD);
+        let ended = run(
+            &mut BufReader::new(input),
+            &mut output,
+            bound,
+            measure,
+            &none,
+        );
         assert!(ended.is_ok());
         String::from_utf8(output)
             .unwrap()
@@ -1277,11 +1346,11 @@ mod tests {
 
     /// The output of a run, shared with the input that looks at it.
     #[derive(Clone, Default)]
-    struct Shared(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+    struct Shared(std::sync::Arc<Mutex<Vec<u8>>>);
 
     impl Write for Shared {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.0.borrow_mut().extend_from_slice(b);
+            self.0.lock().unwrap().extend_from_slice(b);
             Ok(b.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -1299,7 +1368,7 @@ mod tests {
 
     impl Read for Parts {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            self.seen.push(self.output.0.borrow().clone());
+            self.seen.push(self.output.0.lock().unwrap().clone());
             if self.parts.is_empty() {
                 return Ok(0);
             }
@@ -1328,11 +1397,12 @@ mod tests {
         );
         // Written through a buffer, as main writes, so only a flush reaches the output.
         let mut sink = std::io::BufWriter::with_capacity(BUFFER, output.clone());
-        assert!(run(&mut input, &mut sink, BOUND, || None).is_ok());
+        let none = Connections::new(HOLD);
+        assert!(run(&mut input, &mut sink, BOUND, || None, &none).is_ok());
         let first = format!("{}\n", whole(START));
         assert_eq!(input.get_ref().seen[1], first.as_bytes());
         assert_eq!(
-            *output.0.borrow(),
+            *output.0.lock().unwrap(),
             [first.as_bytes(), first.as_bytes()].concat()
         );
     }
@@ -1527,7 +1597,11 @@ mod tests {
                 (401, u64::MAX),
             ),
         ] {
-            assert_eq!(args_of(&args(&given)), Some(taken), "{given:?}");
+            let mut given = args(&given);
+            assert_eq!(args_of(&given), Some((taken.0, taken.1, None)), "{given:?}");
+            given.extend(args(&["--connections", "/run/a.fifo"]));
+            let pipe = Some(Path::new("/run/a.fifo"));
+            assert_eq!(args_of(&given), Some((taken.0, taken.1, pipe)), "{given:?}");
         }
         for refused in [
             &["--bound", "30"][..],
@@ -1542,6 +1616,7 @@ mod tests {
             &["--sensor", "401", "--bound", ""],
             &["--sensor", "401", "--behind", "30"],
             &["--sensor", "401", "--bound", "1024", "--bound"],
+            &["--sensor", "401", "--bound", "1024", "--connections"],
             &[],
         ] {
             assert_eq!(args_of(&args(refused)), None, "{refused:?}");
@@ -1575,7 +1650,8 @@ mod tests {
         let input = format!("{START}\n");
         let ended = |kind| {
             let mut input = BufReader::new(input.as_bytes());
-            run(&mut input, &mut Failing(kind), BOUND, || None)
+            let none = Connections::new(HOLD);
+            run(&mut input, &mut Failing(kind), BOUND, || None, &none)
         };
         assert!(matches!(
             ended(std::io::ErrorKind::BrokenPipe),
@@ -1585,5 +1661,271 @@ mod tests {
             ended(std::io::ErrorKind::PermissionDenied),
             Err(Failure::Write(_))
         ));
+    }
+
+    /// A connection as its writer gives one, numbered `seq`, at `time`, with `more` in it.
+    fn connection(seq: u64, time: &str, more: &str) -> String {
+        format!(
+            r#"{{"schema_version":1,"seq_num":{seq},"time":"{time}","event":{{"connection":{{"pid":402,"pid_version":9002,"direction":"out","protocol":6,"remote_address":"198.51.100.7","remote_port":443{more}}}}}}}"#
+        )
+    }
+
+    /// The marker without its time.
+    fn came(attached: bool) -> String {
+        format!(r#""attached":{attached}}}}}}}"#)
+    }
+
+    /// A run of the filter in a thread, its sensor a pipe the test writes and its connections'
+    /// a FIFO in a folder of its own.
+    struct Running {
+        dir: std::path::PathBuf,
+        sensor: Option<std::io::PipeWriter>,
+        output: Shared,
+        connections: &'static Connections,
+        run: Option<std::thread::JoinHandle<bool>>,
+    }
+
+    impl Running {
+        fn new(name: &str, hold: Duration) -> Running {
+            let dir = std::env::temp_dir().join(format!("filter-{name}-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let fifo = dir.join("connections.fifo");
+            let made = std::process::Command::new("/usr/bin/mkfifo")
+                .arg(&fifo)
+                .status();
+            assert!(made.unwrap().success());
+            let connections: &'static Connections = Box::leak(Box::new(Connections::new(hold)));
+            std::thread::spawn(move || connections.listen(&fifo));
+            let (input, sensor) = std::io::pipe().unwrap();
+            let output = Shared::default();
+            let mut sink = output.clone();
+            let run = std::thread::spawn(move || {
+                let mut input = BufReader::new(input);
+                run(&mut input, &mut sink, BOUND, || None, connections).is_ok()
+            });
+            Running {
+                dir,
+                sensor: Some(sensor),
+                output,
+                connections,
+                run: Some(run),
+            }
+        }
+
+        fn says(&mut self, line: &str) {
+            writeln!(self.sensor.as_ref().unwrap(), "{line}").unwrap();
+        }
+
+        /// A writer that opens the pipe without waiting, as one has to.
+        fn writer(&self) -> File {
+            use std::os::unix::fs::OpenOptionsExt;
+            let fifo = self.dir.join("connections.fifo");
+            let begun = Instant::now();
+            loop {
+                let mut open = std::fs::OpenOptions::new();
+                match open.write(true).custom_flags(libc::O_NONBLOCK).open(&fifo) {
+                    Ok(f) => return f,
+                    Err(e) => assert!(begun.elapsed() < Duration::from_secs(20), "{e}"),
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// Waits until `n` lines are held.
+        fn holds(&self, n: usize) {
+            let begun = Instant::now();
+            while self.connections.held() != n {
+                assert!(begun.elapsed() < Duration::from_secs(20), "{n}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// The lines written, once there are `n`.
+        fn wrote(&self, n: usize) -> Vec<String> {
+            let begun = Instant::now();
+            loop {
+                let text = String::from_utf8(self.output.0.lock().unwrap().clone()).unwrap();
+                let lines: Vec<String> = text.lines().map(str::to_string).collect();
+                if lines.len() >= n {
+                    return lines;
+                }
+                assert!(begun.elapsed() < Duration::from_secs(20), "{lines:?}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// The sensor ends, and with it the run: everything written.
+        fn ended(mut self) -> Vec<String> {
+            self.sensor = None;
+            assert!(self.run.take().unwrap().join().unwrap());
+            self.wrote(0)
+        }
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_connection_is_written_after_the_starts_before_it_though_it_came_first() {
+        // Both in one millisecond. A line of the same time does not let it go, one later does,
+        // whatever that line is of, and one let go keeps the order it came in.
+        let mut r = Running::new("order", HOLD);
+        r.says(&started(1));
+        r.wrote(1);
+        let mut w = r.writer();
+        let mine = connection(1, "2026-10-04T00:00:02.0005Z", "");
+        let next = connection(2, "2026-10-04T00:00:02.0004Z", r#","local_port":50000"#);
+        write!(w, "{mine}\n{next}\n").unwrap();
+        r.holds(3);
+        let at = |seq, time: &str| started(seq).replacen(TIME, time, 1);
+        r.says(&at(2, "2026-10-04T00:00:02.000499Z"));
+        r.says(&at(3, "2026-10-04T00:00:02.000500Z"));
+        r.says(r#"{"schema_version":1,"time":"2026-10-04T00:00:02.000501Z","event":{"fork":{}}}"#);
+        let got = r.ended();
+        assert!(got[1].ends_with(&came(true)), "{}", got[1]);
+        assert!(got[2].contains(r#""seq_num":2,"global"#), "{}", got[2]);
+        assert!(got[3].contains(r#""seq_num":3,"global"#), "{}", got[3]);
+        assert_eq!(got[4..6], [mine, next]);
+        assert!(got[6].contains("fork"), "{}", got[6]);
+    }
+
+    #[test]
+    fn a_connection_held_so_long_is_written_with_the_next_line_and_never_while_the_sensor_is_silent()
+     {
+        // A sensor far behind passes its time too late. A silent one leaves the log not written
+        // to, which is what tells that nothing is recorded.
+        let hold = Duration::from_millis(200);
+        let mut r = Running::new("hold", hold);
+        r.says(&started(1));
+        r.wrote(1);
+        let mut w = r.writer();
+        let line = connection(1, "2026-10-04T00:00:03Z", "");
+        writeln!(w, "{line}").unwrap();
+        r.holds(2);
+        std::thread::sleep(2 * hold);
+        assert_eq!(r.wrote(0).len(), 1);
+        r.says(&started(2));
+        let got = r.wrote(4);
+        assert!(got[1].ends_with(&came(true)), "{}", got[1]);
+        assert_eq!(got[2], line);
+        assert!(got[3].contains(r#""seq_num":2,"global"#), "{}", got[3]);
+    }
+
+    #[test]
+    fn nothing_is_written_of_a_run_in_which_the_sensor_says_nothing() {
+        // As an eslogger macOS refuses: the log not written to is what tells it.
+        let r = Running::new("refused", HOLD);
+        let mut w = r.writer();
+        writeln!(w, "{}", connection(1, TIME, "")).unwrap();
+        r.holds(2);
+        assert!(r.ended().is_empty());
+    }
+
+    #[test]
+    fn that_a_writer_came_and_went_is_written_each_time_and_nothing_between_two_is_lost() {
+        let mut r = Running::new("markers", HOLD);
+        r.says(&started(1));
+        r.wrote(1);
+        for n in 0..3u64 {
+            let mut w = r.writer();
+            writeln!(w, "{}", connection(n, "2026-10-04T00:00:01Z", "")).unwrap();
+            drop(w);
+            r.holds(3);
+            r.says(&started(2 + n));
+            let from = 1 + 4 * n as usize;
+            let got = r.wrote(from + 4);
+            let got = &got[from..];
+            let (at, said) = got[0].split_once(",\"attached\"").unwrap();
+            let at = at.rsplit_once(':').unwrap().1.parse::<u64>().unwrap();
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            assert!(now.as_secs() - at < 60, "{at}");
+            assert_eq!(format!("\"attached\"{said}"), came(true));
+            assert_eq!(got[1], connection(n, "2026-10-04T00:00:01Z", ""));
+            assert!(got[2].ends_with(&came(false)), "{}", got[2]);
+        }
+    }
+
+    #[test]
+    fn a_run_begins_with_the_writer_that_is_there_already() {
+        let connections = Connections::new(HOLD);
+        connections.attached(Some(7));
+        let mut output = Vec::new();
+        for _ in 0..2 {
+            let line = format!("{START}\n");
+            let mut input = BufReader::new(line.as_bytes());
+            assert!(run(&mut input, &mut output, BOUND, || None, &connections).is_ok());
+        }
+        let text = String::from_utf8(output).unwrap();
+        let there = r#"{"schema_version":1,"event":{"connections":{"at":7,"attached":true}}}"#;
+        assert_eq!(text, format!("{there}\n{}\n", whole(START)).repeat(2));
+    }
+
+    #[test]
+    fn a_line_of_a_connection_too_long_or_not_of_the_form_is_the_marker_and_the_next_is_read() {
+        let good = connection(
+            9,
+            "2026-10-04T00:00:01Z",
+            r#","remote_name":"www.example.com""#,
+        );
+        let name = |n: usize| {
+            let more = format!(r#","remote_name":"{}""#, "a".repeat(n));
+            connection(1, TIME, &more)
+        };
+        let short = CONNECTION_LINE as usize - 1 - name(0).len();
+        assert_eq!(
+            connection_line(name(short).as_bytes()).unwrap().0.len(),
+            4095
+        );
+        let of = |from: &str, to: &str| good.replacen(from, to, 1);
+        for bad in [
+            name(short + 1),
+            name(20_000),
+            "not json".into(),
+            of(r#""schema_version":1"#, r#""schema_version":2"#),
+            of(r#""seq_num":9"#, r#""seq_num":-9"#),
+            of(r#""seq_num":9"#, r#""seq_num":9007199254740992"#),
+            of("2026-10-04T00:00:01Z", "2026-10-04 00:00:01Z"),
+            of("2026-10-04T00:00:01Z", "2026-10-04T00:00:01"),
+            of("2026-10-04T00:00:01Z", "2026-10-04T00:00Z"),
+            of(r#""pid":402"#, r#""pid":"402""#),
+            of(r#""pid_version":9002,"#, ""),
+            of("198.51.100.7", "www.example.com"),
+            of(r#""remote_port":443"#, r#""remote_port":65536"#),
+            of(
+                r#""remote_name":"#,
+                r#""local_address":"none","remote_name":"#,
+            ),
+            of(r#""direction":"out""#, r#""direction":"both""#),
+            of(r#""event":{"#, r#""event":{"started":{},"#),
+        ] {
+            let mut r = Running::new("form", HOLD);
+            r.says(&started(1));
+            r.wrote(1);
+            let mut w = r.writer();
+            let (bad, good) = (format!("{bad}\n"), format!("{good}\n"));
+            for part in bad.as_bytes().chunks(4096).chain([good.as_bytes()]) {
+                while let Err(e) = w.write_all(part) {
+                    assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+                }
+            }
+            r.holds(3);
+            let got = r.ended();
+            assert_eq!(
+                got[2..],
+                [r#"{"unreadable":true}"#, good.trim_end()],
+                "{bad}"
+            );
+        }
+        // What the form does not name is not written on.
+        let more = of(r#""pid":402"#, r#""invented":"x","pid":402"#);
+        assert_eq!(connection_line(more.as_bytes()).unwrap().0, good.as_bytes());
+        let begun = r#"{"schema_version":1,"seq_num":0,"time":"2026-10-04T00:00:01Z","event":{"started":{}}}"#;
+        assert_eq!(
+            connection_line(begun.as_bytes()).unwrap().0,
+            begun.as_bytes()
+        );
     }
 }

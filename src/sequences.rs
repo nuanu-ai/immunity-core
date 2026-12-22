@@ -208,7 +208,7 @@ fn field(name: &str, kind: Kind, schema: &Schema) -> Option<Field> {
         ("host.id" | "host.hostname" | "agent.id", _) => Some(Field::Host),
         ("process.pid", _) => Some(Field::Pid),
         ("process.parent.pid", Kind::Process) => Some(Field::ParentPid),
-        ("user.id", Kind::File | Kind::Connection) => Some(Field::User),
+        ("user.id", Kind::File) => Some(Field::User),
         (_, Kind::Process) => given(schema.process.iter().map(|(n, _)| *n).collect()),
         (_, Kind::File | Kind::Connection) => {
             given(schema.acted(kind).iter().map(|(n, _)| *n).collect())
@@ -408,6 +408,8 @@ pub(crate) struct Facts {
     /// In milliseconds since the epoch.
     pub time: Option<i64>,
     pub numbered: Numbered,
+    /// The line is of the connections' pipe (`decode::of_connections`).
+    pub beside: bool,
 }
 
 /// A line's place in eslogger's numbering, which is kept per kind of event.
@@ -440,14 +442,10 @@ pub(crate) fn facts(line: &[u8]) -> Facts {
         let n = line[at..].iter().take_while(|b| b.is_ascii_digit()).count();
         std::str::from_utf8(&line[at..at + n]).ok()?.parse().ok()
     });
-    let kind = || {
-        let at = find(line, br#""event":{""#)?;
-        let end = line[at..].iter().position(|b| *b == b'"')?;
-        Some(&line[at..at + end])
-    };
+    let kind = crate::event_log::decode::kind_of(line);
     let numbered = match seq {
         None => Numbered::None,
-        Some(n) => match kind() {
+        Some(n) => match kind {
             Some(b"exec") => Numbered::Start(n),
             Some(k) => (crate::events::FILE_KINDS.iter())
                 .position(|f| f.as_bytes() == k)
@@ -455,7 +453,11 @@ pub(crate) fn facts(line: &[u8]) -> Facts {
             None => Numbered::None,
         },
     };
-    Facts { time, numbered }
+    Facts {
+        time,
+        numbered,
+        beside: kind.is_some_and(crate::event_log::decode::of_connections),
+    }
 }
 
 /// Where an event of a step is: its log file by name and inode, where its line begins, and the
@@ -499,6 +501,9 @@ pub(crate) struct State {
     /// The time of the line just taken in, in milliseconds: the time its event is judged at, as
     /// Elasticsearch compares an event's own time with its sequence's first.
     at: Option<i64>,
+    /// That line is of the connections' pipe: its steps are taken at its own time, and it neither
+    /// moves the clock, which is eslogger's, nor ends a shadow that waits for eslogger's next time.
+    beside: bool,
     /// The last number read of program starts, and of each kind of file event.
     starts: Option<u64>,
     files: [Option<u64>; crate::events::FILE_KINDS.len()],
@@ -515,12 +520,6 @@ impl State {
     /// As before any line.
     pub fn reset(&mut self) {
         *self = State::default();
-    }
-
-    /// Takes in the time of an event of another log, read beside this one: its steps are taken at
-    /// its own time, and the clock and the numbering, which are this log's, stand.
-    pub fn beside(&mut self, at: i64) {
-        self.at = Some(at);
     }
 
     /// Takes in what a line's head says (`facts`), the line read in a file of the filter's run
@@ -543,8 +542,8 @@ impl State {
             (self.clock, self.starts, self.files, self.shadow) =
                 (None, None, [None; crate::events::FILE_KINDS.len()], None);
         }
-        (self.run, self.at) = (Some(run), facts.time);
-        if let Some(t) = facts.time {
+        (self.run, self.at, self.beside) = (Some(run), facts.time, facts.beside);
+        if let Some(t) = facts.time.filter(|_| !facts.beside) {
             match self.clock {
                 Some(c) if t < c - TAU => {
                     self.clear();
@@ -562,7 +561,7 @@ impl State {
         // not read, as the filter's marker: what it stands for happened before the next time read.
         // A shadow that waits for a time opens at this line's. Every reader takes this from the
         // line's head, whether it evaluates the line or walks past it.
-        if gap || facts.time.is_none() || self.shadow.is_none() {
+        if gap || (!facts.beside && (facts.time.is_none() || self.shadow.is_none())) {
             self.cause(window);
         }
         self.sweep(shortest, rules);
@@ -584,6 +583,9 @@ impl State {
     /// window after the clock, never ending earlier than it did: what was lost happened before it,
     /// so until then a step may be missing. Without one it opens at the next time read.
     fn cause(&mut self, window: i64) {
+        if self.beside && self.shadow.is_none() {
+            return;
+        }
         self.shadow = match (self.at, self.clock) {
             (Some(_), Some(c)) => self.shadow.max(Some(c + window)),
             _ => None,
@@ -700,7 +702,15 @@ impl State {
                         let Some(key) = key_of(&seq.keys[k]) else {
                             continue;
                         };
-                        match self.pending.remove(&(r, k - 1, key.clone())) {
+                        let group = (r, k - 1, key);
+                        // An event before the sequence's first is none of its steps, and leaves
+                        // it to one that comes after.
+                        if self.pending.get(&group).is_some_and(|p| now < p.first) {
+                            continue;
+                        }
+                        let taken = self.pending.remove(&group);
+                        let key = group.2;
+                        match taken {
                             Some(p) if now - p.first <= seq.maxspan => (p.places, p.first, key),
                             _ => continue,
                         }

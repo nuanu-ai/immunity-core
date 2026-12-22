@@ -71,7 +71,6 @@ fn running(arrivals: Arrivals) -> Level {
         said: None,
         reason: None,
         version: None,
-        connections: Default::default(),
         since_check: Tally::default(),
         last_day: Tally::default(),
         matches_last_day: BTreeMap::new(),
@@ -877,8 +876,9 @@ fn a_rule_for_a_rare_file_kind_watches_only_when_that_kind_is_collected() {
         let mut l = running(signature(Arrival::Kept(Some(1))));
         l.files.collected = collected[0] && collected[1];
         l.files.kinds = std::array::from_fn(|k| crate::events::KindCollected {
-            collected: collected[k],
-            why: (!collected[k]).then(|| crate::events::KIND_NOT_COLLECTED.to_string()),
+            collected: collected.get(k) == Some(&true),
+            why: (collected.get(k) == Some(&false))
+                .then(|| crate::events::KIND_NOT_COLLECTED.to_string()),
         });
         l
     };
@@ -1040,7 +1040,7 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
         .as_ref()
         .unwrap();
     assert!(!reported.kinds.contains(&FILE_KINDS[3].to_string()));
-    assert_eq!(reported.kinds.len(), FILE_KINDS.len() - 1);
+    assert_eq!(reported.kinds.len(), crate::events::CONNECTION_AT - 1);
     assert_eq!(reported.kinds_not_collected.len(), 1);
     assert_eq!(reported.kinds_not_collected[0].kind, FILE_KINDS[3]);
 

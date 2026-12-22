@@ -662,44 +662,19 @@ fn event_level_long(l: &v1::EventLevel) -> String {
             .collect();
         line.push(format!("Not recorded here: {}.", parts.join("; ")));
     }
-    // Said once something on this Mac writes them; the answer says it always.
-    let none = Some(crate::events::connections::NO_FOLDER);
-    let connections = l.connections.as_ref();
-    if running && let Some(c) = connections.filter(|c| c.not_collected_reason.as_deref() != none) {
-        line.push(connections_said(c));
+    // Said only once a writer came or went; the answer says it always.
+    let connections = l.connections.as_ref().filter(|_| running);
+    match connections.map(|c| (c.since_at, c.not_collected_reason.as_deref())) {
+        Some((Some(since), _)) => line.push(format!(
+            "Connections are collected as events since {}.",
+            crate::figures::utc(since)
+        )),
+        Some((_, Some(why))) if why != crate::events::CONNECTIONS_NEVER => {
+            line.push(format!("Connections are not collected as events: {why}."));
+        }
+        _ => {}
     }
     unstopped(&line.join(" ")).to_string()
-}
-
-/// Whether connections are collected as events, since when, and what was lost of the last day.
-fn connections_said(c: &v1::Connections) -> String {
-    let day = |s: &Option<v1::Span>| s.as_ref().map_or(0, |s| s.last_day);
-    if let Some(why) = &c.not_collected_reason {
-        return format!("Connections are not collected as events: {why}.");
-    }
-    let since = c.since_at.map_or(String::new(), |t| {
-        format!(" since {}", crate::figures::utc(t))
-    });
-    let counts = [
-        (day(&c.events), "read"),
-        (day(&c.lost), "lost"),
-        (day(&c.unknown_losses), "restarts of their writer"),
-        (day(&c.unreadable_lines), "lines not readable"),
-        (
-            day(&c.without_program_start),
-            "of a program whose start is not known",
-        ),
-        (day(&c.not_judged), "not judged by a rule"),
-    ];
-    let counts: Vec<String> = (counts.into_iter().enumerate())
-        .filter(|(i, (n, _))| *i == 0 || *n > 0)
-        .map(|(_, (n, what))| format!("{n} {what}"))
-        .collect();
-    format!(
-        "Connections are collected as events{since}; in the last day: {}. Not seen: {}.",
-        counts.join(", "),
-        crate::events::CONNECTIONS_NOT_SEEN
-    )
 }
 
 /// `immunity status` for a person. With `coverage`, `immunity status --coverage`: everything the

@@ -59,7 +59,7 @@ use std::sync::OnceLock;
 /// the effective parent (stood in for by macOS's responsible process), of a program start; and
 /// whether the process is signed and whether it is trusted, of a program start or a file event;
 /// and what `CONNECTION_FIELDS` says of a connection.
-pub type Unknown = u16;
+pub type Unknown = u32;
 pub const PROGRAM: Unknown = 1;
 pub const ARGS: Unknown = 2;
 pub const EFFECTIVE_PARENT: Unknown = 4;
@@ -75,6 +75,22 @@ const PORT_TO: Unknown = 2048;
 const ADDRESS_FROM: Unknown = 4096;
 const PORT_FROM: Unknown = 8192;
 const TRANSPORT: Unknown = 16384;
+const USER_ID: Unknown = 1 << 15;
+const USER_NAME: Unknown = 1 << 16;
+const TEAM_ID: Unknown = 1 << 17;
+const SIGNING_ID: Unknown = 1 << 18;
+/// What only a connection may not know.
+const OF_A_CONNECTION: Unknown = PROCESS
+    | DOMAIN
+    | ADDRESS_TO
+    | PORT_TO
+    | ADDRESS_FROM
+    | PORT_FROM
+    | TRANSPORT
+    | USER_ID
+    | USER_NAME
+    | TEAM_ID
+    | SIGNING_ID;
 pub const SIGNER: Unknown = SIGNED | TRUSTED;
 pub const PARENT_SIGNER: Unknown = PARENT_SIGNED | PARENT_TRUSTED | PARENT_IDS;
 
@@ -97,8 +113,8 @@ const FIELDS: [(&str, Unknown); 14] = [
     ("process.code_signature.trusted", TRUSTED),
 ];
 
-/// The same of a connection: its process when it joined no program start, that start's parent and
-/// signer, the name, which only some connections carry, this Mac's end where the line gives
+/// The same of a connection: its process when it joined no program start, that start's account,
+/// signer and parent, the name, which only some connections carry, this Mac's end where the line gives
 /// none, and the transport where the protocol is another than TCP and UDP.
 const CONNECTION_FIELDS: [(&str, Unknown); 20] = [
     ("process.executable", PROCESS),
@@ -106,10 +122,10 @@ const CONNECTION_FIELDS: [(&str, Unknown); 20] = [
     ("process.args", PROCESS),
     ("process.args_count", PROCESS),
     ("process.command_line", PROCESS),
-    ("user.id", PROCESS),
-    ("user.name", PROCESS),
-    ("process.code_signature.team_id", PROCESS),
-    ("process.code_signature.signing_id", PROCESS),
+    ("user.id", USER_ID),
+    ("user.name", USER_NAME),
+    ("process.code_signature.team_id", TEAM_ID),
+    ("process.code_signature.signing_id", SIGNING_ID),
     ("process.parent.executable", PROGRAM),
     ("process.parent.name", PROGRAM),
     ("process.code_signature.exists", SIGNED),
@@ -207,8 +223,16 @@ fn of_connection(f: &FileEvent, c: &crate::event_log::types::Connection) -> Unkn
         false => (ADDRESS_TO, PORT_TO),
     };
     let signer = f.signature().map_or(0, |s| signer(s, SIGNED, TRUSTED));
+    // With its flags the start says what it has no identifier of; without them, and for a
+    // connection that joined none, one left out is not known.
+    let flags = f.codesigning_flags.is_some();
+    let user = f.instigator.user_id;
     [
         (c.start.is_none(), PROCESS),
+        (user.is_none(), USER_ID),
+        (user.and_then(crate::events::user_name).is_none(), USER_NAME),
+        (!flags && f.team_id.is_none(), TEAM_ID),
+        (!flags && f.signing_id.is_none(), SIGNING_ID),
         (c.parent.is_none(), PROGRAM),
         (!went_out || c.remote_name.is_none(), DOMAIN),
         (c.local_address.is_none(), address),
@@ -266,13 +290,14 @@ pub enum Answer {
 }
 
 /// Why a rule could not judge an event: a field of the parent that it reads is not known for the
-/// start, the stand-in for Elastic's effective parent did not settle it, or whether the process is
-/// signed or trusted is not known.
+/// start, the stand-in for Elastic's effective parent did not settle it, whether the process is
+/// signed or trusted is not known, or something only a connection may not know (`OF_A_CONNECTION`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Why {
     Parent,
     EffectiveParent,
     Signer,
+    Connection,
 }
 
 impl Why {
@@ -282,19 +307,22 @@ impl Why {
             Why::Parent => crate::events::PARENT_NOT_KNOWN,
             Why::EffectiveParent => crate::events::EFFECTIVE_PARENT_NOT_KNOWN,
             Why::Signer => crate::events::SIGNER_NOT_KNOWN,
+            Why::Connection => crate::events::CONNECTION_NOT_KNOWN,
         }
     }
 }
 
 /// Why a rule reading `reads` could not judge an event whose unknown bits on the sure side are
-/// `sure`: `Parent` when the rule reads a field of the parent (`PROGRAM` or `ARGS`) that
+/// `sure`: `Connection` when it reads what only a connection may not know; else `Parent` when the rule reads a field of the parent (`PROGRAM` or `ARGS`) that
 /// the start does not know; else `Signer` when it reads a field of the signer the event does not
 /// know; else `EffectiveParent` when it reads the effective parent; else `Parent`.
 pub fn why(reads: Unknown, sure: Unknown) -> Why {
     let open = reads & sure;
     // A missing parent line also leaves its arguments unknown, even for a rule that
     // reads only its signer. With the line read, the signer itself is why.
-    if open & (PROGRAM | ARGS) != 0 || (open & PARENT_SIGNER != 0 && sure & ARGS != 0) {
+    if open & OF_A_CONNECTION != 0 {
+        Why::Connection
+    } else if open & (PROGRAM | ARGS) != 0 || (open & PARENT_SIGNER != 0 && sure & ARGS != 0) {
         Why::Parent
     } else if open & (SIGNER | PARENT_SIGNER) != 0 {
         Why::Signer

@@ -1,16 +1,15 @@
 //! The event level as the status serves it: its state, its series and its words.
 
 use super::arrivals::{Arrival, Arrivals, of};
-use super::connections::{Connections, Counts, stored};
 use super::counts::{COUNTS, FileTally, TOTAL_COLUMNS, Tally, arrivals, collected, tallies};
 use super::{
-    CANNOT_SEE, CONNECTION, CONNECTIONS_NOT_SEEN, DAY, EXTATTR_NOT_SEEN, FAILED, FAILING,
+    CANNOT_SEE, CONNECTIONS_NEVER, CONNECTIONS_NOT_SEEN, DAY, EXTATTR_NOT_SEEN, FAILED, FAILING,
     FILES_NOT_SEEN, FileKinds, GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES, KIND,
     LAUNCH_ITEMS_NOT_SEEN, LEVEL, NOT_INSTALLED, PAUSED, READER, REFUSED, RUNNING, SILENT,
     SILENT_AFTER, SSH_SIGN_INS_NOT_SEEN,
 };
 use crate::event_log::files::{KIND_NOT_COLLECTED, NotCollected, missing_kind_why};
-use crate::event_log::{FILE_KINDS, Keeps};
+use crate::event_log::{CONNECTION_AT, FILE_KINDS, Keeps};
 use crate::store::Cause;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -32,8 +31,6 @@ pub struct Level {
     pub version: Option<i64>,
     pub since_check: Tally,
     pub last_day: Tally,
-    /// The connections, as the latest reading left them.
-    pub connections: Connections,
     /// How many program starts matched each rule, by its id, over the last day and the last
     /// week, by the hour of the reading.
     pub matches_last_day: BTreeMap<String, i64>,
@@ -87,7 +84,7 @@ impl Files {
     /// A look can withdraw a claim for a kind. Only a reading can establish a new one.
     fn withdraw_unconfirmed(
         &mut self,
-        kinds: &[Result<(), NotCollected>; FILE_KINDS.len()],
+        kinds: &[Result<(), NotCollected>; CONNECTION_AT],
         now: i64,
     ) {
         for (kind, live) in self.kinds.iter_mut().zip(kinds) {
@@ -145,6 +142,7 @@ impl Level {
         FILE_KINDS
             .iter()
             .enumerate()
+            .take(CONNECTION_AT)
             .skip(2)
             .filter(|(i, _)| !self.files.kinds[*i].collected)
             .map(|(i, kind)| {
@@ -157,47 +155,20 @@ impl Level {
             .collect()
     }
 
+    /// Why connections are not collected, `None` when they are: a kind of `FILE_KINDS` that is
+    /// not the collector's, and so none of `kinds_not_collected`.
+    pub fn connections_not_collected(&self) -> Option<&str> {
+        let k = &self.files.kinds[CONNECTION_AT];
+        match self.state == RUNNING {
+            false => Some("the event level does not run"),
+            true if k.collected => None,
+            true => Some(k.why.as_deref().unwrap_or(CONNECTIONS_NEVER)),
+        }
+    }
+
     /// The rules for file events watch: the level runs and its collector records file events.
     pub fn files_watched(&self) -> bool {
         self.state == RUNNING && self.files.collected
-    }
-
-    /// Why connections are not collected as events, `None` when they are.
-    pub fn connections_not_collected(&self) -> Option<String> {
-        self.connections.not_collected(&self.state)
-    }
-
-    /// Every connection written over the last day was read.
-    pub fn connections_whole(&self, now: i64) -> bool {
-        self.connections_not_collected().is_some() || self.connections.last_day(now).whole()
-    }
-
-    /// `connections` of the contract's `EventLevel` and `Evaluated`, at `now`.
-    pub fn connections(&self, now: i64) -> crate::contract::v1::Connections {
-        use crate::contract::v1;
-        let (c, day) = (&self.connections, self.connections.last_day(now));
-        let n = |x: i64| u64::try_from(x).unwrap_or(0);
-        let span = |f: fn(&Counts) -> i64| {
-            Some(v1::Span {
-                since_check: n(f(&c.check)),
-                last_day: n(f(&day)),
-            })
-        };
-        let why = self.connections_not_collected();
-        v1::Connections {
-            collected: why.is_none(),
-            not_collected_reason: why,
-            since_at: c.since,
-            last_line_at: c.last_at,
-            events: span(|c| c.read),
-            lost: span(|c| c.lost),
-            unknown_losses: span(|c| c.unknown_losses),
-            unreadable_lines: span(|c| c.unreadable),
-            without_program_start: span(|c| c.without_start),
-            not_judged: span(|c| c.not_judged),
-            not_collected_from_at: c.gap.map(|g| g.0),
-            not_collected_until_at: c.gap.map(|g| g.1),
-        }
     }
 
     /// What of `KEEPS` does not arrive: a rule that reads it does not watch.
@@ -218,13 +189,11 @@ impl Level {
     /// finished (`Since::Check`). That check read again everything installed and every place
     /// where something is set to run, so a loss read before it is behind it. While this holds
     /// of a running level, this Mac is watched in part, lines that could not be read included;
-    /// `rules.judged` keeps its own span, the last day. Lost connections count while their folder
-    /// is there (`Connections::looked`). A file the size cap deleted after it was
+    /// `rules.judged` keeps its own span, the last day. A file the size cap deleted after it was
     /// read to its end is no loss (`Tally::gaps`).
     pub fn lost_since_check(&self) -> bool {
         !self.since_check.whole()
             || (self.state == RUNNING && !self.files.since_check.gaps().is_empty())
-            || !self.connections.check.whole()
     }
 }
 
@@ -238,8 +207,6 @@ pub struct Watching {
     pub starts: bool,
     /// Which kinds in `FILE_KINDS` are collected while the level runs.
     pub files: FileKinds,
-    /// Connections are collected as events.
-    pub connections: bool,
     /// What of `KEEPS` does not arrive while the level runs.
     pub missing: Keeps,
 }
@@ -251,7 +218,6 @@ impl Watching {
         Watching {
             starts: running.is_some(),
             files: running.map_or(0, |l| l.files.collected_mask()),
-            connections: running.is_some_and(|l| l.connections_not_collected().is_none()),
             missing: running.map_or(0, Level::not_arriving),
         }
     }
@@ -263,13 +229,8 @@ impl Watching {
             && !l.silenced_by(self.missing)
             && match l.kind {
                 Some(crate::sigma::Kind::Process) => self.starts,
-                Some(crate::sigma::Kind::File) => {
+                Some(crate::sigma::Kind::File | crate::sigma::Kind::Connection) => {
                     self.starts && l.file_kinds != 0 && (l.file_kinds & !self.files == 0)
-                }
-                Some(crate::sigma::Kind::Connection) => {
-                    self.starts
-                        && self.connections
-                        && l.file_kinds & !(self.files | CONNECTION) == 0
                 }
                 None => false,
             }
@@ -402,7 +363,6 @@ pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
     Ok(Some(Level {
         files,
         arrivals: arrivals(conn)?,
-        connections: stored(conn)?,
         cap: cap(conn)?,
         silent_after: SILENT_AFTER,
         stored: (state.clone(), read_at),
@@ -744,7 +704,7 @@ pub fn message(l: &Level) -> crate::contract::v1::EventLevel {
         file_events: Some({
             let mut kinds = Vec::new();
             let mut kinds_not_collected = Vec::new();
-            for (i, kind) in FILE_KINDS.iter().enumerate() {
+            for (i, kind) in FILE_KINDS[..CONNECTION_AT].iter().enumerate() {
                 if l.files.kinds[i].collected {
                     kinds.push((*kind).to_string());
                 } else {
@@ -797,7 +757,15 @@ pub fn message(l: &Level) -> crate::contract::v1::EventLevel {
             .as_ref()
             .and_then(|c| c.as_ref().err().map(|why| crate::secrets::said(why))),
         no_longer_arriving: l.arrivals.no_longer(),
-        connections: Some(l.connections(l.starts_by_hour.ends_at)),
+        connections: Some({
+            let why = l.connections_not_collected();
+            let since = l.files.kinds[CONNECTION_AT].why.as_deref();
+            v1::Connections {
+                collected: why.is_none(),
+                not_collected_reason: why.map(str::to_string),
+                since_at: since.filter(|_| why.is_none()).and_then(|t| t.parse().ok()),
+            }
+        }),
         ..Default::default()
     }
 }
