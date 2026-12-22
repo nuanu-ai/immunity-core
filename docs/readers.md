@@ -160,7 +160,7 @@ Kind-specific rules:
 
 ## What runs by itself
 
-`POINTS` (`src/autorun.rs`, 109 rows) holds the fixed paths of watched places and every known file that makes a developer tool run code on a routine action, with paths, extracted parts, trigger, tool, prompt behavior, ATT&CK technique, levels, documentation source (six SSH rows have an empty source), and checked macOS versions (none marked checked; compared against `kern.osproductversion`). `immunity status` reports known and read counts in `project-autorun` and `home-autorun`.
+`POINTS` (`src/autorun.rs`, 111 rows) holds the fixed paths of watched places and every known file that makes a developer tool run code on a routine action, with paths, extracted parts, trigger, tool, prompt behavior, ATT&CK technique, levels, documentation source (six SSH rows have an empty source), and checked macOS versions (none marked checked; compared against `kern.osproductversion`). `immunity status` reports known and read counts in `project-autorun` and `home-autorun`.
 
 Rows absent from this version close on the next full reading as `retired` (`last_finished_run.set_aside`), never as removed. Every present way records `holds_autorun_point`; detected unread ways appear under `other ways a checkout runs code by itself` and `other places in the home folder where a tool's settings run code by itself` (rows over three filenames show the first name plus the count of others).
 
@@ -173,6 +173,7 @@ Project rows read:
 | `package.json` | Install-time scripts | `autorun.package-install` |
 | `.pnpmfile.cjs`, `.pnpmfile.mjs` | Whole-file checksum at checkout root | `autorun.package-install` |
 | `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`, `.cursor/hooks.json`, `.gemini/settings.json` | Hooks, MCP servers, auto-allowed tools (except `permissions.allow` in `.claude/settings.local.json`) | `autorun.agent-start` |
+| `.codex/config.toml`, `.codex/hooks.json` | The whole `hooks` object in either file; in TOML also each `mcp_servers` and `plugins` entry, each marketplace's `source` and `ref`, and `shell_environment_policy.set` | `autorun.agent-start` |
 | `.claude/settings.local.json` | `permissions.allow` while a list of strings (other values or link target changes raise `autorun.agent-start`) | `autorun.agent-allowed` |
 | `.git/hooks`, `core.hooksPath` | Entries and `githooks(5)` files | `watched.git-hook` |
 | `.husky/_/h`, `.husky/pre-commit` and 13 more | Husky 9 dispatcher and 14 hook scripts; removal raises nothing | `watched.git-hook` |
@@ -182,13 +183,13 @@ Project rows read:
 
 Home-folder rows read:
 
-- Agent settings (`autorun.agent-settings`): `~/.claude/settings.json`, `~/.claude.json`, `~/Library/Application Support/Claude/claude_desktop_config.json`, `~/.cursor/mcp.json`, `~/.cursor/hooks.json`, `~/.gemini/settings.json`.
+- Agent settings (`autorun.agent-settings`): `~/.claude/settings.json`, `~/.claude.json`, `~/Library/Application Support/Claude/claude_desktop_config.json`, `~/.cursor/mcp.json`, `~/.cursor/hooks.json`, `~/.gemini/settings.json`, `~/.codex/config.toml`, `~/.codex/hooks.json`. For Codex the reader compares the project keys plus `notify`, `model_providers.*.auth`, `model_providers.*.gateway_oauth` and `otel.headers_helper` in the home configuration. It leaves out `hooks.state`, where Codex records the hooks a person trusted or turned off, so a program that marks a hook already there as trusted raises nothing.
 - Git hook init scripts (`watched.git-hook`): `~/.config/husky/init.sh` (Husky 9) and `~/.huskyrc` (Husky 8), by checksum.
 - Editor extensions (`autorun.editor-extension`): `~/.vscode/extensions`, by publisher and name.
 
-Home-folder rows named and not read: Claude Code skills, commands, and agents; Continue (`~/.continue/config.yaml`); Codex (`~/.codex/config.toml`); JetBrains plugins (`~/Library/Application Support/JetBrains/*/plugins`).
+Home-folder rows named and not read: Claude Code skills, commands, and agents; Continue (`~/.continue/config.yaml`); JetBrains plugins (`~/Library/Application Support/JetBrains/*/plugins`).
 
-Selected JSON keys hash canonically per JSON pointer (`<file>#<pointer>`), using `serde_json` for strict JSON and `jsonc-parser` for JSONC. A BOM, ambiguous duplicate keys at a selected path, or invalid format falls back to whole-file hashing with a reason. Caps are 1 MiB (project) and 32 MiB (home); script and command text is never kept.
+Selected values hash canonically per JSON pointer (`<file>#<pointer>`), using `serde_json` for strict JSON, `jsonc-parser` for JSONC and `toml` for TOML. Ambiguous duplicate JSON keys at a selected path fall back to whole-file hashing with a reason. Invalid syntax or a BOM does the same. An empty Codex `hooks` object counts as absent. The comparison covers configured hooks even when disabled or awaiting review. Caps are 1 MiB (project) and 32 MiB (home); script and command text is never kept.
 
 All read rows watch live except `~/.claude.json` (rewritten constantly), `*.code-workspace` (no fixed name), and lefthook configs (30 names), which run at full checks only; a kind reports `live` in `this_mac.watched` only when every read row in it watches live. New checkouts inside previously walked folders raise findings on first appearance; places first read outside walked folders baseline once via `watched.first-read`. In a new linked worktree of a known repository, parts matching the existing checkout at the same path raise nothing and log the match in the journal ([how-it-works.md](how-it-works.md#lifecycle)).
 
