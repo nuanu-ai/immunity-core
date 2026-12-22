@@ -116,7 +116,7 @@ pub fn candidates(kind: &str, name: &str, checkout: impl Fn(&str) -> bool) -> BT
             }
         };
         match p.part {
-            autorun::Part::Keys(keys) => {
+            autorun::Part::Keys(keys) | autorun::Part::FalseKeys(keys) => {
                 for key in keys {
                     let unit = Unit::part(&file, format!("/{key}"));
                     if name == unit.to_string() {

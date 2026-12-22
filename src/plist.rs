@@ -97,17 +97,17 @@ pub const NOT_A_DICTIONARY: &str = "a property list that is not a dictionary of 
 pub const TOO_DEEP: &str = "a value nested deeper than this build reads";
 pub const NOT_ENCODED: &str = "a value CoreFoundation could not write back";
 pub const NO_KEY: &str = "the key could not be looked up";
+pub const NOT_A_BOOLEAN: &str = "a value that is not true or false";
 pub const TOO_LARGE: &str = "its value is larger than this version reads";
+
+/// Each key held, with its value encoded or why it was not read.
+pub type Values<'k> = Vec<(&'k str, Result<Vec<u8>, &'static str>)>;
 
 /// For each of `keys` the file holds at its top, in the order given, the value there in the
 /// exact encoding above, or why that one value was not read. A key the dictionary does not
 /// hold is left out: the file was read whole and it is not there. A file that is not a
 /// property list, or whose top is not a dictionary, is an error with why.
-#[allow(clippy::type_complexity)]
-pub fn values<'k>(
-    bytes: &[u8],
-    keys: &[&'k str],
-) -> Result<Vec<(&'k str, Result<Vec<u8>, &'static str>)>, &'static str> {
+pub fn values<'k>(bytes: &[u8], keys: &[&'k str]) -> Result<Values<'k>, &'static str> {
     let list = dictionary(bytes)?;
     let mut out = Vec::new();
     for key in keys {
@@ -130,6 +130,20 @@ pub fn values<'k>(
         let encoded = encode(value, 0, &mut budget, &mut bytes).map(|()| bytes);
         out.push((*key, encoded));
     }
+    Ok(out)
+}
+
+/// `values` of the keys that are the boolean `false`: one that is `true` is left out as one that
+/// is not there, and one that is anything else was not read.
+pub fn falses<'k>(bytes: &[u8], keys: &[&'k str]) -> Result<Values<'k>, &'static str> {
+    let mut out = values(bytes, keys)?;
+    out.retain_mut(|(key, value)| match boolean(bytes, key) {
+        Ok(Some(Some(truth))) => !truth,
+        _ => {
+            *value = Err(NOT_A_BOOLEAN);
+            true
+        }
+    });
     Ok(out)
 }
 

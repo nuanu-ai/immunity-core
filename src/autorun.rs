@@ -129,6 +129,9 @@ pub enum Part {
     /// there is no entry; a file that is not a property list is a place that failed, and a key
     /// whose value cannot be read is a part that failed, named `<file>#/<key>`.
     Keys(&'static [&'static str]),
+    /// The same for a file of switches: a key is an entry while its value is the boolean `false`.
+    /// `true` is no entry, as a key that is not there; any other value is a part that failed.
+    FalseKeys(&'static [&'static str]),
     /// The folders in a folder, by what identifies each apart from its version.
     Folders(Ident),
     /// The whole file while a property of this name holds this value, in any case, anywhere.
@@ -660,6 +663,46 @@ const LEFTHOOK: &[&str] = &[
 /// login and logout (Apple, "Customizing Login and Logout"; KnockKnock's `LogInOutHooks`).
 const LOGIN_HOOK_KEYS: &[&str] = &["LoginHook", "LogoutHook"];
 
+/// launchd's list of disabled services, a boolean by label: `false` is a service that is on.
+const DISABLED_SERVICES: &str = "var/db/com.apple.xpc.launchd/disabled.plist";
+/// The services that let a Mac be entered over the network (osquery's `sharing_preferences`), each
+/// with its name in System Settings.
+const REMOTE_SERVICES: [(&str, &str); 3] = [
+    ("com.openssh.sshd", "Remote Login"),
+    ("com.apple.screensharing", "Screen Sharing"),
+    ("com.apple.AEServer", "Remote Apple Events"),
+];
+const REMOTE_LABELS: &[&str] = &[
+    REMOTE_SERVICES[0].0,
+    REMOTE_SERVICES[1].0,
+    REMOTE_SERVICES[2].0,
+];
+/// There while Remote Management is on.
+const REMOTE_MANAGEMENT: &str =
+    "Library/Application Support/Apple/Remote Desktop/RemoteManagement.launchd";
+
+/// Leaves Screen Sharing out of what one reading found on while Remote Management's file is there:
+/// Remote Management turns that service on as its own, and System Settings then shows Screen
+/// Sharing as off and controlled by it.
+pub fn leave_out_managed(entries: &mut Vec<Entry>) {
+    let at = |e: &Entry, path: &str| e.unit.path.strip_prefix('/') == Some(path);
+    if entries.iter().any(|e| at(e, REMOTE_MANAGEMENT)) {
+        let screen_sharing = format!("/{}", REMOTE_SERVICES[1].0);
+        entries.retain(|e| !(at(e, DISABLED_SERVICES) && e.unit.part == screen_sharing));
+    }
+}
+
+/// The name in System Settings of the switch of remote access an absolute path is the place of.
+pub fn remote_switch(path: &str) -> Option<&'static str> {
+    let path = path.strip_prefix('/')?;
+    if path == REMOTE_MANAGEMENT {
+        return Some("Remote Management");
+    }
+    let label = path.strip_prefix(DISABLED_SERVICES)?.strip_prefix("#/")?;
+    let service = REMOTE_SERVICES.iter().find(|(l, _)| *l == label)?;
+    Some(service.1)
+}
+
 /// Where the rows of watched places were taken from, as the rules and comments that came with
 /// them name it.
 const LAUNCHD: &str =
@@ -669,6 +712,8 @@ const SHELL: &str = "MITRE ATT&CK T1546.004, Unix Shell Configuration Modificati
 const AUTHORIZED_KEYS: &str = "MITRE ATT&CK, SSH Authorized Keys";
 const OPENPAM: &str = "pam.conf(5) and OpenPAM's openpam_configure.c as Apple builds it; MITRE ATT&CK T1556, Modify Authentication Process: Pluggable Authentication Modules";
 const SUDOERS: &str = "sudoers(5); MITRE ATT&CK T1548.003, Abuse Elevation Control Mechanism: Sudo and Sudo Caching; Elastic's rule on sudoers file activity";
+const SHARING: &str =
+    "osquery's sharing_preferences table; MITRE ATT&CK T1021, Remote Services: SSH and VNC";
 const AUTH_PLUGINS: &str =
     "MITRE ATT&CK T1556, Modify Authentication Process; Elastic's rule on authorization plugins";
 
@@ -684,7 +729,7 @@ const AUTH_PLUGINS: &str =
 /// exists: what it holds is the baseline, as at an install, and in checkouts it is told once
 /// (`baseline.rs`).
 #[rustfmt::skip]
-pub static POINTS: [Point; 111] = [
+pub static POINTS: [Point; 113] = [
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::Home, &["Library/LaunchAgents"], Entries, LAUNCHD) },
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::System, &["Library/LaunchAgents"], Entries, LAUNCHD) },
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::System, &["Library/LaunchDaemons"], Entries, LAUNCHD) },
@@ -731,6 +776,10 @@ pub static POINTS: [Point; 111] = [
     // is not read.
     place(watched::SUDO_FILES, Scope::System, &["etc/sudoers"], File, SUDOERS),
     place(watched::SUDO_FILES, Scope::System, &["etc/sudoers.d"], Entries, SUDOERS),
+    // What `SMJobIsEnabled`, a private call, answers from; every account can read it. Remote
+    // Management has no label there: its file is there while it is on.
+    place(watched::REMOTE_SWITCHES, Scope::System, &[DISABLED_SERVICES], FalseKeys(REMOTE_LABELS), SHARING),
+    place(watched::REMOTE_SWITCHES, Scope::System, &[REMOTE_MANAGEMENT], File, SHARING),
     Point { watch: Watch::Hourly("read with the account's table at full checks"), ..place(watched::CRON_TABLES, Scope::System, &["etc/crontab"], File, "cron(8); MITRE ATT&CK T1053.003, Scheduled Task/Job: Cron") },
     // Each plugin is a bundle: its arrival and departure are seen, a change inside it is not.
     // Which plugins run is said by the authorization database, which is not read.
@@ -938,12 +987,12 @@ impl Point {
     /// Whether it is read by this file, in a reading of its own, rather than as a place of
     /// the watched places reader.
     pub fn read_here(&self) -> bool {
-        !matches!(self.part, Present | Entries | File | Keys(_))
+        !matches!(self.part, Present | Entries | File | Keys(_) | FalseKeys(_))
     }
 
     /// Whether it is read by the watched places reader, as a place of its kind.
     pub fn watched_place(&self) -> bool {
-        self.place.is_some() && matches!(self.part, Entries | File | Keys(_))
+        self.place.is_some() && matches!(self.part, Entries | File | Keys(_) | FalseKeys(_))
     }
 
     /// The coverage kind of the reading of this row: of its kind of place, or of this row in
@@ -1503,7 +1552,9 @@ fn look(p: &Point, path: &Path, shown: &str, out: &mut Looked, homes: &[&Path], 
             }
         },
         // Not a part this file reads: there, and not read.
-        Present | Entries | File | Keys(_) | Folders(_) => return out.look.there(shown),
+        Present | Entries | File | Keys(_) | FalseKeys(_) | Folders(_) => {
+            return out.look.there(shown);
+        }
     }
     out.look.read(unit);
     push(p, out, found, link, &lists);
@@ -1944,6 +1995,7 @@ mod tests {
             };
             let counts = match p.part {
                 Keys(keys) => format!("keys {}", keys.join(",")),
+                FalseKeys(keys) => format!("false keys {}", keys.join(",")),
                 _ => "whole".to_string(),
             };
             for path in p.paths {
@@ -2017,7 +2069,7 @@ mod tests {
         actual.sort_unstable();
         assert_eq!(actual, expected);
         // A place with several paths has several rows in the inventory.
-        assert_eq!(places().count(), 40);
+        assert_eq!(places().count(), 42);
     }
 
     #[test]

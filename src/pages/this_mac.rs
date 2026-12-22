@@ -42,6 +42,9 @@ fn about(what: &str) -> &'static str {
         watched::TRUST => {
             "The certificates this Mac was told to trust beyond Apple's own: one list for every account of this Mac, one for this account."
         }
+        watched::REMOTE_KIND => {
+            "The ways into this Mac over the network that are turned on under Sharing in System Settings, of these four: Remote Login, Screen Sharing (not while Remote Management controls it), Remote Management and Remote Apple Events."
+        }
         watched::CRON_KIND => "Commands scheduled by your account or in /etc/crontab.",
         "git hooks in projects" => {
             "Scripts git runs by itself in your projects, for example before a commit."

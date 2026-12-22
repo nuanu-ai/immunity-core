@@ -626,13 +626,14 @@ fn a_client_has_a_status_of_real_size_to_be_drawn_from() {
     // Every kind of place Immunity Core watches, with a watcher running, in the core's words (the table
     // in `src/covered.rs` and the rows of `src/autorun.rs`), each found in the binary; counts of
     // real size, up to seven digits, invented.
-    let kinds: [(&str, u64, &str); 19] = [
+    let kinds: [(&str, u64, &str); 20] = [
         ("startup items", 14, "live"),
         ("login and logout hooks", 1, "live"),
         ("shell startup files", 6, "live"),
         ("SSH files", 4, "live"),
         ("login and password modules", 23, "live"),
         ("sudo policy files", 2, "live"),
+        ("remote access settings", 3, "live"),
         ("cron tables", 1, "hourly"),
         ("trusted certificates", 2, "hourly"),
         ("git hooks in projects", 412, "live"),
