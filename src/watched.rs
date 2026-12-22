@@ -684,13 +684,12 @@ fn take(
         Examined::Unreached(guarded) => look.there_not_into(shown, guarded, at.home),
         Examined::Present(content, link, bytes) => {
             look.read(shown.clone());
-            // Asked only of a regular file just reached, read, over the cap or refused, so a link
-            // was followed and leads nowhere guarded.
-            let regular = match &content {
-                Content::Hash(_) | Content::Unread(Cause::NoReader, ..) => true,
-                Content::Failed(f) => f.attributes.is_some(),
-                _ => false,
-            };
+            // Asked only of a regular file just reached, read or over the cap, so a link was
+            // followed and leads nowhere guarded. One that could not be read is told as that.
+            let regular = matches!(
+                content,
+                Content::Hash(_) | Content::Unread(Cause::NoReader, ..)
+            );
             let executable = (kind == HOOKS && regular && crate::git_hooks::runs(path))
                 .then(|| crate::closed::may_execute(path));
             look.entries.push(Entry {

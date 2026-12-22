@@ -3258,6 +3258,30 @@ fn whether_known_hooks_are_executable_is_taken_in_without_a_word_on_a_store_an_e
 }
 
 #[test]
+fn known_hooks_are_not_counted_as_added_when_whether_they_are_executable_is_first_read() {
+    let e = Estate::new("hook-executable-count");
+    let hooks = e.checkout("dev/a").join(".git/hooks");
+    put(&hooks.join("pre-commit"), "# runs\n");
+    mode(&hooks.join("pre-commit"), 0o755);
+    put(&hooks.join("pre-push"), "# inert\n");
+    e.full();
+    // As an earlier build left it.
+    common::rewrite_journal(
+        &e.store(),
+        "DELETE FROM assertion WHERE predicate = 'executable';
+         DELETE FROM journal WHERE predicate = 'executable';
+         DELETE FROM coverage WHERE reader = 'hook-executable';",
+    );
+    e.full();
+    let said = "SELECT new_value FROM journal WHERE predicate = 'executable' ORDER BY new_value";
+    assert_eq!(e.rows(said), ["no", "yes"]);
+    assert_eq!(
+        e.status()["last_finished_run"]["since_previous_run"],
+        serde_json::json!({ "added": 0, "changed": 0, "removed": 0 })
+    );
+}
+
+#[test]
 fn what_is_said_of_a_hook_being_executable_is_in_no_reading_an_earlier_build_makes() {
     // An older watcher left running beside this build reads the same hook in full and retracts
     // what its reading does not say, and retires a kind of its reader that it has no row for:
