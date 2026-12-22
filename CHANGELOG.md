@@ -13,6 +13,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
+- Turning Watch events off and on again, or lifting a pause, within ten seconds starts the recording again at once. Before, it could take up to ten seconds to come back.
 - The install and the removal of Immunity Events work over a collector of 0.4.7 or earlier. That collector has no recording switch and made no lock for one, and both commands stopped at the missing lock.
 
 ## 0.4.9 (2026-12-21)
