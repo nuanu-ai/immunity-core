@@ -366,8 +366,8 @@ pub(super) fn record_rules(
 
 /// Inserts every row in `matched.order` into `rule_line` and `rule_step`, recording in `numbers`
 /// the `rule_line.seq` (or a `give_gone` number for an occurrence whose file left before the
-/// write) only for the kept sequence occurrences of raising rules that need one. Returns the
-/// number of each match about an item, for a caller that has no finding for it yet.
+/// write) only for the kept sequence occurrences of raising rules that need one. Without
+/// `went`, returns the number of each match about an item, to be given its finding later.
 pub(super) fn insert_order(
     tx: &Transaction,
     matched: &Matched,
@@ -445,7 +445,7 @@ pub(super) fn insert_order(
             j.responsible.as_deref(),
         ])?;
         let seq = tx.last_insert_rowid();
-        if j.item.is_some() && j.not_judged.is_none() {
+        if went.is_none() && j.item.is_some() && j.not_judged.is_none() {
             items.push((seq, (j.meta.name.as_str(), j.item.clone())));
         }
         let key = (j.at.file.as_str(), j.at.offset, j.meta.name.as_str());

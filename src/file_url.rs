@@ -5,6 +5,7 @@
 
 use crate::codesign::Owned;
 use std::ffi::{CStr, c_char, c_void};
+use std::path::{Path, PathBuf};
 
 type CFTypeRef = *const c_void;
 type CFIndex = isize;
@@ -27,7 +28,8 @@ unsafe extern "C" {
     fn CFStringGetCString(s: CFTypeRef, buffer: *mut c_char, size: CFIndex, encoding: u32) -> u8;
 }
 
-/// The absolute path `url` names, without a closing slash: of a file URL of this Mac, or of a
+/// The absolute path `url` names, without a closing slash and with no empty or `.` part, so that
+/// one place has one path: of a file URL of this Mac, or of a
 /// relative one inside `folder`, a file URL of a folder. `None` for a URL of another scheme or
 /// host, a relative one with no folder or that leads out of it, one whose path keeps a `..` once
 /// decoded, and one that is not UTF-8.
@@ -83,7 +85,14 @@ fn resolved(url: &str, base: Option<&str>) -> Option<String> {
         .to_str()
         .ok()
         .filter(|p| !leads_up(p))
-        .map(str::to_string)
+        .and_then(|p| {
+            Path::new(p)
+                .components()
+                .collect::<PathBuf>()
+                .into_os_string()
+                .into_string()
+                .ok()
+        })
 }
 
 /// Whether a component of `path` is `..`: the URL parser takes out those written plainly, never
@@ -117,6 +126,13 @@ mod tests {
             ("file://server/x", None),
             ("Contents/x.plist", None),
             ("file:///Applications/%2e%2e/Other", None),
+            // One place, one path.
+            ("file:///Applications//A.app", Some("/Applications/A.app")),
+            ("file:////Applications/A.app//", Some("/Applications/A.app")),
+            (
+                "file:///Applications/%2e/A.app/",
+                Some("/Applications/A.app"),
+            ),
             ("file:///%FF", None),
             ("", None),
         ] {
@@ -136,6 +152,8 @@ mod tests {
                 ("g/./h", inside("g/h")),
                 ("g/../h", inside("h")),
                 ("a%20b", inside("a b")),
+                ("g//h", inside("g/h")),
+                (".", None),
                 ("../g", None),
                 ("//g", None),
                 ("/g", None),

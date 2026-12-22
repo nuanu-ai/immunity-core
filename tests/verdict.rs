@@ -6537,3 +6537,17 @@ fn a_rule_the_collector_here_gives_no_events_for_says_so_in_the_whole_listing() 
     let all = kinds.replace(']', r#","btm_launch_item_add"]"#);
     assert!(row(&all).is_empty());
 }
+
+#[test]
+fn a_suspicious_verdict_about_an_item_s_match_whose_line_left_the_log_is_still_about_that_item() {
+    let mac = Mac::new("items-gone");
+    mac.append(&added(1, "/Applications/One.app"));
+    mac.run();
+    let m = mac.matches()["matches"][0].clone();
+    std::fs::remove_file(mac.log().join(H00)).unwrap();
+    let position = m["position"].as_str().unwrap();
+    let v = about_match(&mac.store_id(), position, LAUNCH_ITEM, "suspicious");
+    let r = mac.send(&v)["recorded"].clone();
+    assert_eq!(r["event_gone"], true);
+    assert_eq!(r["finding"]["about_text"], m["findings"][0]["about_text"]);
+}
