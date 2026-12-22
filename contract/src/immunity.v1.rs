@@ -5203,7 +5203,8 @@ pub struct WatchedKind {
     /// The kind of place, the store's word, such as `shell profile`.
     /// Since 1.71.0, `cron table` covers the account's table and `/etc/crontab` at full checks.
     /// Since 1.73.0, `remote access setting` covers Remote Login, Screen Sharing, Remote Apple
-    /// Events and Remote Management; `files` counts those that are on.
+    /// Events and Remote Management; `files` counts those that are on, Screen Sharing not while
+    /// Remote Management, which then controls it, is.
     #[prost(string, tag = "1")]
     pub kind: ::prost::alloc::string::String,
     #[prost(uint64, tag = "2")]

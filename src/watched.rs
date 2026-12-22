@@ -430,6 +430,7 @@ pub fn look_machine(roots: &Roots, kind: &str) -> Look {
             look_place(&mut look, p, k, path, base, &shown, &at);
         }
     }
+    crate::autorun::leave_out_managed(&mut look.entries);
     look
 }
 

@@ -681,6 +681,17 @@ const REMOTE_LABELS: &[&str] = &[
 const REMOTE_MANAGEMENT: &str =
     "Library/Application Support/Apple/Remote Desktop/RemoteManagement.launchd";
 
+/// Leaves Screen Sharing out of what one reading found on while Remote Management's file is there:
+/// Remote Management turns that service on as its own, and System Settings then shows Screen
+/// Sharing as off and controlled by it.
+pub fn leave_out_managed(entries: &mut Vec<Entry>) {
+    let at = |e: &Entry, path: &str| e.unit.path.strip_prefix('/') == Some(path);
+    if entries.iter().any(|e| at(e, REMOTE_MANAGEMENT)) {
+        let screen_sharing = format!("/{}", REMOTE_SERVICES[1].0);
+        entries.retain(|e| !(at(e, DISABLED_SERVICES) && e.unit.part == screen_sharing));
+    }
+}
+
 /// The name in System Settings of the switch of remote access an absolute path is the place of.
 pub fn remote_switch(path: &str) -> Option<&'static str> {
     let path = path.strip_prefix('/')?;

@@ -10484,7 +10484,7 @@ fn a_place_a_new_version_starts_to_read_on_a_checked_store_is_its_silent_baselin
         "Library/Security/SecurityAgentPlugins/Other.bundle/Contents/Info.plist",
         "<plist><dict/></plist>\n",
     );
-    switches(&w, SWITCHES_ON);
+    switches(&w, APPLE_EVENTS_ON);
     w.run();
     let mut found: Vec<(String, String)> = open_findings(&w.store(), &[])
         .into_iter()
@@ -10515,7 +10515,7 @@ fn a_place_a_new_version_starts_to_read_on_a_checked_store_is_its_silent_baselin
                 "watched.login-hook",
                 "~/Library/Preferences/com.apple.loginwindow.plist#/LogoutHook"
             ),
-            pair("watched.remote-access", "Screen Sharing"),
+            pair("watched.remote-access", "Remote Apple Events"),
         ]
     );
 }
@@ -10630,31 +10630,59 @@ fn a_way_into_this_mac_turned_off_or_written_in_another_form_raises_nothing() {
         );
         assert_eq!(rows(&w.store(), &live), [expected.to_string()]);
     };
-    let management = put(&w.sys, REMOTE_MANAGEMENT, REMOTE_MANAGEMENT_ON);
     switches(&w, SWITCHES_ON);
-    on(3);
+    on(2);
     for list in [&reordered, &ftp_on] {
         switches(&w, list);
-        on(3);
+        on(2);
     }
     let binary = Command::new("/usr/bin/plutil")
         .args(["-convert", "binary1"])
         .arg(w.sys.join(DISABLED))
         .status();
     assert!(binary.unwrap().success());
-    std::fs::write(&management, "").unwrap();
-    on(3);
-    // Screen Sharing off, first as no key at all.
+    on(2);
+    // Screen Sharing off, first as no key at all, which macOS then writes as `true`.
     let no_key = SCREEN_SHARING_OFF.replace(&entry(SCREEN_SHARING, "<true/>"), "");
     assert_ne!(no_key, SCREEN_SHARING_OFF);
     switches(&w, &no_key);
-    on(2);
-    // Turning Remote Management off removes its file and writes Screen Sharing as `true`.
-    std::fs::remove_file(&management).unwrap();
+    on(1);
     switches(&w, SCREEN_SHARING_OFF);
     on(1);
     switches(&w, &with(SCREEN_SHARING_OFF, SSHD, "<false/>", "<true/>"));
     on(0);
+}
+
+#[test]
+fn screen_sharing_while_remote_management_controls_it_is_told_as_remote_management_alone() {
+    let w = Watch::new("remote-managed");
+    let manage = |w: &Watch| put(&w.sys, REMOTE_MANAGEMENT, REMOTE_MANAGEMENT_ON);
+    switches(&w, BEFORE_MANAGEMENT);
+    w.run();
+    let file = manage(&w);
+    switches(&w, MANAGED);
+    w.run();
+    assert_eq!(turned_on(&w), ["Remote Management"]);
+    // Off again: nothing more, and Screen Sharing turned on by itself is Screen Sharing.
+    std::fs::remove_file(&file).unwrap();
+    switches(&w, AFTER_MANAGEMENT);
+    w.run();
+    assert_eq!(turned_on(&w), ["Remote Management"]);
+    switches(&w, MANAGED);
+    w.run();
+    assert_eq!(turned_on(&w), ["Remote Management", "Screen Sharing"]);
+
+    // Screen Sharing on before Remote Management, whose file then changes and stays.
+    let w = Watch::new("remote-managed-after");
+    switches(&w, MANAGED);
+    w.run();
+    let file = manage(&w);
+    w.run();
+    std::fs::write(&file, "").unwrap();
+    w.run();
+    assert_eq!(turned_on(&w), ["Remote Management"]);
+    let item = finding_json(&w.store(), &needs_findings(&w.store())[0].0);
+    assert_eq!(item["evidence"]["place_changed"]["change"], "new");
 }
 
 #[test]
@@ -12943,6 +12971,11 @@ fn login_window(root: &Path, entries: &str) {
 const SWITCHES_ON: &str = include_str!("answers/sharing/R0_disabled.plist");
 const SCREEN_SHARING_OFF: &str = include_str!("answers/sharing/R1_disabled.plist");
 const APPLE_EVENTS_ON: &str = include_str!("answers/sharing/R5_disabled.plist");
+/// The same on another Mac: with Screen Sharing off, after Remote Management was turned on, and
+/// after it was turned off again.
+const BEFORE_MANAGEMENT: &str = include_str!("answers/sharing/P2_disabled.plist");
+const MANAGED: &str = include_str!("answers/sharing/P3_disabled.plist");
+const AFTER_MANAGEMENT: &str = include_str!("answers/sharing/P4_disabled.plist");
 const DISABLED: &str = "var/db/com.apple.xpc.launchd/disabled.plist";
 const REMOTE_MANAGEMENT_ON: &str = include_str!("answers/sharing/RemoteManagement.launchd");
 const REMOTE_MANAGEMENT: &str =
