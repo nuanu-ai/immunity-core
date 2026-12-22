@@ -797,6 +797,8 @@ message PlaceCounts {
 message WatchedKind {
   // The kind of place, the store's word, such as `shell profile`.
   // Since 1.71.0, `cron table` covers the account's table and `/etc/crontab` at full checks.
+  // Since 1.73.0, `remote access setting` covers the switches of Remote Login, Screen Sharing,
+  // Remote Apple Events and Remote Management.
   string kind = 1;
   uint64 files = 2;
   // Of them, those watched only for whether they are there; and what that means, in the core's

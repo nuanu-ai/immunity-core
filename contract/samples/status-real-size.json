@@ -13,7 +13,8 @@
     "software installed by a package manager other than Homebrew and npm is not checked, and Homebrew or Tailscale installed outside the places their installers use by default is not found",
     "an account whose name begins with an underscore, as the accounts macOS makes for its own services are named, is not told as new or gone; network and mobile accounts are not read; an account hidden by a number under 500 or by the login window's own list is not told as hidden; an account made and removed between two checks is not seen; and the guest account turned on by a profile that manages this Mac is not seen",
     "Apple's own list of trusted certificates and the certificates themselves are not read. A replacement with the same name and settings between checks goes unseen.",
-    "none of the 109 places where code can be set to run by itself was checked on macOS 27, the version this Mac runs: a place Apple moved or dropped in this version may be read where it no longer is, or not read where it now is"
+    "sharing settings other than Remote Login, Screen Sharing, Remote Management and Remote Apple Events, such as File Sharing, are not read; a switch turned on and off again between two checks is not seen; and what a profile that manages this Mac sets is not seen",
+    "none of the 111 places where code can be set to run by itself was checked on macOS 27, the version this Mac runs: a place Apple moved or dropped in this version may be read where it no longer is, or not read where it now is"
   ],
   "check_stage": null,
   "check_stage_started_at": null,
@@ -417,6 +418,16 @@
         "examples_text": [
           "machine:mac"
         ],
+        "kind": "remote access settings",
+        "reader": "watched-places",
+        "reason_text": "none of these places is on this machine"
+      },
+      {
+        "class": "read_nothing",
+        "count": 1,
+        "examples_text": [
+          "machine:mac"
+        ],
         "kind": "~/.claude.json, the part that runs by itself",
         "reader": "watched-places",
         "reason_text": "none of the keys read is in ~/.claude.json"
@@ -492,9 +503,9 @@
         "reason_text": "none of the keys read is in ~/Library/Application Support/Claude/claude_desktop_config.json"
       }
     ],
-    "problems_total": 40,
-    "read_nothing": 36,
-    "readings": 71,
+    "problems_total": 41,
+    "read_nothing": 37,
+    "readings": 72,
     "unreached": [],
     "unreached_total": 0
   },
@@ -1187,7 +1198,7 @@
     {
       "advice": "Nothing to do. This is a limit of this version.",
       "class": "no_reader",
-      "count": 109,
+      "count": 111,
       "examples": [],
       "examples_text": [],
       "fault": false,
@@ -1198,7 +1209,7 @@
       "meaning": "This Mac runs macOS 27, and no record says these were checked on it. Apple moves and drops such places between versions, so one moved or dropped in this version may be read where it no longer is, or not read where it now is.",
       "scope": "this_mac",
       "since_at": null,
-      "title": "109 places where code can be set to run by itself were not checked on this version of macOS.",
+      "title": "111 places where code can be set to run by itself were not checked on this version of macOS.",
       "value_text": null,
       "who": "nothing"
     },
@@ -1324,6 +1335,24 @@
       "scope": "this_mac",
       "since_at": null,
       "title": "Apple's own list of trusted certificates and the certificates themselves are not read. A replacement with the same name and settings between checks goes unseen.",
+      "value_text": null,
+      "watched_kinds": [],
+      "who": "nothing"
+    },
+    {
+      "advice": "Nothing to do. This is a limit of this version.",
+      "class": "no_reader",
+      "count": 1,
+      "examples": [],
+      "examples_text": [],
+      "fault": false,
+      "holds_on": "every_mac",
+      "id": "sharing-not-read",
+      "kind": "other sharing settings",
+      "meaning": "Of the switches under Sharing in System Settings, Remote Login, Screen Sharing, Remote Management and Remote Apple Events are read. The others, such as File Sharing, are not. A switch turned on and off again between two checks is not seen, and neither is what a profile that manages this Mac sets.",
+      "scope": "this_mac",
+      "since_at": null,
+      "title": "Some changes to how this Mac is shared over the network are not told.",
       "value_text": null,
       "watched_kinds": [],
       "who": "nothing"
@@ -1486,6 +1515,11 @@
         "count": 2,
         "how": "live",
         "what": "sudo policy files"
+      },
+      {
+        "count": 3,
+        "how": "live",
+        "what": "remote access settings"
       },
       {
         "count": 1,
@@ -1812,6 +1846,23 @@
         "reason_text": null,
         "read_at": 1795677917,
         "fresh": true
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "remote access setting",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1795765269,
+        "readings": {
+          "full": 1,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": "none of these places is on this machine"
       },
       {
         "attributes_only": 0,

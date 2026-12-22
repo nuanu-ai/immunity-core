@@ -2023,8 +2023,9 @@ fn the_hooks_of_the_checkouts_the_store_holds_are_watched() {
 
 /// The places of the table of watched places on the machine, every row but a checkout's hooks:
 /// launch agents and daemons, the login window's preferences, shell profiles, SSH files, the
-/// policies, modules and plugins of logging in, and the sudo policy's file and folder.
-const TABLE_PLACES: u64 = 37;
+/// policies, modules and plugins of logging in, the sudo policy's file and folder, and the two
+/// files of the switches of remote access.
+const TABLE_PLACES: u64 = 39;
 
 /// The places of the home folder the watcher subscribes to through which a tool's own settings
 /// run code by itself: seven files of coding agents' settings, Husky's two startup files and
@@ -4470,7 +4471,8 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
             "vulnerabilities-not-compared",
             "package-managers-elsewhere-not-found",
             "accounts-not-read",
-            "certificates-not-read"
+            "certificates-not-read",
+            "sharing-not-read"
         ],
         "{r:#}"
     );

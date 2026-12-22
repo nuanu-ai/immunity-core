@@ -660,6 +660,33 @@ const LEFTHOOK: &[&str] = &[
 /// login and logout (Apple, "Customizing Login and Logout"; KnockKnock's `LogInOutHooks`).
 const LOGIN_HOOK_KEYS: &[&str] = &["LoginHook", "LogoutHook"];
 
+/// The switches of remote access launchd keeps in its list of disabled services, by their labels
+/// (osquery's `sharing_preferences`): `false` is a service that is on.
+const REMOTE_LABELS: &[&str] = &[
+    "com.openssh.sshd",
+    "com.apple.screensharing",
+    "com.apple.AEServer",
+];
+/// Each switch of remote access by its place, with its name in System Settings.
+pub const REMOTE_SWITCHES: [(&str, &str); 4] = [
+    (
+        "/var/db/com.apple.xpc.launchd/disabled.plist#/com.openssh.sshd",
+        "Remote Login",
+    ),
+    (
+        "/var/db/com.apple.xpc.launchd/disabled.plist#/com.apple.screensharing",
+        "Screen Sharing",
+    ),
+    (
+        "/var/db/com.apple.xpc.launchd/disabled.plist#/com.apple.AEServer",
+        "Remote Apple Events",
+    ),
+    (
+        "/Library/Application Support/Apple/Remote Desktop/RemoteManagement.launchd",
+        "Remote Management",
+    ),
+];
+
 /// Where the rows of watched places were taken from, as the rules and comments that came with
 /// them name it.
 const LAUNCHD: &str =
@@ -669,6 +696,8 @@ const SHELL: &str = "MITRE ATT&CK T1546.004, Unix Shell Configuration Modificati
 const AUTHORIZED_KEYS: &str = "MITRE ATT&CK, SSH Authorized Keys";
 const OPENPAM: &str = "pam.conf(5) and OpenPAM's openpam_configure.c as Apple builds it; MITRE ATT&CK T1556, Modify Authentication Process: Pluggable Authentication Modules";
 const SUDOERS: &str = "sudoers(5); MITRE ATT&CK T1548.003, Abuse Elevation Control Mechanism: Sudo and Sudo Caching; Elastic's rule on sudoers file activity";
+const SHARING: &str =
+    "osquery's sharing_preferences table; MITRE ATT&CK T1021, Remote Services: SSH and VNC";
 const AUTH_PLUGINS: &str =
     "MITRE ATT&CK T1556, Modify Authentication Process; Elastic's rule on authorization plugins";
 
@@ -731,6 +760,10 @@ pub static POINTS: [Point; 111] = [
     // is not read.
     place(watched::SUDO_FILES, Scope::System, &["etc/sudoers"], File, SUDOERS),
     place(watched::SUDO_FILES, Scope::System, &["etc/sudoers.d"], Entries, SUDOERS),
+    // What `SMJobIsEnabled`, a private call, answers from; every account can read it. Remote
+    // Management has no label there: its file is there while it is on.
+    place(watched::REMOTE_SWITCHES, Scope::System, &["var/db/com.apple.xpc.launchd/disabled.plist"], Keys(REMOTE_LABELS), SHARING),
+    place(watched::REMOTE_SWITCHES, Scope::System, &["Library/Application Support/Apple/Remote Desktop/RemoteManagement.launchd"], File, SHARING),
     Point { watch: Watch::Hourly("read with the account's table at full checks"), ..place(watched::CRON_TABLES, Scope::System, &["etc/crontab"], File, "cron(8); MITRE ATT&CK T1053.003, Scheduled Task/Job: Cron") },
     // Each plugin is a bundle: its arrival and departure are seen, a change inside it is not.
     // Which plugins run is said by the authorization database, which is not read.
@@ -2017,7 +2050,7 @@ mod tests {
         actual.sort_unstable();
         assert_eq!(actual, expected);
         // A place with several paths has several rows in the inventory.
-        assert_eq!(places().count(), 40);
+        assert_eq!(places().count(), 42);
     }
 
     #[test]

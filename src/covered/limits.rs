@@ -31,6 +31,18 @@ pub const CERTIFICATES_NOT_READ: Cause = Cause {
     advice: "Nothing to do. This is a limit of this version.",
 };
 
+pub const SHARING_NOT_READ: Cause = Cause {
+    id: "sharing-not-read",
+    who: NOTHING,
+    class: store::Cause::NoReader,
+    scope: "this_mac",
+    kind: "other sharing settings",
+    title: ["Some changes to how this Mac is shared over the network are not told."; 2],
+    meaning: "Of the switches under Sharing in System Settings, Remote Login, Screen Sharing, Remote Management and Remote Apple Events are read. The others, such as File Sharing, are not. A switch turned on and off again between two checks is not seen, and neither is what a profile that manages this Mac sets.",
+    meaning_none: None,
+    advice: "Nothing to do. This is a limit of this version.",
+};
+
 pub const ACCOUNTS_NOT_READ: Cause = Cause {
     id: "accounts-not-read",
     who: NOTHING,
@@ -108,7 +120,7 @@ pub const RUN_IN_TURN_NOT_READ: Cause = Cause {
 
 /// Each sentence of `status::CANNOT_JUDGE`, told for a person, one for one: the builder who
 /// closes a gap deletes the sentence and its line here, and the item goes with them.
-pub const LIMITS: [(&str, &Cause); 7] = [
+pub const LIMITS: [(&str, &Cause); 8] = [
     (crate::status::PERSISTENCE_UNREAD, &PERSISTENCE_NOT_READ),
     (status::CLOSED_FILES_UNREAD, &CLOSED_FILES_NOT_READ),
     (status::RUN_IN_TURN_UNREAD, &RUN_IN_TURN_NOT_READ),
@@ -119,4 +131,5 @@ pub const LIMITS: [(&str, &Cause); 7] = [
     (status::OTHER_MANAGERS, &MANAGERS_ELSEWHERE),
     (status::ACCOUNTS_UNREAD, &ACCOUNTS_NOT_READ),
     (status::CERTIFICATES_UNREAD, &CERTIFICATES_NOT_READ),
+    (status::SHARING_UNREAD, &SHARING_NOT_READ),
 ];
