@@ -569,7 +569,7 @@ struct Where<'a> {
 type Keyed = (&'static [&'static str], Taken);
 type Taken = fn(&[u8], &[&'static str]) -> Result<Parts, &'static str>;
 /// The parts of a file, each as its unit names it after the `/`: what it holds, or why it was not
-/// read. One that failed is named by its key, and hides what is inside it too (`Unit::hides`).
+/// read.
 pub type Parts = Vec<(String, Result<Content, &'static str>)>;
 
 /// The values at keys as parts, each by the checksum of its encoding.
@@ -585,7 +585,8 @@ fn keys_of(p: &Point) -> Option<Keyed> {
     match p.part {
         Part::Keys(keys) => Some((keys, |b, k| crate::plist::values(b, k).map(hashed))),
         Part::FalseKeys(keys) => Some((keys, |b, k| crate::plist::falses(b, k).map(hashed))),
-        Part::Proxies => Some((crate::proxies::PARTS, crate::proxies::read)),
+        // No key of it fails alone: what cannot be made out fails the file.
+        Part::Proxies => Some((&[], |b, _| crate::proxies::read(b))),
         _ => None,
     }
 }
@@ -828,8 +829,6 @@ fn counted(path: &Path, meta: &Metadata, keys: Option<Keyed>, link: Option<Strin
             for (key, value) in values {
                 match value {
                     Ok(content) => parts.push((key, content)),
-                    // One part may fail in several places of the file: it is one unit.
-                    Err(_) if failed.iter().any(|(k, _)| *k == key) => {}
                     Err(why) => failed.push((key, why)),
                 }
             }

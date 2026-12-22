@@ -16,67 +16,64 @@ pub const FILE: &str = "Library/Preferences/SystemConfiguration/preferences.plis
 
 /// Each kind of proxy: how its keys in the file begin, and its name in System Settings.
 const KINDS: [(&str, ProxyKind, &str); 5] = [
-    (PARTS[0], ProxyKind::Web, "Web proxy (HTTP)"),
-    (PARTS[1], ProxyKind::SecureWeb, "Secure web proxy (HTTPS)"),
-    (PARTS[2], ProxyKind::Socks, "SOCKS proxy"),
+    ("HTTP", ProxyKind::Web, "Web proxy (HTTP)"),
+    ("HTTPS", ProxyKind::SecureWeb, "Secure web proxy (HTTPS)"),
+    ("SOCKS", ProxyKind::Socks, "SOCKS proxy"),
     (
-        PARTS[3],
+        "ProxyAutoConfig",
         ProxyKind::ConfigurationUrl,
         "Automatic proxy configuration",
     ),
-    (PARTS[4], ProxyKind::Discovery, "Auto proxy discovery"),
+    (
+        "ProxyAutoDiscovery",
+        ProxyKind::Discovery,
+        "Auto proxy discovery",
+    ),
 ];
-/// The part of the file each kind is, which a failure to read one names.
-pub const PARTS: &[&str] = &[
-    "HTTP",
-    "HTTPS",
-    "SOCKS",
-    "ProxyAutoConfig",
-    "ProxyAutoDiscovery",
-];
+/// How the keys of a kind end: whether it is on, and where it leads.
+const ENDS: [&str; 4] = ["Enable", "Proxy", "Port", "URLString"];
 const NAME: &str = "UserDefinedName";
-const KEYS: [&str; 12] = [
-    "HTTPEnable",
-    "HTTPProxy",
-    "HTTPPort",
-    "HTTPSEnable",
-    "HTTPSProxy",
-    "HTTPSPort",
-    "SOCKSEnable",
-    "SOCKSProxy",
-    "SOCKSPort",
-    "ProxyAutoConfigEnable",
-    "ProxyAutoConfigURLString",
-    "ProxyAutoDiscoveryEnable",
-];
+/// The keys macOS marks a dictionary of these settings with (`SCNetworkProtocol.c` of configd):
+/// one turned off as a whole, whatever it holds, and one that stands for another elsewhere.
+const INACTIVE: &str = "__INACTIVE__";
+const LINK: &str = "__LINK__";
 
+const LINKED: &str = "the proxies of a network service are a link, which is not followed";
+const NOT_NAMED: &str = "the name of a network service cannot be read";
 const NOT_ON_OR_OFF: &str = "whether a proxy is on is neither 0 nor 1";
 const NOT_SAID: &str = "a proxy that is on, and its server, port or URL cannot be read";
 
-/// The proxies that are on, each an entry by its part of the file. A kind one service holds in a
-/// form this does not know is a part that failed; a file with no network services in it is one
-/// that was not read.
-pub fn read(bytes: &[u8], _: &[&'static str]) -> Result<Parts, &'static str> {
-    let services = plist::inside(bytes, "NetworkServices", &[NAME], "Proxies", &KEYS)?;
+/// The proxies that are on, each an entry by its part of the file. Anything in the file that
+/// cannot be made out is a file that was not read.
+pub fn read(bytes: &[u8]) -> Result<Parts, &'static str> {
+    let keys: Vec<String> = (KINDS.iter())
+        .flat_map(|(part, ..)| ENDS.map(|end| format!("{part}{end}")))
+        .chain([INACTIVE, LINK].map(str::to_string))
+        .collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let services = plist::inside(bytes, "NetworkServices", &[NAME], "Proxies", &keys)?;
     let mut out = Parts::new();
     for service in &services {
+        let marked = |key| service.inner.iter().any(|(k, _)| *k == key);
+        if marked(LINK) {
+            return Err(LINKED);
+        }
+        if marked(INACTIVE) {
+            continue;
+        }
         for (part, kind, _) in KINDS {
-            match on(service, part, kind) {
-                Ok(None) => {}
-                Ok(Some(set)) => {
-                    let value = (&service.key, &set.server_text, set.port, &set.url_text);
-                    let digest = crate::sha256::hex(json(&value).as_bytes());
-                    let kept = ProxySet {
-                        service_text: set.service_text.as_deref().map(without_secrets),
-                        server_text: set.server_text.as_deref().map(without_secrets),
-                        url_text: set.url_text.as_deref().map(without_secrets),
-                        ..set
-                    };
-                    let content = Content::Proxy(json(&kept));
-                    out.push((format!("{part}/{digest}"), Ok(content)));
-                }
-                Err(why) => out.push((part.to_string(), Err(why))),
-            }
+            let Some(set) = on(service, part, kind)? else {
+                continue;
+            };
+            let value = (&service.key, &set.server_text, set.port, &set.url_text);
+            let digest = crate::sha256::hex(json(&value).as_bytes());
+            let kept = ProxySet {
+                service_text: set.service_text.as_deref().map(without_secrets),
+                server_text: set.server_text.as_deref().map(without_secrets),
+                url_text: set.url_text.as_deref().map(without_query),
+                ..set
+            };
+            out.push((format!("{part}/{digest}"), Ok(Content::Proxy(json(&kept)))));
         }
     }
     Ok(out)
@@ -109,10 +106,11 @@ fn on(
     };
     let mut set = ProxySet {
         kind: kind as i32,
-        service_text: service.own.iter().find_map(|(_, name)| match name {
-            Text::One(s) => Some(s.clone()),
-            _ => None,
-        }),
+        service_text: match service.own.first() {
+            None => None,
+            Some((_, Text::One(s))) => Some(s.clone()),
+            Some(_) => return Err(NOT_NAMED),
+        },
         ..ProxySet::default()
     };
     match kind {
@@ -143,6 +141,16 @@ fn without_secrets(text: &str) -> String {
         .collect()
 }
 
+/// A URL without its secrets and without its query and fragment, which can hold a token of any
+/// form, `***` in place of the two.
+fn without_query(url: &str) -> String {
+    let url = without_secrets(url);
+    match url.find(['?', '#']) {
+        Some(at) => format!("{}***", &url[..=at]),
+        None => url,
+    }
+}
+
 /// The proxy a `has_content` literal holds, its texts as they were read.
 pub fn of_content(literal: &str) -> Option<ProxySet> {
     serde_json::from_str(literal.strip_prefix(crate::watched::PROXY_SET)?).ok()
@@ -154,7 +162,7 @@ pub fn kind_name(kind: i32) -> &'static str {
     found.map_or("Proxy", |(.., name)| name)
 }
 
-/// The same of the kind an absolute path is an entry or a part of.
+/// The same of the kind an absolute path is an entry of.
 pub fn name_of(path: &str) -> Option<&'static str> {
     let part = path
         .strip_prefix('/')?

@@ -493,13 +493,11 @@ impl Judge<'_> {
             .optional()
     }
 
-    /// Whether an earlier run read the part `unit` names or one it is in, or any part of a whole
-    /// `unit`.
+    /// Whether an earlier run read the part `unit` names, or any part of a whole `unit`.
     pub fn part_read_before(&self, unit: &Unit) -> rusqlite::Result<bool> {
         self.tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM part_read
-             WHERE reader = ?1 AND kind = ?2 AND unit = ?3 AND run_id != ?5
-               AND (?4 IN ('', part) OR substr(?4, 1, length(part) + 1) = part || '/'))",
+             WHERE reader = ?1 AND kind = ?2 AND unit = ?3 AND ?4 IN ('', part) AND run_id != ?5)",
             params![self.reader, self.kind, unit.path, unit.part, self.run_id],
             |r| r.get(0),
         )

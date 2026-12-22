@@ -36,7 +36,7 @@ place	sudo policy file	the sudo policy	system	etc/sudoers	false	whole
 place	sudo policy file	the sudo policy	system	etc/sudoers.d	true	whole
 place	remote access setting	remote access settings	system	var/db/com.apple.xpc.launchd/disabled.plist	false	false keys com.openssh.sshd,com.apple.screensharing,com.apple.AEServer
 place	remote access setting	remote access settings	system	Library/Application Support/Apple/Remote Desktop/RemoteManagement.launchd	false	whole
-place	proxy setting	proxy settings	system	Library/Preferences/SystemConfiguration/preferences.plist	false	proxies HTTP,HTTPS,SOCKS,ProxyAutoConfig,ProxyAutoDiscovery
+place	proxy setting	proxy settings	system	Library/Preferences/SystemConfiguration/preferences.plist	false	proxies
 place	cron table	cron tables	system	etc/crontab	false	whole
 place	authentication module	PAM policies and modules, and authorization plugins	system	Library/Security/SecurityAgentPlugins	true	whole
 place	git hook	hooks in the checkout's .git folder	checkout	.git/hooks	true	whole

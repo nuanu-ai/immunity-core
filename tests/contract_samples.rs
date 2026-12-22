@@ -364,7 +364,7 @@ fn a_client_reads_real_answers_of_every_kind_of_evidence_with_values_of_real_siz
     // The first check: the baseline.
     let log = prepare(&mac);
     let network = "system/Library/Preferences/SystemConfiguration/preferences.plist";
-    mac.put(network, include_str!("answers/proxies/state0.plist"));
+    mac.put(network, &common::network_settings(0));
     mac.run();
 
     // What happens after it: a shell profile changed into one an indicator names, code appended
@@ -409,7 +409,7 @@ esac
     );
     mode(&mac, "dscl", 0o755);
     // A web proxy turned on.
-    mac.put(network, include_str!("answers/proxies/state1.plist"));
+    mac.put(network, &common::network_settings(1));
     mac.run();
     // Two samples a minute apart see a detached `node` given code, whose ancestor is in the log
     // that `immunity finding <id>` reads.

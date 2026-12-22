@@ -624,7 +624,10 @@ pub(crate) fn evidence_with(
             runs: of(item)?,
             started_by: of(f.rule == targets::RULE)?,
             attributes_only: seen.map(|s| s == Seen::Attributes),
-            proxy: proxy(basis),
+            proxy: match f.rule == findings::PROXY_RULE {
+                true => proxy(basis),
+                false => None,
+            },
         })));
     }
     let became = || f.became.as_deref().map(whole);
@@ -689,8 +692,8 @@ pub(crate) fn evidence_with(
 /// The proxy a finding is about, from the latest entry it rests on that says which.
 fn proxy(basis: &[findings::Basis]) -> Option<v1::ProxySet> {
     let set = (basis.iter().rev())
-        .filter_map(|b| b.new_value.as_deref())
-        .find_map(crate::proxies::of_content)?;
+        .filter(|b| b.predicate.as_deref() == Some("has_content"))
+        .find_map(|b| crate::proxies::of_content(b.new_value.as_deref()?))?;
     Some(v1::ProxySet {
         service_text: set.service_text.as_deref().map(whole),
         server_text: set.server_text.as_deref().map(whole),

@@ -353,7 +353,8 @@ message PlaceChanged {
 
 // A proxy that is on in this Mac's network settings, as the file macOS keeps them in holds it.
 // Whether this Mac uses the network service it is set on is not said. Any account that may change
-// the settings wrote its texts. A password in one is `***`. Since 1.80.0.
+// the settings wrote its texts. A password in one is `***`, and so are a URL's query and fragment.
+// Since 1.80.0.
 message ProxySet {
   ProxyKind kind = 1;
   // The name of the network service it is set on, such as `Wi-Fi`. Absent when the file gives none.
@@ -361,7 +362,8 @@ message ProxySet {
   // The server, for `web`, `secure_web` and `socks`, and its port when the file gives one.
   optional string server_text = 3;
   optional uint32 port = 4;
-  // The address the configuration is taken from, for `configuration_url`.
+  // The address the configuration is taken from, for `configuration_url`, cut after the `?` or `#`
+  // its query or fragment begins with: `http://proxy.example.com/proxy.pac?***`.
   optional string url_text = 5;
 }
 

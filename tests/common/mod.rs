@@ -20,6 +20,20 @@ pub fn answer(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The network settings as macOS wrote them (`tests/answers/proxies/NOTICE`), from 0 as the image
+/// comes to 5, with one kind of proxy on after another, each with those before it off.
+pub fn network_settings(state: usize) -> String {
+    let read = |name: String| std::fs::read_to_string(answer(&name)).unwrap();
+    let whole = read("proxies/state0.plist".to_string());
+    if state == 0 {
+        return whole;
+    }
+    let (head, rest) = whole.split_once("<key>Proxies</key>").unwrap();
+    let (_, tail) = rest.split_once("</dict>").unwrap();
+    let proxies = read(format!("proxies/state{state}.xml"));
+    format!("{head}<key>Proxies</key>{proxies}{tail}")
+}
+
 /// The stand-in for `dscl` every test's check is given (`--dscl`).
 pub const DSCL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/dscl");
 pub const CRONTAB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/crontab");

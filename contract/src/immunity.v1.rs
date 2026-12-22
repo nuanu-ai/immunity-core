@@ -2693,7 +2693,8 @@ pub struct PlaceChanged {
 }
 /// A proxy that is on in this Mac's network settings, as the file macOS keeps them in holds it.
 /// Whether this Mac uses the network service it is set on is not said. Any account that may change
-/// the settings wrote its texts. A password in one is `***`. Since 1.80.0.
+/// the settings wrote its texts. A password in one is `***`, and so are a URL's query and fragment.
+/// Since 1.80.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -2712,7 +2713,8 @@ pub struct ProxySet {
     pub server_text: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(uint32, optional, tag = "4")]
     pub port: ::core::option::Option<u32>,
-    /// The address the configuration is taken from, for `configuration_url`.
+    /// The address the configuration is taken from, for `configuration_url`, cut after the `?` or `#`
+    /// its query or fragment begins with: `<http://proxy.example.com/proxy.pac?***`.>
     #[prost(string, optional, tag = "5")]
     pub url_text: ::core::option::Option<::prost::alloc::string::String>,
 }

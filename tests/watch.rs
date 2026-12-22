@@ -2086,14 +2086,11 @@ fn a_proxy_turned_on_while_the_watcher_runs_is_a_finding_within_seconds() {
     let folder = mac.sys().join("Library/Preferences/SystemConfiguration");
     std::fs::create_dir_all(&folder).unwrap();
     let write = |name: &str, plist: &str| std::fs::write(folder.join(name), plist).unwrap();
-    write(
-        "preferences.plist",
-        include_str!("answers/proxies/state0.plist"),
-    );
+    write("preferences.plist", &common::network_settings(0));
     mac.run();
     let mut w = mac.watch().started();
     let written = Instant::now();
-    write("new", include_str!("answers/proxies/state1.plist"));
+    write("new", &common::network_settings(1));
     std::fs::rename(folder.join("new"), folder.join("preferences.plist")).unwrap();
     w.until("read", |v| count(v, "opened") == 1);
     assert!(written.elapsed() < Duration::from_secs(10), "read too late");

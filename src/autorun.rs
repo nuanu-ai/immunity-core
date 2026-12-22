@@ -2008,7 +2008,7 @@ mod tests {
             let counts = match p.part {
                 Keys(keys) => format!("keys {}", keys.join(",")),
                 FalseKeys(keys) => format!("false keys {}", keys.join(",")),
-                Proxies => format!("proxies {}", crate::proxies::PARTS.join(",")),
+                Proxies => "proxies".to_string(),
                 _ => "whole".to_string(),
             };
             for path in p.paths {

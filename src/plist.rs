@@ -316,17 +316,18 @@ pub const NOT_INSIDE: &str = "a property list without the dictionary of dictiona
 pub struct Inside<'k> {
     /// The key it is at.
     pub key: String,
-    /// `texts` of its own keys.
+    /// The values at its own keys, a string or a number as `texts` gives it, any other `Other`.
     pub own: Vec<(&'k str, Text)>,
-    /// `texts` of the keys of the one dictionary read in it; none when it holds none there.
+    /// The same at the keys of the one dictionary read in it; none when it holds none there.
     pub inner: Vec<(&'k str, Text)>,
 }
 
 /// For a property list that holds at the top-level key `at` a dictionary of dictionaries: each of
-/// them by its key, in the order of the keys, with `texts` of its `own` keys and of the `inner`
+/// them by its key, in the order of the keys, with what is at its `own` keys and at the `inner`
 /// keys of the dictionary it holds at `within`. Nothing at `at`, and anything but a dictionary at
-/// `at`, in it or at `within`, is an error with why; so is text past `BYTES` in all, each string
-/// counted each time it is met.
+/// `at`, in it or at `within`, is an error with why. The whole answer has `BYTES`, each dictionary
+/// taking `RECORD_COST` for itself and for each key and every string its UTF-16 bytes each time it
+/// is met, as `records` counts them: past it is an error too.
 pub fn inside<'k>(
     bytes: &[u8],
     at: &str,
@@ -353,6 +354,8 @@ pub fn inside<'k>(
         let mut values = vec![std::ptr::null(); n];
         CFDictionaryGetKeysAndValues(held, keys.as_mut_ptr(), values.as_mut_ptr());
         for (key, value) in keys.into_iter().zip(values) {
+            let cost = RECORD_COST * (1 + own.len() + inner.len());
+            left = left.checked_sub(cost).ok_or(TOO_LARGE)?;
             let key = string(key, &mut left).flatten().ok_or(NOT_INSIDE)?;
             if !is_dict(value) {
                 return Err(NOT_INSIDE);
@@ -361,11 +364,19 @@ pub fn inside<'k>(
             if !deeper.is_null() && !is_dict(deeper) {
                 return Err(NOT_INSIDE);
             }
+            let mut at_keys = |list, keys: &[&'k str]| {
+                let one = |key: &&'k str| {
+                    let held = CFDictionaryGetValue(list, cf_string(key)?.0);
+                    let told = || scalar(held, &mut left).unwrap_or(Text::Other);
+                    (!held.is_null()).then(told).map(|text| (*key, text))
+                };
+                keys.iter().filter_map(one).collect::<Vec<_>>()
+            };
             let inner = match deeper.is_null() {
                 true => Vec::new(),
-                false => texts_of(deeper, inner, &mut left),
+                false => at_keys(deeper, inner),
             };
-            let own = texts_of(value, own, &mut left);
+            let own = at_keys(value, own);
             if left == 0 {
                 return Err(TOO_LARGE);
             }
@@ -414,9 +425,8 @@ fn texts_of<'k>(list: CFTypeRef, keys: &[&'k str], total: &mut usize) -> Vec<(&'
         // One string shared by every element is counted each time.
         let mut budget = BYTES.min(*total);
         let before = budget;
-        let text = match string(value, &mut budget) {
-            Some(Some(s)) => Text::One(s),
-            Some(None) => Text::Untold,
+        let text = match scalar(value, &mut budget) {
+            Some(text) => text,
             None if unsafe { CFGetTypeID(value) == CFArrayGetTypeID() } => {
                 // SAFETY: `value` is a live array; each index is below its count.
                 let n = unsafe { CFArrayGetCount(value) }.clamp(0, NODES as CFIndex + 1);
@@ -429,17 +439,21 @@ fn texts_of<'k>(list: CFTypeRef, keys: &[&'k str], total: &mut usize) -> Vec<(&'
                     .filter(|items| items.len() <= NODES)
                     .map_or(Text::Untold, Text::List)
             }
-            None => match number(value) {
-                Some(Some(n)) => Text::Number(n),
-                Some(None) => Text::Untold,
-                None => Text::Other,
-            },
+            None => Text::Other,
         };
         // A value cut short by what was left of the whole leaves nothing of it.
         *total = total.saturating_sub(before - budget);
         out.push((*key, text));
     }
     out
+}
+
+/// A live value that is a string or a number as text, `None` for any other.
+fn scalar(value: CFTypeRef, budget: &mut usize) -> Option<Text> {
+    match string(value, budget) {
+        Some(text) => Some(text.map_or(Text::Untold, Text::One)),
+        None => number(value).map(|text| text.map_or(Text::Untold, Text::Number)),
+    }
 }
 
 /// A live value as a number's text (`Text::Number`): `None` when it is not a number, and
@@ -991,6 +1005,28 @@ mod tests {
             canonical(b"<plist version=\"1.0\"><array/></plist>", None),
             Err(NOT_A_DICTIONARY)
         );
+    }
+
+    #[test]
+    fn dictionaries_inside_one_give_no_array_and_are_bounded_by_how_many_they_are() {
+        let read = |n: usize| {
+            let one = |i| {
+                format!(
+                    "<key>{i:04}</key><dict><key>in</key><dict><key>k</key><array/></dict></dict>"
+                )
+            };
+            let all: String = (0..n).map(one).collect();
+            let list = format!("<plist><dict><key>at</key><dict>{all}</dict></dict></plist>");
+            inside(list.as_bytes(), "at", &["own"], "in", &["k"])
+        };
+        // Each costs itself and its two keys, and its own key's four characters.
+        let most = BYTES / (RECORD_COST * 3 + 8);
+        let all = read(most).unwrap();
+        assert_eq!(all.len(), most);
+        assert_eq!(all[1].key, "0001");
+        assert_eq!(all[1].inner, [("k", Text::Other)]);
+        assert!(all[1].own.is_empty());
+        assert_eq!(read(most + 1).err(), Some(TOO_LARGE));
     }
 
     #[test]
