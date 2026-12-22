@@ -6655,18 +6655,6 @@ fn many_refused_sign_ins_are_one_finding_that_counts_them_and_keeps_six_at_most(
     }
 }
 
-/// The names of the fields of `v`, at any depth, that hold `text`.
-fn holding(v: &Value, field: &str, text: &str, out: &mut std::collections::BTreeSet<String>) {
-    match v {
-        Value::String(s) if s.contains(text) => {
-            out.insert(field.to_string());
-        }
-        Value::Array(list) => list.iter().for_each(|v| holding(v, field, text, out)),
-        Value::Object(map) => map.iter().for_each(|(k, v)| holding(v, k, text, out)),
-        _ => {}
-    }
-}
-
 #[test]
 fn a_name_typed_in_a_refused_sign_in_is_only_in_a_field_of_text_from_a_source() {
     let mac = Mac::new("ssh-refused-name");
@@ -6681,18 +6669,15 @@ fn a_name_typed_in_a_refused_sign_in_is_only_in_a_field_of_text_from_a_source() 
     let event = &whole["evidence"]["published_rule_matched"]["events"][0]["ssh_sign_in"];
     assert_eq!(event["result"], "invalid_user");
     assert_eq!(event["account_text"], typed);
-    let fields = |v: &Value, text: &str| {
-        let mut out = std::collections::BTreeSet::new();
-        holding(v, "", text, &mut out);
-        out
-    };
-    for answer in [&whole, &matches, &mac.findings(), &mac.status()] {
-        assert!(fields(answer, typed).is_subset(&["account_text".to_string()].into()));
-        assert!(fields(answer, from).is_subset(&["source_address_text".to_string()].into()));
-    }
-    for answer in [&whole, &matches] {
-        assert_eq!(fields(answer, typed).len(), 1);
-        assert_eq!(fields(answer, from).len(), 1);
+    let list = [&whole, &matches, &mac.findings(), &mac.status()];
+    for (text, field) in [(typed, "account_text"), (from, "source_address_text")] {
+        for (n, answer) in list.into_iter().enumerate() {
+            let mut keys = Vec::new();
+            common::holders(answer, "", text, &mut keys);
+            assert!(keys.iter().all(|k| *k == field), "{keys:?}");
+            // The finding whole and the queue give it; the other two may.
+            assert!(n > 1 || !keys.is_empty(), "{n} {text}");
+        }
     }
 }
 

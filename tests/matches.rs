@@ -1280,16 +1280,6 @@ fn to(id: &str, state: &str) -> (String, Option<(String, String)>) {
     )
 }
 
-/// Every string in `v` that holds `marker`, with the name of the field it is under.
-fn holders<'a>(v: &'a Value, key: &'a str, marker: &str, out: &mut Vec<&'a str>) {
-    match v {
-        Value::String(s) if s.contains(marker) => out.push(key),
-        Value::Array(items) => items.iter().for_each(|i| holders(i, key, marker, out)),
-        Value::Object(m) => m.iter().for_each(|(k, i)| holders(i, k, marker, out)),
-        _ => {}
-    }
-}
-
 /// Reads an answer through every page of `limit` matches, from `after`: the matches, the
 /// answers' tallies of program starts, unreadable lines, lost starts and file events, and the
 /// place to read on from.
@@ -3354,7 +3344,7 @@ fn arguments_are_given_whole_each_in_its_own_string_and_only_in_text_fields() {
         ])
     );
     let mut keys = Vec::new();
-    holders(&m, "", marker, &mut keys);
+    common::holders(&m, "", marker, &mut keys);
     assert_eq!(keys, ["args_text", "args_text"]);
 }
 

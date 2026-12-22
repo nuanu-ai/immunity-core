@@ -2171,9 +2171,9 @@ pub fn place(id: &str, this: Option<&This>) -> String {
     if let Some((machine, who)) = (id.strip_prefix("ssh_sign_in:")).and_then(|r| r.split_once('/'))
         && let Some((account, address)) = who.rsplit_once('@')
     {
-        let from = match address.parse::<std::net::IpAddr>() {
-            Ok(_) => address,
-            Err(_) => "an address not known",
+        let from = match address == "none" || address.starts_with("sha256:") {
+            true => "an address not known",
+            false => address,
         };
         return match this.is_some_and(|t| t.id != machine) {
             true => format!("{}: {account} from {from}", place(machine, this)),
@@ -3249,6 +3249,18 @@ mod tests {
         .unwrap();
         assert_eq!(place(&conn, blog), "blog on mac-2");
         assert_eq!(place(&conn, server), "web-1: ~/.zshrc");
+    }
+
+    #[test]
+    fn a_sign_in_over_ssh_is_shown_with_its_address_and_scope_and_never_with_a_digest() {
+        let place =
+            |from: &str| super::place(&format!("ssh_sign_in:machine:mac/example@{from}"), None);
+        for address in ["192.0.2.10", "fe80::1%en0"] {
+            assert!(place(address).contains(address));
+        }
+        let unknown = place("none");
+        assert!(unknown.contains("example") && !unknown.contains("none"));
+        assert_eq!(place("sha256:0123456789abcdef"), unknown);
     }
 
     #[test]

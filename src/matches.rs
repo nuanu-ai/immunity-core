@@ -647,34 +647,11 @@ fn actor(f: &events::FileEvent, run: Option<u64>) -> v1::Process {
     )
 }
 
-/// `es_openssh_login_result_type_t`, which counts from 0, as the contract gives it.
-fn ssh_result(n: Option<i64>) -> v1::SshSignInResult {
-    use v1::SshSignInResult as R;
-    match n {
-        Some(0) => R::LoginExceedMaxtries,
-        Some(1) => R::LoginRootDenied,
-        Some(2) => R::AuthSuccess,
-        Some(3) => R::AuthFailNone,
-        Some(4) => R::AuthFailPasswd,
-        Some(5) => R::AuthFailKbdint,
-        Some(6) => R::AuthFailPubkey,
-        Some(7) => R::AuthFailHostbased,
-        Some(8) => R::AuthFailGssapi,
-        Some(9) => R::InvalidUser,
-        _ => R::Unspecified,
-    }
-}
-
-/// `es_address_type_t`, which counts from 0, as the contract gives it.
-fn address_type(n: Option<i64>) -> v1::SourceAddressType {
-    use v1::SourceAddressType as T;
-    match n {
-        Some(0) => T::None,
-        Some(1) => T::Ipv4,
-        Some(2) => T::Ipv6,
-        Some(3) => T::NamedSocket,
-        _ => T::Unspecified,
-    }
+/// A value of one of the header's enums that count from 0, as the contract gives it: the enum with
+/// `UNSPECIFIED` before the same names in the same order, which stands for any other number.
+fn from_zero<E: TryFrom<i32> + Into<i32>>(n: Option<i64>) -> i32 {
+    let n = n.and_then(|n| i32::try_from(n).ok()?.checked_add(1));
+    n.and_then(|n| E::try_from(n).ok()).map_or(0, Into::into)
 }
 
 /// An item added to what starts by itself, as the contract gives it.
@@ -838,11 +815,11 @@ fn event_with(
                 happened_at,
                 happened_nanos,
                 accepted: s.success,
-                result: ssh_result(s.result_type) as i32,
+                result: from_zero::<v1::SshSignInResult>(s.result_type),
                 account_text: s.username.as_deref().map(whole),
                 user_id: s.user_id,
                 source_address_text: s.source_address.as_deref().map(whole),
-                source_address_type: address_type(s.source_address_type) as i32,
+                source_address_type: from_zero::<v1::SourceAddressType>(s.source_address_type),
                 instigator: Some(actor(f, run)),
             }),
             Evidence::File(f) => Body::FileEvent(v1::FileEvent {

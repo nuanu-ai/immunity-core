@@ -490,3 +490,13 @@ pub fn wants_a_root(args: &[&str]) -> bool {
 /// A system root that is nowhere, for a test whose own runs read no event level: what it looks
 /// at there is what it would find on a Mac with no collector, and it never reads this one's.
 pub const NO_SYSTEM_ROOT: &str = "/nonexistent/immunity-test-system-root";
+
+/// Every string in `v` that holds `marker`, with the name of the field it is under.
+pub fn holders<'a>(v: &'a serde_json::Value, key: &'a str, marker: &str, out: &mut Vec<&'a str>) {
+    match v {
+        serde_json::Value::String(s) if s.contains(marker) => out.push(key),
+        serde_json::Value::Array(items) => items.iter().for_each(|i| holders(i, key, marker, out)),
+        serde_json::Value::Object(m) => m.iter().for_each(|(k, i)| holders(i, k, marker, out)),
+        _ => {}
+    }
+}

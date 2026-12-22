@@ -1577,32 +1577,47 @@ fn a_sign_in_over_ssh_is_read_with_no_path_and_one_that_cannot_be_judged_is_unre
 #[test]
 fn an_accepted_sign_in_is_known_by_its_account_and_one_form_of_its_address_and_a_refused_one_by_none()
  {
-    let who = |address: Option<&str>, kind: Option<i64>| {
+    let who = |address: Option<&str>| {
         SshSignIn {
             success: true,
             username: Some("example".into()),
             source_address: address.map(String::from),
-            source_address_type: kind,
             ..SshSignIn::default()
         }
         .who()
         .unwrap()
     };
-    for (address, kind, want) in [
-        (Some("192.0.2.10"), Some(1), "192.0.2.10"),
-        (Some("::ffff:192.0.2.10"), Some(2), "192.0.2.10"),
-        (Some("2001:DB8:0::1"), Some(2), "2001:db8::1"),
-        // Two computers on the local network stay two, whatever interface each came by.
-        (Some("fe80::1%en0"), Some(2), "fe80::1"),
-        (Some("fe80::2%en1"), Some(2), "fe80::2"),
-        (None, Some(0), "none"),
-        (Some("invented"), Some(1), "ipv4"),
-        (Some("invented%en0"), Some(2), "ipv6"),
-        (Some("/invented/socket"), Some(3), "named_socket"),
-        (Some("invented"), Some(9), "unspecified"),
-        (None, None, "unspecified"),
+    for (address, want) in [
+        (Some("192.0.2.10"), "192.0.2.10"),
+        (Some("::ffff:192.0.2.10"), "192.0.2.10"),
+        (Some("2001:DB8:0::1"), "2001:db8::1"),
+        // Two computers on two links may have one address.
+        (Some("fe80::1%en0"), "fe80::1%en0"),
+        (Some("FE80:0::1%en1"), "fe80::1%en1"),
+        (Some("fe80::1%abcdefgh12345678"), "fe80::1%abcdefgh12345678"),
+        (None, "none"),
+        (Some(""), "none"),
+        // `printf invented | shasum -a 256`.
+        (Some("invented"), "sha256:80914f0274ced542"),
     ] {
-        assert_eq!(who(address, kind), format!("example@{want}"), "{address:?}");
+        assert_eq!(who(address), format!("example@{want}"), "{address:?}");
+    }
+    // A text that is no address, or an address with another scope, is told from every other
+    // and never given.
+    let texts = [
+        "none",
+        "/invented/socket",
+        "invented%en0",
+        "192.0.2.10%en0",
+        "fe80::1%",
+        "fe80::1%en-0",
+        "fe80::1%abcdefgh123456789",
+    ];
+    let ids: std::collections::BTreeSet<String> = texts.map(|t| who(Some(t))).into();
+    assert_eq!(ids.len(), texts.len());
+    for id in &ids {
+        assert!(id.starts_with("example@sha256:"), "{id}");
+        assert_eq!(id.len(), "example@sha256:".len() + 16);
     }
     assert_eq!(sign_in(1, "username", "x".into()).unwrap().who(), None);
 }

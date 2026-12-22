@@ -209,23 +209,27 @@ pub struct SshSignIn {
 
 impl SshSignIn {
     /// Who came in and from where, `<account>@<address>`, for an accepted sign-in; `None` for a
-    /// refused one. The address is written in one form, without the name of this Mac's own
-    /// interface a link-local one carries. Where the source gives none that parses, the word for
-    /// its type stands in its place, never the text.
+    /// refused one. The address is written in one form, with the scope a link-local one carries:
+    /// two computers on two links may have the same. A text that is no address stands as its
+    /// digest, never as given, and `none` where there is no text.
     pub fn who(&self) -> Option<String> {
         use std::net::{IpAddr, Ipv6Addr};
         let account = self.username.as_ref().filter(|_| self.success)?;
         let given = self.source_address.as_deref().unwrap_or_default();
-        let scoped = |(address, _): (&str, &str)| address.parse::<Ipv6Addr>().ok();
-        let address = (given.parse::<IpAddr>().ok())
-            .or_else(|| given.split_once('%').and_then(scoped).map(IpAddr::V6));
-        let address = match (address, self.source_address_type) {
-            (Some(address), _) => address.to_canonical().to_string(),
-            (None, Some(0)) => "none".into(),
-            (None, Some(1)) => "ipv4".into(),
-            (None, Some(2)) => "ipv6".into(),
-            (None, Some(3)) => "named_socket".into(),
-            (None, _) => "unspecified".into(),
+        let scoped = || {
+            let (address, scope) = given.split_once('%')?;
+            let known =
+                (1..=16).contains(&scope.len()) && scope.bytes().all(|b| b.is_ascii_alphanumeric());
+            let address = address.parse::<Ipv6Addr>().ok().filter(|_| known)?;
+            Some(format!("{address}%{scope}"))
+        };
+        let address = match given.parse::<IpAddr>() {
+            _ if given.is_empty() => "none".to_string(),
+            Ok(address) => address.to_canonical().to_string(),
+            Err(_) => scoped().unwrap_or_else(|| {
+                let digest = crate::sha256::hex(given.as_bytes());
+                format!("sha256:{}", &digest[..16])
+            }),
         };
         Some(format!("{account}@{address}"))
     }
