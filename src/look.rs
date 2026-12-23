@@ -19,7 +19,7 @@
 //!   never carries it as unchanged.
 //! - No longer read is not a reading. What an earlier run read and this build has no row for
 //!   is closed as retired by `retire_unread`: not shown as watched, never told as removed,
-//!   and said once by the next run's line, also when a watcher closed it (`lifecycle::set_aside`).
+//!   and counted by the next check's status, also when a watcher closed it (`lifecycle::set_aside`).
 //!   A match of the indicator list whose file no project a run looked into holds is closed the
 //!   same way, by `retire_facts`.
 //! - A time from the future proves nothing: `fresh`.
@@ -658,12 +658,12 @@ pub fn kinds_written() -> BTreeSet<String> {
 /// names, such as a file a row no longer lists. Each is retracted with a journal entry
 /// `retired` that says why, never told as removed, and the content read of it goes with it.
 /// `r` gives the run; its scope and kind are ignored; `checkouts` are those the store ever knew
-/// (`baseline::past_checkouts`). Returns how many things were closed.
+/// (`baseline::past_checkouts`).
 pub fn retire_unread(
     tx: &Transaction,
     r: &Reading,
     checkouts: &BTreeSet<String>,
-) -> rusqlite::Result<usize> {
+) -> rusqlite::Result<()> {
     let written = kinds_written();
     let reader = watched::READER;
     // Kind by kind through the index of readings by reader and kind, never through every
@@ -714,7 +714,6 @@ pub fn retire_unread(
             unclaimed.push((scope, kind, subject));
         }
     }
-    let mut closed = 0;
     let why = format!("{}{NO_ROW}", crate::lifecycle::NO_LONGER_READ);
     for (scope, kind, subject) in &unclaimed {
         crate::progress::mark(crate::progress::Place::Held);
@@ -724,7 +723,7 @@ pub fn retire_unread(
             kind,
             ..*r
         };
-        closed += retire_facts(tx, &of, subject, None, &why)?;
+        retire_facts(tx, &of, subject, None, &why)?;
     }
     // The content read of a thing goes with the last kind that watched it.
     let gone: BTreeSet<&str> = unclaimed
@@ -740,26 +739,26 @@ pub fn retire_unread(
             kind: watched::CONTENT,
             ..*r
         };
-        closed += retire_facts(tx, &of, subject, None, &why)?;
+        retire_facts(tx, &of, subject, None, &why)?;
     }
     for kind in kinds.iter().filter(|k| !written.contains(*k)) {
         crate::progress::mark(crate::progress::Place::Held);
         let of_kind = Reading { kind, ..*r };
-        closed += crate::lifecycle::retire(tx, &of_kind, NO_ROW)?.0;
+        crate::lifecycle::retire(tx, &of_kind, NO_ROW)?;
     }
-    Ok(closed)
+    Ok(())
 }
 
 /// Retracts the live facts of one thing in the reading `r`, those with `object` alone when one
 /// is given, each with a journal entry `retired` that says `why`: nothing looked at it, so it
-/// is never told as removed. Returns how many were closed.
+/// is never told as removed.
 pub fn retire_facts(
     tx: &Transaction,
     r: &Reading,
     subject: &str,
     object: Option<&str>,
     why: &str,
-) -> rusqlite::Result<usize> {
+) -> rusqlite::Result<()> {
     let (reader, scope, kind) = (r.reader, r.scope, r.kind);
     let facts: Vec<(i64, String, String)> = tx
         .prepare(
@@ -771,7 +770,6 @@ pub fn retire_facts(
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let count = facts.len();
     for (id, predicate, object) in facts {
         tx.execute(
             "UPDATE assertion SET layer = 'retracted', retracted_at = ?1, retracted_by = ?2
@@ -791,7 +789,7 @@ pub fn retire_facts(
             Some(why),
         )?;
     }
-    Ok(count)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1551,9 +1549,9 @@ mod tests {
         };
         crate::store::put_coverage(&tx, &r(gone_kind), "full", None, &Default::default()).unwrap();
         let checkouts = baseline::past_checkouts(&tx).unwrap();
-        let closed = retire_unread(&tx, &r(""), &checkouts).unwrap();
-        // Done once: the next reading closes nothing.
-        let again = retire_unread(&tx, &r(""), &checkouts).unwrap();
+        retire_unread(&tx, &r(""), &checkouts).unwrap();
+        // Done once: the next reading closes nothing, so the journal below holds no more.
+        retire_unread(&tx, &r(""), &checkouts).unwrap();
         let live = |subject: &str| -> i64 {
             tx.query_row(
                 "SELECT COUNT(*) FROM assertion WHERE layer = 'live' AND subject = ?1",
@@ -1587,7 +1585,6 @@ mod tests {
         drop(tx);
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!((closed, again), (10, 0));
         // The profile keeps its own kind's fact and its content; the older kind's fact is gone.
         assert_eq!(kept_live, [2, 2, 2]);
         assert_eq!((retired_live, agent_live), (vec![0, 0, 0, 0], 0));

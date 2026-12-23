@@ -169,6 +169,8 @@ impl StandMac {
         .arg(feeds.npm.as_deref().unwrap_or(&absent))
         .arg("--osv-pypi-input")
         .arg(feeds.pypi.as_deref().unwrap_or(&absent))
+        .arg("--osv-go-input")
+        .arg(&absent)
         .arg("--system-root")
         .arg(sys_root);
         cmd
@@ -217,6 +219,8 @@ impl StandMac {
         .arg(feeds.npm.as_deref().unwrap_or(&absent))
         .arg("--osv-pypi-input")
         .arg(feeds.pypi.as_deref().unwrap_or(&absent))
+        .arg("--osv-go-input")
+        .arg(&absent)
         .arg("--system-root")
         .arg(sys_root);
         cmd
@@ -264,6 +268,8 @@ impl StandMac {
         .arg(feeds.npm.as_deref().unwrap_or(&absent))
         .arg("--osv-pypi-input")
         .arg(feeds.pypi.as_deref().unwrap_or(&absent))
+        .arg("--osv-go-input")
+        .arg(&absent)
         .arg("--system-root")
         .arg(sys_root);
         cmd

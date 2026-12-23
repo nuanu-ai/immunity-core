@@ -141,8 +141,7 @@ pub use fields::{
 #[cfg(test)]
 pub use level::{Files, HOURS, KindCollected, MINUTES};
 pub use level::{
-    Level, Series, Watching, in_words, level, message, minutes, serve, served, served_readings,
-    words,
+    Level, Series, Watching, in_words, level, message, minutes, serve, served_readings, words,
 };
 #[cfg(test)]
 pub(crate) use reader::replay_rows;

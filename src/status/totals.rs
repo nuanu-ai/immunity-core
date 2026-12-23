@@ -1,10 +1,10 @@
-//! What the report line says about the store after a run. Counted here because which readings
+//! What the status says about the store after a run. Counted here because which readings
 //! count as having read nothing is the answer's choice, not the store's.
 
 use crate::store;
 use rusqlite::{Connection, params};
 
-/// What the report line says about the store after a run.
+/// What the status says about the store after a run.
 pub struct Totals {
     /// Machines, each counted once however many names it has.
     pub machines: i64,

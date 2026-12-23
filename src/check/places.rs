@@ -52,8 +52,8 @@ fn elsewhere(cause: Cause, why: String) -> (look::Look, Option<String>) {
 /// Reads the watched places, moves what they hold through the lifecycle and raises what the
 /// rules find, all in the run's transaction. `immunity run` calls it among the other readers; a
 /// small run of the watched places alone calls it with nothing else, and with `only` the
-/// readings, by scope and kind, that a change touched. Returns the rows printed under the
-/// report line and how many findings it opened.
+/// readings, by scope and kind, that a change touched. Returns a row for
+/// each change and how many findings it opened.
 ///
 /// `crontab` is the account's cron table as a full check gathered it before the store was
 /// taken (`watched::crontab`). A watcher brings none, and the kind keeps the coverage of the
@@ -83,9 +83,8 @@ pub(crate) fn watch_places(
 /// Which entries a place holds is one reading per kind and scope; the content of each file is
 /// a reading of its own, scoped to the file, so a file that cannot be read changes nothing
 /// about it and nothing else. Each difference is judged by `baseline.rs`: a change, the
-/// baseline, or read for the first time. Returns the rows the run prints after its line:
-/// change, kind, path and why, where paths are text from the machine; and what changed, for
-/// the rules. What the line counts is read back from the store by `status::summary`.
+/// baseline, or read for the first time. Returns a row for each change, which the watcher
+/// counts in its line, and what changed, for the rules.
 ///
 /// With `only`, it makes only those readings, each whole, and writes coverage for them alone:
 /// what it did not read keeps the coverage, and the time, of the reading that last read it.
@@ -120,10 +119,10 @@ fn read_watched(
     // and the reading of agents' sessions place one, and what this reading retracts stays known.
     let mut known = None;
     // What an earlier run read and this build has no row for is closed as retired before any
-    // reading compares with it: not shown as watched, never told as removed, and said once in
-    // the run's line (`run`), the watcher's included. Only a reading of every place does it: a
-    // build's rows change between runs, never between two looks of a watcher, which would pay
-    // for it at every change.
+    // reading compares with it: not shown as watched, never told as removed, and counted by the
+    // next check's status (`lifecycle::set_aside`), the watcher's included. Only a reading of
+    // every place does it: a build's rows change between runs, never between two looks of a
+    // watcher, which would pay for it at every change.
     if only.is_none() {
         let known = known.insert(baseline::past_checkouts(run.tx)?);
         let r = Reading {
@@ -879,11 +878,6 @@ fn read_watched(
         guarded.sort();
         guarded.dedup();
         not_looked_into_when_met(run, watched::READER, &guarded, &args.home)?;
-    }
-    if placed.iter().any(|p| {
-        !p.look.entries.is_empty() || p.look.not_read().next().is_some() || p.elsewhere.is_some()
-    }) {
-        run.readers += 1;
     }
     Ok((rows, seen))
 }

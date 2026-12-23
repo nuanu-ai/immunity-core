@@ -122,6 +122,8 @@ impl Mac {
             .arg(&absent)
             .arg("--osv-pypi-input")
             .arg(&absent)
+            .arg("--osv-go-input")
+            .arg(&absent)
             .arg("--system-root")
             .arg(self.sys());
         cmd
@@ -629,6 +631,40 @@ fn a_change_opens_a_finding_within_seconds_and_stays_in_status_after_a_full_run(
         .unwrap_or_else(|| panic!("the first change is missing: {changes}"));
     assert_eq!(change["path_text"], ".zshrc");
     assert_eq!(change["change"], "changed");
+}
+
+#[test]
+fn the_number_of_a_reading_takes_a_finding_whose_expected_mark_ended_since_the_last_one() {
+    // The mark ends by the clock and nothing writes that: the reading after it opens the finding
+    // again and counts it, as the status does.
+    let mac = Mac::new("finding-mark-ended");
+    mac.put(".zshrc", "export A=1\n");
+    mac.put(".zprofile", "export B=1\n");
+    let mut w = mac.watch().started();
+    mac.put(".zshrc", "export A=2\n");
+    let first = w.until("read", |v| count(v, "changed") == 1);
+    assert_eq!(first["needs_a_look_total"], 1);
+    let id = &mac.rows("SELECT id FROM finding WHERE state = 'open'")[0];
+    let out = mac
+        .immunity()
+        .args(["finding", id, "expected", "--reason", "invented", "--store"])
+        .arg(mac.store())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    // It happens again while the mark stands: hidden.
+    mac.put(".zshrc", "export A=3\n");
+    let hidden = w.until("read", |v| count(v, "changed") == 1);
+    assert_eq!(hidden["needs_a_look_total"], 0);
+
+    Connection::open(mac.store())
+        .unwrap()
+        .execute("UPDATE finding SET until_at = answered_at", [])
+        .unwrap();
+    mac.put(".zprofile", "export B=2\n");
+    let after = w.until("read", |v| count(v, "changed") == 1);
+    assert_eq!(after["needs_a_look_total"], 2);
+    assert_eq!(mac.status()["needs_a_look"]["total"], 2);
 }
 
 #[test]
@@ -3712,6 +3748,40 @@ fn a_scheduled_check_requires_its_own_live_parent_and_an_open_lifetime_pipe() {
 }
 
 #[test]
+fn a_check_the_watcher_starts_prints_nothing_when_it_went_through_and_its_failure_when_it_did_not()
+{
+    // The watcher reads what a check that failed printed, and nobody reads the answer of one that
+    // went through.
+    let check = |mac: &Mac| {
+        let ours = std::process::id().to_string();
+        let (read, _open_while_it_runs) = std::io::pipe().unwrap();
+        let mut command = mac.immunity();
+        command
+            .args(["--background-check", &ours, "run", "--json"])
+            .stdin(read)
+            .process_group(0);
+        mac.run_args(command, &mac.root.join("absent"))
+            .output()
+            .unwrap()
+    };
+    let mac = Mac::new("background-silent");
+    let out = check(&mac);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+    assert!(mac.status()["last_finished_run"]["check"]["finished_at"].is_i64());
+
+    let refused = Mac::new("background-refused");
+    std::fs::write(refused.store(), "not a store").unwrap();
+    let out = check(&refused);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let failure: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        failure["errors"][0]["code"], "store_unreadable",
+        "{failure}"
+    );
+}
+
+#[test]
 fn a_scheduled_check_stops_with_its_tools_if_its_watcher_is_killed() {
     const TEST: &str = "a_scheduled_check_stops_with_its_tools_if_its_watcher_is_killed";
     if let Some(root) = std::env::var_os("IMMUNITY_TEST_CHECK_ROOT") {
@@ -4518,6 +4588,7 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
             "closed-files-not-read",
             "run-in-turn-not-read",
             "vulnerabilities-not-compared",
+            "go-beyond-go-mod",
             "package-managers-elsewhere-not-found",
             "accounts-not-read",
             "certificates-not-read",

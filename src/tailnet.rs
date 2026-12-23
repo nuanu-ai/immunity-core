@@ -537,7 +537,7 @@ exit 1";
     #[test]
     fn a_daemon_that_cannot_be_reached_is_a_failed_reading_naming_each_way_tried_in_one_short_line()
     {
-        // The reason goes into the one report line. It must say what was tried and why it
+        // The reason goes into one line of the status. It must say what was tried and why it
         // failed without the tool's whole error, and nothing else from the process list.
         let dir = folder("unreachable");
         let cli = command(&dir, UNREACHABLE);
@@ -559,7 +559,7 @@ exit 1";
 
     #[test]
     fn a_long_error_is_cut_short() {
-        // One report line, however much the tool says.
+        // One line, however much the tool says.
         let long = format!("Error: {}", "x".repeat(200));
         assert_eq!(short(&long), format!("{}…", "x".repeat(SHORT)));
         assert_eq!(short(""), "no reason given");

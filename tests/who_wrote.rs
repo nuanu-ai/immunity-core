@@ -128,6 +128,7 @@ impl Estate {
             .args(["--tailscale", "none", "--threats-input", "none"])
             .args(["--osv-crates-input", "none", "--osv-npm-input", "none"])
             .args(["--osv-pypi-input", "none"])
+            .args(["--osv-go-input", "none"])
             .arg("--checkouts-root")
             .arg(&empty)
             .arg("--sessions-root")

@@ -162,20 +162,41 @@ pub fn open_store(store: &Path) -> rusqlite::Connection {
     conn
 }
 
-/// Require the latest run to have finished and written its report. An older report must not stand in
-/// for a missing one. What the command printed is available on its stdout.
-pub fn journal_report(store: &Path) -> String {
-    open_store(store)
-        .query_row(
-            "SELECT report.text FROM journal AS report
-             JOIN journal AS done ON done.run_id = report.run_id AND done.entry = 'run_finished'
-             WHERE report.entry = 'report' AND report.run_id = (
-                 SELECT run_id FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1
-             )",
-            [],
-            |row| row.get(0),
-        )
-        .expect("the finished run must have a report")
+/// What the latest check counted since the one before it, read from `immunity status --json`: how
+/// many things were added, changed and removed, and how many reasons the answer gives that not all
+/// of it is known. The check that finished must be the latest that started: an older one must not
+/// stand in for one that failed.
+pub fn changes(status: &serde_json::Value) -> ([u64; 3], usize) {
+    let run = &status["last_finished_run"];
+    assert_eq!(run["check"]["id"], status["last_run"]["id"], "{run}");
+    let since = &run["since_previous_run"];
+    (
+        numbers(since, ["added", "changed", "removed"]),
+        run["unknown"].as_array().unwrap().len(),
+    )
+}
+
+/// Nothing changed, and nothing about that is unknown: the one answer that says so.
+pub const NO_CHANGES: ([u64; 3], usize) = ([0; 3], 0);
+
+/// The servers the status counts: known, offered for the server check, and read.
+pub fn servers(status: &serde_json::Value) -> [u64; 3] {
+    let of = ["servers", "servers_offered", "servers_read"];
+    numbers(&status["estate"], of)
+}
+
+/// The files watched now, and how many the latest check found new, changed and gone; `None` at the
+/// first reading, which has nothing to compare with.
+pub fn places(status: &serde_json::Value) -> (u64, Option<[u64; 3]>) {
+    let w = &status["watched"];
+    let since = &w["since_last_reading"];
+    assert_eq!(w["first_reading"], since.is_null(), "{w}");
+    let since = (!since.is_null()).then(|| numbers(since, ["new", "changed", "gone"]));
+    (w["files"].as_u64().unwrap(), since)
+}
+
+fn numbers(of: &serde_json::Value, names: [&str; 3]) -> [u64; 3] {
+    names.map(|n| of[n].as_u64().unwrap_or_else(|| panic!("no {n}: {of}")))
 }
 
 /// The bytes of a store once its writer has finished, including commits still in its `-wal`.
