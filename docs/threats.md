@@ -80,10 +80,10 @@ CISA KEV is one CC0 JSON file of about 1.8 MB, needing no account. Entries carry
 - Status reports a failed download only after the two-hour freshness window (same as crates.io) or when the catalogue was never read. A record is answered as off the list only while the catalogue is current at answer time; a record on the list stays exploited regardless of catalogue age.
 - Catalogue entries match the Mac through lockfile dependencies: an OSV record linked to a catalogue CVE that affects a lockfile entry raises a finding.
 
-Raw copies are kept next to the store:
+What is kept of a download, next to the store:
 
 - CISA KEV is kept raw and updated only when its content changes.
-- OSV archives are too large for historical copies (npm's would take about 80 GB a year), so only the latest archive read whole is kept as `feeds/<feed>.zip`, with one line per record read (id, `modified`, SHA-256 of its text).
+- An OSV archive is removed once it is read whole. Its SHA-256 stays in `feed_reading`.
 - A failed OSV archive is kept as `feeds/<feed>.failed.zip` until a reading succeeds.
 - SHA-256 hashes let anyone check a raw copy with `shasum -a 256`; the core does not trust a file because of its hash.
 
@@ -92,7 +92,7 @@ Raw copies are kept next to the store:
 | Table | One row is |
 |---|---|
 | `threat` | One catalogue entry: source, CVE id, vendor, product, name and date added as given, when first seen and when it left |
-| `feed_reading` | One attempt to read a source: time, outcome (`read`, `unchanged`, or `failed` with a reason), ETag, SHA-256 and place of the raw copy, entry count |
+| `feed_reading` | One attempt to read a source: time, outcome (`read`, `unchanged`, or `failed` with a reason), ETag, SHA-256 of what was read, place of the copy where one is kept, entry count |
 | `advisory` | One OSV record: feed, id, `modified` and `withdrawn` as given, kind (malicious, informational or vulnerability), summary, GitHub's label, CVSS vectors, aliases and CWE ids, when first seen and when it left |
 | `advisory_affects` | One package a record affects in its feed's ecosystem: name as given and as compared, ranges and versions as given |
 | `vulnerability_answer` | One answer per record, checkout and package, with its reason, what it rests on and since when it holds |

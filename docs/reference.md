@@ -250,7 +250,7 @@ Per-user files live under `~/Library/Application Support/ai.nuanu.immunity.core/
 |---|---|
 | `store.db`, `store.db-wal`, `store.db-shm` | SQLite store in WAL mode and its log/index; move, copy, or delete together |
 | `raw/<run>/` | Raw reader inputs, copied only when changed |
-| `feeds/` | Latest OSV archives, record lists, and active check lock files (`check-<run id>.lock`) |
+| `feeds/` | OSV downloads that were cut or could not be read, and lock files of checks (`fetch.lock`, `check-<run id>.lock`) |
 | `indicators.json` | User-supplied indicator list, when present |
 | `sweep/` | `sweep.sh`, `probe.sh`, `skip.txt`, and server sweep files |
 | `view.html`, `view/` | HTML report pages, `happens.js`, and `made.json` |

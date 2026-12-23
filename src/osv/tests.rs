@@ -691,7 +691,6 @@ fn prepared_feeds_over_the_byte_bound_fall_back_and_give_the_same_result() {
     super::prepare_all(
         &mut feeds,
         &store_p,
-        &home_p,
         crate_delta_bytes,
         #[cfg(debug_assertions)]
         Some(&gate),
@@ -708,13 +707,6 @@ fn prepared_feeds_over_the_byte_bound_fall_back_and_give_the_same_result() {
         feeds[1],
         super::Got::Archive { prepared: None, .. }
     ));
-    assert!(
-        !home_p
-            .join(super::kept_lines(&super::FEEDS[1]))
-            .with_extension("txt.part")
-            .exists(),
-        "an over-budget feed must not leave a staged records.txt.part"
-    );
     {
         let mut conn = crate::store::open(&store_p).unwrap();
         let tx = conn.transaction().unwrap();
@@ -796,12 +788,6 @@ fn prepared_feeds_over_the_byte_bound_fall_back_and_give_the_same_result() {
     ] {
         assert_eq!(dump(&store_p, sql), dump(&store_d, sql), "{sql}");
     }
-    for feed in [&super::FEEDS[0], &super::FEEDS[1]] {
-        assert_eq!(
-            std::fs::read_to_string(home_p.join(super::kept_lines(feed))).unwrap(),
-            std::fs::read_to_string(home_d.join(super::kept_lines(feed))).unwrap()
-        );
-    }
 
     // The bound is one for all feeds and exact: the two deltas together fit it, and one byte
     // under leaves the second feed to today's path.
@@ -818,7 +804,6 @@ fn prepared_feeds_over_the_byte_bound_fall_back_and_give_the_same_result() {
         super::prepare_all(
             &mut feeds,
             &store,
-            &home,
             budget,
             #[cfg(debug_assertions)]
             None,
@@ -844,7 +829,6 @@ fn prepared_feeds_over_the_byte_bound_fall_back_and_give_the_same_result() {
         super::prepare_all(
             &mut feeds,
             &store_p,
-            &home_p,
             budget,
             #[cfg(debug_assertions)]
             None,
