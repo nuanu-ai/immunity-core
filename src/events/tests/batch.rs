@@ -748,7 +748,9 @@ fn a_row_whose_parent_has_long_arguments_is_charged_without_them_and_evidence_ke
     assert_eq!(seq_row.charge(), expected);
     // A row about an item is charged for the item's path beside the rest.
     let mut about = seq_row.clone();
-    about.item = Some("/Applications/One.app".into());
+    about.item = Some(crate::events::records::Thing::Item(
+        "/Applications/One.app".into(),
+    ));
     assert_eq!(about.charge(), expected + 21);
     assert!(short_ev.as_deref().unwrap().contains("ok"));
     assert!(long_ev.as_deref().unwrap().contains("wrapper"));
