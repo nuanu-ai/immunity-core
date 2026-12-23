@@ -567,13 +567,12 @@ fn put_reading(
 /// The latest reading of a feed that read it or found it unchanged.
 fn last_good(tx: &Transaction, source: &str) -> rusqlite::Result<Option<Reading>> {
     tx.query_row(
-        "SELECT sha256, entries FROM feed_reading
+        "SELECT sha256 FROM feed_reading
          WHERE source = ?1 AND outcome != 'failed' ORDER BY id DESC LIMIT 1",
         [source],
         |r| {
             Ok(Reading {
                 sha256: r.get(0)?,
-                entries: r.get::<_, Option<i64>>(1)?.map(|n| n as usize),
                 ..Reading::default()
             })
         },
