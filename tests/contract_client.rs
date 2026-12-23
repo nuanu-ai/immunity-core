@@ -176,6 +176,7 @@ impl Mac {
             ("--osv-crates-input", &none),
             ("--osv-npm-input", &none),
             ("--osv-pypi-input", &none),
+            ("--osv-go-input", &none),
             ("--tailscale", &none),
             ("--threats-input", &none),
             ("--checkouts-root", &home),

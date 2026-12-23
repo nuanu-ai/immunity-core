@@ -130,15 +130,16 @@ impl By {
             owner: m.uid(),
             dir: m.file_type().is_dir(),
             own_on_the_way: stopped.own_on_the_way,
-            search: searchable(folder),
+            search: may_execute(folder),
         })
     }
 }
 
-/// Whether this account may search `folder`, as the system answers for the effective ids.
-fn searchable(folder: &Path) -> bool {
+/// Whether this account may run the file at `path`, or search the folder there, as the system
+/// answers for the effective ids. A link is followed.
+pub fn may_execute(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    let Ok(c) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else {
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return true;
     };
     // SAFETY: `c` is a valid NUL-terminated path; faccessat only reads it.
@@ -452,6 +453,7 @@ mod tests {
             watched_as: watched::AUTOSTART,
             content,
             link: link.map(str::to_string),
+            executable: None,
             bytes: None,
         }
     }
@@ -977,7 +979,7 @@ pub mod real_folder {
         }
         let home = Path::new("/private/var/root");
         let m = std::fs::symlink_metadata(home).expect("root's home is there");
-        let theirs = m.file_type().is_dir() && m.uid() == 0 && !super::searchable(home);
+        let theirs = m.file_type().is_dir() && m.uid() == 0 && !super::may_execute(home);
         assert!(
             theirs,
             "root's home is a folder of root's closed to this account"

@@ -1218,7 +1218,7 @@ fn raise(
     tx.execute(
         "INSERT INTO finding_basis (finding, journal)
          SELECT ?1, seq FROM journal
-         WHERE run_id = ?2 AND reader IN (?3, ?5, ?6, ?7, ?8, ?9, ?10)
+         WHERE run_id = ?2 AND reader IN (?3, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
            AND entry IN ('added', 'changed', 'removed', 'sampled', 'not_read') AND subject = ?4",
         params![
             id,
@@ -1230,7 +1230,8 @@ fn raise(
             crate::processes::READER,
             accounts::READER,
             watched::TRUST_ADMIN,
-            watched::TRUST_USER
+            watched::TRUST_USER,
+            watched::HOOK_READER
         ],
     )?;
     Ok(opened)
@@ -1966,17 +1967,6 @@ fn in_force(f: &Found, now: i64) -> bool {
         && (f.state == "seen" || (f.state == "expected" && f.until.is_some_and(|u| u > now)))
 }
 
-/// Every finding whose answer is in force now, whoever gave it, the latest answer first.
-pub fn answered(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Item>> {
-    let found = all(conn, now)?;
-    let mut items: Vec<Item> = found.iter().filter(|f| f.in_force).map(item).collect();
-    items.sort_by(|a, b| {
-        let at = |i: &Item| i.answer.as_ref().map(|a| a.at);
-        at(b).cmp(&at(a)).then_with(|| settled(a, b))
-    });
-    Ok(items)
-}
-
 #[derive(Debug)]
 pub struct RefusedError(pub Refused);
 
@@ -2644,21 +2634,13 @@ pub fn item(f: &Found) -> Item {
     }
 }
 
-/// Everything that needs a look now, newest first.
-pub struct Needs {
-    pub items: Vec<Item>,
-}
-
-/// The open findings. What the program does not cover is not among them: it is apart, in
-/// `covered.rs`, and never something to look at.
-pub fn needs(conn: &Connection, now: i64) -> rusqlite::Result<Needs> {
-    let mut items: Vec<Item> = all(conn, now)?
-        .iter()
-        .filter(|f| f.state == "open")
-        .map(item)
-        .collect();
-    order(&mut items);
-    Ok(Needs { items })
+/// How many findings are open in the store. Only right after a `detect` of the same transaction
+/// is that how many need a look: it opens again those whose `expected` mark ended, which are
+/// still `expected` in the store before it.
+pub fn open_count(conn: &Connection) -> rusqlite::Result<usize> {
+    let sql = "SELECT COUNT(*) FROM finding WHERE state = 'open'";
+    conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+        .map(|n| n as usize)
 }
 
 /// The order of everything that needs a look, and of findings: urgent first, then the most

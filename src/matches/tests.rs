@@ -643,9 +643,8 @@ fn a_level_is_served_failed_only_over_running_and_its_failure_is_named_once_with
     let put = |state: &str| {
         let sql = "INSERT OR REPLACE INTO event_level (id, read_at, state) VALUES (1, 1, ?1)";
         conn.execute(sql, [state]).unwrap();
-        events::served(&conn, crate::watcher::events_failed(&watcher), 10)
-            .unwrap()
-            .unwrap()
+        let level = events::level(&conn, 10).unwrap();
+        events::serve(level, crate::watcher::events_failed(&watcher), None, 10).unwrap()
     };
     assert_eq!(put(events::SILENT).state, events::SILENT);
     let own = put(events::FAILED);

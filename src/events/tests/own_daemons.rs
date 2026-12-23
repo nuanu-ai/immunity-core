@@ -14,6 +14,7 @@ fn entry(path: &str, bytes: &[u8]) -> Entry {
         watched_as: crate::watched::AUTOSTART,
         content: Content::Hash(format!("sha256:{}", crate::sha256::hex(bytes))),
         link: None,
+        executable: None,
         bytes: Some(Arc::from(bytes)),
     }
 }

@@ -746,6 +746,10 @@ fn a_row_whose_parent_has_long_arguments_is_charged_without_them_and_evidence_ke
         + seq_row.steps.len() * std::mem::size_of::<crate::sequences::Place>()
         + seq_row.steps.iter().map(|p| p.line.len()).sum::<usize>()) as u64;
     assert_eq!(seq_row.charge(), expected);
+    // A row about an item is charged for the item's path beside the rest.
+    let mut about = seq_row.clone();
+    about.item = Some("/Applications/One.app".into());
+    assert_eq!(about.charge(), expected + 21);
     assert!(short_ev.as_deref().unwrap().contains("ok"));
     assert!(long_ev.as_deref().unwrap().contains("wrapper"));
     assert!(long_ev.as_deref().unwrap().len() > 200);
@@ -1919,4 +1923,50 @@ fn each_match_about_an_item_names_that_item_s_finding_whether_the_log_is_read_at
     tx.commit().unwrap();
     assert!(pieces > 2, "{pieces}");
     assert_eq!(abouts(&conn), want);
+}
+
+#[test]
+fn a_line_a_rule_could_not_judge_is_given_no_finding_when_the_log_is_read_in_pieces() {
+    // The second step reads its parent's arguments. The first pair has a parent whose own start
+    // was read, and completes the sequence; the parent of the second was never seen.
+    use crate::sequences::tests::{invented, rule_file};
+    let rules = invented(&[
+        rule_file("rp", &["alpha", "beta"], &["host.id"], "30s").replace(
+            "process.command_line|contains: ' beta '",
+            "process.command_line|contains: ' beta '\n    process.parent.command_line|contains: 'want'",
+        ),
+    ]);
+    let root = installed("batch-not-judged-pieces");
+    let (known, unseen) = ((401, 9401), (999_001, 999_001));
+    let wrapper = "/Users/example/bin/wrapper";
+    let mut text = kept_exec(1, 1_000, known, (1, 1), wrapper, &["wrapper", "want"]);
+    for (seq, step, parent) in [
+        (2, "alpha", known),
+        (3, "beta", known),
+        (4, "alpha", unseen),
+        (5, "beta", unseen),
+    ] {
+        let own = (500 + seq, 9_500 + 2 * seq);
+        let args = ["tool", step, "x"];
+        text += &kept_exec(seq, seq as i64 * 1_000, own, parent, "/usr/bin/tool", &args);
+    }
+    write_at(&root, &named(0), &text, NOW - 100);
+    let (_d, mut conn) = store("batch-not-judged-pieces-store");
+    let mut pieces = 0;
+    let tx = conn.transaction().unwrap();
+    crate::store::put_entity(&tx, "machine:mac").unwrap();
+    read_with_budget(&tx, "r", "machine:mac", &root, NOW, rules, 1, |_| {
+        pieces += 1
+    })
+    .unwrap();
+    tx.commit().unwrap();
+    assert!(pieces > 2, "{pieces}");
+    let rows: Vec<(bool, bool)> = conn
+        .prepare("SELECT not_judged IS NULL, finding IS NOT NULL FROM rule_line ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(rows, [(true, true), (false, false)]);
 }

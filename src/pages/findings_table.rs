@@ -885,6 +885,10 @@ fn evidence(
                 let said = format!("{} {} {}", word(before), view::when(at, now), word(after));
                 facts.push(("Read back", said));
             }
+            if let Some(at) = crate::finding_text::became_executable(f) {
+                let said = word(crate::finding_text::NOW_EXECUTABLE);
+                facts.push(("Executable", format!("{said} {}", view::when(at, now))));
+            }
             if p.presence_only == Some(true) {
                 facts.push((
                     "Watched",

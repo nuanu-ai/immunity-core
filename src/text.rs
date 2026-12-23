@@ -208,18 +208,6 @@ impl Matched {
         }
     }
 
-    /// The same counts from the store's totals, for the report line of a check and the pages.
-    pub fn of_totals(t: &crate::vulnerabilities::Totals) -> Self {
-        let (no_lockfile, not_read) = crate::vulnerabilities::project_counts(&t.unread_places);
-        Matched {
-            known: t.records as u64,
-            unknown_packages: t.packages_unknown as u64,
-            compared: t.projects_compared as u64,
-            not_read: not_read as u64,
-            no_lockfile: no_lockfile as u64,
-        }
-    }
-
     /// A project was compared in full, none was left out by a lockfile not wholly read or
     /// missing, and no package cannot be told: only then is a count said of the packages the
     /// projects use.
@@ -230,8 +218,8 @@ impl Matched {
             && self.unknown_packages == 0
     }
 
-    /// The one sentence about known vulnerabilities in the projects' packages, which the status,
-    /// the report line of a check and the pages say. The count goes with the number of projects
+    /// The one sentence about known vulnerabilities in the projects' packages, which the status
+    /// and the pages say. The count goes with the number of projects
     /// compared in full, and what was not compared is said beside it by count. With none
     /// compared it says so and why, and gives no count of zero, which a reader would take for a
     /// clean result. `projects` is how many projects the store holds, `None` when not known:

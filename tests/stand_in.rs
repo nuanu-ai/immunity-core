@@ -129,6 +129,8 @@ impl Env {
                 "none",
                 "--osv-pypi-input",
                 "none",
+                "--osv-go-input",
+                "none",
             ])
             .arg("--checkouts-root")
             .arg(self.0.join("empty"))

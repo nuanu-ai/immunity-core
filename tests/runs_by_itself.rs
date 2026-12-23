@@ -159,6 +159,7 @@ impl Estate {
         .args(["--tailscale", "none", "--threats-input", "none"])
         .args(["--osv-crates-input", "none", "--osv-npm-input", "none"])
         .args(["--osv-pypi-input", "none"])
+        .args(["--osv-go-input", "none"])
         .arg("--sessions-root")
         .arg(sessions)
         .arg("--servers-input")
@@ -2192,7 +2193,6 @@ fn the_text_of_a_script_or_a_command_is_never_kept_printed_or_returned() {
     agent(&shop, HOOK);
     put(&shop.join(".mcp.json"), SERVER);
     let mut said = e.run();
-    said.push_str(&common::journal_report(&e.store()));
     said.push_str(&e.status().to_string());
     said.push_str(&format!("{:?}", e.findings(true)));
     assert_eq!(e.rules().len(), 4, "{said}");
@@ -2572,7 +2572,7 @@ fn a_first_run_pointed_at_one_folder_is_silent_there_tells_projects_elsewhere_on
         "\"postinstall\": \"node setup.js\", \"preinstall\": \"node x.js\"",
     );
     e.run();
-    let report = common::journal_report(&e.store());
+    let at_run = e.status();
     assert_eq!(
         e.found(),
         [
@@ -2591,7 +2591,7 @@ fn a_first_run_pointed_at_one_folder_is_silent_there_tells_projects_elsewhere_on
         ]
     );
     // What the projects elsewhere hold is not counted as new either.
-    assert!(report.contains(", 1 new, 0 changed, 0 gone"), "{report}");
+    assert_eq!(common::places(&at_run).1, Some([1, 0, 0]));
     e.seen();
     // A run pointed at a folder outside the home folder, never looked through before.
     let outside = e.0.join("outside/tool");
@@ -2670,16 +2670,11 @@ fn a_watched_place_that_could_not_be_read_on_the_first_day_is_said_and_told_once
     {
         let _locked = locked(agents.clone());
         e.run();
-        let report = common::journal_report(&e.store());
         assert!(
             e.coverage(AUTOSTART_KIND)
                 .starts_with("partial|could not be read: Library/LaunchAgents ("),
             "{}",
             e.coverage(AUTOSTART_KIND)
-        );
-        assert!(
-            report.contains("not read in full: launch agents and daemons (partial)"),
-            "{report}"
         );
     }
     put(
@@ -2728,7 +2723,6 @@ fn a_reading_that_read_nothing_is_still_the_baseline_of_the_places_it_found_empt
         "<plist><dict/></plist>\n",
     );
     e.run();
-    let report = common::journal_report(&e.store());
     assert_eq!(
         e.found(),
         [
@@ -2739,7 +2733,7 @@ fn a_reading_that_read_nothing_is_still_the_baseline_of_the_places_it_found_empt
             pair(FIRST_READ, "mac"),
         ]
     );
-    assert!(report.contains(", 1 new, 0 changed, 0 gone"), "{report}");
+    assert_eq!(common::places(&e.status()).1, Some([1, 0, 0]));
 }
 
 #[test]
@@ -3124,6 +3118,276 @@ fn a_thing_is_gone_only_where_a_reading_looked_and_a_project_not_looked_into_kee
 /// in a Git folder that is elsewhere.
 const UNTOLD_CONFIG: &str =
     "[core]\n hooksPath = hooks\n[includeIf \"gitdir:/elsewhere/\"]\n path = more.conf\n";
+
+#[test]
+fn a_hook_that_becomes_executable_with_its_bytes_unchanged_is_one_finding_wherever_git_runs_it_from()
+ {
+    let e = Estate::new("hook-executable");
+    let own = e.checkout("dev/a").join(".git/hooks/pre-commit");
+    put(&own, "# own\n");
+    // Two checkouts name one folder.
+    let shared = e.home().join(".shared-hooks/pre-push");
+    put(&shared, "# shared\n");
+    let config = format!(
+        "[core]\n hooksPath = {}\n",
+        shared.parent().unwrap().display()
+    );
+    for rel in ["dev/b", "dev/c"] {
+        put(&e.checkout(rel).join(".git/config"), &config);
+    }
+    // A link is judged by what it leads to.
+    let target = e.home().join("tools/lint.sh");
+    put(&target, "# linked\n");
+    link(
+        target.to_str().unwrap(),
+        &e.checkout("dev/d").join(".git/hooks/pre-merge-commit"),
+    );
+    let sample = own.with_file_name("pre-push.sample");
+    put(&sample, "# sample\n");
+    e.full();
+    e.full();
+    assert!(e.found().is_empty());
+
+    let hooks = [&own, &shared, &target];
+    for path in hooks.into_iter().chain([&sample]) {
+        mode(path, 0o755);
+    }
+    e.full();
+    assert_eq!(
+        e.found(),
+        [
+            pair("watched.git-hook", "~/.shared-hooks/pre-push"),
+            pair("watched.git-hook", "~/dev/a/.git/hooks/pre-commit"),
+            pair("watched.git-hook", "~/dev/d/.git/hooks/pre-merge-commit"),
+        ]
+    );
+    assert_eq!(e.status()["watched"]["since_last_reading"]["changed"], 3);
+    for f in e.contract(&["findings"])["findings"].as_array().unwrap() {
+        let one = e.contract(&["finding", f["finding"]["id"].as_str().unwrap()]);
+        assert_eq!(one["evidence"]["place_changed"]["change"], "changed");
+        let rests: Vec<_> = (one["rests_on"].as_array().unwrap().iter())
+            .map(|j| {
+                [&j["predicate"], &j["old_value_text"], &j["new_value_text"]].map(|v| v.clone())
+            })
+            .collect();
+        assert_eq!(rests, [["executable", "no", "yes"]], "{one}");
+    }
+
+    // No longer executable, Git runs it no more: nothing is told. Executable again, it is.
+    e.seen();
+    for path in hooks {
+        mode(path, 0o644);
+    }
+    e.full();
+    assert!(e.found().is_empty(), "{:?}", e.found());
+    assert_eq!(e.status()["watched"]["since_last_reading"]["changed"], 0);
+    mode(&own, 0o755);
+    e.full();
+    assert_eq!(
+        e.found(),
+        [pair("watched.git-hook", "~/dev/a/.git/hooks/pre-commit")]
+    );
+}
+
+#[test]
+fn a_hook_that_changes_and_becomes_executable_in_one_step_is_one_finding_that_says_both() {
+    let e = Estate::new("hook-executable-and-bytes");
+    let hook = e.checkout("dev/a").join(".git/hooks/pre-commit");
+    put(&hook, "# v1\n");
+    e.full();
+    put(&hook, "# v2\n");
+    mode(&hook, 0o755);
+    e.full();
+    assert_eq!(
+        e.found(),
+        [pair("watched.git-hook", "~/dev/a/.git/hooks/pre-commit")]
+    );
+    let rests = e.rests_on("watched.git-hook");
+    assert_eq!(rests.len(), 2, "{rests:?}");
+    assert!(
+        rests.contains(&"executable|no|yes".to_string()),
+        "{rests:?}"
+    );
+    assert_eq!(e.status()["watched"]["since_last_reading"]["changed"], 1);
+}
+
+#[test]
+fn whether_known_hooks_are_executable_is_taken_in_without_a_word_on_a_store_an_earlier_build_read()
+{
+    let e = Estate::new("hook-executable-first");
+    let a = e.checkout("dev/a").join(".git/hooks");
+    put(&a.join("pre-commit"), "# runs\n");
+    mode(&a.join("pre-commit"), 0o755);
+    put(&a.join("pre-push"), "# inert\n");
+    let shared = e.home().join(".shared-hooks");
+    put(&shared.join("pre-commit"), "# shared\n");
+    mode(&shared.join("pre-commit"), 0o755);
+    let config = format!("[core]\n hooksPath = {}\n", shared.display());
+    put(&e.checkout("dev/z").join(".git/config"), &config);
+    let taker = e.checkout("dev/b").join(".git/config");
+    e.full();
+    // As an earlier build left it: it said nothing of whether a hook is executable.
+    common::rewrite_journal(
+        &e.store(),
+        "DELETE FROM assertion WHERE predicate = 'executable';
+         DELETE FROM journal WHERE predicate = 'executable';
+         DELETE FROM coverage WHERE reader = 'hook-executable';
+         DELETE FROM coverage_kind WHERE name = 'whether a git hook is executable';
+         DELETE FROM predicate WHERE name = 'executable';",
+    );
+    // Another checkout takes the shared folder in the same run: its hook is not new either.
+    put(&taker, &config);
+    e.full();
+    assert!(e.found().is_empty(), "{:?}", e.found());
+    assert!(e.told().is_empty(), "{:?}", e.told());
+    assert_eq!(e.status()["watched"]["since_last_reading"]["changed"], 0);
+    assert_eq!(e.status()["watched"]["since_last_reading"]["new"], 0);
+
+    mode(&a.join("pre-push"), 0o755);
+    e.full();
+    assert_eq!(
+        e.found(),
+        [pair("watched.git-hook", "~/dev/a/.git/hooks/pre-push")]
+    );
+}
+
+#[test]
+fn known_hooks_are_not_counted_as_added_when_whether_they_are_executable_is_first_read() {
+    let e = Estate::new("hook-executable-count");
+    let hooks = e.checkout("dev/a").join(".git/hooks");
+    put(&hooks.join("pre-commit"), "# runs\n");
+    mode(&hooks.join("pre-commit"), 0o755);
+    put(&hooks.join("pre-push"), "# inert\n");
+    e.full();
+    // As an earlier build left it.
+    common::rewrite_journal(
+        &e.store(),
+        "DELETE FROM assertion WHERE predicate = 'executable';
+         DELETE FROM journal WHERE predicate = 'executable';
+         DELETE FROM coverage WHERE reader = 'hook-executable';",
+    );
+    e.full();
+    let said = "SELECT new_value FROM journal WHERE predicate = 'executable' ORDER BY new_value";
+    assert_eq!(e.rows(said), ["no", "yes"]);
+    assert_eq!(
+        e.status()["last_finished_run"]["since_previous_run"],
+        serde_json::json!({ "added": 0, "changed": 0, "removed": 0 })
+    );
+}
+
+#[test]
+fn what_is_said_of_a_hook_being_executable_is_in_no_reading_an_earlier_build_makes() {
+    // An older watcher left running beside this build reads the same hook in full and retracts
+    // what its reading does not say, and retires a kind of its reader that it has no row for:
+    // what `watched-places` says of a hook is what every build says.
+    let e = Estate::new("hook-executable-older");
+    put(
+        &e.checkout("dev/a").join(".git/hooks/pre-commit"),
+        "# lint\n",
+    );
+    e.full();
+    let hook = "subject = 'file:machine:mac/dev/a/.git/hooks/pre-commit'";
+    let said = |reader: &str| {
+        e.rows(&format!(
+            "SELECT kind, predicate FROM assertion WHERE layer = 'live' AND {hook}
+               AND reader {reader} 'watched-places' ORDER BY predicate"
+        ))
+    };
+    assert_eq!(
+        said("="),
+        [
+            "content of a watched file|has_content",
+            "hooks in the checkout's .git folder|located_on",
+            "hooks in the checkout's .git folder|watched_as"
+        ]
+    );
+    assert_eq!(said("!="), ["whether a git hook is executable|executable"]);
+}
+
+#[test]
+fn a_link_to_a_helper_beside_the_hooks_made_executable_is_one_finding_of_the_hook_git_runs() {
+    let e = Estate::new("hook-executable-helper");
+    let hooks = e.checkout("dev/a").join(".git/hooks");
+    put(&hooks.join("runner.sh"), "# run\n");
+    link("runner.sh", &hooks.join("pre-commit"));
+    e.full();
+    mode(&hooks.join("runner.sh"), 0o755);
+    e.full();
+    assert_eq!(
+        e.found(),
+        [pair("watched.git-hook", "~/dev/a/.git/hooks/pre-commit")]
+    );
+    // The helper's bytes are compared as before.
+    e.seen();
+    put(&hooks.join("runner.sh"), "# other\n");
+    e.full();
+    assert_eq!(
+        e.found(),
+        [
+            pair("watched.git-hook", "~/dev/a/.git/hooks/pre-commit"),
+            pair("watched.git-hook", "~/dev/a/.git/hooks/runner.sh"),
+        ]
+    );
+}
+
+#[test]
+fn a_hook_over_the_size_cap_that_becomes_executable_is_a_finding() {
+    let e = Estate::new("hook-executable-large");
+    let hook = e.checkout("dev/a").join(".git/hooks/pre-commit");
+    put(&hook, &"x".repeat(8 * 1024 * 1024 + 1));
+    e.full();
+    e.full();
+    assert!(e.found().is_empty(), "{:?}", e.found());
+    mode(&hook, 0o755);
+    e.full();
+    assert_eq!(
+        e.found(),
+        [pair("watched.git-hook", "~/dev/a/.git/hooks/pre-commit")]
+    );
+    assert_eq!(e.rests_on("watched.git-hook"), ["executable|no|yes"]);
+}
+
+#[test]
+fn a_hook_that_is_also_a_hook_managers_script_is_told_once_when_it_becomes_executable() {
+    let e = Estate::new("hook-executable-husky");
+    let tree = e.checkout("dev/a");
+    put(&tree.join(".git/config"), "[core]\n hooksPath = .husky\n");
+    let hook = tree.join(".husky/pre-commit");
+    put(&hook, "# lint\n");
+    e.full();
+    e.full();
+    // The two readings of one file never undo what the other said.
+    let said = "SELECT entry, new_value FROM journal WHERE predicate = 'executable' ORDER BY seq";
+    assert_eq!(e.rows(said), ["added|no"]);
+    mode(&hook, 0o755);
+    e.full();
+    e.full();
+    assert_eq!(e.rows(said), ["added|no", "changed|yes"]);
+    assert_eq!(
+        e.found(),
+        [pair("watched.git-hook", "~/dev/a/.husky/pre-commit")]
+    );
+}
+
+#[test]
+fn a_hook_that_became_executable_while_it_could_not_be_read_is_told_once_it_is_read_again() {
+    let e = Estate::new("hook-executable-unread");
+    let hook = e.checkout("dev/a").join(".git/hooks/pre-commit");
+    put(&hook, "# lint\n");
+    e.full();
+    let shut = common::Mode::set(&hook, 0o000);
+    e.full();
+    let told = [pair("watched.git-hook", "~/dev/a/.git/hooks/pre-commit")];
+    // Losing sight of it is told as before, and says nothing of whether it is executable.
+    assert_eq!(e.found(), told);
+    assert!(!(e.rests_on("watched.git-hook").iter()).any(|r| r.starts_with("executable|")));
+    e.seen();
+    drop(shut);
+    mode(&hook, 0o755);
+    e.full();
+    assert_eq!(e.found(), told);
+    assert_eq!(e.rests_on("watched.git-hook"), ["executable|no|yes"]);
+}
 
 #[test]
 fn hooks_in_a_configured_folder_read_for_the_first_time_are_told_once_as_the_baseline_and_never_raised_as_new()
@@ -3526,20 +3790,18 @@ fn husky_s_startup_file_in_the_home_folder_raises_a_finding_when_it_changes_or_a
 }
 
 #[test]
-fn an_autorun_row_s_kind_not_read_in_full_is_named_in_the_run_line_and_in_the_watched_kinds() {
-    // No false calm. The run line and `WatchedPlaces.kinds` go over every kind of watched
-    // files, the rows of the table of autorun points among them: Husky's startup file, closed
-    // by its permissions, is named as not read in both.
+fn an_autorun_row_s_kind_not_read_in_full_is_named_in_the_watched_kinds() {
+    // No false calm. `WatchedPlaces.kinds` goes over every kind of watched files, the rows of the
+    // table of autorun points among them: Husky's startup file, closed by its permissions, is
+    // named as not read.
     use std::os::unix::fs::PermissionsExt;
     let e = Estate::new("autorun-kind-unread");
     let rc = e.home().join(".huskyrc");
     put(&rc, "export NVM_DIR=\"$HOME/.nvm\"\n");
     std::fs::set_permissions(&rc, std::fs::Permissions::from_mode(0o000)).unwrap();
     e.full();
-    let line = common::journal_report(&e.store());
     let status = e.status();
     std::fs::set_permissions(&rc, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(line.contains(&format!("{HUSKY_HOME_KIND} (")), "{line}");
     let kinds = status["watched"]["kinds"].as_array().unwrap();
     let husky = (kinds.iter())
         .find(|k| k["kind"] == "file in the home folder that git runs code from")
@@ -5903,19 +6165,22 @@ fn a_match_whose_file_no_project_holds_any_more_is_set_aside_not_removed_and_com
     std::fs::remove_dir_all(e.home().join("dev/vendor/lib/.git")).unwrap();
     std::fs::remove_file(shop.join("package-lock.json")).unwrap();
     e.list(r#"[{"kind": "domain-name:value", "value": "a.sample.invalid"}]"#);
-    let set_aside = "Set aside and not counted as removed: 1 match of the indicator list whose \
-                     file no project this run looked into holds.";
+    let set_aside = || e.status()["last_finished_run"]["set_aside"].clone();
     e.full();
-    assert!(common::journal_report(&e.store()).contains(set_aside));
+    let retired = "SELECT old_value FROM journal WHERE entry = 'retired'";
+    assert_eq!(
+        e.rows(retired),
+        ["[domain-name:value = 'a.sample.invalid']"]
+    );
     assert!(indicator_matches(&e).is_empty());
     assert_eq!(e.coverage(MATCH_KIND), "full|");
     e.checkout("dev/vendor/lib");
     e.run_in(&vendor);
-    assert!(!common::journal_report(&e.store()).contains("Set aside"));
+    assert_eq!(set_aside(), 0);
     assert_eq!(indicator_matches(&e), [matched(lib, "a.sample.invalid")]);
     std::fs::remove_dir_all(e.home().join("dev/vendor/lib/.git")).unwrap();
     e.run_in(&vendor);
-    assert!(common::journal_report(&e.store()).contains(set_aside));
+    assert_eq!(set_aside(), 1);
     let said = |file: &str| {
         e.rows(&format!(
             "SELECT entry, coalesce(new_value, old_value) FROM journal
@@ -6520,7 +6785,6 @@ fn what_is_removed_from_a_place_read_in_full_is_gone_while_another_place_of_its_
     std::fs::remove_file(system.join("com.invented.helper.plist")).unwrap();
     package(&shop, "\"test\": \"jest\"");
     e.run();
-    let report = common::journal_report(&e.store());
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&blog_file, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -6540,14 +6804,14 @@ fn what_is_removed_from_a_place_read_in_full_is_gone_while_another_place_of_its_
     );
     let removed = e.rows(
         "SELECT subject FROM journal WHERE entry = 'removed' AND predicate = 'watched_as'
-           AND run_id = (SELECT run_id FROM journal WHERE entry = 'report'
+           AND run_id = (SELECT run_id FROM journal WHERE entry = 'run_finished'
                          ORDER BY seq DESC LIMIT 1)",
     );
     assert!(
         removed
             .iter()
             .any(|s| s.ends_with("dev/shop/package.json#/scripts/postinstall")),
-        "{removed:?}\n{report}"
+        "{removed:?}"
     );
 }
 
@@ -6964,10 +7228,8 @@ fn each_check_with_first_readings_raises_its_own_item_whatever_was_answered_abou
     let evil = e.checkout(".cache/evil");
     put(&evil.join(".git/hooks/post-merge"), "#!/bin/sh\n");
     e.run_in(&e.home().join(".cache"));
-    let report = common::journal_report(&e.store());
     assert_eq!(e.found(), [pair(FIRST_READ, "mac")]);
     assert_eq!(e.told(), ["checkout:machine:mac/.cache/evil (1)"]);
-    assert!(report.contains("1 new in this run"), "{report}");
     // While that one is open, the next check's first readings are an item of their own.
     let other = e.checkout(".config/other");
     put(&other.join(".git/hooks/pre-push"), "#!/bin/sh\n");
@@ -6975,8 +7237,6 @@ fn each_check_with_first_readings_raises_its_own_item_whatever_was_answered_abou
     // they came: the store keeps whole seconds, and a quick build runs both in one.
     common::step_back(&e.store(), 10);
     e.run_in(&e.home().join(".config"));
-    let report = common::journal_report(&e.store());
-    assert!(report.contains("1 new in this run"), "{report}");
     assert_eq!(
         e.told(),
         [
@@ -7979,13 +8239,10 @@ fn what_an_earlier_build_read_and_no_row_names_now_is_retired_never_counted_or_t
     };
     let before = watched(&e);
     e.run();
-    let said = common::journal_report(&e.store());
-    // Nothing is closed silently: the run's line says it once, with how many.
-    let note = "No longer read by this version: what no row of its table of autorun points \
-                names, 4 facts set aside and not counted as removed.";
-    assert!(said.contains(note), "{said}");
+    assert_eq!(e.status()["last_finished_run"]["set_aside"], 4);
+    // Nothing is closed silently: the status of the check says it once, with how many.
     e.run();
-    assert!(!common::journal_report(&e.store()).contains("No longer read by this version"));
+    assert_eq!(e.status()["last_finished_run"]["set_aside"], 0);
     assert_eq!(
         e.rows(
             "SELECT subject, predicate FROM journal WHERE entry = 'retired'
@@ -8026,7 +8283,7 @@ fn a_machine_named_with_a_slash_a_hash_and_a_space_is_told_what_a_plainly_named_
                     predicate, replace(COALESCE(old_value, ''), '{id}', 'M'),
                     replace(COALESCE(new_value, ''), '{id}', 'M')
              FROM journal
-             WHERE entry NOT IN ('run_started', 'run_finished', 'report', 'finding_raised')
+             WHERE entry NOT IN ('run_started', 'run_finished', 'finding_raised')
              ORDER BY 1, 2, 3, 4, 5, 6, 7"
         ));
         told.extend(e.rows(&format!(
@@ -8239,7 +8496,7 @@ fn step_since(e: &Estate, after: i64) -> String {
     let entries = e.rows(&format!(
         "SELECT entry || ' ' || COUNT(*) FROM journal
          WHERE seq > {after}
-           AND entry NOT IN ('run_started', 'run_finished', 'report', 'finding_raised')
+           AND entry NOT IN ('run_started', 'run_finished', 'finding_raised')
          GROUP BY entry ORDER BY entry"
     ));
     let raised = e.rows(&format!(
@@ -8288,22 +8545,23 @@ fn a_thing_added_changed_removed_hidden_and_brought_back_at_every_level_is_told_
     // what held it as removed, what cannot be read as not read and never as gone, and what
     // comes back, a project cloned again at the same path among them, as new. The table is what
     // the build before the one table of autorun points told, step for step, but for the digest a
-    // thing had, which its removal journals as its arrival did.
-    let same = |rule: &str| -> Vec<String> {
+    // thing had, which its removal journals as its arrival did, and whether a hook that comes is
+    // executable.
+    let same = |added: usize, rule: &str| -> Vec<String> {
         vec![
-            format!("added 3; {rule} new"),
+            format!("added {added}; {rule} new"),
             format!("changed 1; {rule} changed"),
             format!("removed 3; {rule} gone"),
-            format!("added 3; {rule} new"),
+            format!("added {added}; {rule} new"),
             format!("not_read 1; {rule} not read"),
             "; ".to_string(),
             format!("not_read 1; {rule} not read"),
             format!("removed 3; {rule} gone"),
-            format!("added 3; {rule} new"),
+            format!("added {added}; {rule} new"),
         ]
     };
     let lines = |steps: [&str; 9]| -> Vec<String> { steps.map(String::from).to_vec() };
-    let both = "added 8; autorun.agent-start new, watched.git-hook new";
+    let both = "added 9; autorun.agent-start new, watched.git-hook new";
     let settings = "added 7; autorun.agent-settings new, autorun.agent-settings new";
     let cases: Vec<(Level, Vec<String>)> = vec![
         (
@@ -8337,9 +8595,9 @@ fn a_thing_added_changed_removed_hidden_and_brought_back_at_every_level_is_told_
                 "added 7; watched.login-hook new",
             ]),
         ),
-        (Level::Hook, same("watched.git-hook")),
-        (Level::File, same("watched.shell-profile")),
-        (Level::Folder, same("watched.autostart")),
+        (Level::Hook, same(4, "watched.git-hook")),
+        (Level::File, same(3, "watched.shell-profile")),
+        (Level::Folder, same(3, "watched.autostart")),
         (
             Level::Project,
             lines([
@@ -8361,7 +8619,7 @@ fn a_thing_added_changed_removed_hidden_and_brought_back_at_every_level_is_told_
         (
             Level::GitDir,
             lines([
-                "added 8, place_first_read 1; watched.first-read first read",
+                "added 9, place_first_read 1; watched.first-read first read",
                 "changed 1; watched.git-hook changed",
                 // No longer a checkout: its hook and its server go with its `.git`.
                 "removed 5; ",

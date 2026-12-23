@@ -306,6 +306,10 @@ message Evidence {
 // Since 1.72.0, `watched.trust` names a domain in `about_text`, `trust:machine:<name>/admin`
 // or `trust:machine:<name>/user`. Its `has_digest` is the SHA-256 of the trust settings dump
 // or `none` for a domain without settings. The domain has no file path.
+// Since 1.76.1, `executable` says of a Git hook whether this account may execute it, `yes` or
+// `no`. An entry `changed` from `no` to `yes` is a hook that became executable, as Git needs it
+// to run it; when its content did not change, no `has_content` entry stands beside it. A hook that
+// is no longer executable raises nothing by that alone.
 message PlaceChanged {
   // What its latest occurrence was.
   Change change = 1;
@@ -671,9 +675,10 @@ message PackageRecord {
   // catalogue was never read or is not current, so that not known is never read as off the list.
   optional bool exploited = 5;
   optional string summary_text = 6;
-  // Every release the record names as a fix, over every interval, where it gives them. Some may
-  // be below a release the project declares, so none of them is by itself the release to move
-  // to: that is `first_fixed_text` in `release_fixes`.
+  // Every release the record names as a fix, over every interval, where it gives them; where one
+  // vulnerability comes as several records, as in Go's data, every release any of them names.
+  // Some may be below a release the project declares, so none of them is by itself the release
+  // to move to: that is `first_fixed_text` in `release_fixes`.
   repeated string fixed_text = 7;
   // The first fix of each release of `releases` (in `VulnerablePackage` or `AffectedPackage`)
   // that this record affects and that the core looked for, each release once. An affected

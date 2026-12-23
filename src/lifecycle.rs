@@ -142,9 +142,8 @@ pub const NO_LONGER_READ: &str = "no longer read by this version: ";
 
 /// Retires one kind of one reader (see the top of this file) in every scope that holds live
 /// facts of it, or whose latest reading of it does not say it is retired yet. `r` gives the
-/// reader, the kind, the run and its time; its scope is ignored. Returns the facts closed and
-/// the scopes retired, both 0 once it was done.
-pub fn retire(tx: &Transaction, r: &Reading, why: &str) -> rusqlite::Result<(usize, usize)> {
+/// reader, the kind, the run and its time; its scope is ignored. Once done it does nothing more.
+pub fn retire(tx: &Transaction, r: &Reading, why: &str) -> rusqlite::Result<()> {
     let reason = format!("{NO_LONGER_READ}{why}");
     let scopes: Vec<String> = tx
         .prepare(&format!(
@@ -158,7 +157,6 @@ pub fn retire(tx: &Transaction, r: &Reading, why: &str) -> rusqlite::Result<(usi
         ))?
         .query_map(params![r.reader, r.kind, reason], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut closed = 0;
     for scope in &scopes {
         let here = Reading { scope, ..*r };
         for ((subject, predicate), objects) in load(tx, &here, "live")? {
@@ -169,7 +167,6 @@ pub fn retire(tx: &Transaction, r: &Reading, why: &str) -> rusqlite::Result<(usi
                     params![r.at, r.run_id, id],
                 )?;
             }
-            closed += objects.len();
             crate::store::journal_event(
                 tx,
                 &here,
@@ -185,32 +182,26 @@ pub fn retire(tx: &Transaction, r: &Reading, why: &str) -> rusqlite::Result<(usi
         }
         crate::store::put_coverage(tx, &here, "none", Some(&reason), &Gap::of(Cause::NoReader))?;
     }
-    Ok((closed, scopes.len()))
+    Ok(())
 }
 
 /// How many facts were set aside as no longer read, each with a journal entry `retired`, since
 /// the check before `run_id`: by that check, and by every watcher's reading in between, which
-/// prints no line a person reads. Of `reader` alone, or of every reader. The window is the
-/// journal after the last `report` entry before the check started, up to the check's own last
-/// entry, so it is the same while the check runs and after it. Facts are counted one by one,
-/// as `retire` counts them.
-pub fn set_aside(
-    conn: &rusqlite::Connection,
-    run_id: &str,
-    reader: Option<&str>,
-) -> rusqlite::Result<u64> {
+/// prints no line a person reads. The window is the journal after the last `run_finished` entry
+/// before the check started, up to the check's own last entry. Facts are counted one by one.
+pub fn set_aside(conn: &rusqlite::Connection, run_id: &str) -> rusqlite::Result<u64> {
     conn.query_row(
         "SELECT COUNT(*) FROM assertion a
          JOIN (SELECT DISTINCT run_id, reader, scope, kind, subject, predicate FROM journal
-               WHERE entry = 'retired' AND (?2 IS NULL OR reader = ?2)
+               WHERE entry = 'retired'
                  AND seq > COALESCE((SELECT seq FROM journal
-                                     WHERE entry = 'report'
+                                     WHERE entry = 'run_finished'
                                        AND seq < (SELECT MIN(seq) FROM journal WHERE run_id = ?1)
                                      ORDER BY seq DESC LIMIT 1), 0)
                  AND seq <= (SELECT MAX(seq) FROM journal WHERE run_id = ?1)) j
            ON a.subject = j.subject AND a.predicate = j.predicate AND a.reader = j.reader
           AND a.scope = j.scope AND a.kind = j.kind AND a.retracted_by = j.run_id",
-        params![run_id, reader],
+        [run_id],
         |row| row.get::<_, i64>(0),
     )
     .map(|n| n as u64)
@@ -301,8 +292,7 @@ mod tests {
             at: 200,
             observed_at: 200,
         };
-        let (closed, scopes) = retire(&tx, &r, "removed from table").unwrap();
-        assert_eq!((closed, scopes), (1, 1));
+        retire(&tx, &r, "removed from table").unwrap();
         let (at, strings, opts): (i64, [String; 7], [Option<String>; 3]) = tx
             .query_row(
                 "SELECT at, run_id, entry, reader, scope, kind, subject, predicate,
@@ -347,5 +337,60 @@ mod tests {
                 Some("no longer read by this version: removed from table".to_string()),
             ]
         );
+    }
+    #[test]
+    fn what_a_check_set_aside_is_counted_from_the_end_of_the_check_before_it_in_any_store() {
+        // The check before was written by this build, or by an earlier one, which wrote a line of
+        // its own (`report`) before its end: what it set aside is never counted again.
+        for earlier in [&["run_finished"][..], &["report", "run_finished"]] {
+            let dir = crate::common::Scratch::new("lifecycle-set-aside");
+            let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+            let tx = conn.transaction().unwrap();
+            let scope = "machine:mac";
+            crate::store::put_entity(&tx, scope).unwrap();
+            let set_aside_in = |run_id: &str, files: &[&str]| {
+                for file in files {
+                    let subject = format!("file:machine:mac/{file}");
+                    crate::store::put_entity(&tx, &subject).unwrap();
+                    tx.execute(
+                        "INSERT INTO assertion (layer, subject, predicate, object, reader, scope,
+                                                kind, source_ref, basis, observed_at, run_id)
+                         VALUES ('live', ?1, 'has_content', 'sha256:abc', ?2, ?3, ?4, 's',
+                                 'observed', 100, 'r0')",
+                        params![
+                            subject,
+                            crate::watched::READER,
+                            scope,
+                            crate::watched::PROFILE_KIND
+                        ],
+                    )
+                    .unwrap();
+                }
+                let r = Reading {
+                    reader: crate::watched::READER,
+                    scope: "",
+                    kind: crate::watched::PROFILE_KIND,
+                    run_id,
+                    at: 200,
+                    observed_at: 200,
+                };
+                retire(&tx, &r, "removed from table").unwrap();
+            };
+            let note = |run_id: &str, entry: &str| {
+                crate::store::journal_note(&tx, 200, run_id, entry, "").unwrap();
+            };
+            note("r1", "run_started");
+            set_aside_in("r1", &["a", "b"]);
+            for entry in earlier {
+                note("r1", entry);
+            }
+            assert_eq!(set_aside(&tx, "r1").unwrap(), 2);
+            // A watcher's reading in between is told by the next check.
+            set_aside_in("watch-1", &["c"]);
+            note("r2", "run_started");
+            set_aside_in("r2", &["d", "e", "f"]);
+            note("r2", "run_finished");
+            assert_eq!(set_aside(&tx, "r2").unwrap(), 4, "{earlier:?}");
+        }
     }
 }

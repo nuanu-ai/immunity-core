@@ -502,6 +502,8 @@ fn every_command_explains_how_to_proceed_with_a_missing_or_older_store() {
                 "none",
                 "--osv-pypi-input",
                 "none",
+                "--osv-go-input",
+                "none",
             ],
             3,
         ),

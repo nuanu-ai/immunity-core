@@ -344,7 +344,12 @@ fn a_feed_is_said_matched_when_some_kind_of_lockfile_of_its_ecosystem_is_read() 
         .collect();
     assert_eq!(
         matched,
-        [("crates.io", true), ("npm", true), ("PyPI", true)]
+        [
+            ("crates.io", true),
+            ("npm", true),
+            ("PyPI", true),
+            ("Go", true)
+        ]
     );
 }
 
@@ -403,23 +408,10 @@ fn state_and_message_derive_needs_answered_and_evidence_from_one_findings_load()
     tx.commit().unwrap();
 
     let st = state(&conn, &dir, &dir, now).unwrap();
-    let open_ids: Vec<&str> = st.needs.items.iter().map(|i| i.id.as_str()).collect();
-    let expected_open: Vec<String> = findings::needs(&conn, now)
-        .unwrap()
-        .items
-        .into_iter()
-        .map(|i| i.id)
-        .collect();
-    assert_eq!(open_ids, expected_open);
+    let open_ids: Vec<&str> = st.needs.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(open_ids, ["f-pkg", "f-open"]);
     let answered_ids: Vec<&str> = st.answered.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(answered_ids, ["f-ans-b", "f-ans-a"]);
-    let expected_answered: Vec<String> = findings::answered(&conn, now)
-        .unwrap()
-        .into_iter()
-        .map(|i| i.id)
-        .collect();
-    assert_eq!(answered_ids, expected_answered);
-
     let msg = message(Some(&conn), Some(&st), false, &store, now).unwrap();
     let look = msg.needs_a_look.as_ref().unwrap();
     assert_eq!(look.total, 2);
