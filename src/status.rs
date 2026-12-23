@@ -400,8 +400,8 @@ struct Journaled {
     hook_still_active: bool,
 }
 
-/// The differences of one run, or of every run, oldest first, from one reader or all, each
-/// with whether it is a first reading.
+/// The differences of one run, or of every run, oldest first, from all readers or from one and
+/// the reader of whether hooks are executable, each with whether it is a first reading.
 fn journaled(
     conn: &Connection,
     run_id: Option<&str>,
@@ -421,7 +421,7 @@ fn journaled(
         "SELECT at, run_id, entry, reader, scope, kind, subject, predicate, old_value, new_value,
                 seq, text IN (?3, ?4), text IN (?5, ?6)
          FROM journal
-         WHERE {where_run_and_entry} AND (?2 IS NULL OR reader = ?2)
+         WHERE {where_run_and_entry} AND (?2 IS NULL OR reader IN (?2, ?7))
          ORDER BY seq"
     ))?;
     let rows = stmt.query_map(
@@ -431,7 +431,8 @@ fn journaled(
             store::FIRST_READING,
             store::READ_FIRST,
             watched::HOOK_STILL_ACTIVE,
-            watched::HOOK_ALREADY_WATCHED
+            watched::HOOK_ALREADY_WATCHED,
+            watched::HOOK_READER
         ],
         |r| {
             let reader: Option<String> = r.get(3)?;
@@ -499,8 +500,8 @@ fn path_of(id: &str) -> &str {
 }
 
 /// Every change of a watched place, oldest first. A file that appears is new, one that
-/// disappears is gone, and one whose content or link target was replaced is changed unless
-/// it is new in the same run.
+/// disappears is gone, and one whose content or link target was replaced, or a hook that became
+/// executable, is changed unless it is new in the same run.
 fn file_changes(
     conn: &Connection,
     base: &Baselines,
@@ -526,6 +527,13 @@ fn file_changes(
             // digest it had (`watched::content_gone`): that is not a change of the file.
             ("added" | "changed", "has_content" | "links_to") | ("removed", "links_to")
                 if !new.contains(&(e.run_id.as_str(), e.scope.as_str())) =>
+            {
+                ("changed", &e.scope, kind_of.get(&e.scope).cloned())
+            }
+            // The same of a hook that became executable: one that came back in this run is new.
+            ("changed", watched::EXECUTABLE)
+                if e.new.as_deref() == Some(watched::YES)
+                    && !new.contains(&(e.run_id.as_str(), e.scope.as_str())) =>
             {
                 ("changed", &e.scope, kind_of.get(&e.scope).cloned())
             }

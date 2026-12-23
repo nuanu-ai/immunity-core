@@ -863,7 +863,7 @@ fn a_watchers_reading_settles_its_own_removals_and_never_those_of_places_it_did_
     let read = read_now(&w, &folder, Some(&[agents].into()), &mut Default::default());
     assert_eq!(
         (read["gone"].as_u64(), live(agent), live(hook)),
-        (Some(1), 0, 3)
+        (Some(1), 0, 4)
     );
     let read = read_now(&w, &folder, Some(&[hooks].into()), &mut Default::default());
     assert_eq!((read["gone"].as_u64(), live(hook)), (Some(1), 0));

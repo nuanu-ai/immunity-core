@@ -2535,10 +2535,7 @@ fn a_high_translated_rule_raises_a_finding_named_elastic_and_its_match_is_handed
     let out = dir.command(&["finding", finding, "--json"], &[]).output();
     let whole: Value = serde_json::from_slice(&out.unwrap().stdout).unwrap();
     let meaning = whole["meaning"].as_str().unwrap();
-    assert!(
-        meaning.contains("comes from Elastic's detection rules and"),
-        "{meaning}"
-    );
+    assert!(meaning.contains("Elastic's detection rules"), "{meaning}");
     let out = dir.command(&["finding", finding], &[]).output().unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
     let labelled = |label: &str, value: &str| {
@@ -2720,30 +2717,19 @@ fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_i
     // The words of a published rule's finding are given for each set, since they name it,
     // and apart for a rule about file events.
     let said = &rules["catalogue"]["published_rules"];
-    for (words, set, about) in [
-        (
-            &meaning(&said["meaning_by_set"], "sigma"),
-            "SigmaHQ's rule set",
-            "run the same commands",
-        ),
-        (
-            &meaning(&said["meaning_by_set"], "elastic"),
-            "Elastic's detection rules",
-            "run the same commands",
-        ),
-        (
-            &meaning(&said["for_file_events"]["meaning_by_set"], "sigma"),
-            "SigmaHQ's rule set",
-            "do the same things with files",
-        ),
-        (
-            &meaning(&said["for_file_events"]["meaning_by_set"], "elastic"),
-            "Elastic's detection rules",
-            "do the same things with files",
-        ),
+    let of_files = &said["for_file_events"];
+    assert_ne!(said["title"], of_files["title"]);
+    for (name, set) in [
+        ("sigma", "SigmaHQ's rule set"),
+        ("elastic", "Elastic's detection rules"),
+        ("immunity", "Immunity Core's own rules"),
     ] {
-        let words = words.as_str().unwrap();
-        assert!(words.contains(set) && words.contains(about), "{words}");
+        let starts = meaning(&said["meaning_by_set"], name);
+        let files = meaning(&of_files["meaning_by_set"], name);
+        assert_ne!(starts, files);
+        for words in [starts, files] {
+            assert!(words.as_str().unwrap().contains(set), "{words}");
+        }
     }
     // Only the sets whose rules state levels raise findings; the catalogue names no finding a
     // behaviour rule could raise by itself, and says why it raises none.

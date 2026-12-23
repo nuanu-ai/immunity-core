@@ -2633,6 +2633,10 @@ pub mod evidence {
 /// Since 1.72.0, `watched.trust` names a domain in `about_text`, `trust:machine:<name>/admin`
 /// or `trust:machine:<name>/user`. Its `has_digest` is the SHA-256 of the trust settings dump
 /// or `none` for a domain without settings. The domain has no file path.
+/// Since 1.76.1, `executable` says of a Git hook whether this account may execute it, `yes` or
+/// `no`. An entry `changed` from `no` to `yes` is a hook that became executable, as Git needs it
+/// to run it; when its content did not change, no `has_content` entry stands beside it. A hook that
+/// is no longer executable raises nothing by that alone.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]

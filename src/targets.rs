@@ -397,6 +397,7 @@ pub fn read(
             watched_as,
             content,
             link,
+            executable: None,
             bytes,
         });
     }
@@ -825,6 +826,7 @@ mod tests {
             watched_as: watched::AUTOSTART,
             content: Content::Hash("sha256:00".to_string()),
             link: None,
+            executable: None,
             bytes: Some(std::sync::Arc::from(agent.into_bytes())),
         });
         let mut places = Look::default();
@@ -833,6 +835,7 @@ mod tests {
             watched_as: watched::AUTOSTART,
             content: Content::Unread(Cause::NotGiven, "not looked into".to_string(), None),
             link: None,
+            executable: None,
             bytes: None,
         });
         let others = [&items, &places];
@@ -880,6 +883,7 @@ mod tests {
                 attributes: None,
             }),
             link: None,
+            executable: None,
             bytes: None,
         });
         t.settle(&tx, "example-mac", &roots, &mut look, &[])
@@ -905,6 +909,7 @@ mod tests {
                 watched_as: watched::AUTOSTART,
                 content: Content::Hash("sha256:00".to_string()),
                 link: None,
+                executable: None,
                 bytes: Some(std::sync::Arc::from(agent.into_bytes())),
             });
         }
@@ -1073,6 +1078,7 @@ mod tests {
                 watched_as: watched::AUTOSTART,
                 content: Content::Hash("sha256:00".to_string()),
                 link: None,
+                executable: None,
                 bytes: Some(std::sync::Arc::from(agent.into_bytes())),
             });
         }

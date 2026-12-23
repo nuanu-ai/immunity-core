@@ -617,10 +617,14 @@ fn an_indicator_match_of_a_file_names_the_indicators_it_matched_and_no_process_a
         !text.contains("Connection") && !text.contains("Process"),
         "{text}"
     );
-    assert_eq!(
-        whole["advice"],
-        "Do not open or run what is named here; find out how it got there, and treat this Mac as affected until you know."
-    );
+    let rules = e.json(&["rules"]);
+    let rule = rules["catalogue"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "indicator.match")
+        .unwrap();
+    assert_eq!(whole["advice"], rule["advice"]);
 }
 
 #[test]
