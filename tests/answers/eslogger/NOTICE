@@ -6,6 +6,11 @@ exec.jsonl    sudo eslogger exec create rename deleteextattr > events.jsonl
 create.jsonl    sudo eslogger exec create rename deleteextattr > events.jsonl
 rename.jsonl    sudo eslogger exec create rename deleteextattr > events.jsonl
 deleteextattr.jsonl    sudo eslogger exec create rename deleteextattr > events.jsonl
+btm_launch_item_add.jsonl    sudo eslogger btm_launch_item_add btm_launch_item_remove
 
 The listing ends at xpc_connect. The following echo "exit $?" was a separate command.
-Each JSONL file holds the line for its event selected from events.jsonl.
+Each JSONL file but the last holds the line for its event selected from events.jsonl.
+btm_launch_item_add.jsonl holds five lines of two runs on 22 December 2026, in a disposable guest
+of the same macOS: a property list written into the account's LaunchAgents, one written into
+/Library/LaunchDaemons and an app added to what opens at login through System Events; then an app
+registering an agent from its own bundle, and an app registering itself, with SMAppService.

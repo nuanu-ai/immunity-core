@@ -25,12 +25,13 @@ const GIB: u64 = 1 << 30;
 /// What the log may take once a file is a day old or the newer ones pass it.
 const DEFAULT_CAP: u64 = 2 * GIB;
 const MINUTE: Duration = Duration::from_secs(60);
-const KINDS: [&str; 5] = [
+const KINDS: [&str; 6] = [
     "exec",
     "create",
     "rename",
     "deleteextattr",
     "gatekeeper_user_override",
+    "btm_launch_item_add",
 ];
 
 struct Settings {

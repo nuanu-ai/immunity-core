@@ -169,7 +169,7 @@ impl Log {
         std::fs::create_dir_all(collects.parent().unwrap()).unwrap();
         std::fs::write(
             &collects,
-            r#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
+            r#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add"]"#,
         )
         .unwrap();
         Self { _dir: dir, root }

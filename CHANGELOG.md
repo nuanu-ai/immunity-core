@@ -8,6 +8,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Added
 
+- An app added to what opens at login, and a background helper an app registers from its own bundle, raise a finding when macOS tells of them: Immunity Events records the event `btm_launch_item_add`, and the first rule of Immunity Core's own, `immunity:b8ea9fae-fa67-4e7b-b220-1592b1f242f2` (T1547.015, T1543.001, T1543.004, high), reads it. A property list in a launch folder is told as before, by the watched places alone. `immunity matches` and `immunity finding` give the item in the new `FileEvent.launch_item`: its type, what it starts, the app that registered it and who asked, with their signers. Each item has a finding of its own, and an answer covers that item only. An earlier collector, or a macOS without the event, is named in `kinds_not_collected`, and the rule is not counted as watching there. Contract 1.78.0.
 - A full check tells of a local account that is no longer among this Mac's accounts (`accounts.gone`, T1531, low severity, low confidence) and an account other than root that gains the number 0 (`accounts.root-number`, T1136.001, high severity, medium confidence). Contract 1.73.0.
 - Codex's settings that run something are compared by key, as the other agents' are: the hooks, MCP servers, plugins and `shell_environment_policy.set` of `.codex/config.toml` and the hooks of `.codex/hooks.json` in a project and in the home folder, and in the home folder also `notify`, a model provider's `auth` and `gateway_oauth`, `otel.headers_helper`, and where plugin marketplaces come from. One of these added or changed raises `autorun.agent-start` or `autorun.agent-settings`; a change elsewhere in the file, or trusting a hook in Codex, raises nothing.
 - A Git hook that was there and not executable, and becomes executable with the same bytes, raises `watched.git-hook`, from a check and from the watcher: Git runs a hook only when it is executable. The finding rests on an `executable` entry from `no` to `yes`. After the update, whether the hooks already known are executable is taken in without a word. Contract 1.76.1.
@@ -22,6 +23,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 ### Changed
 
 - The `meaning` and `advice` of every finding are shorter and in plain words: one sentence on when it is usual and when it is not, and at most two on what to do. They name no command and no longer say to mark a finding seen or expected. Titles are unchanged.
+
+### Changed
+
+- `immunity rules --all` in its text says of each rule checked in full that does not watch on this Mac why it does not, as the page of rules does. Before, it read only `in full`.
 
 ### Fixed
 

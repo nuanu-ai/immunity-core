@@ -1198,6 +1198,36 @@ fn a_row_of_a_gone_project_shows_a_deleted_tag_with_its_label_and_keeps_counts_u
 }
 
 #[test]
+fn an_item_set_to_start_by_itself_is_drawn_with_its_path_and_the_app_that_added_it_escaped() {
+    let process = |path: &str| {
+        Some(v1::Process {
+            executable_text: path.into(),
+            ..Default::default()
+        })
+    };
+    let event = v1::Event {
+        body: Some(v1::event::Body::FileEvent(v1::FileEvent {
+            action: v1::FileAction::BtmLaunchItemAdd as i32,
+            path_text: "/Applications/Invented<b>.app".into(),
+            instigator: process("/invented/daemon"),
+            launch_item: Some(v1::LaunchItem {
+                r#type: v1::LaunchItemType::App as i32,
+                instigator: process("/invented/service"),
+                app: process("/invented/app<b>"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })),
+    };
+    let facts = super::event_facts(&event, 1_791_000_060);
+    let drawn = |text: &str| facts.iter().any(|(_, v)| v.contains(text));
+    assert!(drawn("/Applications/Invented&lt;b&gt;.app"), "{facts:?}");
+    assert!(drawn("/invented/app&lt;b&gt;"), "{facts:?}");
+    assert!(!drawn("/invented/daemon"), "{facts:?}");
+    assert!(!drawn("/invented/service"), "{facts:?}");
+}
+
+#[test]
 fn rare_file_event_actions_draw_their_own_words_and_escaped_attribute() {
     let now = 1_791_000_060;
     let del_ev = v1::Event {

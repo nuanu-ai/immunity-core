@@ -2,7 +2,7 @@
 // (`matches.proto`) and a finding of a published rule (`findings.proto`) give them. Version 1 of
 // the contract; how a message is read is in `common.proto`.
 //
-// Values that will be added. A reader meets values of `FileAction`, `ParentFound`, `ParentCause`
+// Values that will be added. A reader meets values of `FileAction`, `LaunchItemType`, `ParentFound`, `ParentCause`
 // and of a rule's `Level`, and cases of `Event`'s `body`, that it does not know: the core adds
 // them within version 1. It
 // treats one it does not know as something it cannot judge; a rule's level it does not know it
@@ -284,15 +284,16 @@ message Cut {
   uint64 length = 3;
 }
 
-// A file event: a `create`, `rename`, `deleteextattr` or `gatekeeper_user_override` message from
-// `eslogger`, as the collector keeps it.
+// A file event: a `create`, `rename`, `deleteextattr`, `gatekeeper_user_override` or
+// `btm_launch_item_add` message from `eslogger`, as the collector keeps it.
 message FileEvent {
   // As in ProgramStart.
   optional int64 happened_at = 1;
   optional uint32 happened_nanos = 2;
   FileAction action = 3;
   // The file created, where a renamed file went, the file whose extended attribute was removed,
-  // or the file whose Gatekeeper check was overridden. Whole.
+  // the file whose Gatekeeper check was overridden, or the item added to what starts by itself,
+  // from its URL. Whole.
   string path_text = 4;
   // Where a renamed file was. Absent for any other action.
   optional string source_text = 5;
@@ -308,6 +309,42 @@ message FileEvent {
   optional string path_checkout_id_text = 8;
   // The checkout containing `source_text`, as in `Event`. Since 1.74.0.
   optional string source_checkout_id_text = 9;
+  // The item added to what starts by itself, for `btm_launch_item_add`. Absent for any other
+  // action. Since 1.78.0.
+  LaunchItem launch_item = 10;
+}
+
+// An app or a background helper macOS was asked to start by itself: `item` of a
+// `btm_launch_item_add` and what stands beside it. Since 1.78.0.
+message LaunchItem {
+  LaunchItemType type = 1;
+  // It is a property list in a launch folder, and not registered by an app.
+  bool legacy = 2;
+  // A management profile manages it.
+  optional bool managed = 3;
+  // The account it is for, by its user id; 4294967294 is nobody.
+  optional int64 user_id = 4;
+  // The program it starts, `executable_path`, absolute where the app is given. macOS gives none
+  // for an app opened at login. Whole.
+  optional string program_text = 5;
+  // Its URL and the URL of the app it belongs to, as the event gives them. A relative
+  // `item_url_text` is relative to `app_url_text`; `FileEvent.path_text` is its path. Whole.
+  string item_url_text = 6;
+  optional string app_url_text = 7;
+  // The process that asked for it to be added, often a service of macOS that asks for others,
+  // and the app that registered it: of each its program and its signer's ids alone.
+  Process instigator = 8;
+  Process app = 9;
+}
+
+// What starts by itself, as `es_btm_item_type_t` of Endpoint Security names it. Since 1.78.0.
+enum LaunchItemType {
+  LAUNCH_ITEM_TYPE_UNSPECIFIED = 0;
+  LAUNCH_ITEM_TYPE_USER_ITEM = 1;
+  LAUNCH_ITEM_TYPE_APP = 2;
+  LAUNCH_ITEM_TYPE_LOGIN_ITEM = 3;
+  LAUNCH_ITEM_TYPE_AGENT = 4;
+  LAUNCH_ITEM_TYPE_DAEMON = 5;
 }
 
 // What happened to a file, as `eslogger` names the event. `UNSPECIFIED`, or a value the reader
@@ -320,4 +357,6 @@ enum FileAction {
   FILE_ACTION_DELETEEXTATTR = 3;
   // A Gatekeeper user override on a file (`gatekeeper_user_override`). Since 1.58.0.
   FILE_ACTION_GATEKEEPER_USER_OVERRIDE = 4;
+  // An item added to what starts by itself (`btm_launch_item_add`). Since 1.78.0.
+  FILE_ACTION_BTM_LAUNCH_ITEM_ADD = 5;
 }

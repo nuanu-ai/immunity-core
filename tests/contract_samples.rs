@@ -317,13 +317,8 @@ fn prepare(mac: &Mac) -> String {
         system.join(TIDY),
     )
     .unwrap();
-    let extracted = Command::new("/usr/bin/plutil")
-        .args(["-extract", "ProgramArguments", "json", "-o"])
-        .arg(system.join(COLLECTS))
-        .arg(system.join(PLIST))
-        .status()
-        .unwrap();
-    assert!(extracted.success());
+    // Every kind recorded, as Immunity Events records them.
+    std::fs::write(system.join(COLLECTS), common::cached_collects()).unwrap();
     let log = format!("system/{LOG}/exec-20261004T00.jsonl");
     mac.put(&log, &padding(1));
     log
@@ -492,6 +487,10 @@ esac
     // The answers: the status, and each finding whole, one of each kind of evidence.
     let mut answers: BTreeMap<String, Value> = BTreeMap::new();
     let status = mac.json(&["status"]);
+    // An app that registered a background helper of its own, as macOS gave it.
+    let items = include_str!("../rules/immunity/launch_item_registered.fires.jsonl");
+    mac.append(&log, &format!("{}\n", items.lines().nth(1).unwrap()));
+    mac.run();
     for f in mac.json(&["findings", "--all"])["findings"]
         .as_array()
         .unwrap()
@@ -505,7 +504,11 @@ esac
                 .is_some_and(|e| !e.is_empty())
                 || v["evidence"]["indicator_matched"]["process"].is_object()
         };
-        let name = format!("finding-{}.json", kind(&one));
+        let event = &one["evidence"]["published_rule_matched"]["events"][0]["file_event"];
+        let name = match event["launch_item"].is_object() {
+            true => "finding-launch_item.json".to_string(),
+            false => format!("finding-{}.json", kind(&one)),
+        };
         if answers
             .get(&name)
             .is_none_or(|had| !events(had) && events(&one))
@@ -523,6 +526,7 @@ esac
         "no finding of {found:?}: {:?}",
         answers.keys()
     );
+    assert!(answers.contains_key("finding-launch_item.json"));
     // The password is in no answer; each place it was is cut, and listed as cut.
     for (name, v) in &answers {
         assert!(!v.to_string().contains(&password()), "{name}");
@@ -735,13 +739,8 @@ fn a_client_reads_a_process_history_sample_with_values_of_real_size() {
         system.join(PLIST),
     )
     .unwrap();
-    let extracted = Command::new("/usr/bin/plutil")
-        .args(["-extract", "ProgramArguments", "json", "-o"])
-        .arg(system.join(COLLECTS))
-        .arg(system.join(PLIST))
-        .status()
-        .unwrap();
-    assert!(extracted.success());
+    // Every kind recorded, as Immunity Events records them.
+    std::fs::write(system.join(COLLECTS), common::cached_collects()).unwrap();
     let start_iso = "2026-10-04T01:00:01.123456Z";
     let start_micros = "1791075601123456";
     let history_log = format!("system/{LOG}/exec-20261004T010000-20261004T010000.jsonl");

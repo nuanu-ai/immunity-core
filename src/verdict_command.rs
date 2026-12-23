@@ -433,7 +433,7 @@ pub(crate) fn taken(
     // Everything that can refuse is checked first against the store opened for reading only, so
     // a refused verdict records nothing: it makes no store of a file and gives none an id. A store
     // of a published older format is migrated by that opening, as by any command's.
-    let line = {
+    let of = {
         let read = store::open_read_only(&args.store)?;
         this_store(&read, &sent)?;
         // A verdict sent again under its id gets its first answer before anything else can
@@ -446,7 +446,7 @@ pub(crate) fn taken(
     };
     // A short write, as every command that writes a little writes.
     store::write(&args.store, store::LOCK_WAIT, store::open, |tx| {
-        record(tx, &sent, line, now, &run_id)
+        record(tx, &sent, of, now, &run_id)
     })
 }
 
@@ -454,7 +454,7 @@ pub(crate) fn taken(
 fn record(
     tx: &Transaction,
     sent: &Sent,
-    line: Option<Line>,
+    of: Option<Match>,
     now: i64,
     run_id: &str,
 ) -> Result<v1::VerdictRecorded, Refusal> {
@@ -467,6 +467,7 @@ fn record(
     if let Some(earlier) = earlier {
         return answer(tx, earlier, true, now);
     }
+    let (line, went) = of.map_or((None, None), |m| (Some(m.line), m.finding));
     let (named, position, rule) = sent.named();
     let (reason, case) = sent.kept();
     let verdict_id = sent.verdict_id.as_deref();
@@ -507,9 +508,19 @@ fn record(
                     (rule, about)
                 }
                 About::Match { rule, .. } => {
-                    let machine = crate::this_machine_or_named(tx)?;
-                    store::put_entity(tx, &machine)?;
-                    (rule.clone(), machine)
+                    // What the core's own finding of the match is about. A match that went to
+                    // none is about what its event says, and with no event left, the Mac.
+                    let about = match (&went, &line) {
+                        (Some(id), _) => {
+                            tx.query_row("SELECT about FROM finding WHERE id = ?1", [id], |r| {
+                                r.get(0)
+                            })?
+                        }
+                        (None, Some(Line::Read(e))) => e.about(&crate::this_machine_or_named(tx)?),
+                        (None, _) => crate::this_machine_or_named(tx)?,
+                    };
+                    store::put_entity(tx, &about)?;
+                    (rule.clone(), about)
                 }
             };
             let (finding, raised) = findings::occur(
@@ -584,16 +595,23 @@ enum Line {
     Gone,
 }
 
+/// A match a verdict names: what the log gave of it, and the finding its row of the record went
+/// to, when the row is there and its rule raises one.
+struct Match {
+    line: Line,
+    finding: Option<String>,
+}
+
 /// What can refuse a verdict once the store is open and the verdict is not one recorded under
 /// its id: a finding the store does not hold, a match the log does not hold. It writes nothing.
-/// A match gives back what the log holds of it; a finding, nothing.
+/// A match gives back what the log and the record hold of it; a finding, nothing.
 fn check(
     conn: &Connection,
     args: &VerdictArgs,
     rules: &Rules,
     sent: &Sent,
     now: i64,
-) -> Result<Option<Line>, Refusal> {
+) -> Result<Option<Match>, Refusal> {
     match &sent.about {
         About::Finding(id) => {
             let known = findings::all(conn, now)?.iter().any(|f| f.id == *id);
@@ -633,7 +651,7 @@ fn checked_match(
     rule: &str,
     kind: Kind,
     now: i64,
-) -> Result<Line, Refusal> {
+) -> Result<Match, Refusal> {
     let no_match = |detail: String| {
         refused(
             "no_such_match",
@@ -667,13 +685,16 @@ fn checked_match(
     // line the core has not read yet cannot be in any of this store's answers.
     let Some(row) = events::recorded(conn, &at, rule)? else {
         return match events::generation(conn, &at)? {
-            events::Generation::Went => gone(),
+            events::Generation::Went => gone().map(|line| Match {
+                line,
+                finding: None,
+            }),
             _ => Err(no_match(format!(
                 "the record holds no match of {rule} at {position}"
             ))),
         };
     };
-    match events::at_line(&args.system_root, &at, row.inode, &row.line) {
+    let line = match events::at_line(&args.system_root, &at, row.inode, &row.line) {
         // A start is kept with the parent the record kept with the match, its arguments read
         // again from its own line, as `immunity matches` gives them.
         Ok(AtLine::Event(mut event, _)) => {
@@ -684,11 +705,15 @@ fn checked_match(
                 row.responsible.as_ref(),
             )
             .map_err(|why| Refusal::of("log_unreadable", UNREADABLE, why, 1))?;
-            Ok(Line::Read(event))
+            Line::Read(event)
         }
-        Ok(AtLine::Gone | AtLine::NoLine) => gone(),
-        Err(why) => Err(Refusal::of("log_unreadable", UNREADABLE, why, 1)),
-    }
+        Ok(AtLine::Gone | AtLine::NoLine) => gone()?,
+        Err(why) => return Err(Refusal::of("log_unreadable", UNREADABLE, why, 1)),
+    };
+    Ok(Match {
+        line,
+        finding: row.finding,
+    })
 }
 
 const UNREADABLE: &str =

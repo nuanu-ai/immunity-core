@@ -430,7 +430,8 @@ fn each_run_keeps_sequence_gaps_and_discovers_the_kinds_again() {
             "exec",
             "create",
             "rename",
-            "deleteextattr"
+            "deleteextattr",
+            "btm_launch_item_add"
         ])
     );
     let starts = stand.starts();
@@ -445,20 +446,26 @@ fn each_run_keeps_sequence_gaps_and_discovers_the_kinds_again() {
             "create",
             "rename",
             "deleteextattr",
-            "gatekeeper_user_override"
+            "gatekeeper_user_override",
+            "btm_launch_item_add"
         ]
     );
-    assert_eq!(kinds[1], &kinds[0][..4]);
+    let without: Vec<_> = (kinds[0].iter())
+        .filter(|k| **k != "gatekeeper_user_override")
+        .copied()
+        .collect();
+    assert_eq!(kinds[1], without);
 }
 
 #[test]
-fn the_four_real_events_match_immunity_filter_in_files_only_the_owner_can_read() {
+fn the_real_events_match_immunity_filter_in_files_only_the_owner_can_read() {
     let mut stand = Stand::new();
     let input = concat!(
         include_str!("answers/eslogger/exec.jsonl"),
         include_str!("answers/eslogger/create.jsonl"),
         include_str!("answers/eslogger/rename.jsonl"),
         include_str!("answers/eslogger/deleteextattr.jsonl"),
+        include_str!("answers/eslogger/btm_launch_item_add.jsonl"),
     );
     fs::write(stand.dir.join("emit"), input).unwrap();
     fs::write(stand.dir.join("wait"), []).unwrap();
@@ -470,7 +477,7 @@ fn the_four_real_events_match_immunity_filter_in_files_only_the_owner_can_read()
         stand
             .logs()
             .first()
-            .is_some_and(|path| fs::read_to_string(path).unwrap().lines().count() == 4)
+            .is_some_and(|path| fs::read_to_string(path).unwrap().lines().count() == 9)
     });
     let file = &stand.logs()[0];
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);

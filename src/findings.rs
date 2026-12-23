@@ -1806,9 +1806,9 @@ pub fn journal_seq(conn: &Connection) -> rusqlite::Result<i64> {
 ///
 /// One exemption, by what the answer says. `seen` says the person looked at what is there, so
 /// anything that joined since refuses it. `expected` says more of this is expected, and quiets
-/// every later match of the rule until the mark ends: a match of the finding's own rule that
-/// joined between the read and the answer is no different from one a second after it, and does
-/// not refuse it. Everything else still does, a verdict first of all: it is another party's
+/// every later match of the rule about the same thing until the mark ends: a match of the
+/// finding's own rule that joined between the read and the answer is no different from one a
+/// second after it, and does not refuse it. Everything else still does, a verdict first of all: it is another party's
 /// statement about the thing, not more of the same. `reopen` is checked as `seen` is.
 pub fn unchanged(
     tx: &Transaction,
@@ -1842,7 +1842,7 @@ pub fn unchanged(
                  OR EXISTS (SELECT 1 FROM verdict WHERE finding = ?1 AND journal > ?2)
                  OR (?3 AND EXISTS (SELECT 1 FROM journal j JOIN finding f ON f.id = ?1
                                      WHERE j.seq > ?2 AND j.entry = 'matched'
-                                       AND j.kind = f.rule))",
+                                       AND j.kind = f.rule AND j.subject = f.about))",
             params![id, seq, matches_join],
             |r| r.get(0),
         )?;
@@ -2256,11 +2256,13 @@ pub fn kind_title(kind: &str) -> &str {
 
 /// The title for a person of a published file rule's finding, by the file event kinds the rule
 /// reads: `"Extended attribute removed"` for `deleteextattr`, `"Gatekeeper override"` for
-/// `gatekeeper_user_override`, and `"File created or renamed"` otherwise.
+/// `gatekeeper_user_override`, `"Set to start by itself"` for `btm_launch_item_add`, and
+/// `"File created or renamed"` otherwise.
 pub fn file_kind_title(file_kinds: crate::events::FileKinds) -> &'static str {
     match file_kinds {
         crate::events::FILE_DELETEEXTATTR => "Extended attribute removed",
         crate::events::FILE_GATEKEEPER_OVERRIDE => "Gatekeeper override",
+        crate::events::FILE_LAUNCH_ITEM => "Set to start by itself",
         _ => kind_title(PUBLISHED_FILE_KIND),
     }
 }
@@ -2337,6 +2339,19 @@ pub fn sequence_words(source: &crate::sigma::Source) -> Words {
     }
 }
 
+/// The words for a finding of a rule about items added to what starts by itself, which are no
+/// files a person would look at: what was added, by whom, and where macOS lets them take it out.
+const LAUNCH_ITEM_WORDS: Words = Words {
+    title: Cow::Borrowed("An app or a background helper was set to start by itself on this Mac."),
+    short: Cow::Borrowed("App or helper set to start by itself"),
+    meaning: Cow::Borrowed(
+        "Many apps set this up to update themselves or to run in the background, and malicious software does the same to come back after a restart.",
+    ),
+    advice: Cow::Borrowed(
+        "If you installed or opened this app just before, it is likely the app's own. If not, turn the item off in System Settings, General, Login Items & Extensions, or ask your agent to look into it.",
+    ),
+};
+
 /// The meanings of a set's findings, for a rule about program starts, about file events and
 /// a sequence rule, each naming the set.
 fn meanings(source: &crate::sigma::Source) -> [Cow<'static, str>; 3] {
@@ -2353,6 +2368,9 @@ fn published_kind_and_words(
 ) -> (&'static str, Words) {
     let (starts, files) = published_words(m.source);
     let (kind, words) = match l.kind {
+        Some(crate::sigma::Kind::File) if l.file_kinds == crate::events::FILE_LAUNCH_ITEM => {
+            (PUBLISHED_FILE_KIND, LAUNCH_ITEM_WORDS)
+        }
         Some(crate::sigma::Kind::File) => (PUBLISHED_FILE_KIND, files),
         _ => (PUBLISHED_KIND, starts),
     };
@@ -3196,6 +3214,7 @@ mod tests {
             crate::verdict::WORDS,
             crate::verdict::WORDS_EVENT_GONE,
             super::KEPT_WORDS,
+            super::LAUNCH_ITEM_WORDS,
         ]);
         // A place of any kind that could not be read is listed under a name of its own.
         let mut kinds: Vec<&'static str> = super::rules().iter().map(|r| r.kind).collect();

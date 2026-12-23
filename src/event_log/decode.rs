@@ -1,6 +1,6 @@
 //! The decoder of one line of the log, and the instant an event's time names.
 
-use super::types::{FileEvent, Identity, ProcessStart, Users, Who};
+use super::types::{FileEvent, Identity, LaunchItem, ProcessStart, Signed, Users, Who};
 use super::{FILE_KINDS, IDENTITY, Keeps, SCHEMA_VERSIONS, SCRIPT, SIGNATURE};
 use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
@@ -103,8 +103,7 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
     })
 }
 
-/// The file event a `create`, `rename`, `deleteextattr` or `gatekeeper_user_override` line
-/// describes, as the filter writes it, or `None` when a part it needs is missing or is not an
+/// The file event a line of one of `FILE_KINDS` describes, as the filter writes it, or `None` when a part it needs is missing or is not an
 /// absolute path: the filter writes such a line for an event whose shape it did not know.
 fn file(
     time: Option<String>,
@@ -114,6 +113,7 @@ fn file(
 ) -> Option<FileEvent> {
     let path = |s: Option<String>| s.filter(|p| p.starts_with('/'));
     let process = process?;
+    let mut launch_item = None;
     let (file_path, source, attribute) = match action {
         "create" => (path(e.destination)?, None, None),
         "rename" => (path(e.destination)?, Some(path(e.source)?), None),
@@ -123,6 +123,11 @@ fn file(
             Some(e.extattr.filter(|a| !a.is_empty())?),
         ),
         "gatekeeper_user_override" => (path(e.file)?, None, None),
+        "btm_launch_item_add" => {
+            let (path, item) = launch(*e.launch?)?;
+            launch_item = Some(Box::new(item));
+            (path, None, None)
+        }
         _ => return None,
     };
     Some(FileEvent {
@@ -131,6 +136,7 @@ fn file(
         path: file_path,
         source,
         attribute,
+        launch_item,
         executable: path(process.executable)?,
         instigator: process.audit_token.into_identity(process.start_time),
         signing_id: process.signing_id,
@@ -142,6 +148,44 @@ fn file(
             (process.has_signing_id, SIGNATURE),
         ]),
     })
+}
+
+/// The path of an item added to what starts by itself, and the item; `None` when its URL gives no
+/// path, or when it does not say whether it is `legacy`, which a rule compares: a rule must not
+/// be quiet about an item whose answer is not known.
+fn launch(e: RawLaunch) -> Option<(String, LaunchItem)> {
+    let signed = |p: Option<RawProcess>| {
+        let p = p?;
+        Some(Signed {
+            executable: p.executable?,
+            signing_id: p.signing_id,
+            team_id: p.team_id,
+        })
+    };
+    let item = e.item?;
+    let item_url = item.item_url?;
+    let path = crate::file_url::path(&item_url, item.app_url.as_deref())?;
+    let app = item.app_url.as_deref();
+    let app = app.and_then(|u| crate::file_url::path(u, None));
+    let program = e.executable_path.filter(|p| !p.is_empty());
+    let program = match (program, app) {
+        // One that leads out of its app is no program of it: the event is not made out.
+        (Some(p), _) if !p.starts_with('/') && crate::file_url::leads_up(&p) => return None,
+        (Some(p), Some(app)) if !p.starts_with('/') => Some(format!("{app}/{p}")),
+        (program, _) => program,
+    };
+    let item = LaunchItem {
+        item_type: item.item_type,
+        legacy: item.legacy?,
+        managed: item.managed,
+        user_id: item.uid,
+        program,
+        item_url,
+        app_url: item.app_url,
+        instigator: signed(e.instigator),
+        app: signed(e.app),
+    };
+    Some((path, item))
 }
 
 /// Which of `KEEPS` a line's collector kept, from the keys the line holds: the filter that keeps
@@ -495,6 +539,49 @@ struct RawFile {
     target: Option<String>,
     extattr: Option<String>,
     file: Option<String>,
+    /// Boxed: a line of any other kind holds none.
+    launch: Option<Box<RawLaunch>>,
+}
+
+/// The parts of a `btm_launch_item_add`.
+#[derive(Default)]
+struct RawLaunch {
+    item: Option<RawItem>,
+    executable_path: Option<String>,
+    instigator: Option<RawProcess>,
+    app: Option<RawProcess>,
+}
+
+#[derive(Default)]
+struct RawItem {
+    item_type: Option<i64>,
+    legacy: Option<bool>,
+    managed: Option<bool>,
+    uid: Option<i64>,
+    item_url: Option<String>,
+    app_url: Option<String>,
+}
+
+struct OptItem;
+impl<'de> JsonKind<'de> for OptItem {
+    type Out = Option<RawItem>;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut i = RawItem::default();
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            match k.0.as_ref() {
+                "item_type" => i.item_type = map.next_value_seed(Forgiving(OptI64))?,
+                "legacy" => i.legacy = map.next_value_seed(Forgiving(OptBool))?,
+                "managed" => i.managed = map.next_value_seed(Forgiving(OptBool))?,
+                "uid" => i.uid = map.next_value_seed(Forgiving(OptI64))?,
+                "item_url" => i.item_url = map.next_value_seed(Forgiving(OptStr))?,
+                "app_url" => i.app_url = map.next_value_seed(Forgiving(OptStr))?,
+                _ => {
+                    map.next_value::<SkipJson>()?;
+                }
+            }
+        }
+        Ok(Some(i))
+    }
 }
 
 struct OptFile;
@@ -509,6 +596,22 @@ impl<'de> JsonKind<'de> for OptFile {
                 "target" => f.target = map.next_value_seed(Forgiving(OptStr))?,
                 "extattr" => f.extattr = map.next_value_seed(Forgiving(OptStr))?,
                 "file" => f.file = map.next_value_seed(Forgiving(OptStr))?,
+                "item" => {
+                    f.launch.get_or_insert_default().item =
+                        map.next_value_seed(Forgiving(OptItem))?;
+                }
+                "executable_path" => {
+                    f.launch.get_or_insert_default().executable_path =
+                        map.next_value_seed(Forgiving(OptStr))?;
+                }
+                "instigator" => {
+                    f.launch.get_or_insert_default().instigator =
+                        map.next_value_seed(Forgiving(OptProcess))?;
+                }
+                "app" => {
+                    f.launch.get_or_insert_default().app =
+                        map.next_value_seed(Forgiving(OptProcess))?;
+                }
                 _ => {
                     map.next_value::<SkipJson>()?;
                 }
@@ -628,6 +731,9 @@ impl<'de> JsonKind<'de> for OptEvent {
                 "deleteextattr" => e.files[2] = Some(map.next_value_seed(Forgiving(OptFile))?),
                 "gatekeeper_user_override" => {
                     e.files[3] = Some(map.next_value_seed(Forgiving(OptFile))?)
+                }
+                "btm_launch_item_add" => {
+                    e.files[4] = Some(map.next_value_seed(Forgiving(OptFile))?)
                 }
                 "exec" => e.exec = Some(map.next_value_seed(Forgiving(OptExec))?),
                 _ => {

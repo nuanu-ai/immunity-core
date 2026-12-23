@@ -586,8 +586,8 @@ pub struct Cut {
     #[prost(uint64, tag = "3")]
     pub length: u64,
 }
-/// A file event: a `create`, `rename`, `deleteextattr` or `gatekeeper_user_override` message from
-/// `eslogger`, as the collector keeps it.
+/// A file event: a `create`, `rename`, `deleteextattr`, `gatekeeper_user_override` or
+/// `btm_launch_item_add` message from `eslogger`, as the collector keeps it.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -604,7 +604,8 @@ pub struct FileEvent {
     )]
     pub action: i32,
     /// The file created, where a renamed file went, the file whose extended attribute was removed,
-    /// or the file whose Gatekeeper check was overridden. Whole.
+    /// the file whose Gatekeeper check was overridden, or the item added to what starts by itself,
+    /// from its URL. Whole.
     #[prost(string, tag = "4")]
     pub path_text: ::prost::alloc::string::String,
     /// Where a renamed file was. Absent for any other action.
@@ -626,6 +627,48 @@ pub struct FileEvent {
     /// The checkout containing `source_text`, as in `Event`. Since 1.74.0.
     #[prost(string, optional, tag = "9")]
     pub source_checkout_id_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The item added to what starts by itself, for `btm_launch_item_add`. Absent for any other
+    /// action. Since 1.78.0.
+    #[prost(message, optional, tag = "10")]
+    pub launch_item: ::core::option::Option<LaunchItem>,
+}
+/// An app or a background helper macOS was asked to start by itself: `item` of a
+/// `btm_launch_item_add` and what stands beside it. Since 1.78.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LaunchItem {
+    #[prost(enumeration = "LaunchItemType", tag = "1")]
+    #[serde(
+        serialize_with = "crate::enum_name::<LaunchItemType, _>",
+        deserialize_with = "crate::enum_from_name::<LaunchItemType, _>"
+    )]
+    pub r#type: i32,
+    /// It is a property list in a launch folder, and not registered by an app.
+    #[prost(bool, tag = "2")]
+    pub legacy: bool,
+    /// A management profile manages it.
+    #[prost(bool, optional, tag = "3")]
+    pub managed: ::core::option::Option<bool>,
+    /// The account it is for, by its user id; 4294967294 is nobody.
+    #[prost(int64, optional, tag = "4")]
+    pub user_id: ::core::option::Option<i64>,
+    /// The program it starts, `executable_path`, absolute where the app is given. macOS gives none
+    /// for an app opened at login. Whole.
+    #[prost(string, optional, tag = "5")]
+    pub program_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// Its URL and the URL of the app it belongs to, as the event gives them. A relative
+    /// `item_url_text` is relative to `app_url_text`; `FileEvent.path_text` is its path. Whole.
+    #[prost(string, tag = "6")]
+    pub item_url_text: ::prost::alloc::string::String,
+    #[prost(string, optional, tag = "7")]
+    pub app_url_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The process that asked for it to be added, often a service of macOS that asks for others,
+    /// and the app that registered it: of each its program and its signer's ids alone.
+    #[prost(message, optional, tag = "8")]
+    pub instigator: ::core::option::Option<Process>,
+    #[prost(message, optional, tag = "9")]
+    pub app: ::core::option::Option<Process>,
 }
 /// How the parent of a program start was found. Values are added within version 1;
 /// `UNSPECIFIED`, or a value the reader does not know, is read as not found.
@@ -745,6 +788,52 @@ impl ParentCause {
         }
     }
 }
+/// What starts by itself, as `es_btm_item_type_t` of Endpoint Security names it. Since 1.78.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum LaunchItemType {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    #[serde(rename = "user_item")]
+    UserItem = 1,
+    #[serde(rename = "app")]
+    App = 2,
+    #[serde(rename = "login_item")]
+    LoginItem = 3,
+    #[serde(rename = "agent")]
+    Agent = 4,
+    #[serde(rename = "daemon")]
+    Daemon = 5,
+}
+impl LaunchItemType {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "LAUNCH_ITEM_TYPE_UNSPECIFIED",
+            Self::UserItem => "LAUNCH_ITEM_TYPE_USER_ITEM",
+            Self::App => "LAUNCH_ITEM_TYPE_APP",
+            Self::LoginItem => "LAUNCH_ITEM_TYPE_LOGIN_ITEM",
+            Self::Agent => "LAUNCH_ITEM_TYPE_AGENT",
+            Self::Daemon => "LAUNCH_ITEM_TYPE_DAEMON",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "LAUNCH_ITEM_TYPE_UNSPECIFIED" => Some(Self::Unspecified),
+            "LAUNCH_ITEM_TYPE_USER_ITEM" => Some(Self::UserItem),
+            "LAUNCH_ITEM_TYPE_APP" => Some(Self::App),
+            "LAUNCH_ITEM_TYPE_LOGIN_ITEM" => Some(Self::LoginItem),
+            "LAUNCH_ITEM_TYPE_AGENT" => Some(Self::Agent),
+            "LAUNCH_ITEM_TYPE_DAEMON" => Some(Self::Daemon),
+            _ => None,
+        }
+    }
+}
 /// What happened to a file, as `eslogger` names the event. `UNSPECIFIED`, or a value the reader
 /// does not know, is read as something it cannot judge.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -763,6 +852,9 @@ pub enum FileAction {
     /// A Gatekeeper user override on a file (`gatekeeper_user_override`). Since 1.58.0.
     #[serde(rename = "gatekeeper_user_override")]
     GatekeeperUserOverride = 4,
+    /// An item added to what starts by itself (`btm_launch_item_add`). Since 1.78.0.
+    #[serde(rename = "btm_launch_item_add")]
+    BtmLaunchItemAdd = 5,
 }
 impl FileAction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -776,6 +868,7 @@ impl FileAction {
             Self::Rename => "FILE_ACTION_RENAME",
             Self::Deleteextattr => "FILE_ACTION_DELETEEXTATTR",
             Self::GatekeeperUserOverride => "FILE_ACTION_GATEKEEPER_USER_OVERRIDE",
+            Self::BtmLaunchItemAdd => "FILE_ACTION_BTM_LAUNCH_ITEM_ADD",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -786,6 +879,7 @@ impl FileAction {
             "FILE_ACTION_RENAME" => Some(Self::Rename),
             "FILE_ACTION_DELETEEXTATTR" => Some(Self::Deleteextattr),
             "FILE_ACTION_GATEKEEPER_USER_OVERRIDE" => Some(Self::GatekeeperUserOverride),
+            "FILE_ACTION_BTM_LAUNCH_ITEM_ADD" => Some(Self::BtmLaunchItemAdd),
             _ => None,
         }
     }
@@ -2475,13 +2569,13 @@ pub struct Finding {
     pub answered_with: ::core::option::Option<FindingRef>,
     /// The journal's latest sequence number in the state of the store this answer was read from:
     /// what the reader has seen. An answer passes it back as `--journal-seq`, and is refused with
-    /// `changed_since_read` when, after it, a finding it answers gained a match of its published
-    /// rule, a newer reading it rests on, a verdict that went to it, raised it or names it, an
+    /// `changed_since_read` when, after it, a finding it answers gained a match (of its rule about
+    /// the same thing), a newer reading it rests on, a verdict that went to it, raised it or names it, an
     /// answer given or taken back, its clearing, or the end of an `expected` mark that a check
     /// recorded; for a rule's finding, the same of the `verdict.suspicious` finding of its rule
     /// about the same thing that it shows in `verdicts`, one raised since included. A match of the
     /// finding's own rule does not refuse `expected`, which already quiets every later match of
-    /// the rule; it refuses `seen` and `reopen`. One number covers every finding of the store, so
+    /// the rule about the same thing; it refuses `seen` and `reopen`. One number covers every finding of the store, so
     /// it covers both findings of a pair; when they were read in two answers, pass the smaller of
     /// the two. Required with `--with` and, on `seen` and `expected`, with `--via agent` and
     /// `--via app`. `Findings` and `Status` carry it too. Since 1.9.0.
@@ -3064,7 +3158,9 @@ pub struct ReleaseFix {
     pub first_fixed_text: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// A published rule's matches. One finding stands for a rule on this Mac: a match of a rule whose
-/// finding stands adds to it.
+/// finding stands adds to it. Of a rule over items added to what starts by itself
+/// (`FileEvent.launch_item`) one stands for each item, by its path, and is about that file
+/// (`FindingRef.about_text`): an answer covers that item and no other. Since 1.78.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4889,8 +4985,8 @@ pub struct Span {
     #[prost(uint64, tag = "2")]
     pub last_day: u64,
 }
-/// File events, as the event level records them: `create`, `rename`, `deleteextattr` and
-/// `gatekeeper_user_override`.
+/// File events, as the event level records them: `create`, `rename`, `deleteextattr`,
+/// `gatekeeper_user_override` and `btm_launch_item_add`.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4902,7 +4998,8 @@ pub struct FileEvents {
     #[prost(string, optional, tag = "2")]
     pub not_collected_reason: ::core::option::Option<::prost::alloc::string::String>,
     /// The kinds recorded here, in their order (`create`, `rename`, `deleteextattr`,
-    /// `gatekeeper_user_override`). Before 1.58.0 this was always `create` and `rename`.
+    /// `gatekeeper_user_override`, and since 1.78.0 `btm_launch_item_add`). Before 1.58.0 this was
+    /// always `create` and `rename`.
     #[prost(string, repeated, tag = "3")]
     pub kinds: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(message, optional, tag = "4")]
@@ -4924,8 +5021,8 @@ pub struct FileEvents {
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct FileKindNotCollected {
-    /// The kind, as `eslogger` names it: `create`, `rename`, `deleteextattr` or
-    /// `gatekeeper_user_override`.
+    /// The kind, as `eslogger` names it: `create`, `rename`, `deleteextattr`,
+    /// `gatekeeper_user_override` or `btm_launch_item_add`.
     #[prost(string, tag = "1")]
     pub kind: ::prost::alloc::string::String,
     /// Why it is not counted as collected, in the core's words.
@@ -6623,7 +6720,8 @@ pub struct CoreRule {
     #[prost(string, tag = "11")]
     pub short_title: ::prost::alloc::string::String,
 }
-/// What a finding of a published rule says, for every set that raises findings.
+/// What a finding of a published rule says, for every set that raises findings. A finding of a
+/// rule about `btm_launch_item_add` says words of its own, in the finding alone (since 1.78.0).
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]

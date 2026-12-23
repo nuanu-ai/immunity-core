@@ -445,7 +445,7 @@ impl Mac {
         }
         std::fs::write(
             root.join(COLLECTS),
-            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
+            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add"]"#,
         )
         .unwrap();
         // A recent exec event so the collector reads as running.
@@ -751,11 +751,18 @@ fn a_look_can_withdraw_a_file_event_kind_and_a_reading_can_restore_it() {
     let collects = mac.root.join(COLLECTS);
     let full = std::fs::read(&collects).unwrap();
     let before = mac.status();
-    std::fs::write(&collects, br#"["exec","create","rename","deleteextattr"]"#).unwrap();
+    std::fs::write(
+        &collects,
+        br#"["exec","create","rename","deleteextattr","btm_launch_item_add"]"#,
+    )
+    .unwrap();
     let msg = mac.status();
     let files = msg.event_level.unwrap().file_events.unwrap();
     assert!(files.collected);
-    assert_eq!(files.kinds, ["create", "rename", "deleteextattr"]);
+    assert_eq!(
+        files.kinds,
+        ["create", "rename", "deleteextattr", "btm_launch_item_add"]
+    );
     assert_eq!(files.kinds_not_collected.len(), 1);
     assert_eq!(
         files.kinds_not_collected[0].kind,
@@ -776,12 +783,16 @@ fn a_look_can_withdraw_a_file_event_kind_and_a_reading_can_restore_it() {
         mac.status().event_level.unwrap().file_events.unwrap().kinds,
         FILE_KINDS
     );
-    std::fs::write(&collects, br#"["exec","create","rename","deleteextattr"]"#).unwrap();
+    std::fs::write(
+        &collects,
+        br#"["exec","create","rename","deleteextattr","btm_launch_item_add"]"#,
+    )
+    .unwrap();
     mac.read();
     std::fs::write(&collects, full).unwrap();
     assert_eq!(
         mac.status().event_level.unwrap().file_events.unwrap().kinds,
-        ["create", "rename", "deleteextattr"]
+        ["create", "rename", "deleteextattr", "btm_launch_item_add"]
     );
     mac.read();
     assert_eq!(

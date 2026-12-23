@@ -1475,13 +1475,13 @@ fn a_parent_s_arguments_are_read_for_a_start_only_where_it_may_complete_a_sequen
     });
     std::fs::set_permissions(&p0, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(matches!(r.found, Found::Read), "{:?}", r.found);
-    assert!(r.batch.matched.rules.contains_key("pm"));
+    assert!(r.batch.matched.rules.contains_key(&("pm", None)));
     assert!(write(&mut conn, &mut r, true, true));
     // Completing the raising sequence reads the parent's arguments for its evidence.
     logged(&root, &[child(4, "a"), child(5, "b")]);
     r.relist(NOW, u64::MAX, |_, _| {});
     assert!(matches!(r.found, Found::Read), "{:?}", r.found);
-    let ev = r.batch.matched.rules["pr"].first.as_ref().unwrap();
+    let ev = r.batch.matched.rules[&("pr", None)].first.as_ref().unwrap();
     let Evidence::Start(s) = &ev.event else {
         panic!("expected start evidence");
     };

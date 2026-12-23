@@ -375,7 +375,10 @@ pub fn cached_collects() -> &'static [u8] {
             plist.display(),
             String::from_utf8_lossy(&out.stderr)
         );
-        out.stdout
+        // And the kind only Immunity Events asks for, so every kind is recorded.
+        let mut kinds: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+        kinds.push("btm_launch_item_add".into());
+        serde_json::to_vec(&kinds).unwrap()
     })
 }
 

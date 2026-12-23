@@ -431,7 +431,7 @@ pub static SIGMA_TAXONOMY: Schema = Schema {
     process: &FIELDS,
     file: &FILE_FIELDS,
     numbers: &[],
-    booleans: &[],
+    booleans: &["item.legacy"],
     links: true,
     folded: None,
     kept: &crate::events::SIGMA_KEPT,
@@ -639,6 +639,7 @@ pub static ELASTIC_BEHAVIOUR: Source = Source {
 /// (`docs/rules.md`). A test holds this list to the folder.
 pub const IMMUNITY_SHIPPED: &[(&str, &str)] = shipped![
     "rules/immunity";
+    "launch_item_registered.yml",
 ];
 
 /// Immunity Core's own rules over the event log, in Sigma, read as SigmaHQ's are and under its
@@ -2360,7 +2361,8 @@ fn built(
 /// Which kinds in `crate::events::FILE_KINDS` a rule or step reads. A translated file rule carries
 /// its kinds in its translation record's `kinds` list, which must be a non-empty list of strings
 /// naming only kinds in `crate::events::FILE_KINDS`. A file rule without a `kinds` key (such as a
-/// SigmaHQ `file_event` rule) reads files created and renamed.
+/// SigmaHQ `file_event` rule) reads files created and renamed. A rule published in Sigma may name one
+/// kind as its logsource's `service`, Sigma's own way to name a part of a category's events.
 fn file_kinds_of(
     yaml: &Value,
     source: &Source,
@@ -2368,6 +2370,14 @@ fn file_kinds_of(
 ) -> Result<crate::events::FileKinds, String> {
     if kind != Some(Kind::File) {
         return Ok(0);
+    }
+    if source.translation.is_none()
+        && let Some(service) = yaml["logsource"].get("service")
+    {
+        return match service.as_str().map_or(0, crate::events::file_kind_bit) {
+            0 => Err("the logsource's `service` names a kind this build does not know".into()),
+            bit => Ok(bit),
+        };
     }
     let Some(raw) = source
         .translation
@@ -3714,8 +3724,9 @@ mod tests {
             8
         );
         assert_eq!(
+            // One more over file events: Immunity Core's own.
             (rules.evaluated(Kind::Process), rules.evaluated(Kind::File)),
-            (69 + 74 + 95, 5 + 10 + 8)
+            (69 + 74 + 95, 5 + 10 + 8 + 1)
         );
         // No two rules share an id: the store counts matches by a rule's id.
         let all: Vec<&str> = rules
@@ -6000,7 +6011,7 @@ mod tests {
             (&sigma["process_fields"], &sigma["file_fields"]),
             (
                 &json!(["Image", "CommandLine", "ParentImage"]),
-                &json!(["TargetFilename", "Image"])
+                &json!(["TargetFilename", "Image", "item.legacy"])
             )
         );
         assert_eq!(sigma["commit"], COMMIT);
@@ -6037,6 +6048,7 @@ mod tests {
                 (&json!("SigmaHQ's rule set"), &json!(true)),
                 (&json!("Elastic's detection rules"), &json!(true)),
                 (&json!("Elastic's behaviour rules"), &json!(false)),
+                (&json!("Immunity Core's own rules"), &json!(true)),
             ]
         );
         // The most severe first; a rule that states no level, `not_stated`, after every level.
@@ -6650,6 +6662,14 @@ mod tests {
         });
         let mut seen = BTreeSet::new();
         files.retain(|f| seen.insert((f.path.clone(), f.executable.clone())));
+        for line in include_str!("../rules/immunity/launch_item_registered.fires.jsonl").lines() {
+            let Ok(crate::events::Line::File { event: Some(e), .. }) =
+                crate::events::line(line.as_bytes())
+            else {
+                panic!("not a file event: {line}");
+            };
+            files.push(*e);
+        }
         let corpus: Vec<ProcessStart> = base.iter().flat_map(variants).chain(padded).collect();
         let file_corpus: Vec<FileEvent> = files.iter().flat_map(file_variants).collect();
 
@@ -7404,6 +7424,7 @@ mod tests {
                 path: path.into(),
                 source: None,
                 attribute: attr.map(String::from),
+                launch_item: None,
                 executable: "/usr/local/bin/node".into(),
                 signing_id: None,
                 team_id: None,
@@ -7469,6 +7490,7 @@ mod tests {
             path: "/Users/example/tool.dmg".into(),
             source: None,
             attribute: (action == "deleteextattr").then(|| "com.apple.quarantine".into()),
+            launch_item: None,
             executable: "/usr/bin/xattr".into(),
             signing_id: None,
             team_id: None,
@@ -7728,6 +7750,30 @@ mod tests {
         assert_eq!(no_kinds.judge(&ev_of("create")).matched.len(), 1);
         assert_eq!(no_kinds.judge(&ev_of("rename")).matched.len(), 1);
         assert!(no_kinds.judge(&ev_of("deleteextattr")).matched.is_empty());
+    }
+
+    #[test]
+    fn a_rule_published_in_sigma_reads_the_one_kind_its_service_names_and_none_it_does_not_know() {
+        let rule = |service: &str| -> &'static str {
+            let text = format!(
+                "title: Invented\nid: 00000000-0000-4000-8000-0000000000b1\nstatus: test\n\
+                 level: high\nlogsource:\n    product: macos\n    category: file_event\n{service}\
+                 detection:\n    s:\n        TargetFilename|startswith: '/'\n    condition: s\n"
+            );
+            Box::leak(text.into_boxed_str())
+        };
+        let kinds = |service: &str| {
+            let rules = Rules::load_as(&IMMUNITY, &[("invented.yml", rule(service))]);
+            let l = &rules.rules[0];
+            (l.placement == Placement::Evaluated).then_some(l.file_kinds)
+        };
+        assert_eq!(kinds(""), Some(crate::events::FILE_CREATE_RENAME));
+        assert_eq!(
+            kinds("    service: btm_launch_item_add\n"),
+            Some(crate::events::FILE_LAUNCH_ITEM)
+        );
+        assert_eq!(kinds("    service: open\n"), None);
+        assert_eq!(kinds("    service: [create]\n"), None);
     }
 
     #[test]

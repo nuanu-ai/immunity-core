@@ -123,7 +123,7 @@ launchctl_() {{
             .unwrap();
             std::fs::write(loaded.join(label), "").unwrap();
         }
-        std::fs::write(lib.join("collects"), super::cached_collects()).unwrap();
+        std::fs::write(lib.join("collects"), super::common::cached_collects()).unwrap();
 
         Self {
             dir,

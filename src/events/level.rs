@@ -4,8 +4,8 @@ use super::arrivals::{Arrival, Arrivals, of};
 use super::counts::{COUNTS, FileTally, TOTAL_COLUMNS, Tally, arrivals, collected, tallies};
 use super::{
     CANNOT_SEE, DAY, EXTATTR_NOT_SEEN, FAILED, FAILING, FILES_NOT_SEEN, FileKinds,
-    GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES, KIND, LEVEL, NOT_INSTALLED, PAUSED, READER, REFUSED,
-    RUNNING, SILENT, SILENT_AFTER,
+    GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES, KIND, LAUNCH_ITEMS_NOT_SEEN, LEVEL, NOT_INSTALLED,
+    PAUSED, READER, REFUSED, RUNNING, SILENT, SILENT_AFTER,
 };
 use crate::event_log::files::{KIND_NOT_COLLECTED, NotCollected, missing_kind_why};
 use crate::event_log::{FILE_KINDS, Keeps};
@@ -623,6 +623,9 @@ pub fn cannot_see(l: &Level) -> Vec<&'static str> {
     }
     if !l.files.kinds[3].collected {
         said.push(GATEKEEPER_NOT_SEEN);
+    }
+    if !l.files.kinds[4].collected {
+        said.push(LAUNCH_ITEMS_NOT_SEEN);
     }
     said
 }

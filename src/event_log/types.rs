@@ -150,12 +150,14 @@ pub struct Users {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileEvent {
     pub timestamp: String,
-    /// `create`, `rename`, `deleteextattr` or `gatekeeper_user_override`, one of `FILE_KINDS`.
+    /// One of `FILE_KINDS`.
     pub action: &'static str,
     pub path: String,
     pub source: Option<String>,
     /// The extended attribute removed, for `deleteextattr`.
     pub attribute: Option<String>,
+    /// The item registered to start by itself, for `btm_launch_item_add`; `path` is the item's.
+    pub launch_item: Option<Box<LaunchItem>>,
     pub executable: String,
     pub instigator: Identity,
     pub signing_id: Option<String>,
@@ -164,6 +166,35 @@ pub struct FileEvent {
     pub codesigning_flags: Option<i64>,
     /// Which of `KEEPS` the collector that wrote the line kept.
     pub kept: Keeps,
+}
+
+/// What an item added to what starts by itself is (`btm_launch_item_add`): `item` of the event and
+/// what stands beside it, each absent where the line does not give it. `ESMessage.h` says what
+/// each means. A finding's evidence keeps it as JSON (`rule_file_evidence.attribute`), so the
+/// names of its fields are what the store holds.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LaunchItem {
+    /// `es_btm_item_type_t`, by its number.
+    pub item_type: Option<i64>,
+    /// Whether the item is a property list in a launch folder and not registered by an app.
+    pub legacy: bool,
+    pub managed: Option<bool>,
+    pub user_id: Option<i64>,
+    /// `executable_path`, made absolute in the app when it is relative and the app is given.
+    pub program: Option<String>,
+    pub item_url: String,
+    pub app_url: Option<String>,
+    /// Who asked for the item to be added, and the app that registered it.
+    pub instigator: Option<Signed>,
+    pub app: Option<Signed>,
+}
+
+/// A program by its path, with the identifiers of its signer.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Signed {
+    pub executable: String,
+    pub signing_id: Option<String>,
+    pub team_id: Option<String>,
 }
 
 /// An opaque word of the core's own that names one image of one process within one run of the

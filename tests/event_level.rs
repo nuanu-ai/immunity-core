@@ -24,7 +24,6 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// What the reader looks for under the system root, as the plists and the install place it.
@@ -42,20 +41,6 @@ const LABELS: [&str; 4] = [
 /// of `audit_token_t` some builds wrote: pid 402, effective user 501 in both.
 const OBJECT: &str = r#"{"pid":402,"euid":501}"#;
 const LIST: &str = "[501,501,20,501,20,402,100001,9002]";
-
-/// Cached `collects` JSON extracted once from the shipped eslogger plist via Apple's `plutil`.
-fn cached_collects() -> &'static [u8] {
-    static COLLECTS_JSON: OnceLock<Vec<u8>> = OnceLock::new();
-    COLLECTS_JSON.get_or_init(|| {
-        let out = Command::new("/usr/bin/plutil")
-            .args(["-extract", "ProgramArguments", "json", "-o", "-"])
-            .arg(Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"))
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        out.stdout
-    })
-}
 
 struct Dir(PathBuf);
 
@@ -91,7 +76,7 @@ impl Dir {
         self.install_before_file_events();
         let collects = self.root().join(COLLECTS);
         std::fs::create_dir_all(collects.parent().unwrap()).unwrap();
-        std::fs::write(&collects, cached_collects()).unwrap();
+        std::fs::write(&collects, common::cached_collects()).unwrap();
     }
 
     /// Lays the system root out as an install before file events did: the launch daemons of
@@ -5374,11 +5359,11 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
             &rules["watching_rules"],
             &rules["judged"]
         ),
-        // 238 for program starts and 23 for file events, which this install collects, less the
+        // 238 for program starts and 24 for file events, which this install collects, less the
         // 130 that wait for a line that keeps who each process is or its signer: the rules that
         // read a parent, the responsible process or a signer, and the sequences keyed by who a
         // process is.
-        (&json!(true), &json!(261 - 130), &json!("all")),
+        (&json!(true), &json!(262 - 130), &json!("all")),
         "{rules:#}"
     );
     common::assert_one_match(
@@ -5734,6 +5719,8 @@ fn a_replay_over_the_log_on_disk_counts_per_rule_touches_no_store_and_prints_no_
 }
 
 // ---- File events: files created and renamed. ----
+/// Immunity Core's own rule for file events: an app or a helper set to start by itself.
+const LAUNCH_ITEM_RULE: &str = "b8ea9fae-fa67-4e7b-b220-1592b1f242f2";
 
 /// "Axios NPM Compromise File Creation Indicators - MacOS", high: `node` creating `/tmp/6202033`.
 const AXIOS: &str = "2db0458c-05c9-4069-a26f-77becd9c8c13";
@@ -6273,6 +6260,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             .collect();
         named.sort();
         let mut all = [FILE_RULES.as_slice(), FILE_SEQUENCES.as_slice()].concat();
+        all.push(LAUNCH_ITEM_RULE);
         all.sort();
         assert_eq!(named, all);
         // A rule of a set that states no level is named with none.
@@ -6373,7 +6361,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             &rules["file_events_collected"],
             &rules["not_watching"]
         ),
-        (&json!(261), &json!(true), &json!([])),
+        (&json!(262), &json!(true), &json!([])),
         "{rules:#}"
     );
     let l = &r["event_level"];
@@ -6450,7 +6438,7 @@ fn file_events_lost_or_unreadable_judge_files_in_part_and_leave_program_starts_w
             // The rules that read a parent, the responsible process or a signer, and the
             // sequences keyed by who a process is, wait for a line that keeps who each process is
             // and its signer.
-            &json!(261 - 130),
+            &json!(262 - 130),
             &json!("part"),
             &json!(
                 "Over the last day some file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read."
@@ -6567,6 +6555,7 @@ fn a_file_a_high_rule_names_raises_one_finding_with_the_file_and_its_program_and
             "path_checkout_id_text": null,
             "source_checkout_id_text": null,
             "attribute_text": null,
+            "launch_item": null,
             "instigator": {
                 "executable_text": program,
                 "pid": null,
@@ -8673,6 +8662,52 @@ fn the_filter_keeps_deleteextattr_and_gatekeeper_user_override_in_accepted_shape
 }
 
 #[test]
+fn the_filter_keeps_of_an_item_added_to_what_starts_by_itself_only_what_the_rule_s_samples_hold() {
+    // The rule's samples are the lines the filter writes of what macOS gave.
+    let sent = std::fs::read(answer("eslogger/btm_launch_item_add.jsonl")).unwrap();
+    let sent: Vec<Vec<u8>> = (sent.split(|b| *b == b'\n'))
+        .filter(|l| !l.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect();
+    let samples = concat!(
+        include_str!("../rules/immunity/launch_item_registered.silent.jsonl"),
+        include_str!("../rules/immunity/launch_item_registered.fires.jsonl"),
+    );
+    assert_eq!(filtered(&sent).join("\n") + "\n", samples);
+
+    // A body it cannot shape is its kind with nothing in it; a value of another shape is null.
+    let real: Value = serde_json::from_slice(&sent[3]).unwrap();
+    let changed = |path: &str, to: Value| {
+        let mut line = real.clone();
+        *line.pointer_mut(path).unwrap() = to;
+        let out = filtered(&[line.to_string().into_bytes()]);
+        serde_json::from_str::<Value>(&out[0]).unwrap()
+    };
+    const BODY: &str = "/event/btm_launch_item_add";
+    for (path, to) in [
+        ("", json!({})),
+        ("/item", json!("x")),
+        ("/item/item_url", json!(null)),
+        ("/item/item_url", json!(["x"])),
+    ] {
+        let out = changed(&format!("{BODY}{path}"), to);
+        assert_eq!(out["event"], json!({"btm_launch_item_add": {}}), "{path}");
+        assert_eq!(out["seq_num"], real["seq_num"]);
+    }
+    for path in [
+        "/item/legacy",
+        "/item/item_type",
+        "/executable_path",
+        "/app",
+    ] {
+        let path = format!("{BODY}{path}");
+        let out = changed(&path, json!(["x"]));
+        assert_eq!(out.pointer(&path), Some(&Value::Null), "{path}");
+        assert!(out["event"]["btm_launch_item_add"]["item"].is_object());
+    }
+}
+
+#[test]
 fn installer_chooses_the_optional_kinds_eslogger_names_and_only_the_required_ones_when_it_cannot_tell()
  {
     // Both optional kinds are in the captured listing.
@@ -8766,7 +8801,7 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
     );
     dir.run();
 
-    // 1. Full 5-kind collector.
+    // 1. A collector that records every kind.
     let full = dir.status();
     let full_headline = (
         full["headline"].clone(),
@@ -8787,7 +8822,8 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
             "create",
             "rename",
             "deleteextattr",
-            "gatekeeper_user_override"
+            "gatekeeper_user_override",
+            "btm_launch_item_add"
         ])
     );
     assert_eq!(fe["kinds_not_collected"], json!([]));
@@ -8838,6 +8874,7 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
         json!([
             {"kind": "deleteextattr", "reason": why},
             {"kind": "gatekeeper_user_override", "reason": why},
+            {"kind": "btm_launch_item_add", "reason": why},
         ])
     );
     let limit = not_covered(&earlier, "file-event-kinds-not-seen")
@@ -8854,8 +8891,12 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
             &json!(false),
             &json!("nothing"),
             &json!("not_given"),
-            &json!(2),
-            &json!(["deleteextattr", "gatekeeper_user_override"]),
+            &json!(3),
+            &json!([
+                "deleteextattr",
+                "gatekeeper_user_override",
+                "btm_launch_item_add"
+            ]),
         ),
         "{limit:#}"
     );
@@ -8879,7 +8920,7 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
     let cov_text = dir.immunity(&["status", "--coverage"]);
     assert!(
         cov_text.contains(
-            "Not recorded here: deleteextattr, gatekeeper_user_override (the collector installed here"
+            "Not recorded here: deleteextattr, gatekeeper_user_override, btm_launch_item_add (the collector installed here"
         ),
         "{cov_text}"
     );
@@ -8888,15 +8929,16 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
         .nth(1)
         .unwrap_or_else(|| panic!("expected Limits of this version here in {cov_text}"));
     assert!(
-        limits_section.contains("2 kinds of file event are not recorded on this Mac")
-            && limits_section.contains(r#""deleteextattr"; "gatekeeper_user_override""#),
+        limits_section.contains("3 kinds of file event are not recorded on this Mac")
+            && limits_section
+                .contains(r#""deleteextattr"; "gatekeeper_user_override"; "btm_launch_item_add""#),
         "{limits_section}"
     );
 
     // 3. Collector without `gatekeeper_user_override` (e.g. macOS without that event).
     std::fs::write(
         &collects,
-        br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr"]"#,
+        br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","btm_launch_item_add"]"#,
     )
     .unwrap();
     dir.run_apart();
@@ -8911,7 +8953,10 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
         full_headline
     );
     let fe = &no_gk["event_level"]["file_events"];
-    assert_eq!(fe["kinds"], json!(["create", "rename", "deleteextattr"]));
+    assert_eq!(
+        fe["kinds"],
+        json!(["create", "rename", "deleteextattr", "btm_launch_item_add"])
+    );
     assert_eq!(
         fe["kinds_not_collected"],
         json!([{"kind": "gatekeeper_user_override", "reason": why}])
@@ -9117,7 +9162,7 @@ fn uninstall_keep_log_stops_and_removes_the_daemons_keeps_every_file_in_the_fold
     for (name, mode) in INSTALLED {
         scripts.copy(name, &lib, mode, &[]);
     }
-    std::fs::write(lib.join("collects"), cached_collects()).unwrap();
+    std::fs::write(lib.join("collects"), common::cached_collects()).unwrap();
     std::fs::write(
         lib.join("log/exec-20260101T000000-20260101T000000.jsonl"),
         "{\"schema_version\":1,\"seq_num\":1}\n",

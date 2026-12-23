@@ -634,6 +634,36 @@ fn program(executable: &str, who: &events::Identity, run: Option<u64>) -> v1::Pr
     }
 }
 
+/// An item added to what starts by itself, as the contract gives it.
+fn launch_item(i: &crate::event_log::types::LaunchItem) -> v1::LaunchItem {
+    let signed = |s: &crate::event_log::types::Signed| v1::Process {
+        executable_text: whole(&s.executable),
+        signing_id_text: s.signing_id.as_deref().map(whole),
+        team_id_text: s.team_id.as_deref().map(whole),
+        ..Default::default()
+    };
+    use v1::LaunchItemType as T;
+    v1::LaunchItem {
+        // `es_btm_item_type_t` counts from 0.
+        r#type: match i.item_type {
+            Some(0) => T::UserItem,
+            Some(1) => T::App,
+            Some(2) => T::LoginItem,
+            Some(3) => T::Agent,
+            Some(4) => T::Daemon,
+            _ => T::Unspecified,
+        } as i32,
+        legacy: i.legacy,
+        managed: i.managed,
+        user_id: i.user_id,
+        program_text: i.program.as_deref().map(whole),
+        item_url_text: whole(&i.item_url),
+        app_url_text: i.app_url.as_deref().map(whole),
+        instigator: i.instigator.as_ref().map(signed),
+        app: i.app.as_ref().map(signed),
+    }
+}
+
 /// A process the log gives the pid of, without its program, as the contract gives it: absent
 /// when the log does not give its pid.
 fn identity(who: &events::Identity, run: Option<u64>) -> Option<v1::Identity> {
@@ -770,6 +800,7 @@ fn event_with(
                 source_checkout_id_text: f.source.as_deref().and_then(project),
                 source_text: f.source.as_deref().map(whole),
                 attribute_text: f.attribute.as_deref().map(whole),
+                launch_item: f.launch_item.as_deref().map(launch_item),
                 instigator: Some(codesign::with_signature(
                     program(&f.executable, &f.instigator, run),
                     codesign::Signed {
