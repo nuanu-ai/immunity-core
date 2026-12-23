@@ -379,6 +379,10 @@ fn without_ids(e: &v1::Event) -> v1::Event {
             (s.happened_at, s.happened_nanos) = (None, None);
             s.instigator.as_mut().map(clear);
         }
+        Some(Body::Connection(c)) => {
+            (c.happened_at, c.happened_nanos, c.local_port) = (None, None, None);
+            c.process.as_mut().map(clear);
+        }
         None => {}
     }
     e
@@ -456,6 +460,31 @@ pub(crate) fn ssh_sign_in(
     (what, given)
 }
 
+/// What a person is told of a connection, in the text and on the pages: which way it went, in the
+/// core's words, and, as the event gives them, the other side, the program and its command line.
+pub(crate) fn connection(
+    c: &v1::Connection,
+) -> (&'static str, impl Iterator<Item = (&'static str, String)>) {
+    let what = match v1::ConnectionDirection::try_from(c.direction) {
+        Ok(v1::ConnectionDirection::In) => "came in",
+        Ok(v1::ConnectionDirection::Out) => "went out",
+        _ => "not known which way it went",
+    };
+    let program = c.process.as_ref().map(|p| p.executable_text.clone());
+    let given = [
+        ("Address", Some(c.remote_address_text.clone())),
+        ("Port", Some(c.remote_port.to_string())),
+        ("Name", c.remote_name_text.clone()),
+        ("Program", program.filter(|p| !p.is_empty())),
+        (
+            "Command",
+            (!c.args_text.is_empty()).then(|| c.args_text.join(" ")),
+        ),
+    ];
+    let given = (given.into_iter()).filter_map(|(label, text)| Some((label, text?)));
+    (what, given)
+}
+
 /// The blocks of a finding's events, a blank line before each, repeated events one block.
 fn events_lines(s: &Screen, events: &[v1::Event], now: i64) -> Vec<String> {
     let mut out = Vec::new();
@@ -479,6 +508,7 @@ pub(crate) fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str
             Some(Body::ProgramStart(p)) => p.happened_at,
             Some(Body::FileEvent(f)) => f.happened_at,
             Some(Body::SshSignIn(s)) => s.happened_at,
+            Some(Body::Connection(c)) => c.happened_at,
             None => None,
         })
         .collect();
@@ -555,6 +585,14 @@ pub(crate) fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str
             out.extend(f("What", what));
             for (label, text) in given {
                 out.extend(from(label, text));
+            }
+        }
+        Some(Body::Connection(e)) => {
+            out.extend(headed("Network connection"));
+            let (what, given) = connection(e);
+            out.extend(f("What", what));
+            for (label, text) in given {
+                out.extend(from(label, &text));
             }
         }
         Some(Body::FileEvent(e)) => {
@@ -3283,6 +3321,7 @@ mod tests {
             Some(v1::event::Body::ProgramStart(p)) => p.happened_at = at,
             Some(v1::event::Body::FileEvent(f)) => f.happened_at = at,
             Some(v1::event::Body::SshSignIn(s)) => s.happened_at = at,
+            Some(v1::event::Body::Connection(c)) => c.happened_at = at,
             None => {}
         }
         e

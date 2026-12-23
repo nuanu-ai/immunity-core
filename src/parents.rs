@@ -70,7 +70,7 @@ pub use crate::event_log::parent::{Cause, Found, LinePlace, Parent};
 // Only a line holding the key of a program start is read into the table, whether the reading
 // evaluates the line or only reads it into the table (`scanned`), so both are taken by one test.
 use crate::event_log::decode::keyed;
-use crate::events::{Key, Line, LogFile, ProcessStart};
+use crate::events::{FileEvent, Key, Line, LogFile, ProcessStart};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -528,6 +528,79 @@ impl Table {
             Some((_, at)) if *at > self.order.mark.at => Parent::nothing(Cause::Lost),
             _ => Parent::nothing(self.order.mark.why),
         }
+    }
+}
+
+impl Table {
+    /// Where the line of the program start is that made the image of the process `pid` with this
+    /// pid version, while the log holds it. No other image of the pid is given for it.
+    fn start_of(&self, pid: i64, version: i64) -> Option<LinePlace> {
+        let e = self.entries.get(&pid).filter(|e| e.version == version)?;
+        let c = &self.files[e.file?.get() as usize - 1];
+        // A run that has no start yet may be of another boot, which counts the versions anew.
+        (c.key.run == self.files.last()?.key.run).then_some(())?;
+        Some(LinePlace {
+            file: c.name.clone(),
+            inode: c.inode,
+            offset: e.offset,
+        })
+    }
+
+    /// Joins the connection `e` to the program start of its process, with the parent of that
+    /// start as the table holds it now, when the log holds it.
+    pub(crate) fn join(&self, root: &std::path::Path, e: &mut FileEvent) -> Result<(), String> {
+        let (pid, version) = (e.instigator.pid, e.instigator.pid_version);
+        let at = (pid.zip(version)).and_then(|(pid, version)| self.start_of(pid, version));
+        let Some(at) = at else { return Ok(()) };
+        if let Some((start, _)) = read_start(root, &at, e)? {
+            let parent = self.resolve(&start, None).program;
+            joined(e, *start, parent, at);
+        }
+        Ok(())
+    }
+}
+
+/// Fills a connection read again from the log with the program start the record says it joined,
+/// at `at`, and the parent's program recorded with it. The length of the start's line, 0 when it
+/// is no longer there.
+pub(crate) fn rejoin(
+    root: &std::path::Path,
+    e: &mut FileEvent,
+    at: &LinePlace,
+    parent: Option<Arc<str>>,
+) -> Result<usize, String> {
+    Ok(match read_start(root, at, e)? {
+        Some((start, n)) => {
+            joined(e, *start, parent, at.clone());
+            n
+        }
+        None => 0,
+    })
+}
+
+/// The start at `at` when it is the start of the connection's process and no later than it.
+fn read_start(
+    root: &std::path::Path,
+    at: &LinePlace,
+    e: &FileEvent,
+) -> Result<Option<(Box<ProcessStart>, usize)>, String> {
+    let read = own_start(root, at, &e.instigator)?.ok();
+    // A time that is none is not known to be before the other.
+    let instant = crate::events::instant;
+    Ok(read.filter(|(s, _)| {
+        (instant(&s.timestamp).zip(instant(&e.timestamp))).is_some_and(|(s, c)| s <= c)
+    }))
+}
+
+fn joined(e: &mut FileEvent, s: ProcessStart, parent: Option<Arc<str>>, at: LinePlace) {
+    e.instigator.started = s.who.started;
+    (e.instigator.user_id, e.instigator.users) = (s.user_id, s.who.users);
+    e.executable = s.executable;
+    (e.signing_id, e.team_id, e.platform_binary) = (s.signing_id, s.team_id, s.platform_binary);
+    e.codesigning_flags = s.who.codesigning_flags;
+    if let Some(c) = &mut e.connection {
+        (c.args, c.start) = (s.args, Some(at));
+        c.parent = parent.map(|p| p.to_string());
     }
 }
 

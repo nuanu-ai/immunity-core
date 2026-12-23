@@ -1078,6 +1078,7 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
         stored_seqs,
         vec![
             ("btm_launch_item_add".into(), None),
+            ("connection".into(), None),
             ("create".into(), None),
             ("deleteextattr".into(), Some(15)),
             ("gatekeeper_user_override".into(), Some(1)),

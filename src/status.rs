@@ -1694,11 +1694,12 @@ pub(crate) fn rules_now_of(
     // does not keep it, keeps it and never filled it, or no line that would carry it was read.
     let unwatched = |l: &crate::sigma::Loaded| -> Option<(&'static str, Vec<&'static str>)> {
         let level = watching?;
+        let not_collected = l.file_kinds & !now.files;
         if now.watches(l) {
             None
-        } else if l.kind == Some(Kind::File)
-            && (l.file_kinds == 0 || l.file_kinds & !now.files != 0)
-        {
+        } else if not_collected & crate::events::CONNECTION != 0 {
+            Some(("connections_not_collected", Vec::new()))
+        } else if l.kind != Some(Kind::Process) && (l.file_kinds == 0 || not_collected != 0) {
             Some(("file_events_not_collected", Vec::new()))
         } else {
             let missing = l.needs & now.missing;
@@ -1715,7 +1716,9 @@ pub(crate) fn rules_now_of(
             .count()
     };
     let watching_file_rules = watching_of(Kind::File);
-    let watching_rules = watching_of(Kind::Process) + watching_file_rules;
+    let watching_connection_rules = watching_of(Kind::Connection);
+    let watching_rules =
+        watching_of(Kind::Process) + watching_file_rules + watching_connection_rules;
     let not_watching = evaluated
         .iter()
         .filter_map(|l| Some((l, l.meta.as_ref()?, unwatched(l)?)))
@@ -1741,6 +1744,8 @@ pub(crate) fn rules_now_of(
         file_rules: n(rules.evaluated(Kind::File)),
         watching_file_rules: level.map(|_| n(watching_file_rules)),
         file_events_collected: watching.map(|_| files),
+        connection_rules: n(rules.evaluated(Kind::Connection)),
+        watching_connection_rules: level.map(|_| n(watching_connection_rules)),
         not_watching,
         judged: judged as i32,
         judged_note: note.map(str::to_string),

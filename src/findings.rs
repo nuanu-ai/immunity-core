@@ -2270,13 +2270,14 @@ pub fn kind_title(kind: &str) -> &str {
 /// The title for a person of a published file rule's finding, by the file event kinds the rule
 /// reads: `"Extended attribute removed"` for `deleteextattr`, `"Gatekeeper override"` for
 /// `gatekeeper_user_override`, `"Set to start by itself"` for `btm_launch_item_add`,
-/// `"Sign-in over SSH"` for `openssh_login`, and `"File created or renamed"` otherwise.
+/// `"Sign-in over SSH"` for `openssh_login`, `"Network connection"` for a connection, and `"File created or renamed"` otherwise.
 pub fn file_kind_title(file_kinds: crate::events::FileKinds) -> &'static str {
     match file_kinds {
         crate::events::FILE_DELETEEXTATTR => "Extended attribute removed",
         crate::events::FILE_GATEKEEPER_OVERRIDE => "Gatekeeper override",
         crate::events::FILE_LAUNCH_ITEM => "Set to start by itself",
         crate::events::FILE_SSH_SIGN_IN => "Sign-in over SSH",
+        crate::events::CONNECTION => "Network connection",
         _ => kind_title(PUBLISHED_FILE_KIND),
     }
 }
@@ -2388,6 +2389,14 @@ fn meanings(source: &crate::sigma::Source) -> [Cow<'static, str>; 3] {
         .map(|ordinary| Cow::Owned(format!("{ordinary}, according to {}.", source.set)))
 }
 
+/// The words for a finding of a rule about connections.
+const CONNECTION_WORDS: Words = Words::fixed(
+    "A connection was made on this Mac that a published detection rule marks as high risk.",
+    "Connection a published rule marks as risky",
+    "Tools and apps often make such connections; attackers do too.",
+    "Check whether you, your agent or a tool you use made the connection shown here. If nobody knows it, ask your coding agent to look into it.",
+);
+
 /// The kind of a published rule's finding, by the kind of event it is about, and its words: a
 /// sequence rule's say it rests on a sequence, decided by its steps and never by the kind of
 /// its last event.
@@ -2406,6 +2415,7 @@ fn published_kind_and_words(
             (PUBLISHED_FILE_KIND, words)
         }
         Some(crate::sigma::Kind::File) => (PUBLISHED_FILE_KIND, files),
+        Some(crate::sigma::Kind::Connection) => (PUBLISHED_FILE_KIND, CONNECTION_WORDS),
         _ => (PUBLISHED_KIND, starts),
     };
     match m.steps {

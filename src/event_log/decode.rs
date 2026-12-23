@@ -1,7 +1,9 @@
 //! The decoder of one line of the log, and the instant an event's time names.
 
-use super::types::{FileEvent, Identity, LaunchItem, ProcessStart, Signed, SshSignIn, Users, Who};
-use super::{FILE_KINDS, IDENTITY, Keeps, SCHEMA_VERSIONS, SCRIPT, SIGNATURE};
+use super::types::{
+    Connection, FileEvent, Identity, LaunchItem, ProcessStart, Signed, SshSignIn, Users, Who,
+};
+use super::{CONNECTION_AT, FILE_KINDS, IDENTITY, Keeps, SCHEMA_VERSIONS, SCRIPT, SIGNATURE};
 use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
 
@@ -21,6 +23,12 @@ pub enum Line {
         seq: Option<u64>,
         event: Option<Box<FileEvent>>,
     },
+    /// The writer of the connections started, and its numbering begins again after this number.
+    Started { seq: u64 },
+    /// The writer of the connections is on their pipe since this time, or, `None`, went.
+    Attached(Option<i64>),
+    /// The filter lost connections here, how many is not known.
+    ConnectionsLost,
     /// A message of another kind.
     Other,
     /// Not a JSON object.
@@ -48,8 +56,12 @@ pub(crate) fn keyed(bytes: &[u8]) -> bool {
 
 /// When the event of a line happened, in seconds since the epoch, by the time the line holds:
 /// of a message of any kind, and of a file event the filter let go with nothing else in it, which
-/// `line` gives no event for. `None` for a line without a time.
+/// `line` gives no event for. `None` for a line without a time, and for one of the connections'
+/// pipe, which says nothing of eslogger.
 pub(crate) fn happened(bytes: &[u8]) -> Option<i64> {
+    if kind_of(bytes).is_some_and(of_connections) {
+        return None;
+    }
     /// The time alone, so that the arguments and the processes are passed over.
     #[derive(serde::Deserialize)]
     struct Timed {
@@ -78,6 +90,9 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
         ));
     }
     let mut event = m.event.flatten().ok_or_else(|| changed("an event"))?;
+    if event.connection {
+        return Ok(connection_line(bytes));
+    }
     // A file event without its number is not made out: what was lost around it could not be
     // counted.
     if let Some(kind) = event.files.iter().position(Option::is_some) {
@@ -101,6 +116,98 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
         version: m.version,
         start: Box::new(start),
     })
+}
+
+/// The kind of event a line is about, by the first key of its `event`. A key with its quotes cannot
+/// stand inside a JSON text, whose quotes are escaped, so the first is the key.
+pub(crate) fn kind_of(bytes: &[u8]) -> Option<&[u8]> {
+    let key = br#""event":{""#;
+    let at = bytes.windows(key.len()).position(|w| w == key)? + key.len();
+    let end = bytes[at..].iter().position(|b| *b == b'"')?;
+    Some(&bytes[at..at + end])
+}
+
+/// Whether a line of this kind (`kind_of`) is of the connections' pipe and not of eslogger: its
+/// time and its numbering are its writer's, and say nothing of the sensor.
+pub(crate) fn of_connections(kind: &[u8]) -> bool {
+    matches!(
+        kind,
+        b"connection" | b"started" | b"connections" | b"connections_lost"
+    )
+}
+
+/// Reads one line of the connections' pipe, as the filter writes it.
+fn connection_line(bytes: &[u8]) -> Line {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        #[serde(default)]
+        seq_num: u64,
+        time: Option<String>,
+        event: Body,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Body {
+        Connections { at: i64, attached: bool },
+        ConnectionsLost {},
+        Started {},
+        Connection(serde_json::Value),
+    }
+    let Ok(e) = serde_json::from_slice::<Envelope>(bytes) else {
+        return Line::Unreadable;
+    };
+    match e.event {
+        Body::Connections { at, attached } => Line::Attached(attached.then_some(at)),
+        Body::ConnectionsLost {} => Line::ConnectionsLost,
+        Body::Started {} => Line::Started { seq: e.seq_num },
+        Body::Connection(body) => Line::File {
+            kind: CONNECTION_AT,
+            seq: Some(e.seq_num),
+            event: (e.time.filter(|t| instant(t).is_some()))
+                .zip(connection(body))
+                .map(|(timestamp, c)| {
+                    Box::new(FileEvent {
+                        timestamp,
+                        action: FILE_KINDS[CONNECTION_AT],
+                        instigator: Identity {
+                            pid: Some(c.pid),
+                            pid_version: Some(c.pid_version),
+                            ..Identity::default()
+                        },
+                        connection: Some(Box::new(c)),
+                        ..FileEvent::default()
+                    })
+                }),
+        },
+    }
+}
+
+/// A connection with its addresses in one form; `None` when a part it needs is missing or is not of
+/// its kind.
+fn connection(body: serde_json::Value) -> Option<Connection> {
+    let mut c: Connection = serde_json::from_value(body).ok()?;
+    c.remote_address = address(&c.remote_address)?;
+    if let Some(local) = &c.local_address {
+        c.local_address = Some(address(local)?);
+    }
+    c.remote_name = c.remote_name.filter(|n| !n.is_empty());
+    // What the core adds is never the writer's to give.
+    (c.args, c.parent) = (Vec::new(), None);
+    Some(c)
+}
+
+/// An address without its scope, an IPv4 one never as a mapped IPv6 one.
+fn address(text: &str) -> Option<String> {
+    let (address, scope) = match text.split_once('%') {
+        Some((address, scope)) => (address, Some(scope)),
+        None => (text, None),
+    };
+    let address = address.parse::<std::net::IpAddr>().ok()?;
+    let named = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    if scope.is_some_and(|s| !address.is_ipv6() || !named(s)) {
+        return None;
+    }
+    Some(address.to_canonical().to_string())
 }
 
 /// The file event a line of one of `FILE_KINDS` describes, as the filter writes it, or `None` when a part it needs is missing or is not an
@@ -142,6 +249,7 @@ fn file(
         attribute,
         launch_item,
         ssh_sign_in,
+        connection: None,
         executable: path(process.executable)?,
         instigator: process.audit_token.into_identity(process.start_time),
         signing_id: process.signing_id,
@@ -774,6 +882,8 @@ impl<'de> JsonKind<'de> for OptExec {
 struct RawEvent {
     files: [Option<Option<RawFile>>; FILE_KINDS.len()],
     exec: Option<Option<RawExec>>,
+    /// It has a key only a line of the connections' pipe has (`of_connections`).
+    connection: bool,
 }
 
 struct OptEvent;
@@ -794,6 +904,10 @@ impl<'de> JsonKind<'de> for OptEvent {
                 }
                 "openssh_login" => e.files[5] = Some(map.next_value_seed(Forgiving(OptFile))?),
                 "exec" => e.exec = Some(map.next_value_seed(Forgiving(OptExec))?),
+                k if of_connections(k.as_bytes()) => {
+                    e.connection = true;
+                    map.next_value::<SkipJson>()?;
+                }
                 _ => {
                     map.next_value::<SkipJson>()?;
                 }

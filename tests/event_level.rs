@@ -753,6 +753,68 @@ fn anything_but_a_pipe_or_nothing_at_its_pipe_is_refused_and_nothing_changed_or_
     }
 }
 
+#[test]
+fn the_collector_makes_the_connections_pipe_and_records_without_it_when_something_else_is_there() {
+    use std::io::Write;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let sent = full(1, &["ls"], token(402)).to_string();
+    let start = format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT));
+    let dir = Dir::new("connections-made");
+    let pipe = dir.0.join("run/connections.fifo");
+    // eslogger speaks until the connection is in the log, so the filter is still there when its
+    // writer comes, however late it started, and has a line to write the connection with.
+    let hold = dir.0.join("sent");
+    let top = dir.0.join("collector");
+    let logged = Scripts::under(&top, &top).lib().join("log");
+    assert!(logged.starts_with(&dir.0));
+    let (path, end) = (pipe.clone(), hold.clone());
+    let (events, again) = (dir.0.join("run/events.fifo"), sent.clone());
+    let writer = std::thread::spawn(move || {
+        let holds = |text: &str, mut waiting: Box<dyn FnMut()>| {
+            let begun = std::time::Instant::now();
+            while !(files(&logged).iter()).any(|f| {
+                std::fs::read_to_string(logged.join(f))
+                    .unwrap()
+                    .contains(text)
+            }) {
+                assert!(begun.elapsed() < Duration::from_secs(20), "{text}");
+                waiting();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let mut w = collector::connections_writer(&path);
+        // What comes before the filter's run began is not taken.
+        holds("\"exec\"", Box::new(|| {}));
+        writeln!(w, "{}", collector::connection(1)).unwrap();
+        let mut sensor = collector::connections_writer(&events);
+        let speak = move || writeln!(sensor, "{again}").unwrap();
+        holds("\"connection\"", Box::new(speak));
+        std::fs::write(end, "").unwrap();
+        w
+    });
+    let env = [("HOLD", hold.to_str().unwrap())];
+    let r = collect_where(&dir, "events.fifo", a_pipe, &env, &sent, false);
+    drop(writer.join().unwrap());
+    assert_eq!((r.code, r.said.as_str()), (Some(0), ""));
+    let meta = std::fs::symlink_metadata(&pipe).unwrap();
+    assert!(meta.file_type().is_fifo());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let lines: Vec<&str> = r.written.lines().collect();
+    assert!(lines.contains(&start.trim_end()));
+    assert!(lines.contains(&collector::connection(1).as_str()));
+
+    let dir = Dir::new("connections-refused");
+    let pipe = dir.0.join("run/connections.fifo");
+    let place = |fifo: &Path| {
+        a_pipe(fifo);
+        std::fs::write(&pipe, "x").unwrap();
+    };
+    let r = collect_where(&dir, "events.fifo", place, &[], &sent, true);
+    assert_eq!((r.code, r.written), (Some(0), start));
+    assert!(!r.said.is_empty());
+    assert_eq!(std::fs::read_to_string(&pipe).unwrap(), "x");
+}
+
 /// The pipe as the install leaves it, for `place`.
 fn a_pipe(fifo: &Path) {
     let made = Command::new("/usr/bin/mkfifo").arg(fifo).status().unwrap();
@@ -2526,6 +2588,13 @@ fn collect_run_with(
     }
 }
 
+/// What collect.sh adds to the filter's arguments for the connections' pipe, made beside the
+/// events' under `dir`.
+fn connections_of(dir: &Dir) -> String {
+    let pipe = dir.0.join("connections.fifo");
+    format!(" --connections {}", pipe.display())
+}
+
 /// What the filter writes for the lines of `sent` at `at` (from 0), each read as usual.
 fn filtered_at(sent: &[String], at: &[usize]) -> Vec<String> {
     filtered(
@@ -2550,7 +2619,11 @@ fn the_filter_measures_the_pid_launchd_names_and_a_sensor_over_the_bound_ends_th
     let run = collect_run(&dir, &dir.0.join("collector"), "events.fifo", &sent, true);
     assert_eq!(
         run.filter_args,
-        format!("--sensor {} --bound 0\n", run.sensor)
+        format!(
+            "--sensor {} --bound 0{}\n",
+            run.sensor,
+            connections_of(&dir)
+        )
     );
     assert_eq!(
         run.written.lines().collect::<Vec<_>>(),
@@ -2579,7 +2652,11 @@ fn the_collector_as_shipped_lets_eslogger_hold_1_gib() {
     );
     assert_eq!(
         run.filter_args,
-        format!("--sensor {} --bound 1024\n", run.sensor)
+        format!(
+            "--sensor {} --bound 1024{}\n",
+            run.sensor,
+            connections_of(&dir)
+        )
     );
     assert_eq!(run.written.lines().count(), 120);
     assert_eq!(run.out.status.code(), Some(0));
@@ -8399,6 +8476,69 @@ fn a_collector_that_lost_part_of_what_it_was_to_record_leaves_this_mac_watched_i
     dir.uninstall();
     dir.run_apart();
     assert_eq!(dir.status()["this_mac"]["state"], "watched");
+}
+
+#[test]
+fn a_loss_of_connections_leaves_this_mac_watched_in_part_until_a_check() {
+    // As for any kind in the log: a gap in its writer's numbering, a writer that started again,
+    // and a line that is none of its form. A writer that only began is no loss.
+    let line = |seq: u64, event: Value| {
+        json!({"schema_version": 1, "seq_num": seq, "time": "2026-10-04T00:00:03.000003Z",
+            "event": event})
+        .to_string()
+            + "\n"
+    };
+    let one = |seq: u64| {
+        line(
+            seq,
+            json!({"connection": {"pid": 402, "pid_version": 9002, "direction": "out",
+                "protocol": 6, "remote_address": "203.0.113.5", "remote_port": 443}}),
+        )
+    };
+    let started = || line(0, json!({"started": {}}));
+    let came = "{\"schema_version\":1,\"event\":{\"connections\":{\"at\":7,\"attached\":true}}}\n";
+    let with = |tag: &str, text: &str| {
+        let dir = Dir::new(tag);
+        dir.install();
+        dir.append("exec-20261004T00.jsonl", &(exec(1) + came + text));
+        dir.run();
+        dir
+    };
+    for (tag, text, lost) in [
+        ("whole", started() + &one(1) + &one(2), (0, 0)),
+        ("gap", started() + &one(1) + &one(4), (2, 0)),
+        ("again", one(1) + &started() + &one(1), (0, 1)),
+        // What the filter could not take, whether or not a number is missing after it.
+        (
+            "dropped",
+            one(1) + "{\"schema_version\":1,\"event\":{\"connections_lost\":{}}}\n",
+            (0, 1),
+        ),
+    ] {
+        let dir = with(&format!("connections-{tag}"), &text);
+        let r = dir.status();
+        let whole = tag == "whole";
+        let expected = if whole { "watched" } else { "watched_in_part" };
+        assert_eq!(r["this_mac"]["state"], expected, "{tag}: {r:#}");
+        let given = &r["event_level"]["connections"];
+        assert_eq!(
+            given,
+            &json!({"collected": true, "not_collected_reason": null, "since_at": 7}),
+            "{tag}"
+        );
+        let files = &r["event_level"]["file_events"];
+        assert_eq!(files["lost"]["last_day"], lost.0, "{tag}");
+        assert_eq!(files["unknown_losses"]["last_day"], lost.1, "{tag}");
+        let because: Vec<&Value> = (r["conditions"].as_array().into_iter().flatten())
+            .filter(|c| c["reason"] == "events_lost_since_check")
+            .collect();
+        assert_eq!(because.len(), usize::from(!whole), "{r:#}");
+    }
+    let dir = with("connections-checked", &(one(1) + &one(4)));
+    dir.run_apart();
+    let r = dir.status();
+    assert_eq!(r["this_mac"]["state"], "watched");
+    assert_eq!(r["event_level"]["file_events"]["lost"]["last_day"], 2);
 }
 
 /// The status after a full check read a file of the log to its end, the cap deleted that file

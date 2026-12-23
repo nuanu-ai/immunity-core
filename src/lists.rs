@@ -201,6 +201,7 @@ fn happened(m: &v1::RuleMatch) -> Option<i64> {
         Body::ProgramStart(s) => s.happened_at,
         Body::FileEvent(f) => f.happened_at,
         Body::SshSignIn(s) => s.happened_at,
+        Body::Connection(c) => c.happened_at,
     }
 }
 
@@ -211,9 +212,10 @@ fn program(m: &v1::RuleMatch) -> String {
         Some(Body::ProgramStart(s)) => s.process.as_ref(),
         Some(Body::FileEvent(f)) => f.instigator.as_ref(),
         Some(Body::SshSignIn(s)) => s.instigator.as_ref(),
+        Some(Body::Connection(c)) => c.process.as_ref(),
         None => None,
     };
-    p.map_or_else(
+    p.filter(|p| !p.executable_text.is_empty()).map_or_else(
         || "not known".to_string(),
         |p| Name::given(&p.executable_text).bare(),
     )

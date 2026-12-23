@@ -160,6 +160,10 @@ pub struct FileEvent {
     pub launch_item: Option<Box<LaunchItem>>,
     /// The sign-in, for `openssh_login`, which names no file: `path` is then empty.
     pub ssh_sign_in: Option<Box<SshSignIn>>,
+    /// The connection, for `connection`, which names no file either: the
+    /// process below is then the program start the connection joined, and `executable` is empty
+    /// when it joined none.
+    pub connection: Option<Box<Connection>>,
     pub executable: String,
     pub instigator: Identity,
     pub signing_id: Option<String>,
@@ -233,6 +237,38 @@ impl SshSignIn {
         };
         Some(format!("{account}@{address}"))
     }
+}
+
+/// One connection of a process of this Mac, as the writer outside this repository gives it
+/// (`docs/event-level.md`), with the arguments and the parent's program of the program start it
+/// joined. A finding's evidence keeps it as JSON, as it does a `LaunchItem`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Connection {
+    pub pid: i64,
+    pub pid_version: i64,
+    pub direction: Direction,
+    /// The IP protocol number.
+    pub protocol: u8,
+    pub remote_address: String,
+    pub remote_port: u16,
+    pub local_address: Option<String>,
+    pub local_port: Option<u16>,
+    pub remote_name: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Where the line of the program start it joined is.
+    #[serde(skip)]
+    pub start: Option<super::parent::LinePlace>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    In,
+    #[default]
+    Out,
 }
 
 /// A program by its path, with the identifiers of its signer.

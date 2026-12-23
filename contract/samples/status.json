@@ -579,6 +579,11 @@
       "program starts and file events deleted to keep the log under its size cap before they were read: counted, not seen",
       "a program's environment: it is never written"
     ],
+    "connections": {
+      "collected": false,
+      "not_collected_reason": "no program on this Mac gives connections as events",
+      "since_at": null
+    },
     "evaluator_behind": "no_watcher",
     "evaluator_reason_text": null,
     "evaluator_state": "behind",
@@ -1982,6 +1987,7 @@
     }
   ],
   "rules": {
+    "connection_rules": 0,
     "evaluated": 224,
     "file_events_collected": true,
     "file_rules": 17,
@@ -4048,6 +4054,7 @@
     ],
     "shipped": 259,
     "watching": true,
+    "watching_connection_rules": 0,
     "watching_file_rules": 14,
     "watching_rules": 128
   },

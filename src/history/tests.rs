@@ -217,6 +217,7 @@ fn event_tags(h: &v1::History) -> Vec<(&'static str, String)> {
             }
             v1::event::Body::FileEvent(f) => ("file", f.path_text.clone()),
             v1::event::Body::SshSignIn(s) => ("sign-in", s.account_text.clone().unwrap()),
+            v1::event::Body::Connection(c) => ("connection", c.remote_address_text.clone()),
         })
         .collect()
 }
@@ -633,6 +634,31 @@ fn file_event_sequence_fall_stops_joining_and_marks_collector_restarted() {
     let h = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
     assert_eq!(event_tags(&h), vec![("file", "/Users/example/a".into())]);
     assert_eq!(as_json(&h)["gaps"], json!(["collector_restarted"]));
+}
+
+#[test]
+fn connections_and_their_losses_change_nothing_in_the_answer_about_a_process() {
+    let log = Log::new("connections");
+    let connection = |seq: u64| {
+        format!(
+            r#"{{"schema_version":1,"seq_num":{seq},"time":"{T1}","event":{{"connection":{{"pid":400,"pid_version":200,"direction":"out","protocol":6,"remote_address":"198.51.100.7","remote_port":443}}}}}}"#
+        )
+    };
+    log.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+            connection(5),
+            // Some were lost, then their writer began its numbering again.
+            connection(9),
+            connection(1),
+            file_create(1, 400, Some(200), "/opt/tools/bin/node", "/Users/example/a"),
+        ],
+    );
+    let h = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
+    assert_eq!(event_tags(&h), vec![("file", "/Users/example/a".into())]);
+    assert_eq!(as_json(&h)["gaps"], json!([]));
 }
 
 #[test]

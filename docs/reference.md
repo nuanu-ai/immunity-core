@@ -104,7 +104,7 @@ In text mode, errors print to standard error with nothing on standard output: `e
 
 ## The contract
 
-Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.79.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
+Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.80.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
 
 Every contract command answers with one message in one of three forms: binary protobuf (`--proto`), one line of Immunity Core's serde JSON (`--json`), or human text rendered from that message alone (neither flag). Programs should always pass `--proto` or `--json`; passing both fails with JSON `Failure`, and `immunity verdict` refuses calls without either.
 
@@ -288,7 +288,7 @@ To remove Immunity Core:
 `immunity status --coverage` lists active gaps and limits on this Mac, and `immunity view` collects them in its final section:
 
 - Blocking or stopping anything: Immunity Core reports only and never blocks, suspends, or kills a process.
-- Connections at connection time and hostnames: sockets are sampled every 30 seconds and record IP addresses only (`eslogger` has no network event).
+- Connections at connection time and hostnames: sockets are sampled every 30 seconds and record IP addresses only, unless another program writes connections as events ([event-level.md](event-level.md#connections)).
 - Files modified in place, opened, closed, or removed: the collector records `create` and `rename`, plus `deleteextattr`, `gatekeeper_user_override`, `btm_launch_item_add` and `openssh_login` where macOS gives them.
 - What already starts by itself outside the launch folders: an app opened at login or a helper an app registered from its own bundle is told when it is added while the collector records, never listed, and its removal is not told.
 - `fork` and `exit` events: the collector does not record them; rules that upstream evaluates on `fork` run here on `exec` alone.

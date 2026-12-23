@@ -27,7 +27,7 @@ use crate::escaped::whole;
 use crate::events::{self, Arrival, Arrivals, AtLine, Evidence, Lacked};
 use crate::outcome::Outcome;
 use crate::secrets::Args;
-use crate::sigma::{self, Kind, Loaded, Meta, Placement, Reason, Rules};
+use crate::sigma::{self, Loaded, Meta, Placement, Reason, Rules};
 use crate::{answer, codesign, findings, known, store, verdict};
 use rusqlite::Connection;
 use std::collections::BTreeMap;
@@ -458,6 +458,10 @@ fn answered(
             };
             let collects: [Result<(), String>; events::FILE_KINDS.len()] =
                 std::array::from_fn(|k| {
+                    if k == events::CONNECTION_AT {
+                        let why = l.connections_not_collected();
+                        return why.map_or(Ok(()), |why| Err(why.to_string()));
+                    }
                     if let Some(Err(not_collected)) = now_kinds.map(|ks| &ks[k]) {
                         return Err(not_collected.reason());
                     }
@@ -614,7 +618,7 @@ fn happened(e: &Evidence) -> Option<(i64, u32)> {
 }
 
 use crate::event_log::files::{SensorDelay, sensor_delay};
-use crate::event_log::types::instance;
+use crate::event_log::types::{Direction, instance};
 
 /// A process the log gives the program of, and who it is as far as the log says.
 fn program(executable: &str, who: &events::Identity, run: Option<u64>) -> v1::Process {
@@ -822,6 +826,27 @@ fn event_with(
                 source_address_type: from_zero::<v1::SourceAddressType>(s.source_address_type),
                 instigator: Some(actor(f, run)),
             }),
+            Evidence::File(f) if let Some(c) = &f.connection => {
+                let args = parent_args(&c.args);
+                Body::Connection(v1::Connection {
+                    happened_at,
+                    happened_nanos,
+                    direction: match c.direction {
+                        Direction::In => v1::ConnectionDirection::In,
+                        Direction::Out => v1::ConnectionDirection::Out,
+                    } as i32,
+                    protocol: c.protocol.into(),
+                    remote_address_text: whole(&c.remote_address),
+                    remote_port: c.remote_port.into(),
+                    local_address_text: c.local_address.as_deref().map(whole),
+                    local_port: c.local_port.map(Into::into),
+                    remote_name_text: c.remote_name.as_deref().map(whole),
+                    process: Some(actor(f, run)),
+                    args_text: args.shown(whole),
+                    cuts: cuts(&args),
+                    parent_executable_text: c.parent.as_deref().map(whole),
+                })
+            }
             Evidence::File(f) => Body::FileEvent(v1::FileEvent {
                 happened_at,
                 happened_nanos,
@@ -849,8 +874,15 @@ pub(crate) fn rehydrate_start(
     parent: Option<&crate::parents::Parent>,
     responsible: Option<&std::sync::Arc<str>>,
 ) -> Result<usize, String> {
-    let Evidence::Start(s) = event else {
-        return Ok(0);
+    let s = match event {
+        Evidence::Start(s) => s,
+        // Of these only a connection's row names a start, the one it joined.
+        Evidence::File(f) => {
+            let Some((at, parent)) = parent.and_then(|p| Some((p.at.as_ref()?, &p.program))) else {
+                return Ok(0);
+            };
+            return crate::parents::rejoin(root, f, at, parent.clone());
+        }
     };
     let mut len = 0;
     if let Some(p) = parent {
@@ -1003,9 +1035,7 @@ fn unevaluated(
         .filter_map(|l| {
             // For a rule a translated set did not take, what the translation said of it.
             let said = l.detail.map(str::to_string);
-            let missing_file = (l.kind == Some(Kind::File))
-                .then(|| missing_file_detail(l.file_kinds))
-                .flatten();
+            let missing_file = missing_file_detail(l.file_kinds);
             let (why, fields, detail): (Why, Vec<String>, Option<String>) =
                 match (&l.placement, missing_file) {
                     (Placement::NotEvaluated(r), _) => match r {
@@ -1098,12 +1128,16 @@ fn not_judged_unevaluated(
             events::SIGNER_NOT_KNOWN,
             v1::UnevaluatedReason::SignerNotKnown,
         ),
+        (
+            events::CONNECTION_NOT_KNOWN,
+            v1::UnevaluatedReason::ConnectionNotKnown,
+        ),
     ];
-    // The signer's reason counts starts and file events together, which the record does not
+    // The signer's reason counts starts and the other events together, which the record does not
     // tell apart; the parent's reasons are of starts alone.
     let counted = |word: &str, c: &i64, mut u: v1::Unevaluated| {
         let count = Some(c.max(&0).unsigned_abs());
-        match word == events::SIGNER_NOT_KNOWN {
+        match [events::SIGNER_NOT_KNOWN, events::CONNECTION_NOT_KNOWN].contains(&word) {
             true => u.events = count,
             false => u.starts = count,
         }

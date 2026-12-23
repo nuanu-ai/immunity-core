@@ -725,8 +725,8 @@ fn missing_optional_file_event_kinds_while_recording_are_a_non_fault_limit_with_
             collected: kinds[0].0 && kinds[1].0,
             why: None,
             kinds: std::array::from_fn(|i| KindCollected {
-                collected: kinds[i].0,
-                why: kinds[i].1.map(str::to_string),
+                collected: kinds.get(i).is_some_and(|k| k.0),
+                why: kinds.get(i).and_then(|k| k.1).map(str::to_string),
             }),
             ..Files::default()
         },

@@ -1,7 +1,7 @@
 //! The event level's filter, run as root by `scripts/event-level/collect.sh` between Apple's
 //! eslogger and Apple's rotatelogs:
 //!
-//!   immunity-filter --sensor <pid> --bound <MiB>
+//!   immunity-filter --sensor <pid> --bound <MiB> [--connections <FIFO>]
 //!
 //! One line of eslogger in, one line out that keeps only what the reader uses: what follows is a
 //! list of what is kept, not of what is removed. A program's environment and file descriptors,
@@ -93,6 +93,17 @@
 //! counts the new run as a loss of unknown size for program starts and for file events. One look
 //! is enough: a footprint is measured now, where a line's time may be an old line's.
 //!
+//! Connections. eslogger gives none. A writer outside this repository may write them into a named
+//! pipe, `--connections`, one line each in the form docs/event-level.md gives, and what is kept of
+//! them is a list as above (`ConnectionLine`). They go into the log in the order they came, each
+//! held in memory until a line of eslogger with a later time was read, so the start of its process
+//! stands before it, and written only with a line of eslogger, so that a log eslogger no longer
+//! writes to is not kept fresh by them (`Connections`). Whether a writer is there is what the kernel says: the open
+//! of the pipe returns when one opens it, and a read of nothing is that it went. Each is a line
+//! of its own in the log, `{"schema_version":1,"event":{"connections":{"at":N,"attached":B}}}`,
+//! and a run that begins with a writer there says so first. For connections lost here, how many is
+//! not known, stands `{"schema_version":1,"event":{"connections_lost":{}}}`.
+//!
 //! It writes what it holds whenever what its input had ready holds no whole line more, so no
 //! line waits for a later one, and lines that arrive together leave together.
 //!
@@ -121,15 +132,21 @@
 
 #![deny(unsafe_code)]
 
+#[path = "filter/connections.rs"]
+mod connections;
+
+use connections::instant;
+pub(crate) use connections::{Connections, HOLD};
 use serde::Serialize;
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::marker::PhantomData;
+use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: immunity-filter --sensor <pid> --bound <MiB>";
+const USAGE: &str = "usage: immunity-filter --sensor <pid> --bound <MiB> [--connections <FIFO>]";
 
 /// The largest whole number the reader holds exactly: 2^53 - 1.
 const MAX_WHOLE: u64 = 9_007_199_254_740_991;
@@ -1006,9 +1023,10 @@ fn write_kept(m: &Msg<'_>, letting: bool, out: &mut Vec<u8>) -> bool {
     }
 }
 
-/// Writes the line kept of one line read into `out`, the short line when `letting`. False when
-/// the marker is to be written in its place.
-fn filter_line(line: &[u8], letting: bool, out: &mut Vec<u8>) -> bool {
+/// Writes the line kept of one line read into `out`, the short line when `letting`, and its time
+/// into `at` as times are compared (`instant`), nothing when it has none. False when the marker is
+/// to be written in its place.
+fn filter_line(line: &[u8], letting: bool, out: &mut Vec<u8>, at: &mut String) -> bool {
     // Bytes that are not UTF-8 are read as U+FFFD. The lossy reading goes a byte at a time, so
     // it is taken only for a line that is not UTF-8.
     let line = match std::str::from_utf8(line) {
@@ -1018,6 +1036,7 @@ fn filter_line(line: &[u8], letting: bool, out: &mut Vec<u8>) -> bool {
     let Ok(Val::Obj(m)) = serde_json::from_str::<Val<'_, Msg<'_>>>(&line) else {
         return false;
     };
+    at.push_str(text(&m.time).and_then(instant).unwrap_or_default());
     write_kept(&m, letting, out)
 }
 
@@ -1067,16 +1086,34 @@ fn failure_of(e: std::io::Error) -> Failure {
 }
 
 /// Filters every line of `input` into `output` with the bound `bound`, in bytes, on what the
-/// sensor holds, which `held` measures, until the input ends or a look finds it over the bound.
+/// sensor holds, which `held` measures, until the input ends or a look finds it over the bound,
+/// with the connections that come meanwhile in their place.
 pub(crate) fn run<R: Read, W: Write>(
     input: &mut BufReader<R>,
     output: &mut W,
     bound: u64,
     held: impl Fn() -> Option<u64>,
+    connections: &Connections,
+) -> Result<End, Failure> {
+    connections.begin();
+    let ended = lines(input, output, bound, held, connections);
+    connections.end();
+    let ended = ended?;
+    output.flush().map_err(failure_of)?;
+    Ok(ended)
+}
+
+fn lines<R: Read, W: Write>(
+    input: &mut BufReader<R>,
+    output: &mut W,
+    bound: u64,
+    held: impl Fn() -> Option<u64>,
+    connections: &Connections,
 ) -> Result<End, Failure> {
     let half = bound / 2;
     let mut line = Vec::new();
     let mut out = Vec::new();
+    let (mut at, mut before) = (String::new(), Vec::new());
     // Between lines: whether create and rename are let go, and how many lines are left before
     // the next look.
     let mut letting = false;
@@ -1093,9 +1130,11 @@ pub(crate) fn run<R: Read, W: Write>(
             line.pop();
         }
         out.clear();
+        at.clear();
+        before.clear();
         let look = left == 0;
         left = if look { LOOK_EVERY - 1 } else { left - 1 };
-        if !filter_line(&line, letting && !look, &mut out) {
+        if !filter_line(&line, letting && !look, &mut out, &mut at) {
             out.clear();
             out.extend_from_slice(MARKER);
         }
@@ -1109,6 +1148,8 @@ pub(crate) fn run<R: Read, W: Write>(
             }
         }
         out.push(b'\n');
+        connections.pass(&at, &mut before);
+        output.write_all(&before).map_err(failure_of)?;
         output.write_all(&out).map_err(failure_of)?;
         // What is ready holds no whole line more: one begun waits for the rest of it, and what
         // was kept goes out before.
@@ -1120,8 +1161,8 @@ pub(crate) fn run<R: Read, W: Write>(
         }
         given_back(&mut line);
         given_back(&mut out);
+        given_back(&mut before);
     }
-    output.flush().map_err(failure_of)?;
     Ok(End::Eof)
 }
 
@@ -1132,17 +1173,24 @@ fn given_back(buffer: &mut Vec<u8>) {
     }
 }
 
-/// The sensor's pid and the bound in bytes from the arguments: `--sensor <pid> --bound <MiB>`, a
-/// pid above 0 and a whole number of MiB from 0 up. A bound past what a count of bytes holds is
+/// The sensor's pid, the bound in bytes and the connections' pipe, if any, from the arguments
+/// (`USAGE`): a pid above 0 and a whole number of MiB from 0 up. A bound past what a count of bytes holds is
 /// the most it holds.
-fn args_of(args: &[String]) -> Option<(libc::pid_t, u64)> {
-    match args {
-        [sensor, pid, bound, mib] if sensor == "--sensor" && bound == "--bound" => Some((
-            pid.parse::<libc::pid_t>().ok().filter(|p| *p > 0)?,
-            mib.parse::<u64>().ok()?.saturating_mul(1 << 20),
-        )),
-        _ => None,
-    }
+fn args_of(args: &[String]) -> Option<(libc::pid_t, u64, Option<&Path>)> {
+    let [sensor, pid, bound, mib, rest @ ..] = args else {
+        return None;
+    };
+    let pipe = match rest {
+        [] => None,
+        [name, path] if name == "--connections" => Some(Path::new(path)),
+        _ => return None,
+    };
+    (sensor == "--sensor" && bound == "--bound").then_some(())?;
+    Some((
+        pid.parse::<libc::pid_t>().ok().filter(|p| *p > 0)?,
+        mib.parse::<u64>().ok()?.saturating_mul(1 << 20),
+        pipe,
+    ))
 }
 
 fn said(what: fmt::Arguments) {
@@ -1155,7 +1203,7 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let Some((sensor, bound)) = args_of(&args) else {
+    let Some((sensor, bound, pipe)) = args_of(&args) else {
         said(format_args!(
             "{USAGE}, with the pid of the process whose memory is bounded and a whole number of \
              MiB from 0 up"
@@ -1163,8 +1211,17 @@ fn main() -> ExitCode {
         return ExitCode::from(64);
     };
     let mut input = BufReader::with_capacity(BUFFER, std::io::stdin().lock());
-    let mut output = std::io::BufWriter::with_capacity(BUFFER, std::io::stdout().lock());
-    match run(&mut input, &mut output, bound, || footprint(sensor)) {
+    let mut output = std::io::BufWriter::with_capacity(BUFFER, std::io::stdout());
+    static CONNECTIONS: Connections = Connections::new(HOLD);
+    if let Some(pipe) = pipe.map(Path::to_owned) {
+        std::thread::spawn(move || {
+            if let Err(e) = CONNECTIONS.listen(&pipe) {
+                said(format_args!("reading the connections' pipe: {e}"));
+            }
+        });
+    }
+    let held = || footprint(sensor);
+    match run(&mut input, &mut output, bound, held, &CONNECTIONS) {
         Ok(_) => ExitCode::SUCCESS,
         Err(Failure::Gone) => ExitCode::from(74),
         Err(Failure::Read(e)) => {
@@ -1181,10 +1238,11 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     /// A program start as eslogger writes one, keys in its order, with invented content and an
     /// environment.
-    const START: &str = concat!(
+    pub(super) const START: &str = concat!(
         r#"{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":1,"#,
         r#""time":"2026-10-04T00:00:02.000002Z","process":{"executable":{"path":"/bin/zsh","#,
         r#""path_truncated":false},"audit_token":{"pid":401,"pidversion":9401,"euid":501,"#,
@@ -1194,10 +1252,10 @@ mod tests {
     );
 
     /// The time of the invented file events.
-    const TIME: &str = "2026-10-04T00:00:02.000002Z";
+    pub(super) const TIME: &str = "2026-10-04T00:00:02.000002Z";
 
     /// A program start numbered `seq`: `START` with its numbers changed.
-    fn started(seq: u64) -> String {
+    pub(super) fn started(seq: u64) -> String {
         START.replacen(
             r#""seq_num":1,"global_seq_num":1,"#,
             &format!(r#""seq_num":{seq},"global_seq_num":{seq},"#),
@@ -1241,7 +1299,7 @@ mod tests {
     }
 
     /// A bound for the tests of the rules, in bytes, and half of it.
-    const BOUND: u64 = 64 << 20;
+    pub(super) const BOUND: u64 = 64 << 20;
     const HALF: u64 = BOUND / 2;
 
     /// The lines written for `input`, run with `bound` in bytes and, at each look in turn, the
@@ -1254,7 +1312,14 @@ mod tests {
             held.get(n).copied().flatten()
         };
         let mut output = Vec::new();
-        let ended = run(&mut BufReader::new(input), &mut output, bound, measure);
+        let none = Connections::new(HOLD);
+        let ended = run(
+            &mut BufReader::new(input),
+            &mut output,
+            bound,
+            measure,
+            &none,
+        );
         assert!(ended.is_ok());
         String::from_utf8(output)
             .unwrap()
@@ -1264,7 +1329,7 @@ mod tests {
     }
 
     /// The line kept of `line`, written whole.
-    fn whole(line: &str) -> String {
+    pub(super) fn whole(line: &str) -> String {
         filtered(line.as_bytes(), u64::MAX, &[]).remove(0)
     }
 
@@ -1277,11 +1342,11 @@ mod tests {
 
     /// The output of a run, shared with the input that looks at it.
     #[derive(Clone, Default)]
-    struct Shared(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+    pub(super) struct Shared(pub(super) std::sync::Arc<Mutex<Vec<u8>>>);
 
     impl Write for Shared {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.0.borrow_mut().extend_from_slice(b);
+            self.0.lock().unwrap().extend_from_slice(b);
             Ok(b.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -1299,7 +1364,7 @@ mod tests {
 
     impl Read for Parts {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            self.seen.push(self.output.0.borrow().clone());
+            self.seen.push(self.output.0.lock().unwrap().clone());
             if self.parts.is_empty() {
                 return Ok(0);
             }
@@ -1328,11 +1393,12 @@ mod tests {
         );
         // Written through a buffer, as main writes, so only a flush reaches the output.
         let mut sink = std::io::BufWriter::with_capacity(BUFFER, output.clone());
-        assert!(run(&mut input, &mut sink, BOUND, || None).is_ok());
+        let none = Connections::new(HOLD);
+        assert!(run(&mut input, &mut sink, BOUND, || None, &none).is_ok());
         let first = format!("{}\n", whole(START));
         assert_eq!(input.get_ref().seen[1], first.as_bytes());
         assert_eq!(
-            *output.0.borrow(),
+            *output.0.lock().unwrap(),
             [first.as_bytes(), first.as_bytes()].concat()
         );
     }
@@ -1527,7 +1593,11 @@ mod tests {
                 (401, u64::MAX),
             ),
         ] {
-            assert_eq!(args_of(&args(&given)), Some(taken), "{given:?}");
+            let mut given = args(&given);
+            assert_eq!(args_of(&given), Some((taken.0, taken.1, None)), "{given:?}");
+            given.extend(args(&["--connections", "/run/a.fifo"]));
+            let pipe = Some(Path::new("/run/a.fifo"));
+            assert_eq!(args_of(&given), Some((taken.0, taken.1, pipe)), "{given:?}");
         }
         for refused in [
             &["--bound", "30"][..],
@@ -1542,6 +1612,8 @@ mod tests {
             &["--sensor", "401", "--bound", ""],
             &["--sensor", "401", "--behind", "30"],
             &["--sensor", "401", "--bound", "1024", "--bound"],
+            &["--sensor", "401", "--bound", "1024", "--connections"],
+            &["--sensor", "401", "--bound", "1024", "--behind", "/a.fifo"],
             &[],
         ] {
             assert_eq!(args_of(&args(refused)), None, "{refused:?}");
@@ -1575,7 +1647,8 @@ mod tests {
         let input = format!("{START}\n");
         let ended = |kind| {
             let mut input = BufReader::new(input.as_bytes());
-            run(&mut input, &mut Failing(kind), BOUND, || None)
+            let none = Connections::new(HOLD);
+            run(&mut input, &mut Failing(kind), BOUND, || None, &none)
         };
         assert!(matches!(
             ended(std::io::ErrorKind::BrokenPipe),

@@ -17,6 +17,8 @@ A rule is named `immunity:<id>` in `immunity rules`, `immunity matches` and ever
 
 A `file_event` rule reads files created and renamed. To read another kind instead, name it in the logsource's `service`, as `eslogger` names it: `service: btm_launch_item_add` or `service: openssh_login`. A rule names one kind this way, and a name the collector does not record fails the test. While the collector on a Mac does not record that kind, the rule does not watch there.
 
+A rule about [connections](event-level.md#connections) has the category `network_connection`. It is evaluated in a set translated from Elastic's rules, under the Elastic Common Schema's names. Sigma's own names for a connection are not given, so such a rule here is not evaluated. An address field takes the modifier `cidr`, as in `destination.ip|cidr: 203.0.113.0/24`.
+
 The level decides what a match does, as for a published rule. A match of a `high` or `critical` rule raises a finding; a match below that is counted and handed over in `immunity matches`. The finding's confidence follows `status`: medium for `stable`, low otherwise.
 
 ## The two samples

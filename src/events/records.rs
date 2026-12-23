@@ -211,7 +211,20 @@ impl Matched {
                 s.responsible_program.clone(),
                 crate::sigma::unknown::of(s).sure,
             ),
-            Subject::File(f) => (None, None, crate::sigma::unknown::of_file(f).sure),
+            // A connection's row says where the start it joined is, and that start's parent.
+            Subject::File(f) => {
+                let start = f
+                    .connection
+                    .as_ref()
+                    .and_then(|c| Some((c, c.start.clone()?)));
+                let start = start.map(|(c, at)| RecordedParent {
+                    found: crate::parents::Found::OwnStart,
+                    program: c.parent.as_deref().map(Arc::from),
+                    cause: None,
+                    at: Some(at),
+                });
+                (start, None, crate::sigma::unknown::of_file(f).sure)
+            }
         };
         let why = |reads| crate::sigma::unknown::why(reads, sure);
         let single = (judged.matched.iter().map(|m| (m.meta, None, Vec::new()))).chain(
@@ -683,6 +696,12 @@ fn keep_event(
                     .as_ref()
                     .map(|i| json!(i).to_string())
                     .or_else(|| f.ssh_sign_in.as_ref().map(|s| json!(s).to_string()))
+                    .or_else(|| {
+                        let mut c = f.connection.as_deref()?.clone();
+                        // Kept cut, as a start's own are.
+                        c.args = crate::secrets::Args::raw(&c.args).store();
+                        Some(json!(c).to_string())
+                    })
                     .or_else(|| f.attribute.clone()),
             ],
         ),
@@ -849,8 +868,8 @@ pub struct Recorded {
     pub finding: Option<String>,
     pub parent: Option<crate::parents::Parent>,
     pub responsible: Option<Arc<str>>,
-    /// Why the rule could not judge the line (`PARENT_NOT_KNOWN`, `EFFECTIVE_PARENT_NOT_KNOWN` or
-    /// `SIGNER_NOT_KNOWN`); `None` for a match.
+    /// Why the rule could not judge the line (`PARENT_NOT_KNOWN`, `EFFECTIVE_PARENT_NOT_KNOWN`,
+    /// `SIGNER_NOT_KNOWN` or `CONNECTION_NOT_KNOWN`); `None` for a match.
     pub not_judged: Option<String>,
 }
 
@@ -884,6 +903,10 @@ pub const EFFECTIVE_PARENT_NOT_KNOWN: &str = "effective_parent_not_known";
 /// signed or trusted, which its signer does not settle, and what it reads of the rest does not
 /// settle it either (`crate::sigma::unknown`).
 pub const SIGNER_NOT_KNOWN: &str = "signer_not_known";
+
+/// Why a rule could not judge a connection: what it reads of it, as its process or its name, is not
+/// known, and what it reads of the rest does not settle it (`crate::sigma::unknown`).
+pub const CONNECTION_NOT_KNOWN: &str = "connection_not_known";
 
 const RECORDED: &str = "SELECT r.seq, f.name, f.id, r.offset, f.inode, r.line, r.rule, r.finding,
          r.parent_found, r.parent_program, r.parent_cause, r.parent_file, r.parent_inode,

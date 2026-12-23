@@ -85,6 +85,9 @@ pub(crate) fn not_watching(reason: i32, files_collected: bool) -> &'static str {
         Ok(R::FileEventsNotCollected) => {
             "Not watching on this Mac: the collector installed here records program starts only. Installing the event level again adds files created and renamed."
         }
+        Ok(R::ConnectionsNotCollected) => {
+            "Not watching on this Mac: connections are not collected as events here."
+        }
         Ok(R::CollectorDoesNotKeep) => {
             "Not watching on this Mac: it reads what the collector installed here does not keep. Installing the event level again adds it."
         }
@@ -125,6 +128,14 @@ pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
         );
     };
     let watching_file_rules = r.watching_file_rules.unwrap_or(0);
+    let connection_rules = r.watching_connection_rules.unwrap_or(0);
+    let connections = match connection_rules {
+        0 => String::new(),
+        n => format!(
+            " {} every connection.",
+            count(n, "more checks", "more check")
+        ),
+    };
     let matched = count(r.matches_last_day.unwrap_or(0), "time", "times");
     let mut said = if r.file_events_collected == Some(true) {
         let missing_files = file_rules_not_collected(r);
@@ -146,9 +157,9 @@ pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
             String::new()
         };
         format!(
-            "{head} The event level is on, so {} of them are watching this Mac: {} every program start and {} every file event; {} more are checked in part.{not_recorded} In the last day they matched {matched}.",
+            "{head} The event level is on, so {} of them are watching this Mac: {} every program start and {} every file event; {} more are checked in part.{connections}{not_recorded} In the last day they matched {matched}.",
             watching_rules,
-            watching_rules - watching_file_rules,
+            watching_rules - watching_file_rules - connection_rules,
             watching_file_rules,
             r.in_part
         )

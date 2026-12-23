@@ -585,6 +585,29 @@ fn heartbeat(log: PathBuf, every: Duration, mark: &str) {
     }
 }
 
+static CONNECTIONS: filter::Connections = filter::Connections::new(filter::HOLD);
+
+/// The pipe a writer outside this repository may write connections into, only root's, made where
+/// nothing is and refused when it is anything else.
+#[allow(unsafe_code)]
+fn connections(dir: &Path, owner: u32) -> io::Result<PathBuf> {
+    let run = dir.join("run");
+    private(&run, owner)?;
+    let pipe = run.join("connections.fifo");
+    if !fs::exists(&pipe)? {
+        let name = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes())?;
+        // SAFETY: name is a C string alive for the call, which only reads it.
+        if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let m = pipe.symlink_metadata()?;
+    if !m.file_type().is_fifo() || m.uid() != owner || m.mode() & 0o077 != 0 {
+        return Err(io::Error::other("it is not a private FIFO"));
+    }
+    Ok(pipe)
+}
+
 fn collect(
     settings: &Settings,
     rotated: &SyncSender<()>,
@@ -613,10 +636,8 @@ fn collect(
     // run gives write_all one whole line. BufWriter flushes before a line
     // that won't fit, and Log accepts the whole batch or returns an error.
     let mut output = BufWriter::with_capacity(filter::BUFFER, log);
-    filter::run(&mut input, &mut output, settings.bound, || {
-        filter::footprint(pid)
-    })
-    .map_err(|e| match e {
+    let held = || filter::footprint(pid);
+    filter::run(&mut input, &mut output, settings.bound, held, &CONNECTIONS).map_err(|e| match e {
         filter::Failure::Read(e) | filter::Failure::Write(e) => e,
         filter::Failure::Gone => io::ErrorKind::BrokenPipe.into(),
     })
@@ -646,6 +667,16 @@ fn main() -> io::Result<()> {
     let (rotated, rx) = mpsc::sync_channel(1);
     let log = settings.log.clone();
     let cleanup = thread::spawn(move || tidy(log, settings.cap, rx));
+    let (dir, log) = (settings.dir.clone(), settings.log.clone());
+    thread::spawn(move || {
+        // The recording goes on without connections.
+        if let Err(e) = connections(&dir, owner).and_then(|pipe| CONNECTIONS.listen(&pipe)) {
+            report(
+                &log,
+                io::Error::other(format!("the connections' pipe: {e}")),
+            );
+        }
+    });
     let log = settings.log.clone();
     let pulse = thread::spawn(move || heartbeat(log, MINUTE, "/usr/bin/true"));
 
@@ -725,6 +756,22 @@ mod tests {
             ending: false,
             pid: None,
         };
+    }
+
+    #[test]
+    fn connections_are_taken_only_by_a_pipe_no_one_else_can_reach() {
+        let dir = common::Scratch::new("pipe");
+        let owner = dir.metadata().unwrap().uid();
+        let pipe = connections(&dir, owner).unwrap();
+        assert_eq!(connections(&dir, owner).unwrap(), pipe);
+        for others in [0o620, 0o602] {
+            fs::set_permissions(&pipe, Permissions::from_mode(others)).unwrap();
+            assert!(connections(&dir, owner).is_err(), "{others:o}");
+        }
+        fs::remove_file(&pipe).unwrap();
+        fs::write(&pipe, "").unwrap();
+        fs::set_permissions(&pipe, Permissions::from_mode(0o600)).unwrap();
+        assert!(connections(&dir, owner).is_err());
     }
 
     #[test]

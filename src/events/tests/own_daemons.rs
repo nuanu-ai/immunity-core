@@ -715,7 +715,7 @@ fn a_look_that_loses_the_record_of_file_events_withdraws_their_rules_and_calm() 
         assert!(!files.collected, "{reason}");
         assert_eq!(files.not_collected_reason.as_deref(), Some(reason));
         assert!(files.kinds.is_empty());
-        assert_eq!(files.kinds_not_collected.len(), FILE_KINDS.len());
+        assert_eq!(files.kinds_not_collected.len(), CONNECTION_AT);
         assert_eq!(files.kinds_not_collected[0].reason, reason);
         let rules = msg.rules.unwrap();
         assert_eq!(rules.watching_file_rules, Some(0));
@@ -787,7 +787,7 @@ fn a_look_can_withdraw_a_file_event_kind_and_a_reading_can_restore_it() {
     std::fs::write(&collects, &full).unwrap();
     assert_eq!(
         mac.status().event_level.unwrap().file_events.unwrap().kinds,
-        FILE_KINDS
+        FILE_KINDS[..CONNECTION_AT]
     );
     std::fs::write(
         &collects,
@@ -809,7 +809,7 @@ fn a_look_can_withdraw_a_file_event_kind_and_a_reading_can_restore_it() {
     mac.read();
     assert_eq!(
         mac.status().event_level.unwrap().file_events.unwrap().kinds,
-        FILE_KINDS
+        FILE_KINDS[..CONNECTION_AT]
     );
 }
 
