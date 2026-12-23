@@ -126,32 +126,15 @@ fn immunity_cmd(home: &Path) -> Command {
     cmd
 }
 
-/// `immunity run` for the machine `mac`, with no tailscale, so that the real one is never asked,
-/// a threat catalogue and vulnerability data that are not there, so that the network is never
-/// asked, and a system root that is not there, so that the real `/etc` and `/Library` are never
-/// read. A later `--tailscale`, `--threats-input`, `--osv-*-input` or `--system-root` replaces
-/// them.
+/// `common::check_asking` with `home` as both the home folder and the working folder, and a threat
+/// catalogue and vulnerability data that are not there. A flag given later replaces its own.
 fn immunity_run(home: &Path, store: &Path) -> Command {
-    let mut cmd = immunity_cmd(home);
-    cmd.args([
-        "run",
-        "--dscl",
-        common::DSCL,
-        "--crontab",
-        common::CRONTAB,
-        "--security",
-        common::SECURITY,
-        "--machine-name",
-        "mac",
-        "--store",
-    ])
-    .arg(store)
-    .arg("--tailscale")
-    .arg(home.join("no-tailscale"))
-    .arg("--threats-input")
-    .arg(home.join("no-catalogue"))
-    .arg("--system-root")
-    .arg(home.join("no-system"));
+    let mut cmd = common::check_asking(env!("CARGO_BIN_EXE_immunity"), home);
+    cmd.env("HOME", home)
+        .arg("--store")
+        .arg(store)
+        .arg("--threats-input")
+        .arg(home.join("no-catalogue"));
     no_vulnerability_data(&mut cmd, home);
     cmd
 }
@@ -223,26 +206,12 @@ fn lock_deps(w: &Watch, deps: &[(&str, &str)]) {
 
 /// The same, fetching the threat catalogue with this curl instead.
 fn immunity_run_curl(home: &Path, store: &Path, curl: &Path) -> Command {
-    let mut cmd = immunity_cmd(home);
-    cmd.args([
-        "run",
-        "--dscl",
-        common::DSCL,
-        "--crontab",
-        common::CRONTAB,
-        "--security",
-        common::SECURITY,
-        "--machine-name",
-        "mac",
-        "--store",
-    ])
-    .arg(store)
-    .arg("--tailscale")
-    .arg(home.join("no-tailscale"))
-    .arg("--system-root")
-    .arg(home.join("no-system"))
-    .arg("--curl")
-    .arg(curl);
+    let mut cmd = common::check_asking(env!("CARGO_BIN_EXE_immunity"), home);
+    cmd.env("HOME", home)
+        .arg("--store")
+        .arg(store)
+        .arg("--curl")
+        .arg(curl);
     no_vulnerability_data(&mut cmd, home);
     cmd
 }

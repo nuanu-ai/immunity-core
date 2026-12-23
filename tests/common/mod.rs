@@ -39,6 +39,52 @@ pub const DSCL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/dscl")
 pub const CRONTAB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/crontab");
 pub const SECURITY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/security");
 
+/// `immunity run` for the machine `mac` on the invented Mac in `dir`, reading nothing outside it:
+/// what `check_asking` closes, Homebrew's answer from `brew.json`, and a threat catalogue and
+/// vulnerability data that are not there. A flag given again takes the place of the one here, so
+/// a test adds only what it sets. `program` is `immunity` as this build made it, which cargo names
+/// to the tests of tests/ alone.
+pub fn check(program: &str, dir: &Path) -> std::process::Command {
+    let mut check = check_asking(program, dir);
+    check.arg("--brew-input").arg(dir.join("brew.json"));
+    for feed in [
+        "--threats-input",
+        "--osv-crates-input",
+        "--osv-npm-input",
+        "--osv-pypi-input",
+        "--osv-go-input",
+    ] {
+        check.arg(feed).arg(dir.join("absent"));
+    }
+    check
+}
+
+/// The same check with no saved answer of Homebrew and no saved feed, for a test that gives a
+/// `--brew` or a `--curl` of its own: until it does, there is no Homebrew and every download
+/// fails. The environment holds only `PATH` and a `HOME` of `home`; the store is `store.db` and
+/// the system root `system`. The checkouts and the agents' sessions are looked for under that
+/// home, and the servers' files and the indicators beside that store, so they need no flag.
+pub fn check_asking(program: &str, dir: &Path) -> std::process::Command {
+    let mut check = std::process::Command::new(program);
+    check
+        .env_clear()
+        .env("HOME", dir.join("home"))
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(dir)
+        .args(["run", "--machine-name", "mac", "--dscl", DSCL])
+        .args(["--crontab", CRONTAB, "--security", SECURITY])
+        .args(["--curl", "/usr/bin/false"]);
+    for (flag, name) in [
+        ("--store", "store.db"),
+        ("--system-root", "system"),
+        ("--brew", "absent"),
+        ("--tailscale", "absent"),
+    ] {
+        check.arg(flag).arg(dir.join(name));
+    }
+    check
+}
+
 /// A private stand-in for a unit test that cannot set the process-wide environment.
 pub fn crontab_with_table(dir: &Path, bytes: &[u8]) -> PathBuf {
     let program = dir.join("stand-in");

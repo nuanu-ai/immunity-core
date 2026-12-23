@@ -21,7 +21,7 @@ struct Estate(common::Scratch);
 impl Estate {
     fn new(tag: &str) -> Estate {
         let root = common::Scratch::new(&format!("forms-{tag}"));
-        for dir in ["home", "system", "empty"] {
+        for dir in ["home", "system"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         std::fs::write(root.join("brew.json"), r#"{"formulae": [], "casks": []}"#).unwrap();
@@ -91,41 +91,9 @@ impl Estate {
 
     /// A full run, with every outside source pointed at nothing.
     fn run(&self) {
-        let (empty, none) = (self.0.join("empty"), self.0.join("none"));
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-            .env_clear()
-            .env("HOME", self.home())
-            .env("PATH", "/usr/bin:/bin")
-            .current_dir(&*self.0)
-            .args([
-                "run",
-                "--dscl",
-                common::DSCL,
-                "--crontab",
-                common::CRONTAB,
-                "--security",
-                common::SECURITY,
-                "--machine-name",
-                "mac",
-                "--store",
-            ])
-            .arg(self.store())
-            .arg("--system-root")
-            .arg(self.0.join("system"))
-            .arg("--brew-input")
-            .arg(self.0.join("brew.json"))
-            .args(["--osv-crates-input", none.to_str().unwrap()])
-            .args(["--osv-npm-input", none.to_str().unwrap()])
-            .args(["--osv-pypi-input", none.to_str().unwrap()])
-            .args(["--osv-go-input", none.to_str().unwrap()])
-            .args(["--tailscale", none.to_str().unwrap()])
-            .args(["--threats-input", none.to_str().unwrap()])
+        let out = common::check(env!("CARGO_BIN_EXE_immunity"), &self.0)
             .arg("--checkouts-root")
             .arg(self.home())
-            .arg("--sessions-root")
-            .arg(&empty)
-            .arg("--servers-input")
-            .arg(&empty)
             .output()
             .unwrap();
         assert!(

@@ -100,7 +100,7 @@ impl Mac {
             "immunity-verdict-{tag}-{}-{nanos}",
             std::process::id()
         ));
-        for dir in ["home/dev/shop/.git", "root", "store", "empty"] {
+        for dir in ["home/dev/shop/.git", "root", "store"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         let mac = Mac(std::fs::canonicalize(root).unwrap());
@@ -252,33 +252,15 @@ impl Mac {
 
     /// The command of a full run that reads nothing real.
     fn run_cmd(&self) -> Command {
-        let empty = self.0.join("empty");
-        let mut c = self.command(&[
-            "run",
-            "--dscl",
-            common::DSCL,
-            "--crontab",
-            common::CRONTAB,
-            "--security",
-            common::SECURITY,
-            "--machine-name",
-            "mac",
-            "--system-root",
-        ]);
-        c.arg(self.root())
-            .arg("--brew-input")
-            .arg(self.0.join("brew.json"))
-            .args(["--osv-crates-input", "none", "--osv-npm-input"])
+        let mut c = common::check(env!("CARGO_BIN_EXE_immunity"), &self.0);
+        c.arg("--store")
+            .arg(self.store())
+            .arg("--system-root")
+            .arg(self.root())
+            .arg("--osv-npm-input")
             .arg(self.0.join("npm.zip"))
-            .args(["--osv-pypi-input", "none"])
-            .args(["--osv-go-input", "none"])
-            .args(["--tailscale", "none", "--threats-input", "none"])
             .arg("--checkouts-root")
             .arg(self.home())
-            .arg("--sessions-root")
-            .arg(&empty)
-            .arg("--servers-input")
-            .arg(&empty)
             .arg("--indicators")
             .arg(self.0.join("indicators.json"));
         c

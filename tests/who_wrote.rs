@@ -102,39 +102,9 @@ impl Estate {
 
     /// `immunity run` on this estate alone.
     fn run(&self) {
-        let empty = self.0.join("empty");
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-            .env_clear()
-            .env("HOME", self.0.join("home"))
-            .env("PATH", "/usr/bin:/bin")
-            .current_dir(&self.0.0)
-            .args([
-                "run",
-                "--dscl",
-                common::DSCL,
-                "--crontab",
-                common::CRONTAB,
-                "--security",
-                common::SECURITY,
-                "--machine-name",
-                "mac",
-                "--store",
-            ])
-            .arg(self.store())
-            .arg("--system-root")
-            .arg(self.system())
-            .arg("--brew-input")
-            .arg(self.0.join("brew.json"))
-            .args(["--tailscale", "none", "--threats-input", "none"])
-            .args(["--osv-crates-input", "none", "--osv-npm-input", "none"])
-            .args(["--osv-pypi-input", "none"])
-            .args(["--osv-go-input", "none"])
+        let out = common::check(env!("CARGO_BIN_EXE_immunity"), &self.0)
             .arg("--checkouts-root")
-            .arg(&empty)
-            .arg("--sessions-root")
-            .arg(&empty)
-            .arg("--servers-input")
-            .arg(&empty)
+            .arg(self.0.join("empty"))
             .output()
             .unwrap();
         assert!(

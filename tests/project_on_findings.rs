@@ -16,7 +16,7 @@ struct Estate(common::Scratch);
 impl Estate {
     fn new(tag: &str) -> Estate {
         let scratch = common::Scratch::new(&format!("project-findings-{tag}"));
-        for dir in ["home", "system", "empty", "sessions"] {
+        for dir in ["home", "system", "sessions"] {
             std::fs::create_dir_all(scratch.join(dir)).unwrap();
         }
         std::fs::write(
@@ -84,50 +84,17 @@ impl Estate {
     }
 
     fn run(&self, osv_npm: Option<&Path>) {
-        let (empty, none) = (self.0.join("empty"), self.0.join("none"));
-        let npm = osv_npm.unwrap_or(&none);
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-            .env("HOME", self.home())
-            .env("PATH", "/usr/bin:/bin")
+        let mut check = common::check(env!("CARGO_BIN_EXE_immunity"), &self.0);
+        check
             .env("TZ", "UTC")
-            .current_dir(&*self.0)
-            .args([
-                "run",
-                "--dscl",
-                common::DSCL,
-                "--crontab",
-                common::CRONTAB,
-                "--security",
-                common::SECURITY,
-                "--machine-name",
-                "mac",
-                "--store",
-            ])
-            .arg(self.store())
-            .arg("--system-root")
-            .arg(self.system())
-            .arg("--brew-input")
-            .arg(self.0.join("brew.json"))
-            .arg("--osv-crates-input")
-            .arg(&none)
-            .arg("--osv-npm-input")
-            .arg(npm)
-            .arg("--osv-pypi-input")
-            .arg(&none)
-            .arg("--osv-go-input")
-            .arg(&none)
-            .arg("--tailscale")
-            .arg(&none)
-            .arg("--threats-input")
-            .arg(&none)
             .arg("--checkouts-root")
             .arg(self.home())
             .arg("--sessions-root")
-            .arg(self.sessions())
-            .arg("--servers-input")
-            .arg(&empty)
-            .output()
-            .unwrap();
+            .arg(self.sessions());
+        if let Some(npm) = osv_npm {
+            check.arg("--osv-npm-input").arg(npm);
+        }
+        let out = check.output().unwrap();
         assert!(
             out.status.success(),
             "{}",

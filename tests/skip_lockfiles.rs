@@ -276,7 +276,6 @@ impl Estate {
     /// and the npm data pointed at nothing. Earlier stored timestamps are stepped back so each
     /// check's timestamps stay in a disjoint second range.
     fn check(&self, store: &mut Store, n: usize) {
-        let no = self.root.join("absent");
         if store.db().exists() {
             let max_to = store.checks.iter().map(|c| c.to).max().unwrap_or(0);
             let shift = (max_to - now() + 2).max(2);
@@ -287,41 +286,13 @@ impl Estate {
             }
         }
         let began = now();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_immunity"));
-        cmd.env_clear()
-            .env("HOME", self.home())
-            .env("PATH", "/usr/bin:/bin")
-            .current_dir(self.home())
-            .args([
-                "run",
-                "--dscl",
-                common::DSCL,
-                "--crontab",
-                common::CRONTAB,
-                "--security",
-                common::SECURITY,
-                "--machine-name",
-                "mac",
-                "--store",
-            ])
+        let out = common::check(env!("CARGO_BIN_EXE_immunity"), &self.root)
+            .arg("--store")
             .arg(store.db())
-            .arg("--brew-input")
-            .arg(self.root.join("brew.json"))
             .arg("--osv-npm-input")
-            .arg(self.root.join("osv-npm.zip"));
-        for flag in [
-            "--servers-input",
-            "--tailscale",
-            "--threats-input",
-            "--osv-crates-input",
-            "--osv-pypi-input",
-            "--osv-go-input",
-            "--system-root",
-            "--sessions-root",
-        ] {
-            cmd.arg(flag).arg(&no);
-        }
-        let out = cmd.output().unwrap();
+            .arg(self.root.join("osv-npm.zip"))
+            .output()
+            .unwrap();
         assert!(
             out.status.success(),
             "{}",

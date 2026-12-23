@@ -92,29 +92,15 @@ impl Mac {
             true => p("dscl"),
             false => PathBuf::from(common::DSCL),
         };
-        let out = self
-            .command(&["run", "--machine-name", "mac"])
+        let out = common::check(env!("CARGO_BIN_EXE_immunity"), &self.0)
             .arg("--dscl")
             .arg(dscl)
-            .args(["--crontab", common::CRONTAB])
-            .args(["--security", common::SECURITY])
-            .arg("--system-root")
-            .arg(p("system"))
-            .arg("--brew-input")
-            .arg(p("brew.json"))
-            .args(["--tailscale", "none", "--threats-input", "none"])
-            .args(["--osv-crates-input", "none", "--osv-npm-input"])
+            .arg("--osv-npm-input")
             .arg(p("npm.zip"))
-            .args(["--osv-pypi-input", "none"])
-            .args(["--osv-go-input", "none"])
             .arg("--checkouts-root")
             .arg(p("home"))
             .arg("--sessions-root")
             .arg(p("empty"))
-            .arg("--servers-input")
-            .arg(p("empty"))
-            .arg("--indicators")
-            .arg(p("indicators.json"))
             .output()
             .unwrap();
         assert!(

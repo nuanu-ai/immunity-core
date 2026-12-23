@@ -137,33 +137,10 @@ impl Estate {
 
     /// The command of a run on a machine named `machine`, not started.
     fn command_as(&self, machine: &str, root: Option<&Path>, sessions: &Path) -> Command {
-        let empty = self.0.join("empty");
-        let mut cmd = self.immunity();
-        cmd.args([
-            "run",
-            "--dscl",
-            common::DSCL,
-            "--crontab",
-            common::CRONTAB,
-            "--security",
-            common::SECURITY,
-            "--machine-name",
-            machine,
-            "--store",
-        ])
-        .arg(self.store())
-        .arg("--system-root")
-        .arg(self.0.join("system"))
-        .arg("--brew-input")
-        .arg(self.0.join("brew.json"))
-        .args(["--tailscale", "none", "--threats-input", "none"])
-        .args(["--osv-crates-input", "none", "--osv-npm-input", "none"])
-        .args(["--osv-pypi-input", "none"])
-        .args(["--osv-go-input", "none"])
-        .arg("--sessions-root")
-        .arg(sessions)
-        .arg("--servers-input")
-        .arg(&empty);
+        let mut cmd = common::check(env!("CARGO_BIN_EXE_immunity"), &self.0);
+        cmd.args(["--machine-name", machine])
+            .arg("--sessions-root")
+            .arg(sessions);
         if let Some(root) = root {
             cmd.arg("--checkouts-root").arg(root);
         }

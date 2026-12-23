@@ -787,41 +787,12 @@ fn a_process_gone_for_a_day_is_no_longer_kept_and_one_gone_for_less_is() {
 
 /// A full run of `dir` that reads the indicator list next to the store and nothing real.
 fn run(dir: &Dir) {
-    let absent = dir.0.join("absent");
     std::fs::write(dir.0.join("brew.json"), r#"{"formulae": [], "casks": []}"#).unwrap();
     std::fs::create_dir_all(dir.0.join("home")).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-        .env_clear()
+    let out = common::check(env!("CARGO_BIN_EXE_immunity"), &dir.0)
         .env("HOME", &*dir.0)
-        .env("PATH", "/usr/bin:/bin")
-        .current_dir(&*dir.0)
-        .args([
-            "run",
-            "--dscl",
-            common::DSCL,
-            "--crontab",
-            common::CRONTAB,
-            "--security",
-            common::SECURITY,
-            "--machine-name",
-            "mac",
-            "--store",
-        ])
-        .arg(dir.store())
-        .arg("--brew-input")
-        .arg(dir.0.join("brew.json"))
-        .args(["--tailscale", "absent", "--threats-input", "absent"])
-        .args(["--osv-crates-input", "absent", "--osv-npm-input", "absent"])
-        .args(["--osv-pypi-input", "absent"])
-        .args(["--osv-go-input", "absent"])
-        .arg("--system-root")
-        .arg(&absent)
-        .arg("--servers-input")
-        .arg(&absent)
         .arg("--checkouts-root")
         .arg(dir.0.join("home"))
-        .arg("--sessions-root")
-        .arg(&absent)
         .output()
         .unwrap();
     assert!(

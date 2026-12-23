@@ -102,41 +102,12 @@ impl Env {
     }
 
     fn run(&self) {
-        let out = self
-            .cmd(&[
-                "run",
-                "--dscl",
-                common::DSCL,
-                "--crontab",
-                common::CRONTAB,
-                "--security",
-                common::SECURITY,
-                "--machine-name",
-                "example-mac",
-            ])
+        let out = common::check(env!("CARGO_BIN_EXE_immunity"), &self.0)
+            .args(["--machine-name", "example-mac", "--store"])
+            .arg(self.store())
             .arg("--system-root")
             .arg(self.root())
-            .arg("--brew-input")
-            .arg(self.0.join("brew.json"))
-            .args([
-                "--tailscale",
-                "none",
-                "--threats-input",
-                "none",
-                "--osv-crates-input",
-                "none",
-                "--osv-npm-input",
-                "none",
-                "--osv-pypi-input",
-                "none",
-                "--osv-go-input",
-                "none",
-            ])
             .arg("--checkouts-root")
-            .arg(self.0.join("empty"))
-            .arg("--sessions-root")
-            .arg(self.0.join("empty"))
-            .arg("--servers-input")
             .arg(self.0.join("empty"))
             .arg("--indicators")
             .arg(self.0.join("indicators.json"))
