@@ -422,14 +422,6 @@ fn a_full_check_that_failed_stands_in_the_status_with_the_reason_it_printed() {
 }
 
 #[test]
-fn a_full_check_that_committed_and_could_not_read_its_answer_back_is_no_failed_check() {
-    let (error, exit) = crate::unread(&Outcome::new(Code::StoreBusy, "database is locked"));
-    assert_eq!(exit, 1);
-    let failed = after_check("watch-check-committed", error);
-    assert!(failed.is_empty(), "{failed:?}");
-}
-
-#[test]
 fn a_conclusion_with_a_loss_since_the_latest_check_asks_for_a_full_check_only_while_running() {
     let (dir, lock) = held("watch-check-soon");
     let args = args_in(&dir);

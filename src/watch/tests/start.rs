@@ -275,39 +275,29 @@ fn a_row_of_a_reading_marks_progress_as_it_is_written() {
 }
 
 #[test]
-fn only_a_failed_full_check_emits_a_problem() {
-    for (case, tag, expected) in [
-        (
-            "a_full_check_that_failed_stands_in_the_status_with_the_reason_it_printed",
-            "watch-check-reason",
-            1,
-        ),
-        (
-            "a_full_check_that_committed_and_could_not_read_its_answer_back_is_no_failed_check",
-            "watch-check-committed",
-            0,
-        ),
-    ] {
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                &format!("watch::tests::{case}"),
-                "--nocapture",
-                "--quiet",
-            ])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let lines: Vec<_> = out
-            .stdout
-            .split(|b| *b == b'\n')
-            .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
-            .collect();
-        assert!(lines.iter().any(|line| line["completed"] == tag), "{out:?}");
-        let problems = lines
-            .iter()
-            .filter(|line| line["event"] == "problem" && line["code"] == "full_check_failed")
-            .count();
-        assert_eq!(problems, expected, "{out:?}");
-    }
+fn a_failed_full_check_emits_one_problem() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "watch::tests::a_full_check_that_failed_stands_in_the_status_with_the_reason_it_printed",
+            "--nocapture",
+            "--quiet",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lines: Vec<_> = out
+        .stdout
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .collect();
+    let done = lines
+        .iter()
+        .any(|line| line["completed"] == "watch-check-reason");
+    assert!(done, "{out:?}");
+    let problems = lines
+        .iter()
+        .filter(|line| line["event"] == "problem" && line["code"] == "full_check_failed")
+        .count();
+    assert_eq!(problems, 1, "{out:?}");
 }

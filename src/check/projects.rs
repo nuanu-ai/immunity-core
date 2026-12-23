@@ -1,26 +1,16 @@
 //! Checkouts, agents' session folders and lockfiles.
 
 use super::gather::{GatheredValue, HeldAgentCheckout, held_agent_checkout, session_dir};
-use super::{
-    Applied, Args, Run, carry_failed, not_looked_into, not_looked_into_when_met, not_read_note,
-};
+use super::{Applied, Args, Run, carry_failed, not_looked_into, not_looked_into_when_met};
 use crate::store::{Cause, Gap, Lack, Reading, Statement};
 use crate::unit::Unit;
 use crate::{
-    agent_folders, baseline, checkouts, escaped, figures, lockfiles, look, store, unchanged,
-    watched,
+    agent_folders, baseline, checkouts, figures, lockfiles, look, store, unchanged, watched,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::path::PathBuf;
 use std::time::SystemTime;
-
-/// What the run's line says of folders that could not be listed: their names, never cut, each
-/// written as the contract writes a name (`escaped::whole`).
-pub(super) fn unlisted_note(folders: &[String]) -> String {
-    let shown: Vec<String> = folders.iter().map(|f| escaped::whole(f)).collect();
-    format!("Folders that could not be listed: {}.", shown.join(", "))
-}
 
 /// What the walk for checkouts gives the readings over checkouts: the checkouts it found, a
 /// reason when it failed, and the checkouts the store holds that it could not look at, by
@@ -55,10 +45,6 @@ pub(super) fn read_checkouts(
         observed_at: run.at,
     };
     if !root.is_dir() {
-        run.notes.push(format!(
-            "Could not look for checkouts in {}: not a folder.",
-            escaped::whole(&root.display().to_string())
-        ));
         let reason = format!(
             "could not look for checkouts in {}: not a folder",
             root.display()
@@ -80,7 +66,6 @@ pub(super) fn read_checkouts(
             Vec::new(),
         ));
     }
-    run.readers += 1;
     let mut walk = checkouts::walk(root, &start.home);
     // A checkout the store holds that the walk did not meet is kept as it was, nothing inside
     // it read, outside the walk's root, and otherwise as looking again says. One the walk met
@@ -193,13 +178,8 @@ pub(super) fn read_checkouts(
         let why = format!("{}{}", checkouts::UNDER_LINK, linked.join(", "));
         look.short(Cause::NotGiven, why);
     }
-    let failure = (!walk.unlisted.is_empty() || carried).then(|| {
-        let folders: Vec<String> = walk.unlisted.iter().map(|(f, ..)| f.clone()).collect();
-        if !folders.is_empty() {
-            run.notes.push(unlisted_note(&folders));
-        }
-        "the checkout walk could not list some folders"
-    });
+    let failure = (!walk.unlisted.is_empty() || carried)
+        .then_some("the checkout walk could not list some folders");
     let (completeness, reason) = look.completeness_noted(None);
     let gap = Gap {
         not_read: look.not_read_rows(),
@@ -305,7 +285,6 @@ pub(super) fn read_agent_folders(
     if let (false, ("none", reason)) = (read, look.completeness()) {
         // No sessions were read: what was known from them stays as it was. A folder of them
         // that leads into a folder macOS asks permission for was not given.
-        run.readers += 1;
         let gap = look.gap();
         run.apply(
             &reading,
@@ -318,19 +297,11 @@ pub(super) fn read_agent_folders(
         if gap.cause == Some(Cause::NotGiven) {
             let folders: Vec<PathBuf> = not_entered.into_iter().map(|(_, g)| g).collect();
             not_looked_into(run, agent_folders::READER, &folders, &args.home)?;
-        } else {
-            let failed: Vec<String> = (look.not_read())
-                .filter(|u| u.cause == Cause::Failed)
-                .map(|u| format!("{}: {}", u.unit, u.why))
-                .collect();
-            run.notes
-                .push(not_read_note("Agent sessions", &failed.join("; ")));
         }
         return Ok(Vec::new());
     }
     let mut s = sessions.unwrap_or_default();
     if read {
-        run.readers += 1;
         // Where each file was read up to, in the run's transaction: committed with the facts
         // derived from it or not at all.
         agent_folders::keep(run.tx, &s.held)?;
@@ -472,7 +443,6 @@ pub(super) fn read_lockfiles(
     found: &[checkouts::Checkout],
     gathered: GatheredValue<BTreeMap<String, lockfiles::Walk>>,
 ) -> Result<BTreeMap<String, lockfiles::Walk>, Box<dyn Error>> {
-    run.readers += 1;
     let run_id = run.run_id.to_string();
     let real_home = std::fs::canonicalize(&args.home).unwrap_or_else(|_| args.home.clone());
     let homes = [args.home.as_path(), real_home.as_path()];
@@ -640,8 +610,6 @@ mod tests {
                 run_id: "run-1",
                 at: 1,
                 machine: "machine:mac",
-                notes: Vec::new(),
-                readers: 0,
                 settle: Settle::default(),
             };
             read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT, BTreeMap::new())
@@ -700,8 +668,6 @@ mod tests {
             run_id: "run-1",
             at: 1,
             machine: "machine:mac",
-            notes: Vec::new(),
-            readers: 0,
             settle: Settle::default(),
         };
 
@@ -841,8 +807,6 @@ mod tests {
                 run_id,
                 at,
                 machine: "machine:mac",
-                notes: Vec::new(),
-                readers: 0,
                 settle: Settle::default(),
             };
             let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);

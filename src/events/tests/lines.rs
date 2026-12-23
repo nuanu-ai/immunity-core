@@ -1302,9 +1302,8 @@ fn gatekeeper_override_line_raises_a_high_finding_in_the_store() {
     read(&tx, "run-1", "machine:mac", &root, now, tidy_job(&root)).unwrap();
     tx.commit().unwrap();
 
-    let found: Vec<(String, Option<&'static str>)> = crate::findings::needs(&conn, now)
-        .unwrap()
-        .items
+    let all = crate::findings::all(&conn, now).unwrap();
+    let found: Vec<(String, Option<&'static str>)> = crate::status::needs_of(&all)
         .into_iter()
         .map(|i| (i.rule, i.severity))
         .collect();

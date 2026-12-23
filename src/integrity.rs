@@ -1235,7 +1235,7 @@ pub const SIGNER_CHANGED: &str = "application signed by someone else";
 pub const FILES_CHANGED: &str = "installed package changed in place";
 pub const CODE_OUTSIDE_CHANGED: &str = "application code changed outside its bundle";
 
-/// What the last run learned of what is installed, for the report line and `immunity status`.
+/// What the last run learned of what is installed, for `immunity status`.
 pub struct Summary {
     /// No reading of this reader was made before this run: this one is the baseline.
     pub first: bool,
@@ -1334,56 +1334,6 @@ pub fn summary(conn: &Connection, run_id: &str) -> rusqlite::Result<Option<Summa
             .len(),
         readings,
     }))
-}
-
-fn things(n: i64, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
-/// One sentence for the report line. Paths and names are never in it.
-pub fn sentence(s: Option<&Summary>) -> String {
-    let Some(s) = s else {
-        return "Installed software: never read.".to_string();
-    };
-    let counted = format!(
-        "Installed software: {}, {}, {}",
-        things(s.bundles, "application bundle", "application bundles"),
-        things(s.kegs, "Homebrew keg", "Homebrew kegs"),
-        things(s.packages, "global npm package", "global npm packages")
-    );
-    let mut line = if s.first {
-        format!("{counted}, first reading, kept as the baseline")
-    } else {
-        format!(
-            "{counted}, {} changed while the version stayed, since the last reading",
-            s.changed_in_place
-        )
-    };
-    if s.not_verifying > 0 {
-        line.push_str(&format!(
-            "; {} not verify, {} of them since the first reading",
-            things(s.not_verifying, "bundle does", "bundles do"),
-            s.not_verifying_since_first
-        ));
-    }
-    let not_full: Vec<String> = s
-        .readings
-        .iter()
-        .filter(|(_, completeness, _)| completeness != "full")
-        .map(|(kind, completeness, _)| {
-            let words = if completeness == "partial" {
-                "partial"
-            } else {
-                "nothing read"
-            };
-            format!("{kind} ({words})")
-        })
-        .collect();
-    if !not_full.is_empty() {
-        line.push_str(&format!("; not read in full: {}", not_full.join(", ")));
-    }
-    line.push('.');
-    line
 }
 
 /// `integrity` of the contract's `Status`: counts only, and each reading's own words, whole.
