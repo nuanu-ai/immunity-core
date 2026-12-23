@@ -2,7 +2,7 @@
 //! listing of its files, a file read by position and line by line, a line joined across two
 //! files, the record of what the collector records and the notes of what the root side removed.
 
-use super::FILE_KINDS;
+use super::{CONNECTION_AT, FILE_KINDS};
 use crate::store::Cause;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -76,10 +76,10 @@ const SAID_TAIL: u64 = 4096;
 /// start, and the rows of the record on the one it replaced go with it.
 pub(crate) const HEAD: usize = 64;
 
-/// Whether the collector installed here is established to record each kind in `FILE_KINDS`,
-/// decided from `collects` alone (`collects`).
+/// Whether the collector installed here is established to record each kind in `FILE_KINDS` that is
+/// eslogger's, those before `CONNECTION_AT`, decided from `collects` alone (`collects`).
 #[derive(Clone, Debug)]
-pub(crate) struct FileCollects(pub(crate) [Result<(), NotCollected>; FILE_KINDS.len()]);
+pub(crate) struct FileCollects(pub(crate) [Result<(), NotCollected>; CONNECTION_AT]);
 
 impl Default for FileCollects {
     fn default() -> Self {

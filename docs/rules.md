@@ -15,6 +15,10 @@ A rule is named `immunity:<id>` in `immunity rules`, `immunity matches` and ever
 - `level`
 - `logsource` with `product: macos` and category `process_creation` or `file_event`
 
+A `file_event` rule reads files created and renamed. To read another kind instead, name it in the logsource's `service`, as `eslogger` names it: `service: btm_launch_item_add` or `service: openssh_login`. A rule names one kind this way, and a name the collector does not record fails the test. While the collector on a Mac does not record that kind, the rule does not watch there.
+
+A rule about [connections](event-level.md#connections) has the category `network_connection`. It is evaluated in a set translated from Elastic's rules, under the Elastic Common Schema's names. Sigma's own names for a connection are not given, so such a rule here is not evaluated. An address field takes the modifier `cidr`, as in `destination.ip|cidr: 203.0.113.0/24`.
+
 The level decides what a match does, as for a published rule. A match of a `high` or `critical` rule raises a finding; a match below that is counted and handed over in `immunity matches`. The finding's confidence follows `status`: medium for `stable`, low otherwise.
 
 ## The two samples
@@ -24,7 +28,7 @@ Beside each rule go two sample files, each containing one or more lines as the c
 - `<name>.fires.jsonl`: the rule must match every line.
 - `<name>.silent.jsonl`: the rule must match none, and every line must be an event of the rule's kind.
 
-Samples are invented. Use invented names such as `/Users/example/...` and `tool-x`, never a path, host, or command line from a real Mac. Never run a command a rule describes to make a sample. `tests/immunity-rules/` holds an invented rule with its two samples showing the line format; it is never shipped.
+Samples are invented, or lines of `tests/answers/eslogger/` as the filter writes them. Use invented names such as `/Users/example/...` and `tool-x`, never a path, host, or command line from a real Mac. Never run a command a rule describes to make a sample. `tests/immunity-rules/` holds an invented rule with its two samples showing the line format; it is never shipped.
 
 ## Running the test
 
@@ -52,3 +56,6 @@ Rules read events under SigmaHQ's taxonomy. A rule that names any other field is
 | `process_creation` | `ParentImage` | the parent's program, as the reader found it from the parent audit token |
 | `file_event` | `TargetFilename` | the path of the file created, or where a renamed file went; under `/private/etc`, `/private/tmp` and `/private/var` the event is also given with the short path through the link |
 | `file_event` | `Image` | the path of the program that created or renamed it |
+| `file_event`, `service: btm_launch_item_add` | `TargetFilename` | the path of the item added to what starts by itself: an app, or the property list of an agent or a daemon |
+| `file_event`, `service: btm_launch_item_add` | `item.legacy` | `true` for a property list in a launch folder, `false` for an app opened at login or a helper an app registered from its own bundle; on no other kind |
+| `file_event`, `service: openssh_login` | `success` | `true` for a sign-in to this Mac over SSH that was accepted, `false` for one refused; on no other kind. This kind has no `TargetFilename` |

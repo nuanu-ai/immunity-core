@@ -305,7 +305,7 @@ fn a_busy_mac_s_starts_are_each_read_and_matched_and_only_the_latest_evidence_ke
         .matched
         .rules
         .iter()
-        .map(|(id, h)| (*id, h.count))
+        .map(|((id, _), h)| (*id, h.count))
         .collect();
     assert_eq!(
         counts,
@@ -315,10 +315,10 @@ fn a_busy_mac_s_starts_are_each_read_and_matched_and_only_the_latest_evidence_ke
         ]
     );
     // However many starts a high rule matched, a reading holds only the latest few.
-    let credentials = &log.matched.rules["53b1b378-9b06-4992-b972-dde6e423d2b4"];
+    let credentials = &log.matched.rules[&("53b1b378-9b06-4992-b972-dde6e423d2b4", None)];
     assert_eq!(credentials.latest.len(), EVIDENCE);
     assert_eq!(
-        log.matched.rules["5de06a6f-673a-4fc0-8d48-bcfe3837b033"]
+        log.matched.rules[&("5de06a6f-673a-4fc0-8d48-bcfe3837b033", None)]
             .latest
             .len(),
         0
@@ -429,10 +429,10 @@ fn a_busy_mac_s_file_events_are_each_read_and_asked_only_of_the_rules_for_files(
         .matched
         .rules
         .iter()
-        .map(|(id, h)| (*id, h.count))
+        .map(|((id, _), h)| (*id, h.count))
         .collect();
     assert_eq!(counts, [(amos, n as i64 / 10)]);
-    let latest = &log.matched.rules[amos].latest;
+    let latest = &log.matched.rules[&(amos, None)].latest;
     assert_eq!(latest.len(), EVIDENCE);
     assert!(
         latest

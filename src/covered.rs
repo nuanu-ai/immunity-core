@@ -34,6 +34,7 @@ pub fn watched() -> Vec<(Count, &'static str, bool)> {
         (Count::Files(watched::AUTH), LOGIN_MODULES, true),
         (Count::Files(watched::SUDO), SUDO_POLICY, true),
         (Count::Files(watched::REMOTE), watched::REMOTE_KIND, true),
+        (Count::Files(watched::PROXY), watched::PROXY_KIND, true),
         (Count::Files(watched::CRON), watched::CRON_KIND, false),
         (Count::Trust, watched::TRUST, false),
         (Count::Files(watched::HOOK), "git hooks in projects", true),
@@ -825,7 +826,7 @@ pub const NOT_CHECKED_ON_MACOS: Cause = Cause {
 };
 
 /// Every cause, in the order items are listed: what the owner can fix first.
-pub const CAUSES: [&Cause; 35] = [
+pub const CAUSES: [&Cause; 36] = [
     &SERVERS_NOT_CHECKED,
     &SERVERS_NOT_OPENED,
     &crate::fault::NO_LONGER_READ,
@@ -862,6 +863,7 @@ pub const CAUSES: [&Cause; 35] = [
     &ACCOUNTS_NOT_READ,
     &limits::CERTIFICATES_NOT_READ,
     &limits::SHARING_NOT_READ,
+    &limits::PROXIES_NOT_READ,
 ];
 
 /// The scopes of what is not covered.
@@ -1868,13 +1870,15 @@ pub const EXAMPLES: usize = 3;
 /// The causes whose examples are each given, however many: the package managers not read, which
 /// a person needs by name to know what is left out, the places a lost tool was looked for, and
 /// the ways and places not read, which are counted by way and named by each of a way's names,
-/// so a first three would leave a way out unsaid.
-const EVERY_EXAMPLE: [&str; 5] = [
+/// so a first three would leave a way out unsaid; and the kinds of file event not recorded, each of
+/// which leaves its rules not watching.
+const EVERY_EXAMPLE: [&str; 6] = [
     crate::fault::NO_LONGER_READ.id,
     OTHER_MANAGERS.id,
     TOOL_LOST.id,
     PROJECT_AUTORUN.id,
     HOME_AUTORUN.id,
+    FILE_KINDS_NOT_COLLECTED.id,
 ];
 
 /// The examples of the ways or places not read: each name of each way, a name of its own, never

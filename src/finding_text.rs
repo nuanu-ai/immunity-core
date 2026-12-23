@@ -375,6 +375,14 @@ fn without_ids(e: &v1::Event) -> v1::Event {
             (f.happened_at, f.happened_nanos) = (None, None);
             f.instigator.as_mut().map(clear);
         }
+        Some(Body::SshSignIn(s)) => {
+            (s.happened_at, s.happened_nanos) = (None, None);
+            s.instigator.as_mut().map(clear);
+        }
+        Some(Body::Connection(c)) => {
+            (c.happened_at, c.happened_nanos, c.local_port) = (None, None, None);
+            c.process.as_mut().map(clear);
+        }
         None => {}
     }
     e
@@ -396,6 +404,85 @@ fn grouped(events: &[v1::Event]) -> Vec<Vec<&v1::Event>> {
         }
     }
     out
+}
+
+/// What a person is told of an item added to what starts by itself, in the text and on the pages:
+/// what it is, in the core's words, and, as the event gives them, where, what it starts, and the app that registered it, or, where macOS names none,
+/// the program that asked. The program that asked is otherwise a service of macOS.
+pub(crate) fn launch_item<'a>(
+    i: &'a v1::LaunchItem,
+    path: &'a str,
+) -> (&'static str, Vec<(&'static str, &'a str)>) {
+    use v1::LaunchItemType as T;
+    let what = match T::try_from(i.r#type) {
+        Ok(T::App) => "an app opened at login",
+        Ok(T::UserItem | T::LoginItem) => "an item opened at login",
+        Ok(T::Agent) => "a background helper that runs while you are logged in (an agent)",
+        Ok(T::Daemon) => "a background helper that runs for the whole Mac (a daemon)",
+        _ => "something that starts by itself",
+    };
+    let mut out = vec![("Where", path)];
+    if let Some(program) = &i.program_text {
+        out.push(("Starts", program.as_str()));
+    }
+    let by = i.app.as_ref().or(i.instigator.as_ref());
+    if let Some(by) = by {
+        out.push(("Added by", by.executable_text.as_str()));
+        if let Some(team) = &by.team_id_text {
+            out.push(("Signed by", team.as_str()));
+        }
+    }
+    (what, out)
+}
+
+/// What a person is told of a sign-in over SSH, in the text and on the pages: how it ended, in the
+/// core's words, and, as the event gives them, the account or the name asked for and where from.
+pub(crate) fn ssh_sign_in(
+    s: &v1::SshSignIn,
+) -> (&'static str, impl Iterator<Item = (&'static str, &str)>) {
+    use v1::SshSignInResult as R;
+    let what = match R::try_from(s.result) {
+        _ if s.accepted => "accepted",
+        Ok(R::LoginExceedMaxtries) => "refused: too many attempts",
+        Ok(R::LoginRootDenied) => "refused: root may not sign in this way",
+        Ok(R::AuthFailNone) => "refused: nothing was given to prove who it was",
+        Ok(R::AuthFailPasswd) => "refused: the password was not accepted",
+        Ok(R::AuthFailKbdint) => "refused: what was typed was not accepted",
+        Ok(R::AuthFailPubkey) => "refused: the key was not accepted",
+        Ok(R::AuthFailHostbased) => "refused: the other computer was not accepted",
+        Ok(R::AuthFailGssapi) => "refused: the Kerberos sign-in was not accepted",
+        Ok(R::InvalidUser) => "refused: no account has this name",
+        _ => "refused",
+    };
+    let name = if s.accepted { "Account" } else { "Name given" };
+    let given = [(name, &s.account_text), ("From", &s.source_address_text)];
+    let given = (given.into_iter()).filter_map(|(label, text)| Some((label, text.as_deref()?)));
+    (what, given)
+}
+
+/// What a person is told of a connection, in the text and on the pages: which way it went, in the
+/// core's words, and, as the event gives them, the other side, the program and its command line.
+pub(crate) fn connection(
+    c: &v1::Connection,
+) -> (&'static str, impl Iterator<Item = (&'static str, String)>) {
+    let what = match v1::ConnectionDirection::try_from(c.direction) {
+        Ok(v1::ConnectionDirection::In) => "came in",
+        Ok(v1::ConnectionDirection::Out) => "went out",
+        _ => "not known which way it went",
+    };
+    let program = c.process.as_ref().map(|p| p.executable_text.clone());
+    let given = [
+        ("Address", Some(c.remote_address_text.clone())),
+        ("Port", Some(c.remote_port.to_string())),
+        ("Name", c.remote_name_text.clone()),
+        ("Program", program.filter(|p| !p.is_empty())),
+        (
+            "Command",
+            (!c.args_text.is_empty()).then(|| c.args_text.join(" ")),
+        ),
+    ];
+    let given = (given.into_iter()).filter_map(|(label, text)| Some((label, text?)));
+    (what, given)
 }
 
 /// The blocks of a finding's events, a blank line before each, repeated events one block.
@@ -420,6 +507,8 @@ pub(crate) fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str
         .filter_map(|e| match &e.body {
             Some(Body::ProgramStart(p)) => p.happened_at,
             Some(Body::FileEvent(f)) => f.happened_at,
+            Some(Body::SshSignIn(s)) => s.happened_at,
+            Some(Body::Connection(c)) => c.happened_at,
             None => None,
         })
         .collect();
@@ -480,6 +569,30 @@ pub(crate) fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str
                 .collect();
             if let Some(ids) = process_ids(&ids) {
                 out.extend(f("Process", &ids));
+            }
+        }
+        Some(Body::FileEvent(e)) if let Some(item) = &e.launch_item => {
+            out.extend(headed("Set to start by itself"));
+            let (what, given) = launch_item(item, &e.path_text);
+            out.extend(f("What", what));
+            for (label, text) in given {
+                out.extend(from(label, text));
+            }
+        }
+        Some(Body::SshSignIn(e)) => {
+            out.extend(headed("Sign-in over SSH"));
+            let (what, given) = ssh_sign_in(e);
+            out.extend(f("What", what));
+            for (label, text) in given {
+                out.extend(from(label, text));
+            }
+        }
+        Some(Body::Connection(e)) => {
+            out.extend(headed("Network connection"));
+            let (what, given) = connection(e);
+            out.extend(f("What", what));
+            for (label, text) in given {
+                out.extend(from(label, &text));
             }
         }
         Some(Body::FileEvent(e)) => {
@@ -598,6 +711,22 @@ pub const NOW_EXECUTABLE: &str =
 /// What the signer's entry says of its value before and of its value after, before its time.
 pub const SIGNER_SAID: (&str, &str) = ("until the reading of", "from the reading of");
 
+/// What a proxy is, each with its label, in the text and on the page: the service it is set on,
+/// its kind by its name in System Settings, and its server and port or its URL.
+pub fn proxy_said(p: &v1::ProxySet) -> Vec<(&'static str, Name)> {
+    let given = |text: &Option<String>| text.as_deref().map(Name::given);
+    let known = [
+        ("Service", given(&p.service_text)),
+        ("Kind", Some(Name::of(crate::proxies::kind_name(p.kind)))),
+        ("Server", given(&p.server_text)),
+        ("Port", p.port.map(|n| Name::of(&n.to_string()))),
+        ("Address", given(&p.url_text)),
+    ];
+    (known.into_iter())
+        .filter_map(|(label, value)| Some((label, value?)))
+        .collect()
+}
+
 /// The evidence of a watched place: what happened to it in words, and when; how it is watched;
 /// that its content is not kept; why it could not be read; the places read for the first time.
 fn place_lines(s: &Screen, f: &v1::Finding, p: &v1::PlaceChanged) -> Vec<String> {
@@ -630,11 +759,14 @@ fn place_lines(s: &Screen, f: &v1::Finding, p: &v1::PlaceChanged) -> Vec<String>
             &[(before, PLAIN), (&at, PLAIN), (after, PLAIN)],
         ));
     }
+    for (label, value) in p.proxy.iter().flat_map(proxy_said) {
+        out.extend(e(label, &[(&value.bare(), PLAIN)]));
+    }
     if p.presence_only == Some(true) {
         out.extend(e("Watched", &[(crate::watched::PRESENCE_ONLY, PLAIN)]));
     } else if p.attributes_only == Some(true) {
         out.extend(e("Watched", &[(crate::watched::ATTRIBUTES_ONLY, PLAIN)]));
-    } else if matches!(change, v1::Change::New | v1::Change::Changed) {
+    } else if p.proxy.is_none() && matches!(change, v1::Change::New | v1::Change::Changed) {
         out.extend(e(
             "Content",
             &[(
@@ -1737,6 +1869,13 @@ mod tests {
                     change: v1::Change::NotRead as i32,
                     presence_only: Some(true),
                     attributes_only: Some(false),
+                    proxy: Some(v1::ProxySet {
+                        kind: v1::ProxyKind::Web as i32,
+                        service_text: Some(format!("service {odd}")),
+                        server_text: Some(format!("server {odd}")),
+                        port: Some(8080),
+                        url_text: Some(format!("http://example.com/{odd}")),
+                    }),
                     read_as_before_at: None,
                     runs: vec![v1::StartupTie {
                         path_text: format!("/opt/example/{odd}"),
@@ -3207,6 +3346,8 @@ mod tests {
         match &mut e.body {
             Some(v1::event::Body::ProgramStart(p)) => p.happened_at = at,
             Some(v1::event::Body::FileEvent(f)) => f.happened_at = at,
+            Some(v1::event::Body::SshSignIn(s)) => s.happened_at = at,
+            Some(v1::event::Body::Connection(c)) => c.happened_at = at,
             None => {}
         }
         e

@@ -199,7 +199,7 @@ impl Field {
 /// known the key would be taken for absent, and the step would never match, silently.
 fn field(name: &str, kind: Kind, schema: &Schema) -> Option<Field> {
     let given = |names: Vec<&str>| names.iter().position(|n| *n == name).map(Field::Given);
-    if crate::sigma::unknown::may_be_not_known(name) {
+    if crate::sigma::unknown::may_be_not_known(name, kind) {
         return None;
     }
     match (name, kind) {
@@ -210,7 +210,9 @@ fn field(name: &str, kind: Kind, schema: &Schema) -> Option<Field> {
         ("process.parent.pid", Kind::Process) => Some(Field::ParentPid),
         ("user.id", Kind::File) => Some(Field::User),
         (_, Kind::Process) => given(schema.process.iter().map(|(n, _)| *n).collect()),
-        (_, Kind::File) => given(schema.file.iter().map(|(n, _)| *n).collect()),
+        (_, Kind::File | Kind::Connection) => {
+            given(schema.acted(kind).iter().map(|(n, _)| *n).collect())
+        }
     }
 }
 
@@ -345,7 +347,8 @@ fn key(fields: &[Field], schema: &Schema, subject: Subject, named: Option<i64>) 
                 }
             }
             (Field::Given(i), Subject::File(e)) => {
-                match (schema.file.get(*i)).and_then(|(_, take)| take(e, &e.path)) {
+                match (schema.acted(subject.kind()).get(*i)).and_then(|(_, take)| take(e, &e.path))
+                {
                     Some(v) => value(&v),
                     None => return Keyed::Absent,
                 }
@@ -405,6 +408,8 @@ pub(crate) struct Facts {
     /// In milliseconds since the epoch.
     pub time: Option<i64>,
     pub numbered: Numbered,
+    /// The line says that a writer of connections came or went: no event, and it takes no time.
+    pub aside: bool,
 }
 
 /// A line's place in eslogger's numbering, which is kept per kind of event.
@@ -437,14 +442,10 @@ pub(crate) fn facts(line: &[u8]) -> Facts {
         let n = line[at..].iter().take_while(|b| b.is_ascii_digit()).count();
         std::str::from_utf8(&line[at..at + n]).ok()?.parse().ok()
     });
-    let kind = || {
-        let at = find(line, br#""event":{""#)?;
-        let end = line[at..].iter().position(|b| *b == b'"')?;
-        Some(&line[at..at + end])
-    };
+    let kind = crate::event_log::decode::kind_of(line);
     let numbered = match seq {
         None => Numbered::None,
-        Some(n) => match kind() {
+        Some(n) => match kind {
             Some(b"exec") => Numbered::Start(n),
             Some(k) => (crate::events::FILE_KINDS.iter())
                 .position(|f| f.as_bytes() == k)
@@ -452,7 +453,11 @@ pub(crate) fn facts(line: &[u8]) -> Facts {
             None => Numbered::None,
         },
     };
-    Facts { time, numbered }
+    Facts {
+        time,
+        numbered,
+        aside: kind == Some(b"connections"),
+    }
 }
 
 /// Where an event of a step is: its log file by name and inode, where its line begins, and the
@@ -523,6 +528,9 @@ impl State {
         let (Some(window), Some(shortest)) = (rules.window(), rules.shortest_window()) else {
             return;
         };
+        if facts.aside {
+            return;
+        }
         // A new run of the filter, or a program start's number at or below the last, is a restart
         // of the collector or a boot, as the memory of processes takes it.
         let restarted =
@@ -691,7 +699,15 @@ impl State {
                         let Some(key) = key_of(&seq.keys[k]) else {
                             continue;
                         };
-                        match self.pending.remove(&(r, k - 1, key.clone())) {
+                        let group = (r, k - 1, key);
+                        // An event before the sequence's first is none of its steps, and leaves
+                        // it to one that comes after.
+                        if self.pending.get(&group).is_some_and(|p| now < p.first) {
+                            continue;
+                        }
+                        let taken = self.pending.remove(&group);
+                        let key = group.2;
+                        match taken {
                             Some(p) if now - p.first <= seq.maxspan => (p.places, p.first, key),
                             _ => continue,
                         }

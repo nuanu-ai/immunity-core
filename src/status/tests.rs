@@ -864,18 +864,22 @@ fn a_rule_for_a_rare_file_kind_watches_only_when_that_kind_is_collected() {
             ),
         ],
     );
-    let level_with = |collected: [bool; 4]| -> Level {
+    let level_with = |collected: [bool; 6]| -> Level {
         let mut l = running(signature(Arrival::Kept(Some(1))));
         l.files.collected = collected[0] && collected[1];
         l.files.kinds = std::array::from_fn(|k| crate::events::KindCollected {
-            collected: collected[k],
-            why: (!collected[k]).then(|| crate::events::KIND_NOT_COLLECTED.to_string()),
+            collected: collected.get(k) == Some(&true),
+            why: (collected.get(k) == Some(&false))
+                .then(|| crate::events::KIND_NOT_COLLECTED.to_string()),
         });
         l
     };
 
     // Earlier collector (`create`, `rename` only): create watches, both rare rules do not.
-    let r = rules_now_of(&rules, Some(&level_with([true, true, false, false])));
+    let r = rules_now_of(
+        &rules,
+        Some(&level_with([true, true, false, false, true, true])),
+    );
     assert_eq!(r.watching_file_rules, Some(1));
     let unwatched: Vec<(&str, i32)> = r
         .not_watching
@@ -897,7 +901,10 @@ fn a_rule_for_a_rare_file_kind_watches_only_when_that_kind_is_collected() {
     );
 
     // macOS without gatekeeper_user_override: create and deleteextattr watch, override does not.
-    let r = rules_now_of(&rules, Some(&level_with([true, true, true, false])));
+    let r = rules_now_of(
+        &rules,
+        Some(&level_with([true, true, true, false, true, true])),
+    );
     assert_eq!(r.watching_file_rules, Some(2));
     assert_eq!(r.not_watching.len(), 1);
     assert_eq!(
@@ -910,7 +917,7 @@ fn a_rule_for_a_rare_file_kind_watches_only_when_that_kind_is_collected() {
     );
 
     // Full collector: all three watch.
-    let r = rules_now_of(&rules, Some(&level_with([true, true, true, true])));
+    let r = rules_now_of(&rules, Some(&level_with([true; 6])));
     assert_eq!(r.watching_file_rules, Some(3));
     assert!(r.not_watching.is_empty());
 }
@@ -953,7 +960,7 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
     )
     .unwrap();
     for (i, kind) in FILE_KINDS.iter().enumerate() {
-        let collected = i < 3;
+        let collected = i != 3;
         let why = (!collected).then_some(crate::events::KIND_NOT_COLLECTED);
         tx.execute(
             "INSERT INTO event_files (kind, collected, why, last_seq) VALUES (?1, ?2, ?3, NULL)",
@@ -982,7 +989,7 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
     crate::events::installed_lists(&root, now);
     std::fs::write(
         root.join(crate::events::COLLECTS),
-        br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr"]"#,
+        br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","btm_launch_item_add","openssh_login"]"#,
     )
     .unwrap();
     let st = state(&conn, &dir, &root, now).unwrap();
@@ -1024,7 +1031,8 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
         .file_events
         .as_ref()
         .unwrap();
-    assert_eq!(reported.kinds, &FILE_KINDS[..3]);
+    assert!(!reported.kinds.contains(&FILE_KINDS[3].to_string()));
+    assert_eq!(reported.kinds.len(), crate::events::CONNECTION_AT - 1);
     assert_eq!(reported.kinds_not_collected.len(), 1);
     assert_eq!(reported.kinds_not_collected[0].kind, FILE_KINDS[3]);
 

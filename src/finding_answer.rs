@@ -603,10 +603,15 @@ pub(crate) fn evidence_with(
             true => ties(conn, &f.about, item),
             false => Ok(Vec::new()),
         };
-        let read_as_before_at = match basis {
-            Some(b) => read_as_before(b),
-            None => read_as_before(&findings::basis(conn, &f.id)?),
+        let own;
+        let basis = match basis {
+            Some(b) => b,
+            None => {
+                own = findings::basis(conn, &f.id)?;
+                &own
+            }
         };
+        let read_as_before_at = read_as_before(basis);
         // A reading by attributes is neither of what `presence_only` tells apart.
         use crate::watched::Seen;
         let seen = crate::watched::last_seen(conn, &f.about)?;
@@ -619,6 +624,10 @@ pub(crate) fn evidence_with(
             runs: of(item)?,
             started_by: of(f.rule == targets::RULE)?,
             attributes_only: seen.map(|s| s == Seen::Attributes),
+            proxy: match f.rule == findings::PROXY_RULE {
+                true => proxy(basis),
+                false => None,
+            },
         })));
     }
     let became = || f.became.as_deref().map(whole);
@@ -678,6 +687,19 @@ pub(crate) fn evidence_with(
             _ => return Ok(None),
         },
     ))
+}
+
+/// The proxy a finding is about, from the latest entry it rests on that says which.
+fn proxy(basis: &[findings::Basis]) -> Option<v1::ProxySet> {
+    let set = (basis.iter().rev())
+        .filter(|b| b.predicate.as_deref() == Some("has_content"))
+        .find_map(|b| crate::proxies::of_content(b.new_value.as_deref()?))?;
+    Some(v1::ProxySet {
+        service_text: set.service_text.as_deref().map(whole),
+        server_text: set.server_text.as_deref().map(whole),
+        url_text: set.url_text.as_deref().map(whole),
+        ..set
+    })
 }
 
 /// The journal's time of a reading that read a file's whole content with the checksum it had
@@ -958,6 +980,21 @@ fn rule_events(
         )?
         .query_map([finding], |r| {
             let action: String = r.get(1)?;
+            let attribute: Option<String> = r.get(12)?;
+            // The column holds what the kind of event adds (`rule_file_evidence`).
+            let kept = attribute.as_deref();
+            let mut connection = None;
+            let (attribute, launch_item, ssh_sign_in) = match action.as_str() {
+                "btm_launch_item_add" => {
+                    (None, kept.and_then(|i| serde_json::from_str(i).ok()), None)
+                }
+                "openssh_login" => (None, None, kept.and_then(|s| serde_json::from_str(s).ok())),
+                "connection" => {
+                    connection = kept.and_then(|c| serde_json::from_str(c).ok());
+                    (None, None, None)
+                }
+                _ => (attribute, None, None),
+            };
             let event = Evidence::File(FileEvent {
                 timestamp: r.get(0)?,
                 // A word the collector's reading does not write is no action: it prints
@@ -969,7 +1006,10 @@ fn rule_events(
                     .unwrap_or_default(),
                 path: r.get(2)?,
                 source: r.get(3)?,
-                attribute: r.get(12)?,
+                attribute,
+                launch_item,
+                ssh_sign_in,
+                connection,
                 executable: r.get(4)?,
                 signing_id: r.get(5)?,
                 team_id: r.get(6)?,

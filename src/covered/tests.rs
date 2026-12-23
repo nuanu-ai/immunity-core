@@ -704,7 +704,7 @@ fn missing_optional_file_event_kinds_while_recording_are_a_non_fault_limit_with_
     let latest = latest_coverage(&conn).unwrap();
     let p = crate::status::problems(&conn, &latest).unwrap();
 
-    let level_with = |state: &str, kinds: [(bool, Option<&str>); 4]| Level {
+    let level_with = |state: &str, kinds: [(bool, Option<&str>); 6]| Level {
         state: state.to_string(),
         read_at: 42,
         stored: (state.to_string(), 42),
@@ -725,8 +725,8 @@ fn missing_optional_file_event_kinds_while_recording_are_a_non_fault_limit_with_
             collected: kinds[0].0 && kinds[1].0,
             why: None,
             kinds: std::array::from_fn(|i| KindCollected {
-                collected: kinds[i].0,
-                why: kinds[i].1.map(str::to_string),
+                collected: kinds.get(i).is_some_and(|k| k.0),
+                why: kinds.get(i).and_then(|k| k.1).map(str::to_string),
             }),
             ..Files::default()
         },
@@ -742,12 +742,12 @@ fn missing_optional_file_event_kinds_while_recording_are_a_non_fault_limit_with_
             .find(|u| u.cause.id == FILE_KINDS_NOT_COLLECTED.id)
     };
 
-    // 1. All four kinds collected: no limit item.
-    let all = level_with(RUNNING, [(true, None); 4]);
+    // 1. All kinds collected: no limit item.
+    let all = level_with(RUNNING, [(true, None); 6]);
     assert!(find(&all).is_none());
 
     // 2. Collector not recording: no limit item even when kinds are not collected.
-    let off = level_with(crate::events::NOT_INSTALLED, [(false, None); 4]);
+    let off = level_with(crate::events::NOT_INSTALLED, [(false, None); 6]);
     assert!(find(&off).is_none());
 
     // 3. Running with both rare kinds missing and sharing the same reason (one via `why: Some`,
@@ -760,6 +760,8 @@ fn missing_optional_file_event_kinds_while_recording_are_a_non_fault_limit_with_
             (true, None),
             (false, Some(KIND_NOT_COLLECTED)),
             (false, None),
+            (true, None),
+            (true, None),
         ],
     );
     let item = find(&both).expect("missing rare kinds limit expected");
@@ -789,6 +791,8 @@ fn missing_optional_file_event_kinds_while_recording_are_a_non_fault_limit_with_
             (true, None),
             (true, None),
             (false, Some("custom reason")),
+            (true, None),
+            (true, None),
         ],
     );
     let item = find(&one).expect("single missing rare kind expected");
@@ -813,6 +817,8 @@ fn missing_optional_file_event_kinds_while_recording_are_a_non_fault_limit_with_
             (false, Some(crate::events::STARTS_ONLY)),
             (false, Some(KIND_NOT_COLLECTED)),
             (false, Some(KIND_NOT_COLLECTED)),
+            (false, Some(KIND_NOT_COLLECTED)),
+            (false, Some(KIND_NOT_COLLECTED)),
         ],
     );
     let item = find(&exec_only).expect("optional kinds limit expected");
@@ -821,7 +827,9 @@ fn missing_optional_file_event_kinds_while_recording_are_a_non_fault_limit_with_
         item.examples,
         vec![
             Example::named("deleteextattr"),
-            Example::named("gatekeeper_user_override")
+            Example::named("gatekeeper_user_override"),
+            Example::named("btm_launch_item_add"),
+            Example::named("openssh_login")
         ]
     );
 }

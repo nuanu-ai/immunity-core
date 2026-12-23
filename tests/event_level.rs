@@ -24,7 +24,6 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// What the reader looks for under the system root, as the plists and the install place it.
@@ -42,20 +41,6 @@ const LABELS: [&str; 4] = [
 /// of `audit_token_t` some builds wrote: pid 402, effective user 501 in both.
 const OBJECT: &str = r#"{"pid":402,"euid":501}"#;
 const LIST: &str = "[501,501,20,501,20,402,100001,9002]";
-
-/// Cached `collects` JSON extracted once from the shipped eslogger plist via Apple's `plutil`.
-fn cached_collects() -> &'static [u8] {
-    static COLLECTS_JSON: OnceLock<Vec<u8>> = OnceLock::new();
-    COLLECTS_JSON.get_or_init(|| {
-        let out = Command::new("/usr/bin/plutil")
-            .args(["-extract", "ProgramArguments", "json", "-o", "-"])
-            .arg(Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"))
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        out.stdout
-    })
-}
 
 struct Dir(PathBuf);
 
@@ -91,7 +76,7 @@ impl Dir {
         self.install_before_file_events();
         let collects = self.root().join(COLLECTS);
         std::fs::create_dir_all(collects.parent().unwrap()).unwrap();
-        std::fs::write(&collects, cached_collects()).unwrap();
+        std::fs::write(&collects, common::cached_collects()).unwrap();
     }
 
     /// Lays the system root out as an install before file events did: the launch daemons of
@@ -766,6 +751,68 @@ fn anything_but_a_pipe_or_nothing_at_its_pipe_is_refused_and_nothing_changed_or_
             _ => assert_eq!(std::fs::read_to_string(fifo.join("kept")).unwrap(), "x"),
         }
     }
+}
+
+#[test]
+fn the_collector_makes_the_connections_pipe_and_records_without_it_when_something_else_is_there() {
+    use std::io::Write;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let sent = full(1, &["ls"], token(402)).to_string();
+    let start = format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT));
+    let dir = Dir::new("connections-made");
+    let pipe = dir.0.join("run/connections.fifo");
+    // eslogger speaks until the connection is in the log, so the filter is still there when its
+    // writer comes, however late it started, and has a line to write the connection with.
+    let hold = dir.0.join("sent");
+    let top = dir.0.join("collector");
+    let logged = Scripts::under(&top, &top).lib().join("log");
+    assert!(logged.starts_with(&dir.0));
+    let (path, end) = (pipe.clone(), hold.clone());
+    let (events, again) = (dir.0.join("run/events.fifo"), sent.clone());
+    let writer = std::thread::spawn(move || {
+        let holds = |text: &str, mut waiting: Box<dyn FnMut()>| {
+            let begun = std::time::Instant::now();
+            while !(files(&logged).iter()).any(|f| {
+                std::fs::read_to_string(logged.join(f))
+                    .unwrap()
+                    .contains(text)
+            }) {
+                assert!(begun.elapsed() < Duration::from_secs(20), "{text}");
+                waiting();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let mut w = collector::connections_writer(&path);
+        // What comes before the filter's run began is not taken.
+        holds("\"exec\"", Box::new(|| {}));
+        writeln!(w, "{}", collector::connection(1)).unwrap();
+        let mut sensor = collector::connections_writer(&events);
+        let speak = move || writeln!(sensor, "{again}").unwrap();
+        holds("\"connection\"", Box::new(speak));
+        std::fs::write(end, "").unwrap();
+        w
+    });
+    let env = [("HOLD", hold.to_str().unwrap())];
+    let r = collect_where(&dir, "events.fifo", a_pipe, &env, &sent, false);
+    drop(writer.join().unwrap());
+    assert_eq!((r.code, r.said.as_str()), (Some(0), ""));
+    let meta = std::fs::symlink_metadata(&pipe).unwrap();
+    assert!(meta.file_type().is_fifo());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let lines: Vec<&str> = r.written.lines().collect();
+    assert!(lines.contains(&start.trim_end()));
+    assert!(lines.contains(&collector::connection(1).as_str()));
+
+    let dir = Dir::new("connections-refused");
+    let pipe = dir.0.join("run/connections.fifo");
+    let place = |fifo: &Path| {
+        a_pipe(fifo);
+        std::fs::write(&pipe, "x").unwrap();
+    };
+    let r = collect_where(&dir, "events.fifo", place, &[], &sent, true);
+    assert_eq!((r.code, r.written), (Some(0), start));
+    assert!(!r.said.is_empty());
+    assert_eq!(std::fs::read_to_string(&pipe).unwrap(), "x");
 }
 
 /// The pipe as the install leaves it, for `place`.
@@ -2541,6 +2588,13 @@ fn collect_run_with(
     }
 }
 
+/// What collect.sh adds to the filter's arguments for the connections' pipe, made beside the
+/// events' under `dir`.
+fn connections_of(dir: &Dir) -> String {
+    let pipe = dir.0.join("connections.fifo");
+    format!(" --connections {}", pipe.display())
+}
+
 /// What the filter writes for the lines of `sent` at `at` (from 0), each read as usual.
 fn filtered_at(sent: &[String], at: &[usize]) -> Vec<String> {
     filtered(
@@ -2565,7 +2619,11 @@ fn the_filter_measures_the_pid_launchd_names_and_a_sensor_over_the_bound_ends_th
     let run = collect_run(&dir, &dir.0.join("collector"), "events.fifo", &sent, true);
     assert_eq!(
         run.filter_args,
-        format!("--sensor {} --bound 0\n", run.sensor)
+        format!(
+            "--sensor {} --bound 0{}\n",
+            run.sensor,
+            connections_of(&dir)
+        )
     );
     assert_eq!(
         run.written.lines().collect::<Vec<_>>(),
@@ -2594,7 +2652,11 @@ fn the_collector_as_shipped_lets_eslogger_hold_1_gib() {
     );
     assert_eq!(
         run.filter_args,
-        format!("--sensor {} --bound 1024\n", run.sensor)
+        format!(
+            "--sensor {} --bound 1024{}\n",
+            run.sensor,
+            connections_of(&dir)
+        )
     );
     assert_eq!(run.written.lines().count(), 120);
     assert_eq!(run.out.status.code(), Some(0));
@@ -5374,11 +5436,11 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
             &rules["watching_rules"],
             &rules["judged"]
         ),
-        // 238 for program starts and 23 for file events, which this install collects, less the
+        // 238 for program starts and 26 for file events, which this install collects, less the
         // 130 that wait for a line that keeps who each process is or its signer: the rules that
         // read a parent, the responsible process or a signer, and the sequences keyed by who a
         // process is.
-        (&json!(true), &json!(261 - 130), &json!("all")),
+        (&json!(true), &json!(264 - 130), &json!("all")),
         "{rules:#}"
     );
     common::assert_one_match(
@@ -5734,6 +5796,13 @@ fn a_replay_over_the_log_on_disk_counts_per_rule_touches_no_store_and_prints_no_
 }
 
 // ---- File events: files created and renamed. ----
+/// Immunity Core's own rules for file events: an app or a helper set to start by itself, and a
+/// sign-in over SSH accepted and refused.
+const OWN_FILE_RULES: [&str; 3] = [
+    "b8ea9fae-fa67-4e7b-b220-1592b1f242f2",
+    "f5534eb6-5beb-4c87-b48f-54ea83a91ebd",
+    "fdfb1d6d-3dc7-4846-9a57-244f814783c9",
+];
 
 /// "Axios NPM Compromise File Creation Indicators - MacOS", high: `node` creating `/tmp/6202033`.
 const AXIOS: &str = "2db0458c-05c9-4069-a26f-77becd9c8c13";
@@ -6273,6 +6342,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             .collect();
         named.sort();
         let mut all = [FILE_RULES.as_slice(), FILE_SEQUENCES.as_slice()].concat();
+        all.extend(OWN_FILE_RULES);
         all.sort();
         assert_eq!(named, all);
         // A rule of a set that states no level is named with none.
@@ -6373,7 +6443,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             &rules["file_events_collected"],
             &rules["not_watching"]
         ),
-        (&json!(261), &json!(true), &json!([])),
+        (&json!(264), &json!(true), &json!([])),
         "{rules:#}"
     );
     let l = &r["event_level"];
@@ -6450,7 +6520,7 @@ fn file_events_lost_or_unreadable_judge_files_in_part_and_leave_program_starts_w
             // The rules that read a parent, the responsible process or a signer, and the
             // sequences keyed by who a process is, wait for a line that keeps who each process is
             // and its signer.
-            &json!(261 - 130),
+            &json!(264 - 130),
             &json!("part"),
             &json!(
                 "Over the last day some file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read."
@@ -6567,6 +6637,7 @@ fn a_file_a_high_rule_names_raises_one_finding_with_the_file_and_its_program_and
             "path_checkout_id_text": null,
             "source_checkout_id_text": null,
             "attribute_text": null,
+            "launch_item": null,
             "instigator": {
                 "executable_text": program,
                 "pid": null,
@@ -8407,6 +8478,69 @@ fn a_collector_that_lost_part_of_what_it_was_to_record_leaves_this_mac_watched_i
     assert_eq!(dir.status()["this_mac"]["state"], "watched");
 }
 
+#[test]
+fn a_loss_of_connections_leaves_this_mac_watched_in_part_until_a_check() {
+    // As for any kind in the log: a gap in its writer's numbering, a writer that started again,
+    // and a line that is none of its form. A writer that only began is no loss.
+    let line = |seq: u64, event: Value| {
+        json!({"schema_version": 1, "seq_num": seq, "time": "2026-10-04T00:00:03.000003Z",
+            "event": event})
+        .to_string()
+            + "\n"
+    };
+    let one = |seq: u64| {
+        line(
+            seq,
+            json!({"connection": {"pid": 402, "pid_version": 9002, "direction": "out",
+                "protocol": 6, "remote_address": "203.0.113.5", "remote_port": 443}}),
+        )
+    };
+    let started = || line(0, json!({"started": {}}));
+    let came = "{\"schema_version\":1,\"event\":{\"connections\":{\"at\":7,\"attached\":true}}}\n";
+    let with = |tag: &str, text: &str| {
+        let dir = Dir::new(tag);
+        dir.install();
+        dir.append("exec-20261004T00.jsonl", &(exec(1) + came + text));
+        dir.run();
+        dir
+    };
+    for (tag, text, lost) in [
+        ("whole", started() + &one(1) + &one(2), (0, 0)),
+        ("gap", started() + &one(1) + &one(4), (2, 0)),
+        ("again", one(1) + &started() + &one(1), (0, 1)),
+        // What the filter could not take, whether or not a number is missing after it.
+        (
+            "dropped",
+            one(1) + "{\"schema_version\":1,\"event\":{\"connections_lost\":{}}}\n",
+            (0, 1),
+        ),
+    ] {
+        let dir = with(&format!("connections-{tag}"), &text);
+        let r = dir.status();
+        let whole = tag == "whole";
+        let expected = if whole { "watched" } else { "watched_in_part" };
+        assert_eq!(r["this_mac"]["state"], expected, "{tag}: {r:#}");
+        let given = &r["event_level"]["connections"];
+        assert_eq!(
+            given,
+            &json!({"collected": true, "not_collected_reason": null, "since_at": 7}),
+            "{tag}"
+        );
+        let files = &r["event_level"]["file_events"];
+        assert_eq!(files["lost"]["last_day"], lost.0, "{tag}");
+        assert_eq!(files["unknown_losses"]["last_day"], lost.1, "{tag}");
+        let because: Vec<&Value> = (r["conditions"].as_array().into_iter().flatten())
+            .filter(|c| c["reason"] == "events_lost_since_check")
+            .collect();
+        assert_eq!(because.len(), usize::from(!whole), "{r:#}");
+    }
+    let dir = with("connections-checked", &(one(1) + &one(4)));
+    dir.run_apart();
+    let r = dir.status();
+    assert_eq!(r["this_mac"]["state"], "watched");
+    assert_eq!(r["event_level"]["file_events"]["lost"]["last_day"], 2);
+}
+
 /// The status after a full check read a file of the log to its end, the cap deleted that file
 /// with a note of its size `unread` bytes off what was read, and a later full check read the
 /// next.
@@ -8673,6 +8807,94 @@ fn the_filter_keeps_deleteextattr_and_gatekeeper_user_override_in_accepted_shape
 }
 
 #[test]
+fn the_filter_keeps_of_an_item_added_to_what_starts_by_itself_only_what_the_rule_s_samples_hold() {
+    // The rule's samples are the lines the filter writes of what macOS gave.
+    let sent = std::fs::read(answer("eslogger/btm_launch_item_add.jsonl")).unwrap();
+    let sent: Vec<Vec<u8>> = (sent.split(|b| *b == b'\n'))
+        .filter(|l| !l.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect();
+    let samples = concat!(
+        include_str!("../rules/immunity/launch_item_registered.silent.jsonl"),
+        include_str!("../rules/immunity/launch_item_registered.fires.jsonl"),
+    );
+    assert_eq!(filtered(&sent).join("\n") + "\n", samples);
+
+    // A body it cannot shape is its kind with nothing in it; a value of another shape is null.
+    let real: Value = serde_json::from_slice(&sent[3]).unwrap();
+    let changed = |path: &str, to: Value| {
+        let mut line = real.clone();
+        *line.pointer_mut(path).unwrap() = to;
+        let out = filtered(&[line.to_string().into_bytes()]);
+        serde_json::from_str::<Value>(&out[0]).unwrap()
+    };
+    const BODY: &str = "/event/btm_launch_item_add";
+    for (path, to) in [
+        ("", json!({})),
+        ("/item", json!("x")),
+        ("/item/item_url", json!(null)),
+        ("/item/item_url", json!(["x"])),
+    ] {
+        let out = changed(&format!("{BODY}{path}"), to);
+        assert_eq!(out["event"], json!({"btm_launch_item_add": {}}), "{path}");
+        assert_eq!(out["seq_num"], real["seq_num"]);
+    }
+    for path in [
+        "/item/legacy",
+        "/item/item_type",
+        "/executable_path",
+        "/app",
+    ] {
+        let path = format!("{BODY}{path}");
+        let out = changed(&path, json!(["x"]));
+        assert_eq!(out.pointer(&path), Some(&Value::Null), "{path}");
+        assert!(out["event"]["btm_launch_item_add"]["item"].is_object());
+    }
+}
+
+#[test]
+fn the_filter_keeps_of_a_sign_in_over_ssh_only_what_the_rules_samples_hold() {
+    let sent = std::fs::read(answer("eslogger/openssh_login.jsonl")).unwrap();
+    let sent: Vec<Vec<u8>> = (sent.split(|b| *b == b'\n'))
+        .filter(|l| !l.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect();
+    let kept = filtered(&sent);
+    let accepted = include_str!("../rules/immunity/ssh_sign_in_accepted.fires.jsonl");
+    let refused = include_str!("../rules/immunity/ssh_sign_in_refused.fires.jsonl");
+    let of = |n: &[usize]| {
+        n.iter()
+            .map(|i| kept[*i].clone() + "\n")
+            .collect::<String>()
+    };
+    assert_eq!(
+        (of(&[0, 1, 4]), of(&[2, 3])),
+        (accepted.into(), refused.into())
+    );
+
+    // Without a word on whether it was accepted it is its kind with nothing in it; any other
+    // value of another shape is null.
+    for (field, whole) in [
+        ("success", false),
+        ("result_type", true),
+        ("username", true),
+        ("uid", true),
+        ("source_address", true),
+        ("source_address_type", true),
+    ] {
+        let mut line: Value = serde_json::from_slice(&sent[0]).unwrap();
+        line["event"]["openssh_login"][field] = json!(["x"]);
+        let out = filtered(&[line.to_string().into_bytes()]);
+        let out: Value = serde_json::from_str(&out[0]).unwrap();
+        let mut want: Value = serde_json::from_str(&kept[0]).unwrap();
+        want = want["event"]["openssh_login"].take();
+        want[field] = Value::Null;
+        let want = if whole { want } else { json!({}) };
+        assert_eq!(out["event"]["openssh_login"], want, "{field}");
+    }
+}
+
+#[test]
 fn installer_chooses_the_optional_kinds_eslogger_names_and_only_the_required_ones_when_it_cannot_tell()
  {
     // Both optional kinds are in the captured listing.
@@ -8766,7 +8988,7 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
     );
     dir.run();
 
-    // 1. Full 5-kind collector.
+    // 1. A collector that records every kind.
     let full = dir.status();
     let full_headline = (
         full["headline"].clone(),
@@ -8787,7 +9009,9 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
             "create",
             "rename",
             "deleteextattr",
-            "gatekeeper_user_override"
+            "gatekeeper_user_override",
+            "btm_launch_item_add",
+            "openssh_login"
         ])
     );
     assert_eq!(fe["kinds_not_collected"], json!([]));
@@ -8838,6 +9062,8 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
         json!([
             {"kind": "deleteextattr", "reason": why},
             {"kind": "gatekeeper_user_override", "reason": why},
+            {"kind": "btm_launch_item_add", "reason": why},
+            {"kind": "openssh_login", "reason": why},
         ])
     );
     let limit = not_covered(&earlier, "file-event-kinds-not-seen")
@@ -8854,8 +9080,13 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
             &json!(false),
             &json!("nothing"),
             &json!("not_given"),
-            &json!(2),
-            &json!(["deleteextattr", "gatekeeper_user_override"]),
+            &json!(4),
+            &json!([
+                "deleteextattr",
+                "gatekeeper_user_override",
+                "btm_launch_item_add",
+                "openssh_login"
+            ]),
         ),
         "{limit:#}"
     );
@@ -8879,7 +9110,7 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
     let cov_text = dir.immunity(&["status", "--coverage"]);
     assert!(
         cov_text.contains(
-            "Not recorded here: deleteextattr, gatekeeper_user_override (the collector installed here"
+            "Not recorded here: deleteextattr, gatekeeper_user_override, btm_launch_item_add, openssh_login (the collector installed here"
         ),
         "{cov_text}"
     );
@@ -8888,15 +9119,16 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
         .nth(1)
         .unwrap_or_else(|| panic!("expected Limits of this version here in {cov_text}"));
     assert!(
-        limits_section.contains("2 kinds of file event are not recorded on this Mac")
-            && limits_section.contains(r#""deleteextattr"; "gatekeeper_user_override""#),
+        limits_section.contains("4 kinds of file event are not recorded on this Mac")
+            && limits_section
+                .contains(r#""deleteextattr"; "gatekeeper_user_override"; "btm_launch_item_add"; "openssh_login""#),
         "{limits_section}"
     );
 
     // 3. Collector without `gatekeeper_user_override` (e.g. macOS without that event).
     std::fs::write(
         &collects,
-        br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr"]"#,
+        br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","btm_launch_item_add","openssh_login"]"#,
     )
     .unwrap();
     dir.run_apart();
@@ -8911,7 +9143,16 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
         full_headline
     );
     let fe = &no_gk["event_level"]["file_events"];
-    assert_eq!(fe["kinds"], json!(["create", "rename", "deleteextattr"]));
+    assert_eq!(
+        fe["kinds"],
+        json!([
+            "create",
+            "rename",
+            "deleteextattr",
+            "btm_launch_item_add",
+            "openssh_login"
+        ])
+    );
     assert_eq!(
         fe["kinds_not_collected"],
         json!([{"kind": "gatekeeper_user_override", "reason": why}])
@@ -9117,7 +9358,7 @@ fn uninstall_keep_log_stops_and_removes_the_daemons_keeps_every_file_in_the_fold
     for (name, mode) in INSTALLED {
         scripts.copy(name, &lib, mode, &[]);
     }
-    std::fs::write(lib.join("collects"), cached_collects()).unwrap();
+    std::fs::write(lib.join("collects"), common::cached_collects()).unwrap();
     std::fs::write(
         lib.join("log/exec-20260101T000000-20260101T000000.jsonl"),
         "{\"schema_version\":1,\"seq_num\":1}\n",

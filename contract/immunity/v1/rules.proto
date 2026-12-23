@@ -35,6 +35,8 @@ message Rules {
   // The categories of events the rules are about: program starts, and files created or renamed.
   string events = 5;
   string file_events = 6;
+  // The same for connections. Since 1.80.0.
+  string connections = 16;
   RuleTotals totals = 7;
   // The rules evaluated in full, in part, and not at all. Within each, the most severe level
   // first; the rules of a set that states no level follow as a group of their own.
@@ -75,6 +77,8 @@ message RuleSet {
   repeated string process_fields = 11;
   repeated string file_fields = 12;
   RuleTotals totals = 13;
+  // The fields its rules are given of a connection. Since 1.80.0.
+  repeated string connection_fields = 14;
 }
 
 message RuleTotals {
@@ -191,7 +195,9 @@ message CoreRule {
   string short_title = 11;
 }
 
-// What a finding of a published rule says, for every set that raises findings.
+// What a finding of a published rule says, for every set that raises findings. A finding of a
+// rule about `btm_launch_item_add` says words of its own, in the finding alone (since
+// 1.78.0), and so does one of each rule about `openssh_login` (since 1.79.0).
 message PublishedWords {
   // How such a rule is named: its set and its id.
   string rule = 1;

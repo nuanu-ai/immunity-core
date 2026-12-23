@@ -1,0 +1,15 @@
+<dict>
+				<key>ExceptionsList</key>
+				<array>
+					<string>*.local</string>
+					<string>169.254/16</string>
+				</array>
+				<key>FTPPassive</key>
+				<integer>1</integer>
+				<key>HTTPEnable</key>
+				<integer>1</integer>
+				<key>HTTPPort</key>
+				<integer>8080</integer>
+				<key>HTTPProxy</key>
+				<string>proxy.example.com</string>
+			</dict>

@@ -746,9 +746,58 @@ fn a_row_whose_parent_has_long_arguments_is_charged_without_them_and_evidence_ke
         + seq_row.steps.len() * std::mem::size_of::<crate::sequences::Place>()
         + seq_row.steps.iter().map(|p| p.line.len()).sum::<usize>()) as u64;
     assert_eq!(seq_row.charge(), expected);
+    // A row about an item is charged for the item's path beside the rest.
+    let mut about = seq_row.clone();
+    about.item = Some(crate::events::records::Thing::Item(
+        "/Applications/One.app".into(),
+    ));
+    assert_eq!(about.charge(), expected + 21);
     assert!(short_ev.as_deref().unwrap().contains("ok"));
     assert!(long_ev.as_deref().unwrap().contains("wrapper"));
     assert!(long_ev.as_deref().unwrap().len() > 200);
+}
+
+#[test]
+fn a_row_is_charged_for_the_name_of_the_thing_its_finding_is_about() {
+    // The one row of a log that holds the first line of `sample` with `from` in it made `to`.
+    let charge = |tag: &str, sample: &str, from: &str, to: &str| {
+        let root = installed(&format!("batch-thing-charge-{tag}"));
+        let line = sample.lines().next().unwrap();
+        assert!(line.contains(from), "{tag}");
+        write_at(&root, &named(0), &(line.replace(from, to) + "\n"), NOW);
+        let mut r = Reader::at(&root, Left::default());
+        r.relist(NOW, u64::MAX, |_, _| {});
+        let [row] = &r.batch.matched.order[..] else {
+            panic!("{tag}: {:?}", r.batch.matched.order);
+        };
+        row.charge()
+    };
+    let item = include_str!("../../../rules/immunity/launch_item_registered.fires.jsonl");
+    let sign_in = include_str!("../../../rules/immunity/ssh_sign_in_accepted.fires.jsonl");
+    let long = "x".repeat(1_000);
+    for (tag, sample, from, short) in [
+        (
+            "item",
+            item,
+            "/System/Applications/Calculator",
+            "/Users/example/a",
+        ),
+        (
+            "sign-in",
+            sign_in,
+            r#""username":"example"#,
+            r#""username":"example"#,
+        ),
+    ] {
+        let short_charge = charge(&format!("{tag}-short"), sample, from, short);
+        let long_charge = charge(
+            &format!("{tag}-long"),
+            sample,
+            from,
+            &format!("{short}{long}"),
+        );
+        assert_eq!(long_charge - short_charge, 1_000, "{tag}");
+    }
 }
 
 #[test]
@@ -1830,4 +1879,96 @@ fn a_file_whose_reading_stopped_with_a_byte_left_is_never_listed_as_read_to_its_
     assert_eq!(listed_len(20, 10, false), 20);
     // A file read past the length taken at the start of the reading is listed where it stopped.
     assert_eq!(listed_len(10, 14, false), 14);
+}
+
+#[test]
+fn each_match_about_an_item_names_that_item_s_finding_whether_the_log_is_read_at_once_or_in_pieces()
+{
+    let sample = include_str!("../../../rules/immunity/launch_item_registered.fires.jsonl");
+    let added = |seq: u64, app: &str| {
+        let line = sample.lines().next().unwrap();
+        line.replace(r#""seq_num":2"#, &format!(r#""seq_num":{seq}"#))
+            .replace("/System/Applications/Calculator.app", app)
+            + "\n"
+    };
+    let root = installed("batch-items");
+    let text = added(1, "/A.app") + &high(1) + &added(2, "/B.app") + &added(3, "/A.app");
+    write_at(&root, &named(0), &text, NOW - 100);
+    let abouts = |conn: &Connection| -> Vec<String> {
+        conn.prepare(
+            "SELECT f.about FROM rule_line l JOIN finding f ON f.id = l.finding
+             WHERE l.rule LIKE 'immunity:%' ORDER BY l.seq",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+    let want = ["/A.app", "/B.app", "/A.app"].map(|p| format!("file:machine:mac/{p}"));
+
+    let (_d, mut conn) = store("batch-items-once");
+    let mut r = Reader::load(&conn, &root).unwrap();
+    r.relist(NOW, BATCH_BUDGET, |_, _| {});
+    write_reader(&mut conn, &mut r, NOW, true);
+    assert_eq!(abouts(&conn), want);
+
+    let (_d, mut conn) = store("batch-items-pieces");
+    let mut pieces = 0;
+    let tx = conn.transaction().unwrap();
+    crate::store::put_entity(&tx, "machine:mac").unwrap();
+    let rules = Rules::shipped();
+    read_with_budget(&tx, "r", "machine:mac", &root, NOW, rules, 1, |_| {
+        pieces += 1
+    })
+    .unwrap();
+    tx.commit().unwrap();
+    assert!(pieces > 2, "{pieces}");
+    assert_eq!(abouts(&conn), want);
+}
+
+#[test]
+fn a_line_a_rule_could_not_judge_is_given_no_finding_when_the_log_is_read_in_pieces() {
+    // The second step reads its parent's arguments. The first pair has a parent whose own start
+    // was read, and completes the sequence; the parent of the second was never seen.
+    use crate::sequences::tests::{invented, rule_file};
+    let rules = invented(&[
+        rule_file("rp", &["alpha", "beta"], &["host.id"], "30s").replace(
+            "process.command_line|contains: ' beta '",
+            "process.command_line|contains: ' beta '\n    process.parent.command_line|contains: 'want'",
+        ),
+    ]);
+    let root = installed("batch-not-judged-pieces");
+    let (known, unseen) = ((401, 9401), (999_001, 999_001));
+    let wrapper = "/Users/example/bin/wrapper";
+    let mut text = kept_exec(1, 1_000, known, (1, 1), wrapper, &["wrapper", "want"]);
+    for (seq, step, parent) in [
+        (2, "alpha", known),
+        (3, "beta", known),
+        (4, "alpha", unseen),
+        (5, "beta", unseen),
+    ] {
+        let own = (500 + seq, 9_500 + 2 * seq);
+        let args = ["tool", step, "x"];
+        text += &kept_exec(seq, seq as i64 * 1_000, own, parent, "/usr/bin/tool", &args);
+    }
+    write_at(&root, &named(0), &text, NOW - 100);
+    let (_d, mut conn) = store("batch-not-judged-pieces-store");
+    let mut pieces = 0;
+    let tx = conn.transaction().unwrap();
+    crate::store::put_entity(&tx, "machine:mac").unwrap();
+    read_with_budget(&tx, "r", "machine:mac", &root, NOW, rules, 1, |_| {
+        pieces += 1
+    })
+    .unwrap();
+    tx.commit().unwrap();
+    assert!(pieces > 2, "{pieces}");
+    let rows: Vec<(bool, bool)> = conn
+        .prepare("SELECT not_judged IS NULL, finding IS NOT NULL FROM rule_line ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(rows, [(true, true), (false, false)]);
 }

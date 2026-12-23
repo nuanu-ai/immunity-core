@@ -20,6 +20,20 @@ pub fn answer(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The network settings as macOS wrote them (`tests/answers/proxies/NOTICE`), from 0 as the image
+/// comes to 5, with one kind of proxy on after another, each with those before it off.
+pub fn network_settings(state: usize) -> String {
+    let read = |name: String| std::fs::read_to_string(answer(&name)).unwrap();
+    let whole = read("proxies/state0.plist".to_string());
+    if state == 0 {
+        return whole;
+    }
+    let (head, rest) = whole.split_once("<key>Proxies</key>").unwrap();
+    let (_, tail) = rest.split_once("</dict>").unwrap();
+    let proxies = read(format!("proxies/state{state}.xml"));
+    format!("{head}<key>Proxies</key>{proxies}{tail}")
+}
+
 /// The stand-in for `dscl` every test's check is given (`--dscl`).
 pub const DSCL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/dscl");
 pub const CRONTAB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/crontab");
@@ -375,7 +389,10 @@ pub fn cached_collects() -> &'static [u8] {
             plist.display(),
             String::from_utf8_lossy(&out.stderr)
         );
-        out.stdout
+        // And the kinds only Immunity Events asks for, so every kind is recorded.
+        let mut kinds: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+        kinds.extend(["btm_launch_item_add", "openssh_login"].map(String::from));
+        serde_json::to_vec(&kinds).unwrap()
     })
 }
 
@@ -508,3 +525,13 @@ pub fn wants_a_root(args: &[&str]) -> bool {
 /// A system root that is nowhere, for a test whose own runs read no event level: what it looks
 /// at there is what it would find on a Mac with no collector, and it never reads this one's.
 pub const NO_SYSTEM_ROOT: &str = "/nonexistent/immunity-test-system-root";
+
+/// Every string in `v` that holds `marker`, with the name of the field it is under.
+pub fn holders<'a>(v: &'a serde_json::Value, key: &'a str, marker: &str, out: &mut Vec<&'a str>) {
+    match v {
+        serde_json::Value::String(s) if s.contains(marker) => out.push(key),
+        serde_json::Value::Array(items) => items.iter().for_each(|i| holders(i, key, marker, out)),
+        serde_json::Value::Object(m) => m.iter().for_each(|(k, i)| holders(i, k, marker, out)),
+        _ => {}
+    }
+}

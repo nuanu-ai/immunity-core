@@ -1,7 +1,9 @@
 //! The decoder of one line of the log, and the instant an event's time names.
 
-use super::types::{FileEvent, Identity, ProcessStart, Users, Who};
-use super::{FILE_KINDS, IDENTITY, Keeps, SCHEMA_VERSIONS, SCRIPT, SIGNATURE};
+use super::types::{
+    Connection, FileEvent, Identity, LaunchItem, ProcessStart, Signed, SshSignIn, Users, Who,
+};
+use super::{CONNECTION_AT, FILE_KINDS, IDENTITY, Keeps, SCHEMA_VERSIONS, SCRIPT, SIGNATURE};
 use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
 
@@ -21,6 +23,12 @@ pub enum Line {
         seq: Option<u64>,
         event: Option<Box<FileEvent>>,
     },
+    /// The writer of the connections started, and its numbering begins again after this number.
+    Started { seq: u64 },
+    /// The writer of the connections is on their pipe since this time, or, `None`, went.
+    Attached(Option<i64>),
+    /// The filter lost connections here, how many is not known.
+    ConnectionsLost,
     /// A message of another kind.
     Other,
     /// Not a JSON object.
@@ -48,8 +56,12 @@ pub(crate) fn keyed(bytes: &[u8]) -> bool {
 
 /// When the event of a line happened, in seconds since the epoch, by the time the line holds:
 /// of a message of any kind, and of a file event the filter let go with nothing else in it, which
-/// `line` gives no event for. `None` for a line without a time.
+/// `line` gives no event for. `None` for a line without a time, and for one of the connections'
+/// pipe, which says nothing of eslogger.
 pub(crate) fn happened(bytes: &[u8]) -> Option<i64> {
+    if kind_of(bytes).is_some_and(of_connections) {
+        return None;
+    }
     /// The time alone, so that the arguments and the processes are passed over.
     #[derive(serde::Deserialize)]
     struct Timed {
@@ -78,6 +90,9 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
         ));
     }
     let mut event = m.event.flatten().ok_or_else(|| changed("an event"))?;
+    if event.connection {
+        return Ok(connection_line(bytes));
+    }
     // A file event without its number is not made out: what was lost around it could not be
     // counted.
     if let Some(kind) = event.files.iter().position(Option::is_some) {
@@ -103,8 +118,99 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
     })
 }
 
-/// The file event a `create`, `rename`, `deleteextattr` or `gatekeeper_user_override` line
-/// describes, as the filter writes it, or `None` when a part it needs is missing or is not an
+/// The kind of event a line is about, by the first key of its `event`. A key with its quotes cannot
+/// stand inside a JSON text, whose quotes are escaped, so the first is the key.
+pub(crate) fn kind_of(bytes: &[u8]) -> Option<&[u8]> {
+    let key = br#""event":{""#;
+    let at = bytes.windows(key.len()).position(|w| w == key)? + key.len();
+    let end = bytes[at..].iter().position(|b| *b == b'"')?;
+    Some(&bytes[at..at + end])
+}
+
+/// Whether a line of this kind (`kind_of`) is of the connections' pipe and not of eslogger: its
+/// time and its numbering are its writer's, and say nothing of the sensor.
+pub(crate) fn of_connections(kind: &[u8]) -> bool {
+    matches!(
+        kind,
+        b"connection" | b"started" | b"connections" | b"connections_lost"
+    )
+}
+
+/// Reads one line of the connections' pipe, as the filter writes it.
+fn connection_line(bytes: &[u8]) -> Line {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        #[serde(default)]
+        seq_num: u64,
+        time: Option<String>,
+        event: Body,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Body {
+        Connections { at: i64, attached: bool },
+        ConnectionsLost {},
+        Started {},
+        Connection(serde_json::Value),
+    }
+    let Ok(e) = serde_json::from_slice::<Envelope>(bytes) else {
+        return Line::Unreadable;
+    };
+    match e.event {
+        Body::Connections { at, attached } => Line::Attached(attached.then_some(at)),
+        Body::ConnectionsLost {} => Line::ConnectionsLost,
+        Body::Started {} => Line::Started { seq: e.seq_num },
+        Body::Connection(body) => Line::File {
+            kind: CONNECTION_AT,
+            seq: Some(e.seq_num),
+            event: (e.time.filter(|t| instant(t).is_some()))
+                .zip(connection(body))
+                .map(|(timestamp, c)| {
+                    Box::new(FileEvent {
+                        timestamp,
+                        action: FILE_KINDS[CONNECTION_AT],
+                        instigator: Identity {
+                            pid: Some(c.pid),
+                            pid_version: Some(c.pid_version),
+                            ..Identity::default()
+                        },
+                        connection: Some(Box::new(c)),
+                        ..FileEvent::default()
+                    })
+                }),
+        },
+    }
+}
+
+/// A connection with its addresses in one form; `None` when a part it needs is missing or is not of
+/// its kind.
+fn connection(body: serde_json::Value) -> Option<Connection> {
+    let mut c: Connection = serde_json::from_value(body).ok()?;
+    c.remote_address = address(&c.remote_address)?;
+    if let Some(local) = &c.local_address {
+        c.local_address = Some(address(local)?);
+    }
+    c.remote_name = c.remote_name.filter(|n| !n.is_empty());
+    // What the core adds is never the writer's to give.
+    (c.args, c.parent) = (Vec::new(), None);
+    Some(c)
+}
+
+/// An address without its scope, an IPv4 one never as a mapped IPv6 one.
+fn address(text: &str) -> Option<String> {
+    let (address, scope) = match text.split_once('%') {
+        Some((address, scope)) => (address, Some(scope)),
+        None => (text, None),
+    };
+    let address = address.parse::<std::net::IpAddr>().ok()?;
+    let named = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    if scope.is_some_and(|s| !address.is_ipv6() || !named(s)) {
+        return None;
+    }
+    Some(address.to_canonical().to_string())
+}
+
+/// The file event a line of one of `FILE_KINDS` describes, as the filter writes it, or `None` when a part it needs is missing or is not an
 /// absolute path: the filter writes such a line for an event whose shape it did not know.
 fn file(
     time: Option<String>,
@@ -114,6 +220,7 @@ fn file(
 ) -> Option<FileEvent> {
     let path = |s: Option<String>| s.filter(|p| p.starts_with('/'));
     let process = process?;
+    let (mut launch_item, mut ssh_sign_in) = (None, None);
     let (file_path, source, attribute) = match action {
         "create" => (path(e.destination)?, None, None),
         "rename" => (path(e.destination)?, Some(path(e.source)?), None),
@@ -123,6 +230,15 @@ fn file(
             Some(e.extattr.filter(|a| !a.is_empty())?),
         ),
         "gatekeeper_user_override" => (path(e.file)?, None, None),
+        "btm_launch_item_add" => {
+            let (path, item) = launch(*e.launch?)?;
+            launch_item = Some(Box::new(item));
+            (path, None, None)
+        }
+        "openssh_login" => {
+            ssh_sign_in = Some(Box::new(sign_in(*e.login?)?));
+            (String::new(), None, None)
+        }
         _ => return None,
     };
     Some(FileEvent {
@@ -131,6 +247,9 @@ fn file(
         path: file_path,
         source,
         attribute,
+        launch_item,
+        ssh_sign_in,
+        connection: None,
         executable: path(process.executable)?,
         instigator: process.audit_token.into_identity(process.start_time),
         signing_id: process.signing_id,
@@ -142,6 +261,61 @@ fn file(
             (process.has_signing_id, SIGNATURE),
         ]),
     })
+}
+
+/// A sign-in over SSH; `None` when it does not say whether it was accepted, which the rules
+/// compare, or was accepted with no account named, which its finding is about.
+fn sign_in(e: RawLogin) -> Option<SshSignIn> {
+    let success = e.success?;
+    if success && e.username.as_ref().is_none_or(String::is_empty) {
+        return None;
+    }
+    Some(SshSignIn {
+        success,
+        result_type: e.result_type,
+        username: e.username,
+        user_id: e.uid,
+        source_address: e.source_address,
+        source_address_type: e.source_address_type,
+    })
+}
+
+/// The path of an item added to what starts by itself, and the item; `None` when its URL gives no
+/// path, or when it does not say whether it is `legacy`, which a rule compares: a rule must not
+/// be quiet about an item whose answer is not known.
+fn launch(e: RawLaunch) -> Option<(String, LaunchItem)> {
+    let signed = |p: Option<RawProcess>| {
+        let p = p?;
+        Some(Signed {
+            executable: p.executable?,
+            signing_id: p.signing_id,
+            team_id: p.team_id,
+        })
+    };
+    let item = e.item?;
+    let item_url = item.item_url?;
+    let path = crate::file_url::path(&item_url, item.app_url.as_deref())?;
+    let app = item.app_url.as_deref();
+    let app = app.and_then(|u| crate::file_url::path(u, None));
+    let program = e.executable_path.filter(|p| !p.is_empty());
+    let program = match (program, app) {
+        // One that leads out of its app is no program of it: the event is not made out.
+        (Some(p), _) if !p.starts_with('/') && crate::file_url::leads_up(&p) => return None,
+        (Some(p), Some(app)) if !p.starts_with('/') => Some(format!("{app}/{p}")),
+        (program, _) => program,
+    };
+    let item = LaunchItem {
+        item_type: item.item_type,
+        legacy: item.legacy?,
+        managed: item.managed,
+        user_id: item.uid,
+        program,
+        item_url,
+        app_url: item.app_url,
+        instigator: signed(e.instigator),
+        app: signed(e.app),
+    };
+    Some((path, item))
 }
 
 /// Which of `KEEPS` a line's collector kept, from the keys the line holds: the filter that keeps
@@ -495,6 +669,61 @@ struct RawFile {
     target: Option<String>,
     extattr: Option<String>,
     file: Option<String>,
+    /// Boxed: a line of any other kind holds none.
+    launch: Option<Box<RawLaunch>>,
+    login: Option<Box<RawLogin>>,
+}
+
+/// The parts of an `openssh_login`.
+#[derive(Default)]
+struct RawLogin {
+    success: Option<bool>,
+    result_type: Option<i64>,
+    username: Option<String>,
+    uid: Option<i64>,
+    source_address: Option<String>,
+    source_address_type: Option<i64>,
+}
+
+/// The parts of a `btm_launch_item_add`.
+#[derive(Default)]
+struct RawLaunch {
+    item: Option<RawItem>,
+    executable_path: Option<String>,
+    instigator: Option<RawProcess>,
+    app: Option<RawProcess>,
+}
+
+#[derive(Default)]
+struct RawItem {
+    item_type: Option<i64>,
+    legacy: Option<bool>,
+    managed: Option<bool>,
+    uid: Option<i64>,
+    item_url: Option<String>,
+    app_url: Option<String>,
+}
+
+struct OptItem;
+impl<'de> JsonKind<'de> for OptItem {
+    type Out = Option<RawItem>;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut i = RawItem::default();
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            match k.0.as_ref() {
+                "item_type" => i.item_type = map.next_value_seed(Forgiving(OptI64))?,
+                "legacy" => i.legacy = map.next_value_seed(Forgiving(OptBool))?,
+                "managed" => i.managed = map.next_value_seed(Forgiving(OptBool))?,
+                "uid" => i.uid = map.next_value_seed(Forgiving(OptI64))?,
+                "item_url" => i.item_url = map.next_value_seed(Forgiving(OptStr))?,
+                "app_url" => i.app_url = map.next_value_seed(Forgiving(OptStr))?,
+                _ => {
+                    map.next_value::<SkipJson>()?;
+                }
+            }
+        }
+        Ok(Some(i))
+    }
 }
 
 struct OptFile;
@@ -509,6 +738,45 @@ impl<'de> JsonKind<'de> for OptFile {
                 "target" => f.target = map.next_value_seed(Forgiving(OptStr))?,
                 "extattr" => f.extattr = map.next_value_seed(Forgiving(OptStr))?,
                 "file" => f.file = map.next_value_seed(Forgiving(OptStr))?,
+                "item" => {
+                    f.launch.get_or_insert_default().item =
+                        map.next_value_seed(Forgiving(OptItem))?;
+                }
+                "executable_path" => {
+                    f.launch.get_or_insert_default().executable_path =
+                        map.next_value_seed(Forgiving(OptStr))?;
+                }
+                "instigator" => {
+                    f.launch.get_or_insert_default().instigator =
+                        map.next_value_seed(Forgiving(OptProcess))?;
+                }
+                "app" => {
+                    f.launch.get_or_insert_default().app =
+                        map.next_value_seed(Forgiving(OptProcess))?;
+                }
+                "success" => {
+                    f.login.get_or_insert_default().success =
+                        map.next_value_seed(Forgiving(OptBool))?;
+                }
+                "result_type" => {
+                    f.login.get_or_insert_default().result_type =
+                        map.next_value_seed(Forgiving(OptI64))?;
+                }
+                "username" => {
+                    f.login.get_or_insert_default().username =
+                        map.next_value_seed(Forgiving(OptStr))?;
+                }
+                "uid" => {
+                    f.login.get_or_insert_default().uid = map.next_value_seed(Forgiving(OptI64))?;
+                }
+                "source_address" => {
+                    f.login.get_or_insert_default().source_address =
+                        map.next_value_seed(Forgiving(OptStr))?;
+                }
+                "source_address_type" => {
+                    f.login.get_or_insert_default().source_address_type =
+                        map.next_value_seed(Forgiving(OptI64))?;
+                }
                 _ => {
                     map.next_value::<SkipJson>()?;
                 }
@@ -614,6 +882,8 @@ impl<'de> JsonKind<'de> for OptExec {
 struct RawEvent {
     files: [Option<Option<RawFile>>; FILE_KINDS.len()],
     exec: Option<Option<RawExec>>,
+    /// It has a key only a line of the connections' pipe has (`of_connections`).
+    connection: bool,
 }
 
 struct OptEvent;
@@ -629,7 +899,15 @@ impl<'de> JsonKind<'de> for OptEvent {
                 "gatekeeper_user_override" => {
                     e.files[3] = Some(map.next_value_seed(Forgiving(OptFile))?)
                 }
+                "btm_launch_item_add" => {
+                    e.files[4] = Some(map.next_value_seed(Forgiving(OptFile))?)
+                }
+                "openssh_login" => e.files[5] = Some(map.next_value_seed(Forgiving(OptFile))?),
                 "exec" => e.exec = Some(map.next_value_seed(Forgiving(OptExec))?),
+                k if of_connections(k.as_bytes()) => {
+                    e.connection = true;
+                    map.next_value::<SkipJson>()?;
+                }
                 _ => {
                     map.next_value::<SkipJson>()?;
                 }

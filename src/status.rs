@@ -70,7 +70,10 @@ pub const CANNOT_JUDGE: &[&str] = &[
     ACCOUNTS_UNREAD,
     CERTIFICATES_UNREAD,
     SHARING_UNREAD,
+    PROXIES_UNREAD,
 ];
+/// What this version cannot judge of the proxies of this Mac.
+pub const PROXIES_UNREAD: &str = "a proxy a program sets for itself is not read, only those in the network settings; one set and turned off again between two checks is not seen; and whether this Mac uses the network service a proxy is set on is not judged";
 /// What this version cannot judge of remote access to this Mac.
 pub const SHARING_UNREAD: &str = "sharing settings other than Remote Login, Screen Sharing, Remote Management and Remote Apple Events, such as File Sharing, are not read; a switch turned on and off again between two checks is not seen; and what a profile that manages this Mac sets is not seen";
 pub const CERTIFICATES_UNREAD: &str = "Apple's own list of trusted certificates and the certificates themselves are not read: a certificate replaced by another of the same name and settings is not seen, a setting made and removed between two checks is not seen, and an update of macOS that changes how the settings are printed reads as a change";
@@ -1694,11 +1697,12 @@ pub(crate) fn rules_now_of(
     // does not keep it, keeps it and never filled it, or no line that would carry it was read.
     let unwatched = |l: &crate::sigma::Loaded| -> Option<(&'static str, Vec<&'static str>)> {
         let level = watching?;
+        let not_collected = l.file_kinds & !now.files;
         if now.watches(l) {
             None
-        } else if l.kind == Some(Kind::File)
-            && (l.file_kinds == 0 || l.file_kinds & !now.files != 0)
-        {
+        } else if not_collected & crate::events::CONNECTION != 0 {
+            Some(("connections_not_collected", Vec::new()))
+        } else if l.kind != Some(Kind::Process) && (l.file_kinds == 0 || not_collected != 0) {
             Some(("file_events_not_collected", Vec::new()))
         } else {
             let missing = l.needs & now.missing;
@@ -1715,7 +1719,9 @@ pub(crate) fn rules_now_of(
             .count()
     };
     let watching_file_rules = watching_of(Kind::File);
-    let watching_rules = watching_of(Kind::Process) + watching_file_rules;
+    let watching_connection_rules = watching_of(Kind::Connection);
+    let watching_rules =
+        watching_of(Kind::Process) + watching_file_rules + watching_connection_rules;
     let not_watching = evaluated
         .iter()
         .filter_map(|l| Some((l, l.meta.as_ref()?, unwatched(l)?)))
@@ -1741,6 +1747,8 @@ pub(crate) fn rules_now_of(
         file_rules: n(rules.evaluated(Kind::File)),
         watching_file_rules: level.map(|_| n(watching_file_rules)),
         file_events_collected: watching.map(|_| files),
+        connection_rules: n(rules.evaluated(Kind::Connection)),
+        watching_connection_rules: level.map(|_| n(watching_connection_rules)),
         not_watching,
         judged: judged as i32,
         judged_note: note.map(str::to_string),

@@ -1,7 +1,8 @@
 //! The `watched-places` reader: the few places on a Mac where persistence lives and that
 //! rarely change for a good reason. It keeps a checksum of each file there, so the lifecycle
 //! turns a difference between two runs into an event; of a file another account closed to this
-//! one, its attributes instead (`Content::Attributes`). Content is never kept or printed. Of a
+//! one, its attributes instead (`Content::Attributes`). Content is never kept or printed, but for
+//! what a proxy in the network settings is (`Content::Proxy`). Of a
 //! preferences file only a few keys count, and each is an entry of its own with the checksum
 //! of its value (`Part::Keys`). The places are rows of the table of autorun points
 //! (`autorun::POINTS`), and what is read is recorded through `look.rs`.
@@ -38,7 +39,7 @@ pub const READER: &str = crate::store::WATCHED_READER;
 pub const BASIS: &str = "observed";
 /// The kind of the reading of one file's content, scoped to the file.
 pub const CONTENT: &str = "content of a watched file";
-/// The raw copy: one line per entry with its kind, path and checksum, never content.
+/// The raw copy: one line per entry with its kind, path and content as `has_content` says it.
 pub const RAW: &str = "watched-places.txt";
 /// The same, of a watcher's reading of the places a change touched.
 pub const RAW_SOME: &str = "watched-places-touched.txt";
@@ -63,6 +64,7 @@ pub const SSH: &str = "ssh access file";
 pub const AUTH: &str = "authentication module";
 pub const SUDO: &str = "sudo policy file";
 pub const REMOTE: &str = "remote access setting";
+pub const PROXY: &str = "proxy setting";
 pub const CRON: &str = "cron table";
 pub const HOOK: &str = "git hook";
 pub const AUTOSTART_KIND: &str = "launch agents and daemons";
@@ -72,6 +74,7 @@ pub const SSH_KIND: &str = "ssh access files";
 pub const AUTH_KIND: &str = "PAM policies and modules, and authorization plugins";
 pub const SUDO_KIND: &str = "the sudo policy";
 pub const REMOTE_KIND: &str = "remote access settings";
+pub const PROXY_KIND: &str = "proxy settings";
 pub const TRUST: &str = "trusted certificates";
 pub const TRUST_ADMIN: &str = "trust-admin";
 pub const TRUST_USER: &str = "trust-user";
@@ -101,6 +104,7 @@ pub const SSH_FILES: Kind = (SSH, SSH_KIND);
 pub const AUTHS: Kind = (AUTH, AUTH_KIND);
 pub const SUDO_FILES: Kind = (SUDO, SUDO_KIND);
 pub const REMOTE_SWITCHES: Kind = (REMOTE, REMOTE_KIND);
+pub const PROXIES: Kind = (PROXY, PROXY_KIND);
 pub const CRON_TABLES: Kind = (CRON, CRON_KIND);
 pub const HOOKS: Kind = (HOOK, HOOK_KIND);
 
@@ -172,6 +176,8 @@ pub const PRESENCE_ONLY: &str = "a change inside it is not seen, only whether it
 /// The start of the `has_content` literal of a regular file another account closed to this one,
 /// read by its attributes alone (`Content::Attributes`): never a checksum.
 pub const ATTRIBUTES: &str = "attributes: ";
+/// The start of the `has_content` literal of a proxy that is on (`Content::Proxy`).
+pub const PROXY_SET: &str = "proxy ";
 /// What a person or an agent reads of an entry read by its attributes alone. It is never said to
 /// be unchanged in its content, only in what its attributes show.
 pub const ATTRIBUTES_ONLY: &str = "its content is closed to this account: a change is seen by its size, mode, owner, group and modification time, which a program running as root can put back";
@@ -273,7 +279,11 @@ pub fn last_seen(conn: &rusqlite::Connection, subject: &str) -> rusqlite::Result
     Ok(match latest.as_deref() {
         Some(content) if content.starts_with(NOT_A_FILE) => Some(Seen::Presence),
         Some(content) if content.starts_with(ATTRIBUTES) => Some(Seen::Attributes),
-        Some(content) if content.starts_with("sha256:") || content.starts_with("value sha256:") => {
+        Some(content)
+            if ["sha256:", "value sha256:", PROXY_SET]
+                .iter()
+                .any(|p| content.starts_with(p)) =>
+        {
             Some(Seen::Content)
         }
         _ => None,
@@ -288,6 +298,9 @@ pub enum Content {
     /// `sha256:<64 hex>` of a part taken from a file, not of the file: said as
     /// `value sha256:<64 hex>`, so that nothing takes it for a file's checksum.
     Value(String),
+    /// A proxy that is on, as the JSON of `ProxySet`, its texts as the settings hold them but for a
+    /// secret: said after `proxy `. Without it nobody could tell which proxy a finding is about.
+    Proxy(String),
     /// Present and not a regular file: what it is.
     Special(&'static str),
     /// A regular file another account closed to this one and never read here (`closed::settle`):
@@ -312,6 +325,7 @@ impl Content {
         match self {
             Content::Hash(h) => Some(h.clone()),
             Content::Value(h) => Some(format!("value {h}")),
+            Content::Proxy(json) => Some(format!("{PROXY_SET}{json}")),
             Content::Special(what) => Some(format!("{NOT_A_FILE}{what}")),
             Content::Attributes(said) => Some(format!("{ATTRIBUTES}{said}")),
             Content::Dangling => Some("dangling link".to_string()),
@@ -570,13 +584,26 @@ struct Where<'a> {
 
 /// The keys of a file whose parts count, and how they are taken from its bytes.
 type Keyed = (&'static [&'static str], Taken);
-type Taken = fn(&[u8], &[&'static str]) -> Result<crate::plist::Values<'static>, &'static str>;
+type Taken = fn(&[u8], &[&'static str]) -> Result<Parts, &'static str>;
+/// The parts of a file, each as its unit names it after the `/`: what it holds, or why it was not
+/// read.
+pub type Parts = Vec<(String, Result<Content, &'static str>)>;
+
+/// The values at keys as parts, each by the checksum of its encoding.
+fn hashed(values: crate::plist::Values) -> Parts {
+    let part = |value: Vec<u8>| Content::Value(hash(&value));
+    (values.into_iter())
+        .map(|(key, value)| (key.to_string(), value.map(part)))
+        .collect()
+}
 
 /// The keys of a row whose parts count, `None` for a row read whole.
 fn keys_of(p: &Point) -> Option<Keyed> {
     match p.part {
-        Part::Keys(keys) => Some((keys, crate::plist::values)),
-        Part::FalseKeys(keys) => Some((keys, crate::plist::falses)),
+        Part::Keys(keys) => Some((keys, |b, k| crate::plist::values(b, k).map(hashed))),
+        Part::FalseKeys(keys) => Some((keys, |b, k| crate::plist::falses(b, k).map(hashed))),
+        // No key of it fails alone: what cannot be made out fails the file.
+        Part::Proxies => Some((&[], |b, _| crate::proxies::read(b))),
         _ => None,
     }
 }
@@ -737,8 +764,8 @@ enum Examined {
     /// A file whose parts count: each part there and read, by its key; each part there and
     /// not read, with why; the link it was reached by; and the bytes read.
     Parts(
-        Vec<(&'static str, Content)>,
-        Vec<(&'static str, &'static str)>,
+        Vec<(String, Content)>,
+        Vec<(String, &'static str)>,
         Option<String>,
         Option<Vec<u8>>,
     ),
@@ -832,10 +859,7 @@ fn counted(path: &Path, meta: &Metadata, keys: Option<Keyed>, link: Option<Strin
             let (mut parts, mut failed) = (Vec::new(), Vec::new());
             for (key, value) in values {
                 match value {
-                    Ok(value) => {
-                        let hash = format!("sha256:{}", crate::sha256::hex(&value));
-                        parts.push((key, Content::Value(hash)));
-                    }
+                    Ok(content) => parts.push((key, content)),
                     Err(why) => failed.push((key, why)),
                 }
             }
@@ -1068,7 +1092,9 @@ mod tests {
         let keyed = counted(
             &path,
             &meta,
-            Some((&["LoginHook"], crate::plist::values)),
+            Some((&["LoginHook"], |b, k| {
+                crate::plist::values(b, k).map(hashed)
+            })),
             None,
         );
         assert!(matches!(keyed, Examined::Unread(w, Some(libc::EACCES)) if w == why));
