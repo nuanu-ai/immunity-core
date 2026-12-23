@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+## 0.5.0 (2026-12-23)
+
+`main` at `b6d59d7`. Contract 1.81.0, store format 15.
+
 ### Added
 
 - Connections can be read as events. A program outside the core gives them to the collector by a named pipe only root can write, in the format `docs/event-level.md` describes, and rules of the category `network_connection` are evaluated on them, each joined to the program that made it. No shipped rule reads them yet, and without such a program nothing changes on this Mac. `immunity status --json` says in `event_level.connections` whether they are collected, and counts what was read and lost with the file events. A loss leaves this Mac watched in part until the next full check. A match gives the connection in the new `Event.connection`. Contract 1.80.0.
@@ -27,9 +31,6 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 - The `meaning` and `advice` of every finding are shorter and in plain words: one sentence on when it is usual and when it is not, and at most two on what to do. They name no command and no longer say to mark a finding seen or expected. Titles are unchanged.
 - The downloaded vulnerability archives are no longer kept once read, which frees about 300 MB on disk. The first check after the update removes the ones kept before.
-
-### Changed
-
 - `immunity rules --all` in its text says of each rule checked in full that does not watch on this Mac why it does not, as the page of rules does. Before, it read only `in full`.
 
 ### Fixed
