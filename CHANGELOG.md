@@ -34,6 +34,8 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
+- A malicious package of crates.io whose version is `0.0.1-security` raises `lockfiles.malicious-package`, critical and urgent. It was told as npm's harmless stand-in for a removed name, `lockfiles.malicious-name-removed`, which is now raised for npm packages only.
+- `immunity vulnerabilities` and a finding's `vulnerable_package` say `exploited: true` for a record when any feed's copy of it under the same id is linked to the catalogue of exploited vulnerabilities. They could say `false` beside the open `lockfiles.exploited-vulnerability` finding about the same package.
 - A vulnerability record whose range has no `introduced` event, or that names no package of its feed's ecosystem, is answered `unknown` with `version_cannot_be_compared` in every feed; it was `not_affected`.
 - Turning Watch events off and on again, or lifting a pause, within ten seconds starts the recording again at once. Before, it could take up to ten seconds to come back.
 - An administrator's account that is removed or renamed while its identifier stays in the administrators' group no longer raises `accounts.administrator`.
