@@ -2,7 +2,7 @@
 //! ecosystem (`osv.rs`), with the four answers of docs/threats.md.
 //!
 //! A match is the OSV schema's own `IsVulnerable`, in the order of the ecosystem's versions
-//! (SemVer for npm and crates.io, PEP 440 for PyPI), on an entry from the ecosystem's public
+//! (SemVer for npm, crates.io and Go, PEP 440 for PyPI), on an entry from the ecosystem's public
 //! registry only. Versions are parsed strictly and never coerced. Whatever cannot be compared is
 //! "don't know" with its reason from a closed list, never "not affected": an entry not from the
 //! registry, a version or a range its ecosystem's scheme does not read, a release
@@ -29,6 +29,8 @@ use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+pub mod groups;
+
 // The tables are defined in `store/schema.rs` (`VULNERABILITIES`).
 
 // ---- Why an answer is "don't know": a closed list. ----
@@ -49,10 +51,10 @@ pub const INDEX_NOT_RECORDED: &str = "index_not_recorded";
 /// An ecosystem for which no data set is fetched.
 pub const NO_MATCHER: &str = "no_matcher";
 
-/// Every reason, in the order one answer takes the first that applies: what is wrong with the
-/// entry before what is wrong with the place, and the feed last. Of the entry's reasons,
-/// `index_not_recorded` is last: it is the only one given after the release was compared and
-/// found outside the record, so a reason that left a release not compared at all says more of
+/// Every reason of an answer about a package, in the order it takes the first that applies: what
+/// is wrong with the entry before what is wrong with the place, and the feed last. Of the entry's
+/// reasons, `index_not_recorded` is last: it is the only one given after the release was compared
+/// and found outside the record, so a reason that left a release not compared at all says more of
 /// what is missing and comes before it.
 pub const REASONS: [&str; 7] = [
     NOT_FROM_REGISTRY,
@@ -144,15 +146,17 @@ impl Release {
     }
 }
 
-/// A release of a package of `ecosystem`, read by the scheme of its versions: SemVer for npm and
-/// crates.io, PEP 440 for PyPI. `Err` says in the program's words why there is none; for an
-/// ecosystem with no scheme here, there is never one, so its answer is "don't know".
+/// A release of a package of `ecosystem`, read by the scheme of its versions: SemVer for npm,
+/// crates.io and Go, whose versions begin with one `v` that OSV leaves out, PEP 440 for PyPI.
+/// `Err` says in the program's words why there is none; for an ecosystem with no scheme here,
+/// there is never one, so its answer is "don't know".
 pub fn version(ecosystem: &str, s: &str) -> Result<Release, String> {
     fn read<R: Scheme>(s: &str) -> Result<R, String> {
         R::read(s).ok_or_else(|| format!("is not a {} version", R::NAME))
     }
     match ecosystem {
         "npm" | "crates.io" => read(s).map(Release::SemVer),
+        "Go" => read(s.strip_prefix('v').unwrap_or(s)).map(Release::SemVer),
         "PyPI" => read(s).map(Release::Pep440),
         _ => Err(format!(
             "cannot be ordered: no order of {ecosystem} versions is known"
@@ -292,6 +296,10 @@ impl<R: Scheme> ParsedAffect<R> {
                     },
                 }
             }
+            // The schema asks for one in every range: with none, where it begins is not said.
+            if bad.is_none() && !events.iter().any(|(k, _)| *k == EventKind::Introduced) {
+                bad = Some("the record gives a range that begins at no release".to_string());
+            }
             if let Some(why) = bad {
                 uncomparable.get_or_insert(why);
                 continue;
@@ -395,7 +403,7 @@ enum PreparedAffect {
 impl PreparedAffect {
     fn parse(eco: &str, ranges: &Value, versions: &Value) -> Option<Self> {
         match eco {
-            "npm" | "crates.io" => Some(Self::SemVer(ParsedAffect::parse(ranges, versions))),
+            "npm" | "crates.io" | "Go" => Some(Self::SemVer(ParsedAffect::parse(ranges, versions))),
             "PyPI" => Some(Self::Pep440(ParsedAffect::parse(ranges, versions))),
             _ => None,
         }
@@ -479,6 +487,8 @@ pub fn source_name(id: &str) -> &'static str {
         "OpenSSF malicious packages"
     } else if id.starts_with("PYSEC-") {
         "Python Packaging Advisory Database"
+    } else if id.starts_with("GO-") {
+        "Go Vulnerability Database"
     } else {
         "OSV.dev"
     }
@@ -820,14 +830,21 @@ struct Computed {
     reading: Option<(i64, i64)>,
 }
 
-/// One advisory's rows for a package, parsed once for the ecosystem.
-struct Named {
+/// What the rows of one record say of a package, parsed once for the ecosystem, with the record,
+/// or with every record of its group where an ecosystem's records are compared so (`groups`).
+pub struct Named {
     source: &'static str,
+    records: Vec<Record>,
+    affects: Vec<PreparedAffect>,
+    fixed: Vec<String>,
+}
+
+/// A record an answer is about.
+#[derive(Clone)]
+pub struct Record {
     advisory: String,
     modified: String,
     kind: String,
-    affects: Vec<PreparedAffect>,
-    fixed: Vec<String>,
 }
 
 /// What a run's matching found, for the findings.
@@ -964,6 +981,14 @@ pub fn match_all_at(
              ORDER BY f.source, f.advisory",
         )?;
         let mut cache: HashMap<(&'static str, String), Vec<Named>> = HashMap::new();
+        // Built here, under the store's lock, because the matching it serves is: its rows are those
+        // the feeds just wrote. It is one read of the answered records of Go's feed, about 10,000
+        // in 2026, with their aliases, and only when a project holds a Go module.
+        let grouped = FEEDS.iter().find(|f| f.ecosystem == groups::GROUPED);
+        let groups = grouped
+            .filter(|f| packages.keys().any(|(_, eco, _)| *eco == f.ecosystem))
+            .map(|f| groups::Groups::of(tx, f.source))
+            .transpose()?;
         for ((checkout, eco, package), entries) in &packages {
             let key = (*eco, crate::osv::normalized(eco, package));
             if !cache.contains_key(&key) {
@@ -988,19 +1013,24 @@ pub fn match_all_at(
                     let affect = PreparedAffect::parse(eco, &ranges, &versions);
                     let fixed = fixes(&ranges);
                     match named.last_mut() {
-                        Some(n) if n.source == source && n.advisory == advisory => {
+                        Some(n) if n.source == source && n.records[0].advisory == advisory => {
                             n.affects.extend(affect);
                             n.fixed.extend(fixed);
                         }
                         _ => named.push(Named {
                             source,
-                            advisory,
-                            modified,
-                            kind,
+                            records: vec![Record {
+                                advisory,
+                                modified,
+                                kind,
+                            }],
                             affects: affect.into_iter().collect(),
                             fixed,
                         }),
                     }
+                }
+                if let Some(groups) = groups.as_ref().filter(|_| *eco == groups::GROUPED) {
+                    named = groups.share(named);
                 }
                 cache.insert(key.clone(), named);
             }
@@ -1011,7 +1041,10 @@ pub fn match_all_at(
             let parsed_entries = parse_entries(eco, entries);
             let place = places.get(&(checkout.clone(), *eco));
             let feed = fresh_of(eco);
-            for n in advisories {
+            for (n, record) in advisories
+                .iter()
+                .flat_map(|n| n.records.iter().map(move |r| (n, r)))
+            {
                 computed.push(answer_one(
                     checkout,
                     eco,
@@ -1019,6 +1052,7 @@ pub fn match_all_at(
                     entries,
                     &parsed_entries,
                     n,
+                    record,
                     place,
                     feed,
                 ));
@@ -1105,6 +1139,7 @@ fn answer_one(
     entries: &[Entry],
     parsed_entries: &[Option<Result<Release, String>>],
     n: &Named,
+    record: &Record,
     place: Option<&(&'static str, Option<String>)>,
     feed: Option<&Fresh>,
 ) -> Computed {
@@ -1205,7 +1240,7 @@ fn answer_one(
         (
             "affected",
             "affected",
-            format!("{} affects {package} here", n.advisory),
+            format!("{} affects {package} here", record.advisory),
         )
     } else if let Some((r, d)) = REASONS
         .iter()
@@ -1230,9 +1265,9 @@ fn answer_one(
         ecosystem: eco,
         package: package.to_string(),
         source: n.source,
-        advisory: n.advisory.clone(),
-        modified: n.modified.clone(),
-        kind: n.kind.clone(),
+        advisory: record.advisory.clone(),
+        modified: record.modified.clone(),
+        kind: record.kind.clone(),
         answer,
         reason,
         detail,
@@ -2543,10 +2578,10 @@ pub(crate) mod tests {
         // that refuses one ecosystem.
         let matched =
             |read| -> Vec<&str> { matched_of(&FEEDS, read).map(|f| f.ecosystem).collect() };
-        assert_eq!(matched(|e| e != "PyPI"), ["crates.io", "npm"]);
+        assert_eq!(matched(|e| e != "PyPI"), ["crates.io", "npm", "Go"]);
         assert_eq!(matched(|e| e == "npm"), ["npm"]);
         let all: Vec<&str> = matched_feeds().map(|f| f.ecosystem).collect();
-        assert_eq!(all, ["crates.io", "npm", "PyPI"]);
+        assert_eq!(all, ["crates.io", "npm", "PyPI", "Go"]);
     }
 
     #[test]
@@ -2647,9 +2682,11 @@ pub(crate) mod tests {
         let ranges: Value = serde_json::from_str(LEFT_PAD_RANGES).unwrap();
         let n = Named {
             source: "osv-npm",
-            advisory: LEFT_PAD.to_string(),
-            modified: String::new(),
-            kind: "vulnerability".to_string(),
+            records: vec![Record {
+                advisory: LEFT_PAD.to_string(),
+                modified: String::new(),
+                kind: "vulnerability".to_string(),
+            }],
             affects: PreparedAffect::parse("npm", &ranges, &json!([]))
                 .into_iter()
                 .collect(),
@@ -2671,6 +2708,7 @@ pub(crate) mod tests {
                 entries,
                 &parsed,
                 &n,
+                &n.records[0],
                 Some(&place),
                 None,
             );
@@ -3165,9 +3203,11 @@ pub(crate) mod tests {
     ) -> Vec<Option<Value>> {
         let n = Named {
             source: "osv-npm",
-            advisory: "GHSA-0000-0000-0009".to_string(),
-            modified: String::new(),
-            kind: "vulnerability".to_string(),
+            records: vec![Record {
+                advisory: "GHSA-0000-0000-0009".to_string(),
+                modified: String::new(),
+                kind: "vulnerability".to_string(),
+            }],
             affects: (affects.iter())
                 .filter_map(|(r, v)| PreparedAffect::parse(eco, r, v))
                 .collect(),
@@ -3190,6 +3230,7 @@ pub(crate) mod tests {
             &entries,
             &parsed,
             &n,
+            &n.records[0],
             Some(&place),
             None,
         );
@@ -3567,7 +3608,52 @@ pub(crate) mod tests {
             }
         }
         // An ecosystem with no scheme here has no release, so it is never "not affected".
-        assert!(version("Go", "1.0.0").is_err());
+        assert!(version("RubyGems", "1.0.0").is_err());
+    }
+
+    #[test]
+    fn a_go_version_is_ordered_as_semver_without_its_v_and_what_is_not_semver_is_never_not_affected()
+     {
+        let go = |v: &str| version("Go", v).ok().unwrap();
+        let to = |fixed: &str| json!([{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": fixed}]}]);
+        let pseudo = "v0.0.0-20210101000000-abcdefabcdef";
+        let not_affected = Verdict::NotAffected { fixed: true };
+        for (release, fixed, verdict) in [
+            ("v1.2.3", "1.2.4", &Verdict::Affected),
+            ("v1.2.3", "1.2.3", &not_affected),
+            ("v2.0.0+incompatible", "2.0.1", &Verdict::Affected),
+            ("v2.0.0+incompatible", "2.0.0", &not_affected),
+            (
+                pseudo,
+                "0.0.0-20210101000001-000000000000",
+                &Verdict::Affected,
+            ),
+            (pseudo, "0.0.0-20201231235959-ffffffffffff", &not_affected),
+            (pseudo, "0.0.0", &Verdict::Affected),
+        ] {
+            assert_eq!(
+                &go(release).judge(&to(fixed), &json!([])),
+                verdict,
+                "{release} {fixed}"
+            );
+        }
+        for v in ["master", "v1.2", "vv1.2.3", ""] {
+            assert!(version("Go", v).is_err(), "{v}");
+        }
+        // A range or a listed release of the record that is not SemVer.
+        let ecosystem = json!([{"type": "ECOSYSTEM",
+                                "events": [{"introduced": "0"}, {"last_affected": "0.46"}]}]);
+        for (ranges, listed) in [
+            (to("136"), json!([])),
+            (ecosystem, json!([])),
+            (to("1.0.0"), json!(["4.0"])),
+        ] {
+            let got = go("v1.2.3").judge(&ranges, &listed);
+            assert!(
+                matches!(got, Verdict::Unknown(NOT_COMPARABLE, _)),
+                "{ranges} {got:?}"
+            );
+        }
     }
 
     #[test]
@@ -3819,6 +3905,26 @@ pub(crate) mod tests {
             judge(&v("15.0.0"), &loose, &json!([])),
             Verdict::Unknown(NOT_COMPARABLE, _)
         ));
+        // A range that does not say where it begins is not read, beside one that is too.
+        for events in [
+            json!([]),
+            json!([{"fixed": "1.2.0"}]),
+            json!([{"last_affected": "1.2.0"}]),
+            json!([{"limit": "*"}]),
+        ] {
+            let whole =
+                json!({ "type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.0.0"}] });
+            let endless = json!({ "type": "ECOSYSTEM", "events": events });
+            for ranges in [json!([endless]), json!([whole, endless])] {
+                for (eco, release) in [("npm", "1.1.0"), ("Go", "v1.3.0"), ("PyPI", "1.1.0")] {
+                    let verdict = version(eco, release).unwrap().judge(&ranges, &json!([]));
+                    assert!(
+                        matches!(verdict, Verdict::Unknown(NOT_COMPARABLE, _)),
+                        "{ranges}"
+                    );
+                }
+            }
+        }
         let commits = json!([{ "type": "GIT", "repo": "https://example.org/x", "events": [{"introduced": "0"}] }]);
         assert!(matches!(
             judge(&v("1.0.0"), &commits, &json!([])),

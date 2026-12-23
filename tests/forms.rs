@@ -117,6 +117,7 @@ impl Estate {
             .args(["--osv-crates-input", none.to_str().unwrap()])
             .args(["--osv-npm-input", none.to_str().unwrap()])
             .args(["--osv-pypi-input", none.to_str().unwrap()])
+            .args(["--osv-go-input", none.to_str().unwrap()])
             .args(["--tailscale", none.to_str().unwrap()])
             .args(["--threats-input", none.to_str().unwrap()])
             .arg("--checkouts-root")

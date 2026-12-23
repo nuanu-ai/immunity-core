@@ -16,8 +16,8 @@ pub use crate::store::{Latest, latest_coverage, this_machine};
 pub(crate) use crate::store::{lacks_of, latest_all};
 mod limits;
 pub use limits::{
-    ACCOUNTS_NOT_READ, CLOSED_FILES_NOT_READ, LIMITS, MANAGERS_ELSEWHERE, NOT_COMPARED,
-    PERSISTENCE_NOT_READ, RUN_IN_TURN_NOT_READ,
+    ACCOUNTS_NOT_READ, CLOSED_FILES_NOT_READ, GO_BEYOND_GO_MOD, LIMITS, MANAGERS_ELSEWHERE,
+    NOT_COMPARED, PERSISTENCE_NOT_READ, RUN_IN_TURN_NOT_READ,
 };
 mod watched_kinds;
 pub use watched_kinds::{kinds_read_by, watched_message};
@@ -825,7 +825,7 @@ pub const NOT_CHECKED_ON_MACOS: Cause = Cause {
 };
 
 /// Every cause, in the order items are listed: what the owner can fix first.
-pub const CAUSES: [&Cause; 34] = [
+pub const CAUSES: [&Cause; 35] = [
     &SERVERS_NOT_CHECKED,
     &SERVERS_NOT_OPENED,
     &crate::fault::NO_LONGER_READ,
@@ -858,6 +858,7 @@ pub const CAUSES: [&Cause; 34] = [
     &CLOSED_FILES_NOT_READ,
     &RUN_IN_TURN_NOT_READ,
     &NOT_COMPARED,
+    &GO_BEYOND_GO_MOD,
     &ACCOUNTS_NOT_READ,
     &limits::CERTIFICATES_NOT_READ,
     &limits::SHARING_NOT_READ,

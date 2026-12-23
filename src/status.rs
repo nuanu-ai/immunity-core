@@ -58,9 +58,11 @@ pub const CANNOT_JUDGE: &[&str] = &[
     CLOSED_FILES_UNREAD,
     // A watched file that starts by itself is read; what it runs in turn is not (`autorun.rs`).
     RUN_IN_TURN_UNREAD,
-    // Lockfiles of crates.io, npm and PyPI are matched (`vulnerabilities`); the rest is planned in
+    // Lockfiles of crates.io, npm, PyPI and Go are matched (`vulnerabilities`); the rest is planned in
     // docs/threats.md.
-    "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm and PyPI yet",
+    "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm, PyPI and Go yet",
+    // What `go.mod` does not say of a Go project (`lockfiles::gomod`, `osv`).
+    GO_MOD_ONLY,
     // Homebrew and npm are read; other package managers are named only when looked for, and
     // every tool is looked for at its installers' default places only (`managers`, `tools`).
     OTHER_MANAGERS,
@@ -73,6 +75,7 @@ pub const CANNOT_JUDGE: &[&str] = &[
 pub const SHARING_UNREAD: &str = "sharing settings other than Remote Login, Screen Sharing, Remote Management and Remote Apple Events, such as File Sharing, are not read; a switch turned on and off again between two checks is not seen; and what a profile that manages this Mac sets is not seen";
 pub const CERTIFICATES_UNREAD: &str = "Apple's own list of trusted certificates and the certificates themselves are not read: a certificate replaced by another of the same name and settings is not seen, a setting made and removed between two checks is not seen, and an update of macOS that changes how the settings are printed reads as a change";
 /// What this version cannot judge of the accounts of this Mac.
+pub const GO_MOD_ONLY: &str = "a Go project is compared by what its go.mod lists: Go's own version is not read, so a vulnerability of Go itself, its standard library or its toolchain, is not judged; a project with no go line or one below 1.17, or with a go.work in it or in a folder above it, is read in part; its vendor folder is not checked against its go.mod; and a record that names a package in place of its module is matched only through another record of the same vulnerability that names the module";
 pub const ACCOUNTS_UNREAD: &str = "an account whose name begins with an underscore, as the accounts macOS makes for its own services are named, is not told as new or gone; network and mobile accounts are not read; an account hidden by a number under 500 or by the login window's own list is not told as hidden; an account made and removed between two checks is not seen; and the guest account turned on by a profile that manages this Mac is not seen";
 /// What this version cannot judge of software installed on this Mac, whatever the table of
 /// package managers holds.

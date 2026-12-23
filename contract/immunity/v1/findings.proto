@@ -675,9 +675,10 @@ message PackageRecord {
   // catalogue was never read or is not current, so that not known is never read as off the list.
   optional bool exploited = 5;
   optional string summary_text = 6;
-  // Every release the record names as a fix, over every interval, where it gives them. Some may
-  // be below a release the project declares, so none of them is by itself the release to move
-  // to: that is `first_fixed_text` in `release_fixes`.
+  // Every release the record names as a fix, over every interval, where it gives them; where one
+  // vulnerability comes as several records, as in Go's data, every release any of them names.
+  // Some may be below a release the project declares, so none of them is by itself the release
+  // to move to: that is `first_fixed_text` in `release_fixes`.
   repeated string fixed_text = 7;
   // The first fix of each release of `releases` (in `VulnerablePackage` or `AffectedPackage`)
   // that this record affects and that the core looked for, each release once. An affected

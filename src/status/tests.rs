@@ -344,7 +344,12 @@ fn a_feed_is_said_matched_when_some_kind_of_lockfile_of_its_ecosystem_is_read() 
         .collect();
     assert_eq!(
         matched,
-        [("crates.io", true), ("npm", true), ("PyPI", true)]
+        [
+            ("crates.io", true),
+            ("npm", true),
+            ("PyPI", true),
+            ("Go", true)
+        ]
     );
 }
 

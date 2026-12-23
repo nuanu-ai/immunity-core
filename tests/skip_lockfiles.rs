@@ -315,6 +315,7 @@ impl Estate {
             "--threats-input",
             "--osv-crates-input",
             "--osv-pypi-input",
+            "--osv-go-input",
             "--system-root",
             "--sessions-root",
         ] {

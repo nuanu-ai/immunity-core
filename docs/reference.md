@@ -91,7 +91,7 @@ In text mode, errors print to standard error with nothing on standard output: `e
 
 ### Flags for tests
 
-`--brew`, `--checkouts-root`, `--tailscale`, `--dscl`, and `--indicators` are documented with their readers in [readers.md](readers.md). `--threats-input`, `--osv-crates-input`, `--osv-npm-input`, `--osv-pypi-input`, and `--curl` are in [threats.md](threats.md). `--launchctl` and `--home` (for `on` and `off`, required together) are in [core-service.md](core-service.md).
+`--brew`, `--checkouts-root`, `--tailscale`, `--dscl`, and `--indicators` are documented with their readers in [readers.md](readers.md). `--threats-input`, `--osv-crates-input`, `--osv-npm-input`, `--osv-pypi-input`, `--osv-go-input`, and `--curl` are in [threats.md](threats.md). `--launchctl` and `--home` (for `on` and `off`, required together) are in [core-service.md](core-service.md).
 
 `--brew-input`, `--servers-input`, `--sessions-root`, `--system-root`, `--tailscale`, and feed inputs replace their source whole and count as a full check. Use them only with a dedicated `--store`; an empty stand-in against a real store retracts real facts as gone.
 
@@ -104,7 +104,7 @@ In text mode, errors print to standard error with nothing on standard output: `e
 
 ## The contract
 
-Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.76.2`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
+Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.77.1`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
 
 Every contract command answers with one message in one of three forms: binary protobuf (`--proto`), one line of Immunity Core's serde JSON (`--json`), or human text rendered from that message alone (neither flag). Programs should always pass `--proto` or `--json`; passing both fails with JSON `Failure`, and `immunity verdict` refuses calls without either.
 
@@ -133,7 +133,7 @@ Every field of `Status`, `Headline`, and `Condition` is documented in `contract/
 - Take freshness from `this_mac.fresh` of a `Status` asked now. A cached `Status` is never calm once `fresh_for_seconds` (7200) have elapsed since `this_mac.checked_at`, and it can stop being fresh earlier by the length of its check, because a check is aged from its start: ask again before showing calm from a cached answer.
 - `check_stage` and `last_run.stopped_in` read `feeds/check-<run id>.lock`; `stopped_in` is checked only after seeing that lock free and re-reading the store, and reflects the last noted stage (a check waiting for the store after downloads still shows `downloading`).
 - `watched.kinds[].fresh` includes runs narrowed with `--checkouts-root`; treat a kind as empty only when `coverage` is `full` and `fresh` is true.
-- A failed download of CISA KEV or OSV data raises no `not_covered` cause while prior data stays current (2 hours for crates.io and CISA KEV, 26 hours for npm and PyPI); `threats` and `vulnerability_data` still report the failure.
+- A failed download of CISA KEV or OSV data raises no `not_covered` cause while prior data stays current (2 hours for crates.io and CISA KEV, 26 hours for npm, PyPI and Go); `threats` and `vulnerability_data` still report the failure.
 
 ### `immunity project`, `immunity program` and `immunity machine`
 
@@ -296,7 +296,7 @@ To remove Immunity Core:
 - Parent start times and deleted log-file line counts: `eslogger` omits parent start time in `exec`, and `evaluated.gone` in `immunity matches` reports only that lines were lost.
 - Which process modified a watched file in place.
 - Unreadable interpreter command lines: counted in `arguments_unreadable` while keeping the sample reading full unless this build cannot parse the system argument layout at all (`arguments_layout_unknown`).
-- Vulnerability and indicator limits: vulnerabilities match only npm, crates.io, and PyPI lockfiles (never installed apps, Homebrew, servers, or other ecosystems); indicators match only projects the checkout search found. See [threats.md](threats.md#limits).
+- Vulnerability and indicator limits: vulnerabilities match only npm, crates.io, PyPI and Go lockfiles (never installed apps, Homebrew, servers, or other ecosystems); indicators match only projects the checkout search found. See [threats.md](threats.md#limits).
 - Mac reader, watched-place, autorun, and server limits: see [readers.md](readers.md#limits).
 - Background service limits: see [core-service.md](core-service.md#limits).
 - Secret forms Immunity Core cannot recognize (and therefore may print):

@@ -87,6 +87,7 @@ impl Login {
             "--osv-crates-input",
             "--osv-npm-input",
             "--osv-pypi-input",
+            "--osv-go-input",
         ] {
             run.arg(input).arg(&absent);
         }

@@ -319,7 +319,7 @@ snapshots:
 "#;
 
 /// A checkout of its own for one test, removed after it.
-pub(super) struct Dir(PathBuf);
+pub(super) struct Dir(pub(super) PathBuf);
 
 impl Dir {
     pub(super) fn new(tag: &str, files: &[(&str, &str)]) -> Dir {
@@ -493,6 +493,11 @@ fn every_kind_with_a_reader_is_read_by_its_own_reader() {
         ("poetry.lock", &super::poetry::tests::lock(), "PyPI"),
         ("pdm.lock", &super::pdm::tests::lock(false), "PyPI"),
         ("requirements.txt", "widget==1.0 --hash=sha256:00\n", "PyPI"),
+        (
+            "go.mod",
+            "module example.com/a\ngo 1.22\nrequire example.com/m v1.0.0\n",
+            "Go",
+        ),
     ] {
         let (said, reason) = read_one("own-reader", kind, sample);
         assert_eq!(reason, None, "{kind}");
@@ -918,12 +923,12 @@ fn the_indicators_reader_looks_in_the_text_of_a_lockfile_below_four_folders_in_v
 
 #[test]
 fn a_lockfile_of_an_ecosystem_with_no_reader_is_named_as_a_kind_wherever_it_is() {
-    // `go.sum`, `Gemfile.lock` and the rest of the published list are lockfiles: one
+    // `go.work`, `Gemfile.lock` and the rest of the published list are lockfiles: one
     // beside a `Cargo.lock` is a kind with no reader, by name, whether at the root, deep or
-    // set aside. It leaves its own ecosystem unknown and no other: a deep `go.sum` makes
+    // set aside. It leaves its own ecosystem unknown and no other: a deep `go.work` makes
     // Go partial and not npm, and a name of no ecosystem a record can be about leaves none.
     for (tag, path, eco) in [
-        ("go-deep", "a/b/c/d/e/go.sum", Some("Go")),
+        ("go-deep", "a/b/c/d/e/go.work", Some("Go")),
         ("gemfile", "api/Gemfile.lock", Some("RubyGems")),
         (
             "composer-deep",

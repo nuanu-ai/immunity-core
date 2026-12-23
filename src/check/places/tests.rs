@@ -22,6 +22,7 @@ fn args_at(store: PathBuf, home: PathBuf, system_root: PathBuf) -> Args {
         osv_crates_input: None,
         osv_npm_input: None,
         osv_pypi_input: None,
+        osv_go_input: None,
         curl: None,
         system_root,
         indicators: None,

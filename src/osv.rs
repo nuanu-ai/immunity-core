@@ -1,6 +1,6 @@
 //! Open vulnerability data of the ecosystems whose lockfiles are read: OSV.dev's export of
-//! each, `crates.io/all.zip`, `npm/all.zip` and `PyPI/all.zip`, fetched whole. The contract is
-//! in docs/threats.md.
+//! each, `crates.io/all.zip`, `npm/all.zip`, `PyPI/all.zip` and `Go/all.zip`, fetched whole. The
+//! contract is in docs/threats.md.
 //!
 //! What is asked of the network never depends on the estate: each request is built from the
 //! feed's address and its own downloads (ETag, generation, bytes received and time last read),
@@ -60,7 +60,7 @@ pub struct Feed {
 pub const CURRENT_FOR_EVERY_CHECK: i64 = 2 * crate::store::CHECK_EVERY;
 
 // Each download has its own wait, shorter than the stall limit of a background check.
-pub const FEEDS: [Feed; 3] = [
+pub const FEEDS: [Feed; 4] = [
     // About 4 MB in 2026.
     Feed {
         source: "osv-crates.io",
@@ -84,8 +84,7 @@ pub const FEEDS: [Feed; 3] = [
         current_for: 26 * 3600,
     },
     // 38.3 MB on 24 November 2026, too much for every run: asked for once a day. The cap is a
-    // little over three times that. No Python lockfile is read yet, so nothing is compared with
-    // it (`lockfiles::has_reader`).
+    // little over three times that.
     Feed {
         source: "osv-pypi",
         ecosystem: "PyPI",
@@ -96,7 +95,35 @@ pub const FEEDS: [Feed; 3] = [
         asked: "once a day",
         current_for: 26 * 3600,
     },
+    // 13.4 MB on 22 December 2026: asked for once a day. The cap is a little under five times
+    // that. 4,707 vulnerabilities are in it twice, as a `GO-` and a `GHSA-` record that name each
+    // other, and in 288 of them the two do not name the same modules.
+    Feed {
+        source: "osv-go",
+        ecosystem: "Go",
+        url: "https://osv-vulnerabilities.storage.googleapis.com/Go/all.zip",
+        cap: 64 * 1024 * 1024,
+        max_time: 120,
+        every: 24 * 3600,
+        asked: "once a day",
+        current_for: 26 * 3600,
+    },
 ];
+
+/// The names under which Go's records speak of Go itself, its standard library and its command. As
+/// the runtimes of the other ecosystems, it is no package a project declares: what a record says
+/// of it is not taken from Go's archive, and that it is not judged is a limit
+/// (`status::GO_MOD_ONLY`).
+const GO_ITSELF: [&str; 2] = ["stdlib", "toolchain"];
+
+/// Takes what a record says of Go itself out of it. Whether anything was taken out and nothing
+/// of a module is left.
+fn only_go_itself(record: &mut Record) -> bool {
+    let named = record.affected.len();
+    let itself = |a: &Affected| a.ecosystem == "Go" && GO_ITSELF.contains(&a.name.as_str());
+    record.affected.retain(|a| !itself(a));
+    record.affected.len() < named && !record.affected.iter().any(|a| a.ecosystem == "Go")
+}
 
 /// What a feed's own clause says after its counts when its ecosystem is not matched
 /// (`vulnerabilities::matched_feeds`), wherever the clause is printed; nothing when it is.
@@ -445,7 +472,7 @@ fn download(
     if size > 0 {
         args.splice(1..1, ["--continue-at".to_string(), size.to_string()]);
     }
-    // Grace past curl's own `--max-time` (`feed.max_time`: 120 s / 900 s / 180 s) so curl exits 28
+    // Grace past curl's own `--max-time` (`feed.max_time`: 120 s to 900 s) so curl exits 28
     // on a slow server while a wedged curl is stopped. Stdout is `/dev/null` (body goes to
     // `--output <part>`); stderr is capped at `SAID_CAP` (64 KiB). Never run by the watcher.
     const CURL_GRACE_SECS: u64 = 15;
@@ -668,9 +695,9 @@ fn prepare_one(
     }
     let (mut writes, mut gone, mut kept_bytes, limit) = (Vec::new(), Vec::new(), 0usize, *budget);
     let (mut counts, buf, spans) = scan_archive(
+        feed,
         archive,
-        STREAM_CAP,
-        RECORD_CAP,
+        (STREAM_CAP, RECORD_CAP),
         &mut held,
         |record, was_held, add| {
             if kept_bytes.saturating_add(add) > limit {
@@ -1029,9 +1056,9 @@ fn load_held(conn: &Connection, source: &str) -> rusqlite::Result<HashMap<String
 }
 
 fn scan_archive(
+    feed: &Feed,
     archive: &Path,
-    stream_cap: u64,
-    record_cap: usize,
+    (stream_cap, record_cap): (u64, usize),
     held: &mut HashMap<String, Held>,
     mut on_write: impl FnMut(Record, bool, usize) -> Result<(), Stop>,
 ) -> Result<Ingested, Stop> {
@@ -1041,7 +1068,12 @@ fn scan_archive(
     };
     let mut buf = Vec::new();
     let mut spans = Vec::with_capacity(held.len());
-    counts.records = each_record(archive, stream_cap, record_cap, |text, record| {
+    let mut left_out = 0;
+    counts.records = each_record(archive, stream_cap, record_cap, |text, mut record| {
+        if feed.ecosystem == "Go" && only_go_itself(&mut record) {
+            left_out += 1;
+            return Ok(());
+        }
         let start = buf.len();
         let _ = writeln!(
             &mut buf,
@@ -1078,6 +1110,7 @@ fn scan_archive(
         }
         Ok(())
     })?;
+    counts.records -= left_out;
     if counts.first {
         // The first reading is the baseline: nothing in it is news.
         counts.new = 0;
@@ -1098,9 +1131,9 @@ fn write_all(
     let mut held = load_held(tx, feed.source)?;
     let mut writer = Writer::new(tx)?;
     let (mut counts, buf, spans) = scan_archive(
+        feed,
         archive,
-        stream_cap,
-        record_cap,
+        (stream_cap, record_cap),
         &mut held,
         |record, was_held, _| {
             Ok(put_advisory(
@@ -1222,7 +1255,7 @@ fn put_advisory(
 
 /// The name a lockfile's name is compared with: crates.io compares names without case and
 /// with `_` as `-`, as Cargo does; PyPI by the rule of "Names and normalization" (PEP 503),
-/// `lockfiles::pypi_normalized`; npm compares them exactly.
+/// `lockfiles::pypi_normalized`; npm and Go compare them exactly.
 pub fn normalized(ecosystem: &str, name: &str) -> String {
     match ecosystem {
         "crates.io" => name.to_ascii_lowercase().replace('_', "-"),
