@@ -26,6 +26,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 ### Changed
 
 - The `meaning` and `advice` of every finding are shorter and in plain words: one sentence on when it is usual and when it is not, and at most two on what to do. They name no command and no longer say to mark a finding seen or expected. Titles are unchanged.
+- The downloaded vulnerability archives are no longer kept once read, which frees about 300 MB on disk. The first check after the update removes the ones kept before.
 
 ### Changed
 

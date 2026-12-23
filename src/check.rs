@@ -160,7 +160,6 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     osv::prepare_all(
         &mut feeds,
         &args.store,
-        &home,
         osv::PREPARE_BUDGET,
         #[cfg(debug_assertions)]
         args.test_gate.as_ref(),
