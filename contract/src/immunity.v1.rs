@@ -3031,9 +3031,10 @@ pub struct PackageRecord {
     pub exploited: ::core::option::Option<bool>,
     #[prost(string, optional, tag = "6")]
     pub summary_text: ::core::option::Option<::prost::alloc::string::String>,
-    /// Every release the record names as a fix, over every interval, where it gives them. Some may
-    /// be below a release the project declares, so none of them is by itself the release to move
-    /// to: that is `first_fixed_text` in `release_fixes`.
+    /// Every release the record names as a fix, over every interval, where it gives them; where one
+    /// vulnerability comes as several records, as in Go's data, every release any of them names.
+    /// Some may be below a release the project declares, so none of them is by itself the release
+    /// to move to: that is `first_fixed_text` in `release_fixes`.
     #[prost(string, repeated, tag = "7")]
     pub fixed_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// The first fix of each release of `releases` (in `VulnerablePackage` or `AffectedPackage`)
@@ -4149,9 +4150,10 @@ pub struct PackageAnswerOf {
     /// affects it.
     #[prost(message, repeated, tag = "4")]
     pub entries: ::prost::alloc::vec::Vec<DeclaredRelease>,
-    /// Every release the record names as a fix, over every interval. Some may be below a declared
-    /// release, so none of them is by itself the release to move to: that is `first_fixed_text` of
-    /// each entry.
+    /// Every release the record names as a fix, over every interval; where one vulnerability comes
+    /// as several records, as in Go's data, every release any of them names. Some may be below a
+    /// declared release, so none of them is by itself the release to move to: that is
+    /// `first_fixed_text` of each entry.
     #[prost(string, repeated, tag = "5")]
     pub fixed_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(int64, optional, tag = "6")]

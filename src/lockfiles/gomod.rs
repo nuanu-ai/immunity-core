@@ -646,6 +646,14 @@ ignore ./web
             "require example.com/n/v2.1 v2.1.0",
             "require gopkg.in/n v1.0.0",
             "require gopkg.in/n.v2 v3.0.0",
+            // `module.CheckPathMajor`: of the other majors, `.v1` takes a `v0.0.0-` commit alone.
+            "require gopkg.in/n.v1 v2.0.0",
+            // `module.SplitPathVersion`: a major is digits, one at least. No version is held to it
+            // here, so the path alone is what Go refuses.
+            "replace gopkg.in/n.v => ./n",
+            "replace example.com/n/v2.1 => ./n",
+            // `parseStmt`: a bracket with more after it opens no block, it is an argument.
+            "require ( example.com/n",
             "require \"example.com/n v1.0.0",
             "require `example.com/n` v1.0.0",
             "replace example.com/n => `./n`",
@@ -682,6 +690,10 @@ ignore ./web
             "retract [v1.0.0 v1.1.0]",
             "tool",
             "ignore a b",
+            // `readToken`: a bare word holds no `/*`, and no white space or control character.
+            "ignore ./web/*",
+            "ignore ./web\u{a0}",
+            "ignore ./web\u{1}",
         ] {
             assert_eq!(
                 entries("gomod-bad", &format!("{good}{bad}\n")),
