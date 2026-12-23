@@ -70,7 +70,10 @@ pub const CANNOT_JUDGE: &[&str] = &[
     ACCOUNTS_UNREAD,
     CERTIFICATES_UNREAD,
     SHARING_UNREAD,
+    PROXIES_UNREAD,
 ];
+/// What this version cannot judge of the proxies of this Mac.
+pub const PROXIES_UNREAD: &str = "a proxy a program sets for itself is not read, only those in the network settings; one set and turned off again between two checks is not seen; and whether this Mac uses the network service a proxy is set on is not judged";
 /// What this version cannot judge of remote access to this Mac.
 pub const SHARING_UNREAD: &str = "sharing settings other than Remote Login, Screen Sharing, Remote Management and Remote Apple Events, such as File Sharing, are not read; a switch turned on and off again between two checks is not seen; and what a profile that manages this Mac sets is not seen";
 pub const CERTIFICATES_UNREAD: &str = "Apple's own list of trusted certificates and the certificates themselves are not read: a certificate replaced by another of the same name and settings is not seen, a setting made and removed between two checks is not seen, and an update of macOS that changes how the settings are printed reads as a change";

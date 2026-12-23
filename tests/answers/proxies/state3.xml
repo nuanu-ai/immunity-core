@@ -1,0 +1,27 @@
+<dict>
+				<key>ExceptionsList</key>
+				<array>
+					<string>*.local</string>
+					<string>169.254/16</string>
+				</array>
+				<key>FTPPassive</key>
+				<integer>1</integer>
+				<key>HTTPEnable</key>
+				<integer>0</integer>
+				<key>HTTPPort</key>
+				<integer>8080</integer>
+				<key>HTTPProxy</key>
+				<string>proxy.example.com</string>
+				<key>HTTPSEnable</key>
+				<integer>0</integer>
+				<key>HTTPSPort</key>
+				<integer>8443</integer>
+				<key>HTTPSProxy</key>
+				<string>192.0.2.10</string>
+				<key>SOCKSEnable</key>
+				<integer>1</integer>
+				<key>SOCKSPort</key>
+				<integer>1080</integer>
+				<key>SOCKSProxy</key>
+				<string>proxy.example.com</string>
+			</dict>

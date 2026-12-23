@@ -75,6 +75,7 @@ mod processes;
 mod program;
 mod progress;
 mod project;
+mod proxies;
 mod resolver;
 mod rules_answer;
 mod screen;

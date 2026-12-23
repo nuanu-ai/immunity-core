@@ -115,7 +115,7 @@ impl Ident {
     }
 }
 
-/// How the part that counts is taken. The first three are read by the watched places reader
+/// How the part that counts is taken. The first five are read by the watched places reader
 /// (`watched.rs`), the rest but `Present` by this file.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Part {
@@ -132,6 +132,8 @@ pub enum Part {
     /// The same for a file of switches: a key is an entry while its value is the boolean `false`.
     /// `true` is no entry, as a key that is not there; any other value is a part that failed.
     FalseKeys(&'static [&'static str]),
+    /// The proxies that are on in the network settings, each an entry (`proxies.rs`).
+    Proxies,
     /// The folders in a folder, by what identifies each apart from its version.
     Folders(Ident),
     /// The whole file while a property of this name holds this value, in any case, anywhere.
@@ -143,6 +145,13 @@ pub enum Part {
     /// Then the keys of those at which an empty value adds nothing.
     Select(Format, &'static [&'static str], Empties),
     Present,
+}
+
+impl Part {
+    /// Whether the watched places reader takes it.
+    fn of_a_place(self) -> bool {
+        matches!(self, Entries | File | Keys(_) | FalseKeys(_) | Proxies)
+    }
 }
 
 /// An empty value, by its shape.
@@ -714,6 +723,7 @@ const OPENPAM: &str = "pam.conf(5) and OpenPAM's openpam_configure.c as Apple bu
 const SUDOERS: &str = "sudoers(5); MITRE ATT&CK T1548.003, Abuse Elevation Control Mechanism: Sudo and Sudo Caching; Elastic's rule on sudoers file activity";
 const SHARING: &str =
     "osquery's sharing_preferences table; MITRE ATT&CK T1021, Remote Services: SSH and VNC";
+const PROXY: &str = "MITRE ATT&CK T1557, Adversary-in-the-Middle; Elastic's rule on web proxy settings set with networksetup";
 const AUTH_PLUGINS: &str =
     "MITRE ATT&CK T1556, Modify Authentication Process; Elastic's rule on authorization plugins";
 
@@ -729,7 +739,7 @@ const AUTH_PLUGINS: &str =
 /// exists: what it holds is the baseline, as at an install, and in checkouts it is told once
 /// (`baseline.rs`).
 #[rustfmt::skip]
-pub static POINTS: [Point; 113] = [
+pub static POINTS: [Point; 114] = [
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::Home, &["Library/LaunchAgents"], Entries, LAUNCHD) },
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::System, &["Library/LaunchAgents"], Entries, LAUNCHD) },
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::System, &["Library/LaunchDaemons"], Entries, LAUNCHD) },
@@ -780,6 +790,8 @@ pub static POINTS: [Point; 113] = [
     // Management has no label there: its file is there while it is on.
     place(watched::REMOTE_SWITCHES, Scope::System, &[DISABLED_SERVICES], FalseKeys(REMOTE_LABELS), SHARING),
     place(watched::REMOTE_SWITCHES, Scope::System, &[REMOTE_MANAGEMENT], File, SHARING),
+    // `scutil --proxy` tells only the service in use; the file holds what is set on each.
+    place(watched::PROXIES, Scope::System, &[crate::proxies::FILE], Proxies, PROXY),
     Point { watch: Watch::Hourly("read with the account's table at full checks"), ..place(watched::CRON_TABLES, Scope::System, &["etc/crontab"], File, "cron(8); MITRE ATT&CK T1053.003, Scheduled Task/Job: Cron") },
     // Each plugin is a bundle: its arrival and departure are seen, a change inside it is not.
     // Which plugins run is said by the authorization database, which is not read.
@@ -987,12 +999,12 @@ impl Point {
     /// Whether it is read by this file, in a reading of its own, rather than as a place of
     /// the watched places reader.
     pub fn read_here(&self) -> bool {
-        !matches!(self.part, Present | Entries | File | Keys(_) | FalseKeys(_))
+        self.part != Present && !self.part.of_a_place()
     }
 
     /// Whether it is read by the watched places reader, as a place of its kind.
     pub fn watched_place(&self) -> bool {
-        self.place.is_some() && matches!(self.part, Entries | File | Keys(_) | FalseKeys(_))
+        self.place.is_some() && self.part.of_a_place()
     }
 
     /// The coverage kind of the reading of this row: of its kind of place, or of this row in
@@ -1552,7 +1564,7 @@ fn look(p: &Point, path: &Path, shown: &str, out: &mut Looked, homes: &[&Path], 
             }
         },
         // Not a part this file reads: there, and not read.
-        Present | Entries | File | Keys(_) | FalseKeys(_) | Folders(_) => {
+        Present | Entries | File | Keys(_) | FalseKeys(_) | Proxies | Folders(_) => {
             return out.look.there(shown);
         }
     }
@@ -1997,6 +2009,7 @@ mod tests {
             let counts = match p.part {
                 Keys(keys) => format!("keys {}", keys.join(",")),
                 FalseKeys(keys) => format!("false keys {}", keys.join(",")),
+                Proxies => "proxies".to_string(),
                 _ => "whole".to_string(),
             };
             for path in p.paths {
@@ -2070,7 +2083,7 @@ mod tests {
         actual.sort_unstable();
         assert_eq!(actual, expected);
         // A place with several paths has several rows in the inventory.
-        assert_eq!(places().count(), 42);
+        assert_eq!(places().count(), 43);
     }
 
     #[test]

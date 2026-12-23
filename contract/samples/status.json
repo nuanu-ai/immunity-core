@@ -60,7 +60,8 @@
     "an account whose name begins with an underscore, as the accounts macOS makes for its own services are named, is not told as new or gone; network and mobile accounts are not read; an account hidden by a number under 500 or by the login window's own list is not told as hidden; an account made and removed between two checks is not seen; and the guest account turned on by a profile that manages this Mac is not seen",
     "Apple's own list of trusted certificates and the certificates themselves are not read. A replacement with the same name and settings between checks goes unseen.",
     "sharing settings other than Remote Login, Screen Sharing, Remote Management and Remote Apple Events, such as File Sharing, are not read; a switch turned on and off again between two checks is not seen; and what a profile that manages this Mac sets is not seen",
-    "none of the 111 places where code can be set to run by itself was checked on macOS 27, the version this Mac runs: a place Apple moved or dropped in this version may be read where it no longer is, or not read where it now is"
+    "a proxy a program sets for itself is not read, only those in the network settings; one set and turned off again between two checks is not seen; and whether this Mac uses the network service a proxy is set on is not judged",
+    "none of the 112 places where code can be set to run by itself was checked on macOS 27, the version this Mac runs: a place Apple moved or dropped in this version may be read where it no longer is, or not read where it now is"
   ],
   "check_stage": null,
   "check_stage_started_at": null,
@@ -108,7 +109,7 @@
   ],
   "coverage": {
     "failed": 0,
-    "full": 27,
+    "full": 28,
     "implied_by_unreached": 0,
     "no_reader": 1,
     "none": 1,
@@ -548,7 +549,7 @@
     ],
     "problems_total": 43,
     "read_nothing": 41,
-    "readings": 70,
+    "readings": 71,
     "unreached": [],
     "unreached_total": 0
   },
@@ -936,7 +937,7 @@
     },
     "set_aside": 0,
     "since_previous_run": {
-      "added": 2,
+      "added": 3,
       "changed": 2,
       "removed": 0
     },
@@ -1005,6 +1006,14 @@
       },
       {
         "count": 1,
+        "rule": "watched.proxy",
+        "rule_title_text": null,
+        "severity": "medium",
+        "short_title": "Proxy set in the network settings",
+        "urgent": 0
+      },
+      {
+        "count": 1,
         "rule": "watched.shell-profile",
         "rule_title_text": null,
         "severity": "medium",
@@ -1012,7 +1021,7 @@
         "urgent": 0
       }
     ],
-    "grouped_total": 8,
+    "grouped_total": 9,
     "items": [
       {
         "advice": "Read the reason quoted here and check whether you know what it is about. If you cannot tell, ask your coding agent to look into it.",
@@ -1628,6 +1637,60 @@
         "value_text": null
       },
       {
+        "advice": "If you do not know the one named here, turn it off in System Settings, under Network, the service named here, Details, Proxies. If you cannot tell, ask your coding agent to look into it.",
+        "change": "new",
+        "evidence": {
+          "place_changed": {
+            "attributes_only": false,
+            "change": "new",
+            "presence_only": false,
+            "proxy": {
+              "kind": "web",
+              "port": 8080,
+              "server_text": "proxy.example.com",
+              "service_text": "Ethernet",
+              "url_text": null
+            },
+            "read_as_before_at": null,
+            "runs": [],
+            "started_by": []
+          }
+        },
+        "finding": {
+          "answer": null,
+          "change": "new",
+          "finding": {
+            "about_text": "file:machine:mac//Library/Preferences/SystemConfiguration/preferences.plist#/HTTP/7bf4117662f8c62853fc78ea3f320e3dc8a26c199dda4271d794240455c8246d",
+            "confidence": "low",
+            "id": "fb47f628878",
+            "rule": "watched.proxy",
+            "severity": "medium",
+            "state": "open",
+            "urgent": false
+          },
+          "first_seen_at": 1797706327,
+          "folder_text": null,
+          "group": null,
+          "kind": "proxy setting",
+          "kind_title": "Proxy",
+          "last_seen_at": 1797706327,
+          "no_longer_found": null,
+          "no_longer_found_at": null,
+          "package_text": null,
+          "project_text": null,
+          "releases_text": [],
+          "rule_title_text": null,
+          "short_title": "Proxy set in the network settings",
+          "thing": null,
+          "title": "A proxy for this Mac's web traffic was set in its network settings.",
+          "verdicts": null,
+          "where_text": "Ethernet: Web proxy (HTTP), proxy.example.com:8080"
+        },
+        "meaning": "Usual on a company network, or with a filter or web debugging tool you installed; otherwise something can read and change this Mac's web traffic.",
+        "technique_text": "T1557",
+        "value_text": null
+      },
+      {
         "advice": "If you just installed or set up a tool, check that the new lines are about it. If you cannot tell, ask your coding agent to read the whole file, as a line can be added anywhere.",
         "change": "changed",
         "evidence": {
@@ -1635,6 +1698,7 @@
             "attributes_only": false,
             "change": "changed",
             "presence_only": false,
+            "proxy": null,
             "read_as_before_at": null,
             "runs": [],
             "started_by": []
@@ -1675,7 +1739,7 @@
         "value_text": null
       }
     ],
-    "total": 8,
+    "total": 9,
     "urgent_grouped_total": 5,
     "urgent_total": 5
   },
@@ -1808,7 +1872,7 @@
     {
       "advice": "Nothing to do. This is a limit of this version.",
       "class": "no_reader",
-      "count": 111,
+      "count": 112,
       "examples": [],
       "examples_text": [],
       "fault": false,
@@ -1818,7 +1882,7 @@
       "meaning": "This Mac runs macOS 27, and no record says these were checked on it. Apple moves and drops such places between versions, so one moved or dropped in this version may be read where it no longer is, or not read where it now is.",
       "scope": "this_mac",
       "since_at": null,
-      "title": "111 places where code can be set to run by itself were not checked on this version of macOS.",
+      "title": "112 places where code can be set to run by itself were not checked on this version of macOS.",
       "value_text": null,
       "watched_kinds": [],
       "who": "nothing"
@@ -1981,6 +2045,24 @@
       "scope": "this_mac",
       "since_at": null,
       "title": "Some changes to how this Mac is shared over the network are not told.",
+      "value_text": null,
+      "watched_kinds": [],
+      "who": "nothing"
+    },
+    {
+      "advice": "Nothing to do. This is a limit of this version.",
+      "class": "no_reader",
+      "count": 1,
+      "examples": [],
+      "examples_text": [],
+      "fault": false,
+      "holds_on": "every_mac",
+      "id": "proxies-not-read",
+      "kind": "proxies set elsewhere than in the network settings",
+      "meaning": "The proxies in the network settings of this Mac are read. One that a program sets for itself is not, and one set and turned off again between two checks is not seen. A proxy is told as set whether or not this Mac uses the network service it is set on.",
+      "scope": "this_mac",
+      "since_at": null,
+      "title": "Some proxies this Mac's traffic can go through are not told.",
       "value_text": null,
       "watched_kinds": [],
       "who": "nothing"
@@ -4121,6 +4203,11 @@
         "what": "shell startup files"
       },
       {
+        "count": 1,
+        "how": "hourly",
+        "what": "proxy settings"
+      },
+      {
         "count": 2,
         "how": "hourly",
         "what": "trusted certificates"
@@ -4322,15 +4409,22 @@
     "changes": [
       {
         "at": 1797706327,
+        "change": "new",
+        "kind": "proxy setting",
+        "path_text": "/Library/Preferences/SystemConfiguration/preferences.plist#/HTTP/7bf4117662f8c62853fc78ea3f320e3dc8a26c199dda4271d794240455c8246d",
+        "run_id": "1797706327-444652000"
+      },
+      {
+        "at": 1797706327,
         "change": "changed",
         "kind": "shell profile",
         "path_text": ".zshrc",
         "run_id": "1797706327-444652000"
       }
     ],
-    "changes_total": 1,
+    "changes_total": 2,
     "content_not_read": 0,
-    "files": 7,
+    "files": 8,
     "first_reading": false,
     "kinds": [
       {
@@ -4451,6 +4545,23 @@
           "partial": 0
         },
         "reason_text": "none of these places is on this machine"
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 1,
+        "fresh": true,
+        "kind": "proxy setting",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1797706327,
+        "readings": {
+          "full": 1,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": null
       },
       {
         "attributes_only": 0,

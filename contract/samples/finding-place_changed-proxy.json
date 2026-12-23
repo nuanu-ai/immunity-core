@@ -1,0 +1,93 @@
+{
+  "advice": "If you do not know the one named here, turn it off in System Settings, under Network, the service named here, Details, Proxies. If you cannot tell, ask your coding agent to look into it.",
+  "answer": null,
+  "answered_at": 1797946452,
+  "answered_together": [],
+  "answered_with": null,
+  "answers_note": "Answer a finding only after the owner has agreed in this conversation, having been told what it is and what the options are. Pass --via agent and the reason the owner agreed to. The app shows every answer given this way.",
+  "earlier": null,
+  "evidence": {
+    "place_changed": {
+      "attributes_only": false,
+      "change": "new",
+      "presence_only": false,
+      "proxy": {
+        "kind": "web",
+        "port": 8080,
+        "server_text": "proxy.example.com",
+        "service_text": "Ethernet",
+        "url_text": null
+      },
+      "read_as_before_at": null,
+      "runs": [],
+      "started_by": []
+    }
+  },
+  "finding": {
+    "about_text": "file:machine:mac//Library/Preferences/SystemConfiguration/preferences.plist#/HTTP/7bf4117662f8c62853fc78ea3f320e3dc8a26c199dda4271d794240455c8246d",
+    "confidence": "low",
+    "id": "fb47f628878",
+    "rule": "watched.proxy",
+    "severity": "medium",
+    "state": "open",
+    "urgent": false
+  },
+  "first_seen_at": 1797946450,
+  "folder_text": null,
+  "format": 1,
+  "group": null,
+  "journal_seq": 468,
+  "kind": "proxy setting",
+  "kind_title": "Proxy",
+  "last_seen_at": 1797946450,
+  "meaning": "Usual on a company network, or with a filter or web debugging tool you installed; otherwise something can read and change this Mac's web traffic.",
+  "no_longer_found": null,
+  "no_longer_found_at": null,
+  "project_text": null,
+  "rests_on": [
+    {
+      "entry": "added",
+      "kind": "proxy settings",
+      "new_value_text": "machine:mac",
+      "old_value_text": null,
+      "predicate": "located_on",
+      "reader": "watched-places",
+      "recorded_at": 1797946450,
+      "run_id": "1797946450-845234000",
+      "seq": 446,
+      "subject_text": "file:machine:mac//Library/Preferences/SystemConfiguration/preferences.plist#/HTTP/7bf4117662f8c62853fc78ea3f320e3dc8a26c199dda4271d794240455c8246d"
+    },
+    {
+      "entry": "added",
+      "kind": "proxy settings",
+      "new_value_text": "proxy setting",
+      "old_value_text": null,
+      "predicate": "watched_as",
+      "reader": "watched-places",
+      "recorded_at": 1797946450,
+      "run_id": "1797946450-845234000",
+      "seq": 447,
+      "subject_text": "file:machine:mac//Library/Preferences/SystemConfiguration/preferences.plist#/HTTP/7bf4117662f8c62853fc78ea3f320e3dc8a26c199dda4271d794240455c8246d"
+    },
+    {
+      "entry": "added",
+      "kind": "content of a watched file",
+      "new_value_text": "proxy {\"kind\":\"web\",\"service_text\":\"Ethernet\",\"server_text\":\"proxy.example.com\",\"port\":8080,\"url_text\":null}",
+      "old_value_text": null,
+      "predicate": "has_content",
+      "reader": "watched-places",
+      "recorded_at": 1797946450,
+      "run_id": "1797946450-845234000",
+      "seq": 448,
+      "subject_text": "file:machine:mac//Library/Preferences/SystemConfiguration/preferences.plist#/HTTP/7bf4117662f8c62853fc78ea3f320e3dc8a26c199dda4271d794240455c8246d"
+    }
+  ],
+  "short_title": "Proxy set in the network settings",
+  "store_id": "a174c98e86886b22339bcfd6d3598799",
+  "technique_text": "T1557",
+  "thing": null,
+  "title": "A proxy for this Mac's web traffic was set in its network settings.",
+  "value_text": null,
+  "verdicts": null,
+  "where_text": "Ethernet: Web proxy (HTTP), proxy.example.com:8080"
+}

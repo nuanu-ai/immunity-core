@@ -124,6 +124,10 @@ pub fn candidates(kind: &str, name: &str, checkout: impl Fn(&str) -> bool) -> BT
                     }
                 }
             }
+            autorun::Part::Proxies => {
+                let part = name.strip_prefix(&file).and_then(|p| p.strip_prefix('#'));
+                candidates.extend(part.map(|part| Unit::part(&file, part)));
+            }
             autorun::Part::Entries if parent(name) == file => {
                 candidates.insert(Unit::whole(name));
             }

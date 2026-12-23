@@ -830,6 +830,8 @@ message WatchedKind {
   // Since 1.75.0, `remote access setting` covers Remote Login, Screen Sharing, Remote Apple
   // Events and Remote Management; `files` counts those that are on, Screen Sharing not while
   // Remote Management, which then controls it, is.
+  // Since 1.81.0, `proxy setting` covers the proxies of every network service in the network
+  // settings; `files` counts those that are on, each kind on each service apart.
   string kind = 1;
   uint64 files = 2;
   // Of them, those watched only for whether they are there; and what that means, in the core's

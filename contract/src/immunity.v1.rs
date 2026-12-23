@@ -2674,7 +2674,9 @@ pub struct ListedFinding {
     /// Where the thing is, as a person recognises it: a path under the home folder as `~/…`, a
     /// machine by its name. Whole. Since 1.75.0, for `watched.remote-access`, the switch's name in
     /// System Settings, such as `Screen Sharing`; `about_text` holds its file, with its key for all
-    /// but Remote Management.
+    /// but Remote Management. Since 1.81.0, for `watched.proxy`, the proxy in one line: its network
+    /// service, its kind, and its server and port or its URL, the first and the last of them text
+    /// from the settings; `about_text` holds its file, its kind and a digest.
     #[prost(string, tag = "4")]
     pub where_text: ::prost::alloc::string::String,
     /// When it was first found, and when last.
@@ -2992,6 +2994,9 @@ pub mod evidence {
 /// `no`. An entry `changed` from `no` to `yes` is a hook that became executable, as Git needs it
 /// to run it; when its content did not change, no `has_content` entry stands beside it. A hook that
 /// is no longer executable raises nothing by that alone.
+/// Since 1.81.0, for `watched.proxy`, `has_content` is `proxy ` and the JSON of its `ProxySet`: one
+/// kind of proxy with one value on one network service is one finding, named in `about_text` by a
+/// digest of the three, so an answer to it covers no other proxy.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -3040,6 +3045,37 @@ pub struct PlaceChanged {
     /// that the entry was there. Absent when the store has no such observation. Since 1.65.0.
     #[prost(bool, optional, tag = "6")]
     pub attributes_only: ::core::option::Option<bool>,
+    /// For `watched.proxy`, the proxy that was turned on, as the latest reading this finding rests on
+    /// found it, not a look now. Absent for other rules. Since 1.81.0.
+    #[prost(message, optional, tag = "7")]
+    pub proxy: ::core::option::Option<ProxySet>,
+}
+/// A proxy that is on in this Mac's network settings, as the file macOS keeps them in holds it.
+/// Whether this Mac uses the network service it is set on is not said. Any account that may change
+/// the settings wrote its texts. A password in one is `***`, and so are a URL's query and fragment.
+/// Since 1.81.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProxySet {
+    #[prost(enumeration = "ProxyKind", tag = "1")]
+    #[serde(
+        serialize_with = "crate::enum_name::<ProxyKind, _>",
+        deserialize_with = "crate::enum_from_name::<ProxyKind, _>"
+    )]
+    pub kind: i32,
+    /// The name of the network service it is set on, such as `Wi-Fi`. Absent when the file gives none.
+    #[prost(string, optional, tag = "2")]
+    pub service_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The server, for `web`, `secure_web` and `socks`, and its port when the file gives one.
+    #[prost(string, optional, tag = "3")]
+    pub server_text: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(uint32, optional, tag = "4")]
+    pub port: ::core::option::Option<u32>,
+    /// The address the configuration is taken from, for `configuration_url`, cut after the `?` or `#`
+    /// its query or fragment begins with: `<http://proxy.example.com/proxy.pac?***`.>
+    #[prost(string, optional, tag = "5")]
+    pub url_text: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// A tie between a startup item and the program it runs, as the store holds the fact
 /// `started_by`, whose subject is the program and whose object is the item. It says what the
@@ -3618,6 +3654,57 @@ impl Via {
             "VIA_AGENT" => Some(Self::Agent),
             "VIA_COMMAND" => Some(Self::Command),
             "VIA_UNKNOWN" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+}
+/// The kinds of proxy System Settings lists. `UNSPECIFIED`, or a value the reader does not know, is
+/// read as a proxy of a kind not known.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ProxyKind {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// Web proxy (HTTP).
+    #[serde(rename = "web")]
+    Web = 1,
+    /// Secure web proxy (HTTPS).
+    #[serde(rename = "secure_web")]
+    SecureWeb = 2,
+    #[serde(rename = "socks")]
+    Socks = 3,
+    /// Automatic proxy configuration, from a URL.
+    #[serde(rename = "configuration_url")]
+    ConfigurationUrl = 4,
+    /// Auto proxy discovery, which asks the network for the configuration and has no server of its own.
+    #[serde(rename = "discovery")]
+    Discovery = 5,
+}
+impl ProxyKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "PROXY_KIND_UNSPECIFIED",
+            Self::Web => "PROXY_KIND_WEB",
+            Self::SecureWeb => "PROXY_KIND_SECURE_WEB",
+            Self::Socks => "PROXY_KIND_SOCKS",
+            Self::ConfigurationUrl => "PROXY_KIND_CONFIGURATION_URL",
+            Self::Discovery => "PROXY_KIND_DISCOVERY",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "PROXY_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "PROXY_KIND_WEB" => Some(Self::Web),
+            "PROXY_KIND_SECURE_WEB" => Some(Self::SecureWeb),
+            "PROXY_KIND_SOCKS" => Some(Self::Socks),
+            "PROXY_KIND_CONFIGURATION_URL" => Some(Self::ConfigurationUrl),
+            "PROXY_KIND_DISCOVERY" => Some(Self::Discovery),
             _ => None,
         }
     }
@@ -5625,6 +5712,8 @@ pub struct WatchedKind {
     /// Since 1.75.0, `remote access setting` covers Remote Login, Screen Sharing, Remote Apple
     /// Events and Remote Management; `files` counts those that are on, Screen Sharing not while
     /// Remote Management, which then controls it, is.
+    /// Since 1.81.0, `proxy setting` covers the proxies of every network service in the network
+    /// settings; `files` counts those that are on, each kind on each service apart.
     #[prost(string, tag = "1")]
     pub kind: ::prost::alloc::string::String,
     #[prost(uint64, tag = "2")]
