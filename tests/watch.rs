@@ -122,6 +122,8 @@ impl Mac {
             .arg(&absent)
             .arg("--osv-pypi-input")
             .arg(&absent)
+            .arg("--osv-go-input")
+            .arg(&absent)
             .arg("--system-root")
             .arg(self.sys());
         cmd
@@ -629,6 +631,40 @@ fn a_change_opens_a_finding_within_seconds_and_stays_in_status_after_a_full_run(
         .unwrap_or_else(|| panic!("the first change is missing: {changes}"));
     assert_eq!(change["path_text"], ".zshrc");
     assert_eq!(change["change"], "changed");
+}
+
+#[test]
+fn the_number_of_a_reading_takes_a_finding_whose_expected_mark_ended_since_the_last_one() {
+    // The mark ends by the clock and nothing writes that: the reading after it opens the finding
+    // again and counts it, as the status does.
+    let mac = Mac::new("finding-mark-ended");
+    mac.put(".zshrc", "export A=1\n");
+    mac.put(".zprofile", "export B=1\n");
+    let mut w = mac.watch().started();
+    mac.put(".zshrc", "export A=2\n");
+    let first = w.until("read", |v| count(v, "changed") == 1);
+    assert_eq!(first["needs_a_look_total"], 1);
+    let id = &mac.rows("SELECT id FROM finding WHERE state = 'open'")[0];
+    let out = mac
+        .immunity()
+        .args(["finding", id, "expected", "--reason", "invented", "--store"])
+        .arg(mac.store())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    // It happens again while the mark stands: hidden.
+    mac.put(".zshrc", "export A=3\n");
+    let hidden = w.until("read", |v| count(v, "changed") == 1);
+    assert_eq!(hidden["needs_a_look_total"], 0);
+
+    Connection::open(mac.store())
+        .unwrap()
+        .execute("UPDATE finding SET until_at = answered_at", [])
+        .unwrap();
+    mac.put(".zprofile", "export B=2\n");
+    let after = w.until("read", |v| count(v, "changed") == 1);
+    assert_eq!(after["needs_a_look_total"], 2);
+    assert_eq!(mac.status()["needs_a_look"]["total"], 2);
 }
 
 #[test]
@@ -2017,7 +2053,7 @@ fn the_hooks_of_the_checkouts_the_store_holds_are_watched() {
     w.until("read", |v| count(v, "new") == 1);
     assert_eq!(
         mac.journaled("dev/shop/.git/hooks/pre-commit", "added"),
-        vec!["located_on", "watched_as", "has_content"]
+        vec!["located_on", "watched_as", "has_content", "executable"]
     );
 }
 
@@ -2688,6 +2724,55 @@ fn git_hooks_watch_rebinds_to_a_new_folder_on_a_config_event() {
             ),
         ]
     );
+    assert!(watcher.stop().success());
+}
+
+#[test]
+fn a_hook_that_becomes_executable_is_a_finding_within_seconds_and_nothing_is_said_when_it_no_longer_is()
+ {
+    let mac = Mac::new("hook-executable");
+    mac.put("dev/api/.git/HEAD", "ref: refs/heads/main\n");
+    mac.put("dev/api/.git/config", "[core]\n hooksPath = tools\n");
+    let hooks = [
+        mac.put("dev/api/.git/hooks/pre-commit", "#!/bin/sh\nmake lint\n"),
+        mac.put("dev/api/tools/pre-push", "#!/bin/sh\nmake test\n"),
+    ];
+    mac.run();
+    // As a build that did not compare it left the store: the watcher takes it in silently.
+    common::rewrite_journal(
+        &mac.store(),
+        "DELETE FROM assertion WHERE predicate = 'executable';
+         DELETE FROM journal WHERE predicate = 'executable';
+         DELETE FROM coverage WHERE reader = 'hook-executable';",
+    );
+    let mut watcher = mac.watch_with(&["--alive-every", "60"]).started();
+    assert!(found(&mac).is_empty(), "{:?}", found(&mac));
+    let set = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for hook in &hooks {
+        set(hook, 0o755);
+        assert_eq!(watcher.next("read")["opened"], 1, "{}", hook.display());
+    }
+    let told = [
+        "~/dev/api/.git/hooks/pre-commit",
+        "~/dev/api/tools/pre-push",
+    ]
+    .map(|path| ("watched.git-hook".to_string(), path.to_string()));
+    assert_eq!(found(&mac), told);
+    let rested = "SELECT DISTINCT j.predicate || ' ' || j.old_value || ' ' || j.new_value
+                  FROM finding_basis b JOIN journal j ON j.seq = b.journal";
+    assert_eq!(mac.rows(rested), ["executable no yes"]);
+
+    // No longer executable: read, and nothing about it is told.
+    set(&hooks[0], 0o644);
+    let read = watcher.next("read");
+    assert_eq!(
+        (&read["opened"], &read["changed"]),
+        (&0.into(), &0.into()),
+        "{read}"
+    );
+    assert_eq!(mac.rows(rested), ["executable no yes"]);
     assert!(watcher.stop().success());
 }
 
@@ -3663,6 +3748,40 @@ fn a_scheduled_check_requires_its_own_live_parent_and_an_open_lifetime_pipe() {
 }
 
 #[test]
+fn a_check_the_watcher_starts_prints_nothing_when_it_went_through_and_its_failure_when_it_did_not()
+{
+    // The watcher reads what a check that failed printed, and nobody reads the answer of one that
+    // went through.
+    let check = |mac: &Mac| {
+        let ours = std::process::id().to_string();
+        let (read, _open_while_it_runs) = std::io::pipe().unwrap();
+        let mut command = mac.immunity();
+        command
+            .args(["--background-check", &ours, "run", "--json"])
+            .stdin(read)
+            .process_group(0);
+        mac.run_args(command, &mac.root.join("absent"))
+            .output()
+            .unwrap()
+    };
+    let mac = Mac::new("background-silent");
+    let out = check(&mac);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+    assert!(mac.status()["last_finished_run"]["check"]["finished_at"].is_i64());
+
+    let refused = Mac::new("background-refused");
+    std::fs::write(refused.store(), "not a store").unwrap();
+    let out = check(&refused);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let failure: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        failure["errors"][0]["code"], "store_unreadable",
+        "{failure}"
+    );
+}
+
+#[test]
 fn a_scheduled_check_stops_with_its_tools_if_its_watcher_is_killed() {
     const TEST: &str = "a_scheduled_check_stops_with_its_tools_if_its_watcher_is_killed";
     if let Some(root) = std::env::var_os("IMMUNITY_TEST_CHECK_ROOT") {
@@ -4469,6 +4588,7 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
             "closed-files-not-read",
             "run-in-turn-not-read",
             "vulnerabilities-not-compared",
+            "go-beyond-go-mod",
             "package-managers-elsewhere-not-found",
             "accounts-not-read",
             "certificates-not-read",
@@ -4654,7 +4774,7 @@ fn a_checkout_that_comes_under_the_home_folder_is_watched_after_the_next_look() 
     assert_eq!(count(&read, "opened"), 1, "{read}");
     assert_eq!(
         mac.journaled("dev/arrived/.git/hooks/pre-commit", "added"),
-        vec!["located_on", "watched_as", "has_content"]
+        vec!["located_on", "watched_as", "has_content", "executable"]
     );
     assert!(w.stop().success());
 }

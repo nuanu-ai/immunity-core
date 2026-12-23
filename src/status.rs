@@ -1,11 +1,8 @@
 //! The state the store holds after the last finished run, read back from the store alone.
 //!
-//! The run's report line, `immunity status` and the machine-readable form of both are built from
-//! one `Summary`, so they cannot count differently. What a run learns while it runs is read
-//! back from what it wrote: its events from the journal, its readings from coverage, the
-//! catalogue from its reading. The one number of the report line the store does not hold is
-//! how many readers had input to read, and the line's closing notes; neither is in the
-//! machine-readable form.
+//! `immunity status` and its machine-readable form are built from one `Summary`, so they cannot
+//! count differently. What a run learned while it ran is read back from what it wrote: its
+//! events from the journal, its readings from coverage, the catalogue from its reading.
 //!
 //! Text taken from a source on the machine or from a feed goes only into fields whose name
 //! ends in `_text`, shown as the terminal shows it and cut to `TEXT_CAP` characters. Every
@@ -61,9 +58,11 @@ pub const CANNOT_JUDGE: &[&str] = &[
     CLOSED_FILES_UNREAD,
     // A watched file that starts by itself is read; what it runs in turn is not (`autorun.rs`).
     RUN_IN_TURN_UNREAD,
-    // Lockfiles of crates.io, npm and PyPI are matched (`vulnerabilities`); the rest is planned in
+    // Lockfiles of crates.io, npm, PyPI and Go are matched (`vulnerabilities`); the rest is planned in
     // docs/threats.md.
-    "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm and PyPI yet",
+    "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm, PyPI and Go yet",
+    // What `go.mod` does not say of a Go project (`lockfiles::gomod`, `osv`).
+    GO_MOD_ONLY,
     // Homebrew and npm are read; other package managers are named only when looked for, and
     // every tool is looked for at its installers' default places only (`managers`, `tools`).
     OTHER_MANAGERS,
@@ -76,6 +75,7 @@ pub const CANNOT_JUDGE: &[&str] = &[
 pub const SHARING_UNREAD: &str = "sharing settings other than Remote Login, Screen Sharing, Remote Management and Remote Apple Events, such as File Sharing, are not read; a switch turned on and off again between two checks is not seen; and what a profile that manages this Mac sets is not seen";
 pub const CERTIFICATES_UNREAD: &str = "Apple's own list of trusted certificates and the certificates themselves are not read: a certificate replaced by another of the same name and settings is not seen, a setting made and removed between two checks is not seen, and an update of macOS that changes how the settings are printed reads as a change";
 /// What this version cannot judge of the accounts of this Mac.
+pub const GO_MOD_ONLY: &str = "a Go project is compared by what its go.mod lists: Go's own version is not read, so a vulnerability of Go itself, its standard library or its toolchain, is not judged; a project with no go line or one below 1.17, or with a go.work in it or in a folder above it, is read in part; its vendor folder is not checked against its go.mod; and a record that names a package in place of its module is matched only through another record of the same vulnerability that names the module";
 pub const ACCOUNTS_UNREAD: &str = "an account whose name begins with an underscore, as the accounts macOS makes for its own services are named, is not told as new or gone; network and mobile accounts are not read; an account hidden by a number under 500 or by the login window's own list is not told as hidden; an account made and removed between two checks is not seen; and the guest account turned on by a profile that manages this Mac is not seen";
 /// What this version cannot judge of software installed on this Mac, whatever the table of
 /// package managers holds.
@@ -149,15 +149,6 @@ pub struct Watched {
     pub new: usize,
     pub changed: usize,
     pub gone: usize,
-    /// Kinds of watched files on the machine whose reading in this run was not full, as their
-    /// coverage kind and completeness, in the order of `covered::watched`.
-    pub kinds_not_full: Vec<(String, String)>,
-    /// Readings of checkouts' hooks in this run that were not full, by completeness.
-    pub hooks_not_full: BTreeMap<String, usize>,
-    /// Files whose content could not be read in this run.
-    pub unread: usize,
-    /// Entries watched now only for whether they are there (`watched::PRESENCE_ONLY`).
-    pub presence_only: i64,
 }
 
 /// What the latest reading of the threat catalogue found.
@@ -180,7 +171,7 @@ pub enum Catalogue {
     },
 }
 
-/// Everything the report line counts, for one finished run, from the store.
+/// Everything the status counts, for one finished run, from the store.
 pub struct Summary {
     pub run: store::RunMark,
     /// No run finished before this one.
@@ -241,8 +232,8 @@ fn no_reader_for_of(lacks: &[(String, String, Option<String>)]) -> Vec<NoReader>
     out
 }
 
-/// Preloaded readings shared across `summary_with` and its callers so one status or run closing
-/// computes each once.
+/// Preloaded readings shared across `summary_with` and its callers so one status computes each
+/// once.
 pub(crate) struct SummaryCache<'a> {
     pub latest: &'a [Latest],
     pub groups: &'a [Vec<String>],
@@ -279,8 +270,8 @@ pub fn summary(conn: &Connection, run: store::RunMark, home: &Path, now: i64) ->
     )
 }
 
-/// Reads what `run` left using preloaded readings from `cache`. The run calls this inside its
-/// transaction before it finishes; `immunity status` calls it on the latest finished run.
+/// Reads what `run` left using preloaded readings from `cache`. `immunity status` calls it on the
+/// latest finished run.
 pub(crate) fn summary_with(
     conn: &Connection,
     run: store::RunMark,
@@ -308,7 +299,7 @@ pub(crate) fn summary_with(
             cache.latest,
         )?,
         since: since(conn, &run.id, &base)?,
-        set_aside: crate::lifecycle::set_aside(conn, &run.id, None)?,
+        set_aside: crate::lifecycle::set_aside(conn, &run.id)?,
         watched: watched_summary(conn, &run.id, &changes, cache.counts)?,
         catalogue: catalogue(conn)?,
         no_reader_for: no_reader_for_of(cache.lacks),
@@ -397,8 +388,8 @@ struct Journaled {
     hook_still_active: bool,
 }
 
-/// The differences of one run, or of every run, oldest first, from one reader or all, each
-/// with whether it is a first reading.
+/// The differences of one run, or of every run, oldest first, from all readers or from one and
+/// the reader of whether hooks are executable, each with whether it is a first reading.
 fn journaled(
     conn: &Connection,
     run_id: Option<&str>,
@@ -418,7 +409,7 @@ fn journaled(
         "SELECT at, run_id, entry, reader, scope, kind, subject, predicate, old_value, new_value,
                 seq, text IN (?3, ?4), text IN (?5, ?6)
          FROM journal
-         WHERE {where_run_and_entry} AND (?2 IS NULL OR reader = ?2)
+         WHERE {where_run_and_entry} AND (?2 IS NULL OR reader IN (?2, ?7))
          ORDER BY seq"
     ))?;
     let rows = stmt.query_map(
@@ -428,7 +419,8 @@ fn journaled(
             store::FIRST_READING,
             store::READ_FIRST,
             watched::HOOK_STILL_ACTIVE,
-            watched::HOOK_ALREADY_WATCHED
+            watched::HOOK_ALREADY_WATCHED,
+            watched::HOOK_READER
         ],
         |r| {
             let reader: Option<String> = r.get(3)?;
@@ -496,8 +488,8 @@ fn path_of(id: &str) -> &str {
 }
 
 /// Every change of a watched place, oldest first. A file that appears is new, one that
-/// disappears is gone, and one whose content or link target was replaced is changed unless
-/// it is new in the same run.
+/// disappears is gone, and one whose content or link target was replaced, or a hook that became
+/// executable, is changed unless it is new in the same run.
 fn file_changes(
     conn: &Connection,
     base: &Baselines,
@@ -523,6 +515,13 @@ fn file_changes(
             // digest it had (`watched::content_gone`): that is not a change of the file.
             ("added" | "changed", "has_content" | "links_to") | ("removed", "links_to")
                 if !new.contains(&(e.run_id.as_str(), e.scope.as_str())) =>
+            {
+                ("changed", &e.scope, kind_of.get(&e.scope).cloned())
+            }
+            // The same of a hook that became executable: one that came back in this run is new.
+            ("changed", watched::EXECUTABLE)
+                if e.new.as_deref() == Some(watched::YES)
+                    && !new.contains(&(e.run_id.as_str(), e.scope.as_str())) =>
             {
                 ("changed", &e.scope, kind_of.get(&e.scope).cloned())
             }
@@ -557,40 +556,13 @@ fn watched_summary(
             .filter(|c| c.run_id == run_id && c.change == change)
             .count()
     };
-    let mut w = Watched {
+    Ok(Some(Watched {
         first,
         files: counts.files,
         new: count("new"),
         changed: count("changed"),
         gone: count("gone"),
-        kinds_not_full: Vec::new(),
-        hooks_not_full: BTreeMap::new(),
-        unread: 0,
-        presence_only: counts.presence_only.values().sum(),
-    };
-    let mut stmt = conn.prepare(
-        "SELECT kind, completeness FROM coverage
-         WHERE reader = ?1 AND run_id = ?2 AND completeness != 'full'",
-    )?;
-    let mut places: HashMap<String, String> = HashMap::new();
-    for row in stmt.query_map(params![watched::READER, run_id], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })? {
-        let (kind, completeness) = row?;
-        if kind == watched::HOOK_KIND {
-            *w.hooks_not_full.entry(completeness).or_default() += 1;
-        } else if kind == watched::CONTENT {
-            w.unread += 1;
-        } else {
-            places.insert(kind, completeness);
-        }
-    }
-    for kind in covered::watched_files().into_iter().flat_map(|k| k.1) {
-        if let Some(completeness) = places.remove(&kind) {
-            w.kinds_not_full.push((kind, completeness));
-        }
-    }
-    Ok(Some(w))
+    }))
 }
 
 /// The latest reading of the threat catalogue, with what it changed in the threat list.
@@ -654,7 +626,7 @@ pub fn catalogue(conn: &Connection) -> rusqlite::Result<Option<Catalogue>> {
     }))
 }
 
-/// What the report line says cannot be known about the run's changes, in its words.
+/// What cannot be known about the run's changes, in the words the status gives.
 pub fn unknown(t: &Totals) -> Vec<&'static str> {
     let mut out = Vec::new();
     if t.partial > 0 {
@@ -683,7 +655,7 @@ pub struct State {
     /// Of them, those read by their attributes alone, per kind.
     pub attributes_only: BTreeMap<String, i64>,
     /// What needs a look now: findings only.
-    pub needs: findings::Needs,
+    pub needs: Vec<findings::Item>,
     /// The findings whose answer is in force now, the latest answer first.
     pub answered: Vec<findings::Item>,
     /// Every finding at `now`, read once with `needs` and `answered` for `message` and `view`.
@@ -694,7 +666,7 @@ pub struct State {
     pub this_mac: crate::covered::ThisMac,
     /// What the program does not cover, aggregated for a person.
     pub not_covered: Vec<crate::covered::Uncovered>,
-    /// The event level as it is served (`events::served`); `None` before any reading of it.
+    /// The event level as it is served (`events::serve`); `None` before any reading of it.
     pub event_level: Option<crate::events::Level>,
     /// Whether the collector's own files say that it records now (`events::Source::runs`).
     pub(crate) collector_runs: bool,
@@ -882,20 +854,21 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
     })
 }
 
-/// The open findings, in the order of `findings::needs`, from already-read findings.
-fn needs_of(found: &[findings::Found]) -> findings::Needs {
+/// The open findings, in the order of everything that needs a look (`findings::order`), from
+/// already-read findings. What the program does not cover is not among them: it is apart, in
+/// `covered.rs`, and never something to look at.
+pub(crate) fn needs_of(found: &[findings::Found]) -> Vec<findings::Item> {
     let mut items: Vec<findings::Item> = found
         .iter()
         .filter(|f| f.state == "open")
         .map(findings::item)
         .collect();
     findings::order(&mut items);
-    findings::Needs { items }
+    items
 }
 
-/// Every finding whose answer is in force now, the latest answer first, as `findings::answered`.
+/// Every finding whose answer is in force now, whoever gave it, the latest answer first.
 fn answered_of(found: &[findings::Found]) -> Vec<findings::Item> {
-    let _ = findings::answered;
     let mut items: Vec<findings::Item> = found
         .iter()
         .filter(|f| f.in_force)
@@ -906,12 +879,6 @@ fn answered_of(found: &[findings::Found]) -> Vec<findings::Item> {
         at(b).cmp(&at(a)).then_with(|| findings::settled(a, b))
     });
     items
-}
-
-/// What needs a look at `now`, as `immunity status --json` counts it; `immunity watch` gives its total
-/// after each reading.
-pub fn needs(conn: &Connection, now: i64) -> Res<findings::Needs> {
-    Ok(findings::needs(conn, now)?)
 }
 
 /// What a source said as a field's value: cut, and at most `TEXT_CAP` characters
@@ -1234,7 +1201,7 @@ pub fn message(
     let by_id: HashMap<&str, &findings::Found> = found.iter().map(|f| (f.id.as_str(), f)).collect();
     let catalogue_current = std::cell::Cell::new(None);
     let store_id = out.store_id.clone();
-    let all = &st.needs.items;
+    let all = &st.needs;
     // The cut is taken per source, in the one order, urgent first: up to `NEEDS_SHOWN` of
     // the core's findings and up to as many of the responder's, so that neither source
     // can push the other's findings out of the list. Within a source the order puts urgent

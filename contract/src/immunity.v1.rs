@@ -2988,6 +2988,10 @@ pub mod evidence {
 /// Since 1.72.0, `watched.trust` names a domain in `about_text`, `trust:machine:<name>/admin`
 /// or `trust:machine:<name>/user`. Its `has_digest` is the SHA-256 of the trust settings dump
 /// or `none` for a domain without settings. The domain has no file path.
+/// Since 1.76.1, `executable` says of a Git hook whether this account may execute it, `yes` or
+/// `no`. An entry `changed` from `no` to `yes` is a hook that became executable, as Git needs it
+/// to run it; when its content did not change, no `has_content` entry stands beside it. A hook that
+/// is no longer executable raises nothing by that alone.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -3386,9 +3390,10 @@ pub struct PackageRecord {
     pub exploited: ::core::option::Option<bool>,
     #[prost(string, optional, tag = "6")]
     pub summary_text: ::core::option::Option<::prost::alloc::string::String>,
-    /// Every release the record names as a fix, over every interval, where it gives them. Some may
-    /// be below a release the project declares, so none of them is by itself the release to move
-    /// to: that is `first_fixed_text` in `release_fixes`.
+    /// Every release the record names as a fix, over every interval, where it gives them; where one
+    /// vulnerability comes as several records, as in Go's data, every release any of them names.
+    /// Some may be below a release the project declares, so none of them is by itself the release
+    /// to move to: that is `first_fixed_text` in `release_fixes`.
     #[prost(string, repeated, tag = "7")]
     pub fixed_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// The first fix of each release of `releases` (in `VulnerablePackage` or `AffectedPackage`)
@@ -4152,7 +4157,7 @@ pub struct UnreadPlace {
     pub ecosystem: ::prost::alloc::string::String,
     /// `partial`, some of them read; `not_read`, with the ecosystem `any` for a project the
     /// reading of lockfiles did not open; `no_reader`, lockfiles of a kind this version has no
-    /// reader for, such as `go.sum`, in an ecosystem no data is matched for, so the project was
+    /// reader for, such as `Gemfile.lock`, in an ecosystem no data is matched for, so the project was
     /// compared with nothing there; or `none_found`, the project was opened and no lockfile this
     /// version knows of was found in it, with the ecosystem `any`. A project with any such place
     /// is never answered "does not affect" for any record, since the store does not keep every
@@ -4508,9 +4513,10 @@ pub struct PackageAnswerOf {
     /// affects it.
     #[prost(message, repeated, tag = "4")]
     pub entries: ::prost::alloc::vec::Vec<DeclaredRelease>,
-    /// Every release the record names as a fix, over every interval. Some may be below a declared
-    /// release, so none of them is by itself the release to move to: that is `first_fixed_text` of
-    /// each entry.
+    /// Every release the record names as a fix, over every interval; where one vulnerability comes
+    /// as several records, as in Go's data, every release any of them names. Some may be below a
+    /// declared release, so none of them is by itself the release to move to: that is
+    /// `first_fixed_text` of each entry.
     #[prost(string, repeated, tag = "5")]
     pub fixed_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(int64, optional, tag = "6")]
@@ -5489,7 +5495,7 @@ pub struct FinishedCheck {
     pub unknown: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// Facts closed since the check before as no longer read by this version, by this check or by
     /// a watcher's reading in between, each with a journal entry `retired`: never counted as
-    /// removed in `since_previous_run`. The check's line says the same. Since 1.10.0.
+    /// removed in `since_previous_run`. Since 1.10.0.
     #[prost(uint64, tag = "6")]
     pub set_aside: u64,
 }

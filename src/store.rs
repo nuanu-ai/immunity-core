@@ -379,6 +379,7 @@ INSERT OR IGNORE INTO predicate (name, object_kind, status) VALUES
     ('runs_release', 'literal', 'used'), ('release_codename', 'literal', 'used'),
     ('runs_kernel_package', 'literal', 'used'), ('watched_as', 'literal', 'used'),
     ('has_content', 'literal', 'used'), ('links_to', 'literal', 'used'),
+    ('executable', 'literal', 'used'),
     ('copy_of', NULL, 'reserved'), ('reachable_from', NULL, 'reserved');
 INSERT OR IGNORE INTO basis_kind (name, strength) VALUES
     ('observed', 1), ('declared', 2), ('mentioned', 3);
@@ -391,7 +392,8 @@ INSERT OR IGNORE INTO coverage_kind (name) VALUES
     ('own names and addresses'), ('sweep visit'), ('system package sources'),
     ('system release'), ('running kernel package'), ('launch agents and daemons'),
     ('shell profiles of zsh and bash'), ('ssh access files'),
-    ('hooks in the checkout''s .git folder'), ('content of a watched file');
+    ('hooks in the checkout''s .git folder'), ('content of a watched file'),
+    ('whether a git hook is executable');
 -- Integrity of what is installed, see src/integrity.rs.
 INSERT OR IGNORE INTO predicate (name, object_kind, status) VALUES
     ('installed_at', 'literal', 'used'), ('signed_by', 'literal', 'used'),
@@ -2289,16 +2291,6 @@ pub fn age(at: i64, now: i64) -> Option<i64> {
     (at <= now + AHEAD_ALLOWED).then(|| (now - at).max(0))
 }
 
-/// When one reader last read a scope in full.
-pub fn last_read(conn: &Connection, reader: &str, scope: &str) -> rusqlite::Result<Option<i64>> {
-    conn.query_row(
-        "SELECT MAX(observed_at) FROM coverage
-         WHERE reader = ?1 AND scope = ?2 AND completeness = 'full'",
-        params![reader, scope],
-        |r| r.get(0),
-    )
-}
-
 /// The last saved raw copy of this input, relative to the store's folder.
 pub fn last_raw(conn: &Connection, reader: &str, input: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row(
@@ -3327,7 +3319,6 @@ pub(crate) mod tests {
             (
                 latest,
                 unreached,
-                last_read(c, crate::servers::READER, server).unwrap(),
                 read_before(c, "watched-places", MAC, PROFILES, run).unwrap(),
                 read_full_before(c, "watched-places", MAC, PROFILES, run).unwrap(),
                 read_full_before(c, crate::servers::READER, server, visit, run).unwrap(),
@@ -3351,7 +3342,7 @@ pub(crate) mod tests {
         assert_eq!(answers(&k), before);
         // Since when the server fails is the first failure after the last full visit.
         assert_eq!(before.1[0].1, 1_900_000_000 + 11 * 60);
-        assert_eq!(before.8, first.unwrap());
+        assert_eq!(before.7, first.unwrap());
     }
 
     #[test]
@@ -3524,14 +3515,10 @@ pub(crate) mod tests {
                 .unwrap()
                 .last_full;
             let seen = crate::owner::standing(&k.conn).unwrap()[0].contradiction();
-            (
-                last_read(&k.conn, crate::servers::READER, server).unwrap(),
-                last_full,
-                seen,
-            )
+            (last_full, seen)
         };
         let before = answers(&k);
-        assert_eq!((before.0, before.1), (Some(300), Some(300)));
+        assert_eq!(before.0, Some(300));
         assert_eq!(k.fold(), 1);
         assert_eq!(answers(&k), before);
         let left: Vec<i64> = k

@@ -692,6 +692,22 @@ pub fn signer_entry(f: &v1::Finding) -> Option<&v1::JournalEntry> {
         .find(|b| b.predicate.as_deref() == Some("signed_by"))
 }
 
+/// When the finding's latest `executable` entry in `rests_on` says a git hook became executable;
+/// `None` when it says anything else, or there is none.
+pub fn became_executable(f: &v1::Finding) -> Option<i64> {
+    (f.rests_on.iter())
+        .rev()
+        .find(|b| b.predicate.as_deref() == Some(crate::watched::EXECUTABLE))
+        .filter(|b| {
+            b.entry == "changed" && b.new_value_text.as_deref() == Some(crate::watched::YES)
+        })
+        .map(|b| b.recorded_at)
+}
+
+/// What the text and the page say of a hook that became executable, before when.
+pub const NOW_EXECUTABLE: &str =
+    "it became executable, as a hook has to be for Git to run it, from the reading of";
+
 /// What the signer's entry says of its value before and of its value after, before its time.
 pub const SIGNER_SAID: (&str, &str) = ("until the reading of", "from the reading of");
 
@@ -714,6 +730,10 @@ fn place_lines(s: &Screen, f: &v1::Finding, p: &v1::PlaceChanged) -> Vec<String>
             Some(why) => out.extend(e("Why", &[(&Said::given(why).bare(), PLAIN)])),
             None => out.extend(e("Why", &[("the store gives no reason", PLAIN)])),
         }
+    }
+    if let Some(at) = became_executable(f) {
+        let at = format!(" {}", s.time(at, f.answered_at));
+        out.extend(e("Executable", &[(NOW_EXECUTABLE, PLAIN), (&at, PLAIN)]));
     }
     if let Some(at) = p.read_as_before_at {
         let at = format!(" {} ", s.time(at, f.answered_at));

@@ -52,8 +52,8 @@ fn elsewhere(cause: Cause, why: String) -> (look::Look, Option<String>) {
 /// Reads the watched places, moves what they hold through the lifecycle and raises what the
 /// rules find, all in the run's transaction. `immunity run` calls it among the other readers; a
 /// small run of the watched places alone calls it with nothing else, and with `only` the
-/// readings, by scope and kind, that a change touched. Returns the rows printed under the
-/// report line and how many findings it opened.
+/// readings, by scope and kind, that a change touched. Returns a row for
+/// each change and how many findings it opened.
 ///
 /// `crontab` is the account's cron table as a full check gathered it before the store was
 /// taken (`watched::crontab`). A watcher brings none, and the kind keeps the coverage of the
@@ -83,9 +83,8 @@ pub(crate) fn watch_places(
 /// Which entries a place holds is one reading per kind and scope; the content of each file is
 /// a reading of its own, scoped to the file, so a file that cannot be read changes nothing
 /// about it and nothing else. Each difference is judged by `baseline.rs`: a change, the
-/// baseline, or read for the first time. Returns the rows the run prints after its line:
-/// change, kind, path and why, where paths are text from the machine; and what changed, for
-/// the rules. What the line counts is read back from the store by `status::summary`.
+/// baseline, or read for the first time. Returns a row for each change, which the watcher
+/// counts in its line, and what changed, for the rules.
 ///
 /// With `only`, it makes only those readings, each whole, and writes coverage for them alone:
 /// what it did not read keeps the coverage, and the time, of the reading that last read it.
@@ -120,10 +119,10 @@ fn read_watched(
     // and the reading of agents' sessions place one, and what this reading retracts stays known.
     let mut known = None;
     // What an earlier run read and this build has no row for is closed as retired before any
-    // reading compares with it: not shown as watched, never told as removed, and said once in
-    // the run's line (`run`), the watcher's included. Only a reading of every place does it: a
-    // build's rows change between runs, never between two looks of a watcher, which would pay
-    // for it at every change.
+    // reading compares with it: not shown as watched, never told as removed, and counted by the
+    // next check's status (`lifecycle::set_aside`), the watcher's included. Only a reading of
+    // every place does it: a build's rows change between runs, never between two looks of a
+    // watcher, which would pay for it at every change.
     if only.is_none() {
         let known = known.insert(baseline::past_checkouts(run.tx)?);
         let r = Reading {
@@ -327,7 +326,8 @@ fn read_watched(
     } else {
         None
     };
-    // The raw copy: kind, path, checksum and link target, one line per entry; never content.
+    // The raw copy: kind, path, checksum with, of a git hook, whether it is executable, and
+    // link target, one line per entry; never content.
     let mut raw = String::new();
     let mut lines: Vec<Vec<usize>> = Vec::new();
     let mut n = 0;
@@ -339,8 +339,13 @@ fn read_watched(
                 other => other.literal().unwrap_or_default(),
             };
             let link = e.link.as_deref().unwrap_or_default();
+            let executable = match e.executable {
+                Some(true) => ", executable",
+                Some(false) => ", not executable",
+                None => "",
+            };
             raw.push_str(&format!(
-                "{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}{executable}\t{}\n",
                 e.watched_as,
                 watched::field(&e.unit.to_string()),
                 watched::field(&content),
@@ -693,7 +698,7 @@ fn read_watched(
                     subject: id.clone(),
                     predicate: "links_to",
                     object: link.clone(),
-                    source_ref,
+                    source_ref: source_ref.clone(),
                 });
             }
             let read_before =
@@ -748,7 +753,7 @@ fn read_watched(
             // new in this run; a change of what the entry holds, by the entry's
             // (`autorun::Apart`). One observation for each kind and thing: the entry's own kind
             // of a new entry was decided at its arrival, told or the same as in a sibling.
-            let changed: BTreeSet<&str> = events
+            let mut changed: BTreeSet<&str> = events
                 .iter()
                 .filter(|(_, v)| *v == Verdict::Change)
                 .map(|(ev, _)| match ev.predicate.as_str() {
@@ -756,6 +761,51 @@ fn read_watched(
                     _ => e.watched_as,
                 })
                 .collect();
+            // A hook that became executable is told with it. What is said first of a hook whose
+            // content was known before, as one an earlier build read, is its baseline; of any
+            // other it is judged as its content is. Not known now, what was known stays.
+            if let Some(executable) = e.executable {
+                let said = Statement {
+                    subject: id.clone(),
+                    predicate: watched::EXECUTABLE,
+                    object: if executable {
+                        watched::YES
+                    } else {
+                        watched::NO
+                    }
+                    .to_string(),
+                    source_ref,
+                };
+                let first = (events.iter())
+                    .find(|(ev, _)| (ev.kind, ev.predicate.as_str()) == ("added", "has_content"))
+                    .map_or(Verdict::Baseline, |(_, v)| *v);
+                let reading = Reading {
+                    reader: watched::HOOK_READER,
+                    kind: watched::HOOK_EXECUTABLE,
+                    ..reading
+                };
+                let applied = Applied {
+                    completeness: "full",
+                    reason: None,
+                    gap: &Gap::default(),
+                    compared: "full",
+                };
+                let (differs, _) = run.apply_judged(
+                    &reading,
+                    &applied,
+                    &[(watched::BASIS, &said)],
+                    &|_| true,
+                    &mut |ev| {
+                        Ok(match ev.kind {
+                            "added" => first,
+                            _ => Verdict::Change,
+                        })
+                    },
+                )?;
+                if executable && differs.iter().any(|(ev, _)| ev.kind == "changed") {
+                    changed.insert(e.watched_as);
+                }
+            }
             // A program a startup item runs, updated by its publisher, or one of the collector's
             // own launch daemons matching what this build installs, raises nothing: the journal
             // holds the change.
@@ -828,11 +878,6 @@ fn read_watched(
         guarded.sort();
         guarded.dedup();
         not_looked_into_when_met(run, watched::READER, &guarded, &args.home)?;
-    }
-    if placed.iter().any(|p| {
-        !p.look.entries.is_empty() || p.look.not_read().next().is_some() || p.elsewhere.is_some()
-    }) {
-        run.readers += 1;
     }
     Ok((rows, seen))
 }

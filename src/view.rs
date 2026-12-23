@@ -916,7 +916,7 @@ mod tests {
     fn a_secret_in_what_a_reader_s_source_said_reaches_no_page_and_no_form_of_the_status_and_is_marked_cut()
      {
         // A reader's reason is its source's words, which can hold a token: a tool that echoes a
-        // URL, a server that repeats a command. Wherever it is printed (the run's line, why a
+        // URL, a server that repeats a command. Wherever it is printed (why a
         // kind of watched place was not read in full in each form of the status, the hint of
         // "not read in full" on the summary and the page of what was read) it is cut, marked as
         // every cut is, and the token is in no byte of any page or answer.
@@ -1027,14 +1027,6 @@ mod tests {
             [&said],
         )
         .unwrap();
-        // The run's line, as a run writes it: its readers' reasons, each cut, inside its own
-        // words.
-        let line = format!(
-            "1 reader. db-1 was never read; {}",
-            crate::sweep::failed_visit(at, &said)
-        );
-        assert!(line.contains(&mark) && !line.contains(&token), "{line}");
-        journal_note(&tx, at, &run_id, "report", &line).unwrap();
         journal_note(&tx, at + 1, &run_id, "run_finished", "").unwrap();
         tx.commit().unwrap();
 

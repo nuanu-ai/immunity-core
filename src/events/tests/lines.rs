@@ -1342,9 +1342,8 @@ fn gatekeeper_override_line_raises_a_high_finding_in_the_store() {
     read(&tx, "run-1", "machine:mac", &root, now, tidy_job(&root)).unwrap();
     tx.commit().unwrap();
 
-    let found: Vec<(String, Option<&'static str>)> = crate::findings::needs(&conn, now)
-        .unwrap()
-        .items
+    let all = crate::findings::all(&conn, now).unwrap();
+    let found: Vec<(String, Option<&'static str>)> = crate::status::needs_of(&all)
         .into_iter()
         .map(|i| (i.rule, i.severity))
         .collect();
@@ -1411,8 +1410,15 @@ fn an_item_added_to_what_starts_by_itself_is_read_with_its_path_and_one_not_made
             row(app, 1, false, None),
         ]
     );
-    // Without a path, or without the word the rule compares, it is counted and never quiet.
+    // A program given by its whole path is that path, though the app is given beside it.
     let agent = LAUNCH_ITEMS[1].lines().nth(1).unwrap();
+    let whole = agent.replace(
+        r#""executable_path":"Contents/MacOS/example-true""#,
+        r#""executable_path":"/usr/local/bin/helper""#,
+    );
+    let item = read(&whole).unwrap().launch_item.unwrap();
+    assert_eq!(item.program.as_deref(), Some("/usr/local/bin/helper"));
+    // Without a path, or without the word the rule compares, it is counted and never quiet.
     for (part, other) in [
         (
             r#""app_url":"file:///Applications/Example%20Helper.app/""#,
@@ -1454,7 +1460,7 @@ fn an_item_set_to_start_by_itself_raises_a_finding_that_tells_it_and_a_list_in_a
         crate::store::put_entity(&tx, "machine:mac").unwrap();
         read(&tx, name, "machine:mac", &root, now, tidy_job(&root)).unwrap();
         tx.commit().unwrap();
-        crate::findings::needs(&conn, now).unwrap().items
+        crate::status::needs_of(&crate::findings::all(&conn, now).unwrap())
     };
     let silent: Vec<&str> = LAUNCH_ITEMS[0].lines().collect();
     let fires: Vec<&str> = LAUNCH_ITEMS[1].lines().collect();
@@ -1663,4 +1669,61 @@ fn how_a_sign_in_ended_and_where_from_are_given_by_the_names_of_macos_s_header()
         assert_eq!(given(None, Some(n)).1, want, "{n}");
     }
     assert_eq!(given(None, None), (R::Unspecified, T::Unspecified));
+}
+
+#[test]
+fn the_answer_of_matches_tells_what_each_item_is_and_the_team_that_signed_its_app() {
+    use crate::contract::v1::{self, LaunchItemType as T};
+    // `es_btm_item_type_t`, by its number, and one this build does not know.
+    let types = [
+        (0, T::UserItem),
+        (1, T::App),
+        (2, T::LoginItem),
+        (3, T::Agent),
+        (4, T::Daemon),
+        (9, T::Unspecified),
+    ];
+    let dir = crate::common::Scratch::new("launch-item-types");
+    let root = dir.join("root");
+    let now = crate::figures::now_secs();
+    crate::events::installed_lists(&root, now);
+    std::fs::create_dir_all(root.join(LOG)).unwrap();
+    let sample = LAUNCH_ITEMS[1].lines().nth(1).unwrap();
+    let mut text = String::new();
+    for (seq, (number, _)) in types.iter().enumerate() {
+        let mut l: serde_json::Value = serde_json::from_str(sample).unwrap();
+        l["seq_num"] = json!(seq);
+        let e = &mut l["event"]["btm_launch_item_add"];
+        e["item"]["item_type"] = json!(number);
+        e["app"]["team_id"] = json!("EXAMPLE123");
+        text += &format!("{l}\n");
+    }
+    let name = "exec-20261222T100000-20261222T100000.jsonl";
+    std::fs::write(root.join(LOG).join(name), text).unwrap();
+    let store = dir.join("store.db");
+    let mut conn = crate::store::open_or_make(&store).unwrap();
+    let tx = conn.transaction().unwrap();
+    crate::store::put_entity(&tx, "machine:mac").unwrap();
+    read(&tx, "events-1", "machine:mac", &root, now, tidy_job(&root)).unwrap();
+    tx.commit().unwrap();
+    let args = crate::matches::MatchesArgs {
+        store,
+        form: crate::answer::Form::Json,
+        after: None,
+        limit: 100,
+        single: false,
+        system_root: root.to_path_buf(),
+    };
+    let answer = crate::matches::read(&args, now).ok().unwrap();
+    let told: Vec<(i32, Option<String>)> = (answer.matches.iter())
+        .map(|m| match m.event.as_ref().and_then(|e| e.body.as_ref()) {
+            Some(v1::event::Body::FileEvent(e)) => {
+                let i = e.launch_item.as_ref().unwrap();
+                (i.r#type, i.app.as_ref().unwrap().team_id_text.clone())
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let want = types.map(|(_, t)| (t as i32, Some("EXAMPLE123".to_string())));
+    assert_eq!(told, want);
 }

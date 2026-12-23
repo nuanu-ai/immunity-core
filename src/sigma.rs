@@ -7865,6 +7865,10 @@ mod tests {
             kinds("    service: btm_launch_item_add\n"),
             Some(crate::events::FILE_LAUNCH_ITEM)
         );
+        assert_eq!(
+            kinds("    service: openssh_login\n"),
+            Some(crate::events::FILE_SSH_SIGN_IN)
+        );
         assert_eq!(kinds("    service: open\n"), None);
         assert_eq!(kinds("    service: [create]\n"), None);
     }

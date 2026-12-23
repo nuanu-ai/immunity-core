@@ -73,7 +73,7 @@ const FEATURES: &str = "fast-deps inprocess-build-deps venv-isolation truststore
                         no-binary-enable-wheel-cache build-constraint";
 const STRONG_HASHES: [&str; 3] = ["sha256", "sha384", "sha512"];
 /// The key of what the file leaves out when it is not a lock: what pip resolves anew.
-const UNLISTED: &str = "dependencies it does not list";
+pub(super) const UNLISTED: &str = "dependencies it does not list";
 
 /// What the file says of the index pip takes a pinned package from, read as `handle_option_line`
 /// of `req_file.py` sets its finder line by line: `-i` with a value replaces the index,

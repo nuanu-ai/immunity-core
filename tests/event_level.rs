@@ -213,6 +213,7 @@ impl Dir {
             .args(["--tailscale", "absent"])
             .args(["--osv-crates-input", "absent", "--osv-npm-input", "absent"])
             .args(["--osv-pypi-input", "absent"])
+            .args(["--osv-go-input", "absent"])
             .arg("--system-root")
             .arg(self.root())
             .arg("--servers-input")
@@ -4436,7 +4437,6 @@ fn since_check(l: &Value, names: &[&str]) -> Vec<i64> {
 fn not_installed_is_a_limit_the_owner_can_lift_and_never_a_failure_or_a_claim_of_seeing() {
     let dir = Dir::new("absent");
     dir.run();
-    let line = common::journal_report(&dir.store());
     let r = dir.status();
     let l = &r["event_level"];
     assert_eq!(l["state"], "not_installed", "{l:#}");
@@ -4451,7 +4451,6 @@ fn not_installed_is_a_limit_the_owner_can_lift_and_never_a_failure_or_a_claim_of
     // A limit the owner can lift, said once, quietly.
     let item = not_covered(&r, "program-starts-not-seen").unwrap();
     assert_eq!(item["who"], "you");
-    assert!(line.contains("You can fix: events not seen."), "{line}");
     assert_eq!(r["needs_a_look"]["total"], 0);
     // No false calm: nothing says program starts are seen.
     assert_eq!(watched_starts(&r), None);
@@ -5333,11 +5332,6 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
     let copy = started(2, "/bin/zsh", "/bin/dd", &["dd", "if=a", "of=b"]);
     dir.append(h, &(started(1, "/bin/sh", "/bin/dd", &DD) + &copy));
     dir.run();
-    let line = common::journal_report(&dir.store());
-    assert!(
-        line.contains("1 thing needs a look, 1 new in this run."),
-        "{line}"
-    );
     let list = dir.findings();
     assert_eq!(list.len(), 1, "{list:#?}");
     let f = &list[0];
@@ -6620,11 +6614,6 @@ fn a_file_a_high_rule_names_raises_one_finding_with_the_file_and_its_program_and
         )),
     );
     dir.run();
-    let line = common::journal_report(&dir.store());
-    assert!(
-        line.contains("2 things need a look, 2 new in this run."),
-        "{line}"
-    );
     let list = dir.findings();
     assert_eq!(list.len(), 2, "{list:#?}");
     let axios = list
