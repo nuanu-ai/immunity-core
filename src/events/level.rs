@@ -124,7 +124,7 @@ impl Files {
 
 impl Level {
     /// Since when file events are not seen while the store says the level runs: the collector
-    /// installed records less than this build reads. A failed reading by the watcher (`served`)
+    /// installed records less than this build reads. A failed reading by the watcher (`serve`)
     /// never hides this. If the latest reading held the claim, the time is that of the look
     /// that withdrew it.
     pub fn files_not_collected(&self) -> Option<i64> {
@@ -371,15 +371,6 @@ pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
     }))
 }
 
-/// The level as served at `now` with no live look at the collector (`serve`).
-pub fn served(
-    conn: &Connection,
-    failed: Option<(i64, &str)>,
-    now: i64,
-) -> rusqlite::Result<Option<Level>> {
-    Ok(serve(level(conn, now)?, failed, None, now))
-}
-
 /// The level as served at `now`, from `level` as its latest reading left it and `live`, a look
 /// at the collector's files taken now (`source_now`). The look can take a claim away and never
 /// gives one; a reading gives it.
@@ -474,7 +465,7 @@ fn stopped(mut level: Level, state: &str, at: i64) -> Level {
     level
 }
 
-/// The latest readings as `served` says them: while the level is served failed, that failed
+/// The latest readings as `serve` says them: while the level is served failed, that failed
 /// reading stands for this Mac's reading of program starts, in place of the store's row, or
 /// beside the rest when the store has none. So `covered::not_covered` names it once, among the
 /// readings that failed. A stored row that failed already says it with its own reason and is

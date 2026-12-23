@@ -725,7 +725,7 @@ message FinishedCheck {
   repeated string unknown = 5;
   // Facts closed since the check before as no longer read by this version, by this check or by
   // a watcher's reading in between, each with a journal entry `retired`: never counted as
-  // removed in `since_previous_run`. The check's line says the same. Since 1.10.0.
+  // removed in `since_previous_run`. Since 1.10.0.
   uint64 set_aside = 6;
 }
 

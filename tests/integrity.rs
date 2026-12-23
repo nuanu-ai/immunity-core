@@ -205,6 +205,10 @@ impl Estate {
 
     /// The `integrity` section of `immunity status --json`.
     fn status(&self) -> serde_json::Value {
+        self.whole_status()["integrity"].clone()
+    }
+
+    fn whole_status(&self) -> serde_json::Value {
         let out = self
             .immunity()
             .args([
@@ -217,8 +221,7 @@ impl Estate {
             .arg(self.store())
             .output()
             .unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        v["integrity"].clone()
+        serde_json::from_slice(&out.stdout).unwrap()
     }
 }
 
@@ -335,7 +338,6 @@ fn code_appended_inside_a_signed_bundle_at_the_same_version_is_one_changed_event
         "steal();\n",
     );
     e.run();
-    let line = common::journal_report(&e.store());
     let events = of(&e.events(), BUNDLE);
     let seal: Vec<_> = events.iter().filter(|(_, p)| p == "has_seal").collect();
     assert_eq!(seal, [&pair("changed", "has_seal")]);
@@ -348,10 +350,14 @@ fn code_appended_inside_a_signed_bundle_at_the_same_version_is_one_changed_event
         e.live(BUNDLE, "has_seal"),
         ["does not verify: a sealed resource is missing or invalid"]
     );
-    assert_eq!(e.status()["changed_while_version_stayed"], 1);
-    assert!(
-        line.contains("1 changed while the version stayed, since the last reading; 1 bundle does not verify, 0 of them since the first reading."),
-        "{line}"
+    let s = e.status();
+    assert_eq!(s["changed_while_version_stayed"], 1);
+    assert_eq!(
+        (
+            &s["bundles_not_verifying"],
+            &s["not_verifying_since_first_reading"]
+        ),
+        (&1.into(), &0.into())
     );
     // It is a finding: where is the bundle's path, and what it became is the seal's words.
     assert_eq!(
@@ -400,7 +406,6 @@ fn a_new_version_with_a_valid_seal_is_an_update_not_a_change_in_place() {
     append(&e.app().join("Contents/Resources/app/main.js"), "more();\n");
     sign(&e.app());
     e.run();
-    let line = common::journal_report(&e.store());
     let events = of(&e.events(), BUNDLE);
     assert!(
         events.contains(&pair("changed", "has_version")),
@@ -409,10 +414,6 @@ fn a_new_version_with_a_valid_seal_is_an_update_not_a_change_in_place() {
     assert!(!events.iter().any(|(_, p)| p == "has_seal"), "{events:?}");
     assert_eq!(e.live(BUNDLE, "has_version"), ["2.0 (7)"]);
     assert_eq!(e.status()["changed_while_version_stayed"], 0);
-    assert!(
-        line.contains("0 changed while the version stayed"),
-        "{line}"
-    );
 }
 
 #[test]
@@ -572,10 +573,24 @@ fn the_first_reading_is_the_baseline_and_a_second_on_unchanged_inputs_reports_no
     put(&modules.join(".bin/tool"), "#!/bin/sh\n");
     package(&modules.join("@scope/kit"), "2.0.0");
     e.run();
-    let first = common::journal_report(&e.store());
-    assert!(
-        first.contains("Installed software: 2 application bundles, 1 Homebrew keg, 2 global npm packages, first reading, kept as the baseline; 1 bundle does not verify, 1 of them since the first reading."),
-        "{first}"
+    let s = e.status();
+    assert_eq!(
+        (
+            &s["bundles"],
+            &s["homebrew_kegs"],
+            &s["global_npm_packages"]
+        ),
+        (&2.into(), &1.into(), &2.into()),
+        "{s:#}"
+    );
+    assert_eq!(s["first_reading"], true, "{s:#}");
+    assert_eq!(
+        (
+            &s["bundles_not_verifying"],
+            &s["not_verifying_since_first_reading"]
+        ),
+        (&1.into(), &1.into()),
+        "{s:#}"
     );
     assert_eq!(
         e.live("component:machine:mac/npm/@scope/kit", "has_version"),
@@ -600,12 +615,8 @@ fn the_first_reading_is_the_baseline_and_a_second_on_unchanged_inputs_reports_no
         "{line}"
     );
     e.run();
-    let second = common::journal_report(&e.store());
-    assert!(
-        second.contains("Since last run: no changes.")
-            && second.contains("0 changed while the version stayed, since the last reading"),
-        "{second}"
-    );
+    assert_eq!(common::changes(&e.whole_status()), common::NO_CHANGES);
+    assert_eq!(e.status()["changed_while_version_stayed"], 0);
     assert!(e.events().is_empty());
     assert!(e.findings().is_empty());
     // The seals were not verified again: nothing moved, so each verdict was carried forward.
@@ -644,11 +655,6 @@ fn a_bundle_or_folder_that_cannot_be_read_retracts_nothing() {
         let _locks: Vec<_> = shut.iter().map(|d| common::Mode::set(d, 0o000)).collect();
         e.run();
     }
-    let line = common::journal_report(&e.store());
-    assert!(
-        line.contains("not read in full: application bundles in /Applications and ~/Applications (partial), Homebrew kegs (partial), global npm packages (nothing read)"),
-        "{line}"
-    );
     assert!(
         !e.events().iter().any(|(entry, _, _)| entry == "removed"),
         "{:?}",
@@ -672,12 +678,9 @@ fn a_bundle_or_folder_that_cannot_be_read_retracts_nothing() {
 
 #[test]
 fn a_mac_without_any_of_these_places_is_read_in_full_and_is_not_a_failure() {
-    // A place that is not there is not applicable; the reader then had nothing to read and
-    // is not counted among the readers that had input.
+    // A place that is not there is not applicable: nothing to read, and no failure.
     let e = Estate::new("empty");
-    let readers = |line: &str| line.split(' ').next().unwrap().parse::<u32>().unwrap();
     e.run();
-    let empty = common::journal_report(&e.store());
     let readings = e.status()["readings"].clone();
     for r in readings.as_array().unwrap() {
         assert_eq!(r["completeness"], "full");
@@ -692,11 +695,6 @@ fn a_mac_without_any_of_these_places_is_read_in_full_and_is_not_a_failure() {
             "{note}"
         );
     }
-    assert!(!empty.contains("not read in full"), "{empty}");
-    bundle(&e.app(), "1.0");
-    e.run();
-    let one = common::journal_report(&e.store());
-    assert_eq!(readers(&one), readers(&empty) + 1, "{empty}\n{one}");
 }
 
 #[test]
@@ -711,7 +709,6 @@ fn two_things_under_one_name_keep_the_first_and_the_reading_says_it_is_not_full(
     let local = e.system().join("usr/local/lib/node_modules/tool");
     package(&local, "1.0.0");
     e.run();
-    let line = common::journal_report(&e.store());
     assert_eq!(
         e.live(BUNDLE, "installed_at"),
         ["/Applications/Suite/Copy.app"]
@@ -735,10 +732,6 @@ fn two_things_under_one_name_keep_the_first_and_the_reading_says_it_is_not_full(
         )
         .unwrap();
     assert_eq!(cause, "not_given");
-    assert!(
-        line.contains("not read in full: application bundles in /Applications and ~/Applications (partial), global npm packages (partial)"),
-        "{line}"
-    );
 }
 
 #[test]
@@ -863,12 +856,8 @@ fn a_store_kept_before_this_reader_existed_takes_its_first_reading_as_the_baseli
     drop(db);
     bundle(&e.app(), "1.0");
     e.run();
-    let line = common::journal_report(&e.store());
-    assert!(line.contains("Since last run: no changes."), "{line}");
-    assert!(
-        line.contains("first reading, kept as the baseline"),
-        "{line}"
-    );
+    assert_eq!(common::changes(&e.whole_status()), common::NO_CHANGES);
+    assert_eq!(e.status()["first_reading"], true);
     assert!(e.findings().is_empty());
 }
 
@@ -913,7 +902,7 @@ fn code_an_application_keeps_outside_its_bundle_changed_while_its_version_stayed
     // A folder no application read here is named after is never opened.
     put(&module(&e, "Unrelated"), "start();\n");
     e.run();
-    let first = common::journal_report(&e.store());
+    assert_eq!(e.status()["first_reading"], true);
     let folder = "file:machine:mac/Library/Application Support/TINY";
     assert_eq!(e.live(folder, "has_version"), ["1.0 (7)"]);
     assert!(
@@ -931,7 +920,6 @@ fn code_an_application_keeps_outside_its_bundle_changed_while_its_version_stayed
         note.starts_with("1 folders matched an application, 1 code files compared"),
         "{note}"
     );
-    assert!(first.contains("first reading"), "{first}");
     assert_eq!(e.status()["readings"][3]["completeness"], "full");
     // What is not code, and caches, web storage, crash reports and logs, change on their own:
     // nothing.

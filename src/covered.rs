@@ -414,7 +414,7 @@ pub struct Cause {
     pub class: store::Cause,
     /// Where it is, unless the item says otherwise.
     pub scope: &'static str,
-    /// What it is in a few words, for the report line.
+    /// What it is in a few words.
     pub kind: &'static str,
     pub title: [&'static str; 2],
     pub meaning: &'static str,
@@ -1051,7 +1051,7 @@ fn with_reason(place: String, reason: Option<&str>) -> Example {
 }
 
 /// What the program does not cover, one item per cause, in the order of `CAUSES`: what the
-/// owner can fix first. `level` is the event level as the answer serves it (`events::served`).
+/// owner can fix first. `level` is the event level as the answer serves it (`events::serve`).
 /// The threat data is judged at this moment (`not_covered_at`), for the tests: an answer judges
 /// it at the time it gives as its own.
 #[cfg(test)]
@@ -1900,23 +1900,6 @@ pub fn causes() -> Vec<crate::contract::v1::CauseWords> {
             advice: c.advice.to_string(),
         })
         .collect()
-}
-
-/// What is not covered, for the report line, each by name: what the owner can fix, then
-/// the limits of this version. What the program cannot judge here is part of every report.
-pub fn clause(list: &[Uncovered]) -> Option<String> {
-    let said: Vec<String> = [(YOU, "You can fix"), (NOTHING, "Limits of this version")]
-        .into_iter()
-        .filter_map(|(who, head)| {
-            let kinds: Vec<&str> = list
-                .iter()
-                .filter(|u| u.cause.who == who)
-                .map(|u| u.cause.kind)
-                .collect();
-            (!kinds.is_empty()).then(|| format!("{head}: {}.", kinds.join(", ")))
-        })
-        .collect();
-    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// Formats a run id from `prefix` and `d` since the Unix epoch as `{prefix}{secs}-{nanos:09}`.

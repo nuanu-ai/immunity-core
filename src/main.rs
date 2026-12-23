@@ -885,7 +885,8 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(EXIT_USAGE);
     }
-    if args.first().is_some_and(|arg| arg == background::CHECK_ARG) {
+    let hourly = args.first().is_some_and(|arg| arg == background::CHECK_ARG);
+    if hourly {
         let [_, parent, op, ..] = args.as_slice() else {
             return ExitCode::from(EXIT_USAGE);
         };
@@ -976,7 +977,7 @@ fn main() -> ExitCode {
         }
     };
     let result = match cmd {
-        Cmd::Run(args) => return run_cmd(&args),
+        Cmd::Run(args) => return run_cmd(&args, hourly),
         Cmd::Status(args) => return status_cmd(&args),
         Cmd::Watch(args) => return watch::watch(&args),
         Cmd::Servers(args) => servers_cmd(&args),
@@ -1032,7 +1033,7 @@ fn sample(args: &SampleArgs) -> Result<(processes::Report, String), Box<dyn Erro
     store::write(&args.store, store::LOCK_WAIT, store::open_or_make, |tx| {
         let id = store::id(tx).map_err(Outcome::from)?;
         let input = args.input.as_deref();
-        let (report, _) = sample_held(tx, &args.store, input, &mut Default::default())?;
+        let report = sample_held(tx, &args.store, input, &mut Default::default())?;
         Ok((report, id))
     })
 }
@@ -1041,14 +1042,14 @@ fn sample(args: &SampleArgs) -> Result<(processes::Report, String), Box<dyn Erro
 /// `input`. `processes::take` records the sample and returns what it saw, and this function calls
 /// `findings::detect` in the same transaction, for every sample and also when it saw nothing: that
 /// opens again a finding whose `expected` mark has ended and whose thing happened again, and
-/// raises what the rules find. Returns its report and how many things need a look after it.
+/// raises what the rules find. Returns its report.
 /// `immunity sample` and the watcher both take their samples here.
 pub fn sample_held(
     tx: &rusqlite::Transaction,
     path: &Path,
     input: Option<&Path>,
     signers: &mut processes::Signers,
-) -> Result<(processes::Report, usize), Box<dyn Error>> {
+) -> Result<processes::Report, Box<dyn Error>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let run_id = format!(
         "{}{}-{:09}",
@@ -1075,9 +1076,7 @@ pub fn sample_held(
     };
     let taken = processes::take(tx, &at, reading, took, signers)?;
     let opened = findings::detect(tx, &run_id, taken.sample.at, &taken.seen)?;
-    let report = taken.report(opened);
-    let needs = status::needs(tx, report.sample.at)?.items.len();
-    Ok((report, needs))
+    Ok(taken.report(opened))
 }
 
 fn sample_cmd(args: &SampleArgs) -> ExitCode {
@@ -1515,13 +1514,15 @@ fn status_cmd(args: &StatusArgs) -> ExitCode {
 
 /// `immunity run`: the check, then the same answer as `immunity status`, read back from the store it
 /// committed, so the two cannot differ; for a person that answer told as the run's
-/// (`after_run::run`), with a line on standard error while the check runs.
-fn run_cmd(args: &check::Args) -> ExitCode {
+/// (`after_run::run`), with a line on standard error while the check runs. The watcher's check
+/// (`hourly`) prints only a failure: nobody reads its answer, so none is computed.
+fn run_cmd(args: &check::Args, hourly: bool) -> ExitCode {
     let text = args.form == answer::Form::Text;
     let running = text.then(|| after_run::Running::start(&screen::Screen::of_stdout()));
     let done = check::run(args);
     drop(running);
     match done {
+        Ok(()) if hourly => ExitCode::SUCCESS,
         Ok(()) => match status_answer(&args.store, &args.system_root, now_secs()) {
             Ok(m) => command_output::print("run", args.form, &m, |m| {
                 after_run::run(m, &screen::Screen::of_stdout())
@@ -3704,7 +3705,7 @@ mod tests {
         let mut signers = processes::Signers::default();
         {
             let tx = conn.transaction().unwrap();
-            let (report, _) = sample_held(&tx, &store_path, Some(&input), &mut signers).unwrap();
+            let report = sample_held(&tx, &store_path, Some(&input), &mut signers).unwrap();
             assert_eq!(report.findings_opened, 0);
             tx.commit().unwrap();
         }

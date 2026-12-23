@@ -5106,7 +5106,7 @@ pub struct FinishedCheck {
     pub unknown: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// Facts closed since the check before as no longer read by this version, by this check or by
     /// a watcher's reading in between, each with a journal entry `retired`: never counted as
-    /// removed in `since_previous_run`. The check's line says the same. Since 1.10.0.
+    /// removed in `since_previous_run`. Since 1.10.0.
     #[prost(uint64, tag = "6")]
     pub set_aside: u64,
 }

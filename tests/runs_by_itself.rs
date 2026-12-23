@@ -2192,7 +2192,6 @@ fn the_text_of_a_script_or_a_command_is_never_kept_printed_or_returned() {
     agent(&shop, HOOK);
     put(&shop.join(".mcp.json"), SERVER);
     let mut said = e.run();
-    said.push_str(&common::journal_report(&e.store()));
     said.push_str(&e.status().to_string());
     said.push_str(&format!("{:?}", e.findings(true)));
     assert_eq!(e.rules().len(), 4, "{said}");
@@ -2572,7 +2571,7 @@ fn a_first_run_pointed_at_one_folder_is_silent_there_tells_projects_elsewhere_on
         "\"postinstall\": \"node setup.js\", \"preinstall\": \"node x.js\"",
     );
     e.run();
-    let report = common::journal_report(&e.store());
+    let at_run = e.status();
     assert_eq!(
         e.found(),
         [
@@ -2591,7 +2590,7 @@ fn a_first_run_pointed_at_one_folder_is_silent_there_tells_projects_elsewhere_on
         ]
     );
     // What the projects elsewhere hold is not counted as new either.
-    assert!(report.contains(", 1 new, 0 changed, 0 gone"), "{report}");
+    assert_eq!(common::places(&at_run).1, Some([1, 0, 0]));
     e.seen();
     // A run pointed at a folder outside the home folder, never looked through before.
     let outside = e.0.join("outside/tool");
@@ -2670,16 +2669,11 @@ fn a_watched_place_that_could_not_be_read_on_the_first_day_is_said_and_told_once
     {
         let _locked = locked(agents.clone());
         e.run();
-        let report = common::journal_report(&e.store());
         assert!(
             e.coverage(AUTOSTART_KIND)
                 .starts_with("partial|could not be read: Library/LaunchAgents ("),
             "{}",
             e.coverage(AUTOSTART_KIND)
-        );
-        assert!(
-            report.contains("not read in full: launch agents and daemons (partial)"),
-            "{report}"
         );
     }
     put(
@@ -2728,7 +2722,6 @@ fn a_reading_that_read_nothing_is_still_the_baseline_of_the_places_it_found_empt
         "<plist><dict/></plist>\n",
     );
     e.run();
-    let report = common::journal_report(&e.store());
     assert_eq!(
         e.found(),
         [
@@ -2739,7 +2732,7 @@ fn a_reading_that_read_nothing_is_still_the_baseline_of_the_places_it_found_empt
             pair(FIRST_READ, "mac"),
         ]
     );
-    assert!(report.contains(", 1 new, 0 changed, 0 gone"), "{report}");
+    assert_eq!(common::places(&e.status()).1, Some([1, 0, 0]));
 }
 
 #[test]
@@ -3796,20 +3789,18 @@ fn husky_s_startup_file_in_the_home_folder_raises_a_finding_when_it_changes_or_a
 }
 
 #[test]
-fn an_autorun_row_s_kind_not_read_in_full_is_named_in_the_run_line_and_in_the_watched_kinds() {
-    // No false calm. The run line and `WatchedPlaces.kinds` go over every kind of watched
-    // files, the rows of the table of autorun points among them: Husky's startup file, closed
-    // by its permissions, is named as not read in both.
+fn an_autorun_row_s_kind_not_read_in_full_is_named_in_the_watched_kinds() {
+    // No false calm. `WatchedPlaces.kinds` goes over every kind of watched files, the rows of the
+    // table of autorun points among them: Husky's startup file, closed by its permissions, is
+    // named as not read.
     use std::os::unix::fs::PermissionsExt;
     let e = Estate::new("autorun-kind-unread");
     let rc = e.home().join(".huskyrc");
     put(&rc, "export NVM_DIR=\"$HOME/.nvm\"\n");
     std::fs::set_permissions(&rc, std::fs::Permissions::from_mode(0o000)).unwrap();
     e.full();
-    let line = common::journal_report(&e.store());
     let status = e.status();
     std::fs::set_permissions(&rc, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(line.contains(&format!("{HUSKY_HOME_KIND} (")), "{line}");
     let kinds = status["watched"]["kinds"].as_array().unwrap();
     let husky = (kinds.iter())
         .find(|k| k["kind"] == "file in the home folder that git runs code from")
@@ -6173,19 +6164,22 @@ fn a_match_whose_file_no_project_holds_any_more_is_set_aside_not_removed_and_com
     std::fs::remove_dir_all(e.home().join("dev/vendor/lib/.git")).unwrap();
     std::fs::remove_file(shop.join("package-lock.json")).unwrap();
     e.list(r#"[{"kind": "domain-name:value", "value": "a.sample.invalid"}]"#);
-    let set_aside = "Set aside and not counted as removed: 1 match of the indicator list whose \
-                     file no project this run looked into holds.";
+    let set_aside = || e.status()["last_finished_run"]["set_aside"].clone();
     e.full();
-    assert!(common::journal_report(&e.store()).contains(set_aside));
+    let retired = "SELECT old_value FROM journal WHERE entry = 'retired'";
+    assert_eq!(
+        e.rows(retired),
+        ["[domain-name:value = 'a.sample.invalid']"]
+    );
     assert!(indicator_matches(&e).is_empty());
     assert_eq!(e.coverage(MATCH_KIND), "full|");
     e.checkout("dev/vendor/lib");
     e.run_in(&vendor);
-    assert!(!common::journal_report(&e.store()).contains("Set aside"));
+    assert_eq!(set_aside(), 0);
     assert_eq!(indicator_matches(&e), [matched(lib, "a.sample.invalid")]);
     std::fs::remove_dir_all(e.home().join("dev/vendor/lib/.git")).unwrap();
     e.run_in(&vendor);
-    assert!(common::journal_report(&e.store()).contains(set_aside));
+    assert_eq!(set_aside(), 1);
     let said = |file: &str| {
         e.rows(&format!(
             "SELECT entry, coalesce(new_value, old_value) FROM journal
@@ -6790,7 +6784,6 @@ fn what_is_removed_from_a_place_read_in_full_is_gone_while_another_place_of_its_
     std::fs::remove_file(system.join("com.invented.helper.plist")).unwrap();
     package(&shop, "\"test\": \"jest\"");
     e.run();
-    let report = common::journal_report(&e.store());
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&blog_file, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -6810,14 +6803,14 @@ fn what_is_removed_from_a_place_read_in_full_is_gone_while_another_place_of_its_
     );
     let removed = e.rows(
         "SELECT subject FROM journal WHERE entry = 'removed' AND predicate = 'watched_as'
-           AND run_id = (SELECT run_id FROM journal WHERE entry = 'report'
+           AND run_id = (SELECT run_id FROM journal WHERE entry = 'run_finished'
                          ORDER BY seq DESC LIMIT 1)",
     );
     assert!(
         removed
             .iter()
             .any(|s| s.ends_with("dev/shop/package.json#/scripts/postinstall")),
-        "{removed:?}\n{report}"
+        "{removed:?}"
     );
 }
 
@@ -7234,10 +7227,8 @@ fn each_check_with_first_readings_raises_its_own_item_whatever_was_answered_abou
     let evil = e.checkout(".cache/evil");
     put(&evil.join(".git/hooks/post-merge"), "#!/bin/sh\n");
     e.run_in(&e.home().join(".cache"));
-    let report = common::journal_report(&e.store());
     assert_eq!(e.found(), [pair(FIRST_READ, "mac")]);
     assert_eq!(e.told(), ["checkout:machine:mac/.cache/evil (1)"]);
-    assert!(report.contains("1 new in this run"), "{report}");
     // While that one is open, the next check's first readings are an item of their own.
     let other = e.checkout(".config/other");
     put(&other.join(".git/hooks/pre-push"), "#!/bin/sh\n");
@@ -7245,8 +7236,6 @@ fn each_check_with_first_readings_raises_its_own_item_whatever_was_answered_abou
     // they came: the store keeps whole seconds, and a quick build runs both in one.
     common::step_back(&e.store(), 10);
     e.run_in(&e.home().join(".config"));
-    let report = common::journal_report(&e.store());
-    assert!(report.contains("1 new in this run"), "{report}");
     assert_eq!(
         e.told(),
         [
@@ -8249,13 +8238,10 @@ fn what_an_earlier_build_read_and_no_row_names_now_is_retired_never_counted_or_t
     };
     let before = watched(&e);
     e.run();
-    let said = common::journal_report(&e.store());
-    // Nothing is closed silently: the run's line says it once, with how many.
-    let note = "No longer read by this version: what no row of its table of autorun points \
-                names, 4 facts set aside and not counted as removed.";
-    assert!(said.contains(note), "{said}");
+    assert_eq!(e.status()["last_finished_run"]["set_aside"], 4);
+    // Nothing is closed silently: the status of the check says it once, with how many.
     e.run();
-    assert!(!common::journal_report(&e.store()).contains("No longer read by this version"));
+    assert_eq!(e.status()["last_finished_run"]["set_aside"], 0);
     assert_eq!(
         e.rows(
             "SELECT subject, predicate FROM journal WHERE entry = 'retired'
@@ -8296,7 +8282,7 @@ fn a_machine_named_with_a_slash_a_hash_and_a_space_is_told_what_a_plainly_named_
                     predicate, replace(COALESCE(old_value, ''), '{id}', 'M'),
                     replace(COALESCE(new_value, ''), '{id}', 'M')
              FROM journal
-             WHERE entry NOT IN ('run_started', 'run_finished', 'report', 'finding_raised')
+             WHERE entry NOT IN ('run_started', 'run_finished', 'finding_raised')
              ORDER BY 1, 2, 3, 4, 5, 6, 7"
         ));
         told.extend(e.rows(&format!(
@@ -8509,7 +8495,7 @@ fn step_since(e: &Estate, after: i64) -> String {
     let entries = e.rows(&format!(
         "SELECT entry || ' ' || COUNT(*) FROM journal
          WHERE seq > {after}
-           AND entry NOT IN ('run_started', 'run_finished', 'report', 'finding_raised')
+           AND entry NOT IN ('run_started', 'run_finished', 'finding_raised')
          GROUP BY entry ORDER BY entry"
     ));
     let raised = e.rows(&format!(

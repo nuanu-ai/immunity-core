@@ -475,8 +475,6 @@ mod tests {
                 run_id: "r1",
                 at: 1_800_000_000,
                 machine: "machine:mac",
-                notes: Vec::new(),
-                readers: 0,
                 settle: Settle::default(),
             };
             let used = read_lockfiles(&mut r, &args1, &found1, gathered).unwrap();

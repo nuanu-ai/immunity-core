@@ -50,7 +50,7 @@ Only a `206` for that generation with curl exit 0 completes the archive. If that
 - A [background check](core-service.md) can keep reading after the downloads for as long as it makes progress.
 - For tests and offline use, `--threats-input <file>`, `--osv-crates-input <file>`, `--osv-npm-input <file>` and `--osv-pypi-input <file>` read saved copies, and `--curl <path>` runs another curl.
 
-An ecosystem is matched when the build has both a feed and a lockfile reader for it; every feed's ecosystem meets this condition. Only matched ecosystems have places, answers and counts, and appear in `immunity status`, the run's line and `immunity view`. An unmatched feed is still downloaded, read, counted and listed with `matched: false` in `vulnerability_data.feeds` and `vulnerability_data.matched: false` (`true` only when every feed is matched); stale data for it is not a status item, and a failed download appears on the downloads line.
+An ecosystem is matched when the build has both a feed and a lockfile reader for it; every feed's ecosystem meets this condition. Only matched ecosystems have places, answers and counts, and appear in `immunity status` and `immunity view`. An unmatched feed is still downloaded, read, counted and listed with `matched: false` in `vulnerability_data.feeds` and `vulnerability_data.matched: false` (`true` only when every feed is matched); stale data for it is not a status item, and a failed download appears on the downloads line.
 
 ## Feed content is untrusted
 
@@ -75,7 +75,7 @@ CISA KEV is one CC0 JSON file of about 1.8 MB, needing no account. Entries carry
 
 - The first reading writes one baseline journal entry, `threats_first_read`, with the count.
 - Later readings record `threat_added` for any id absent from the current list (including one that left and returned) and `threat_gone` for any entry that left, keeping when it left.
-- The run's report line gives the count of exploited vulnerabilities, how many came and went since the last reading, and every failed download. `immunity view` pages list entries newest first.
+- `threats` in `immunity status --json` gives the count of exploited vulnerabilities, how many came and went since the last reading, and the reason of a failed download. `immunity view` pages list entries newest first.
 - Status reports a failed download only after the two-hour freshness window (same as crates.io) or when the catalogue was never read. A record is answered as off the list only while the catalogue is current at answer time; a record on the list stays exploited regardless of catalogue age.
 - Catalogue entries match the Mac through lockfile dependencies: an OSV record linked to a catalogue CVE that affects a lockfile entry raises a finding.
 
@@ -201,7 +201,7 @@ An answer is per vulnerability and place, where a place is a scope and a kind.
 - A record that no project could be compared with is not `answered`, and its `said` says so.
 - `unknown` names each package of a project that cannot be told, with its first reason.
 - Because the store does not keep every ecosystem a record names, a project with any unread or partial place is `unknown` with `place_not_read` for every record and every catalogue CVE, never `not_affected`, and is excluded from `totals.not_affected_known`.
-- The run's line, `immunity status` and the known vulnerabilities page report the vulnerability count with projects compared in full, then projects with unread lockfiles (stating that whether a known vulnerability affects what was not read cannot be told) and projects with no lockfile. With no project compared, they give no count and say no project's packages could be compared in full (or, with no project in the store, that no projects were found to compare). `immunity vulnerabilities` text prints both counts on its second line, alongside projects compared and packages that cannot be told.
+- `immunity status` and the known vulnerabilities page report the vulnerability count with projects compared in full, then projects with unread lockfiles (stating that whether a known vulnerability affects what was not read cannot be told) and projects with no lockfile. With no project compared, they give no count and say no project's packages could be compared in full (or, with no project in the store, that no projects were found to compare). `immunity vulnerabilities` text prints both counts on its second line, alongside projects compared and packages that cannot be told.
 
 ### Rules for `projects_found`
 
@@ -242,7 +242,7 @@ Unsupported kinds of that STIX shape, IPv4 blocks, and missing places for matche
   - a file whose deepest known project was not looked into during the check;
   - a file the project's reading does not look for at that path.
 - Otherwise, when a checked project listed the file's folder or a parent folder in full and found no text there, the match is removed.
-- If no checked project holds the file (for example, a project in a folder the walk does not enter lost its `.git`), the match is closed as `retired`, not counted as removed, and the run's line reports how many were set aside. Its finding stays as it is; a later check that reads the file and finds the indicator creates a new match. Nothing on disk is checked for this.
+- If no checked project holds the file (for example, a project in a folder the walk does not enter lost its `.git`), the match is closed as `retired`, not counted as removed, and `last_finished_run.set_aside` in `immunity status --json` counts it among what was set aside. Its finding stays as it is; a later check that reads the file and finds the indicator creates a new match. Nothing on disk is checked for this.
 
 ### Partial indicator readings
 

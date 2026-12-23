@@ -145,7 +145,7 @@ use crate::watcher::{
     self, ALIVE, CANNOT_SEE, EVENTS, FULL_CHECK, Lock, LockState, PLACES, READ, RESUBSCRIBE,
     SAMPLE, SAMPLED, STALLED, UNRECORDED_CAP,
 };
-use crate::{status, store, watched};
+use crate::{findings, status, store, watched};
 use due::{Due, due_now, every_place, look_every, merge_due, to_read};
 use held::{holds, holds_raw};
 use roots::{Changed, Derived, Index, Table};
@@ -1751,7 +1751,9 @@ fn sample_if_same(
     if store::id(tx)? != store_id {
         return Ok(None);
     }
-    crate::sample_held(tx, path, input, signers).map(Some)
+    let report = crate::sample_held(tx, path, input, signers)?;
+    // The sample's `detect` was the last write of this transaction.
+    Ok(Some((report, findings::open_count(tx)?)))
 }
 
 enum Mark<'a> {
@@ -1808,8 +1810,6 @@ fn read_held(
         run_id: &run_id,
         at,
         machine: &machine,
-        notes: Vec::new(),
-        readers: 0,
         settle: Default::default(),
     };
     // Settle only the places read here. Cron and trust settings wait for full checks.
@@ -1819,8 +1819,8 @@ fn read_held(
     crate::progress::mark(crate::progress::Place::Step);
     opened += crate::check::settled(&mut run, &mut rows)?;
     crate::progress::mark(crate::progress::Place::Step);
-    // What needs a look after it, counted by the code `immunity status --json` counts it with.
-    let needs = status::needs(&tx, at)?.items.len();
+    // What needs a look after it: `settled` ended with the reading's last `detect`.
+    let needs = findings::open_count(&tx)?;
     crate::progress::mark(crate::progress::Place::Step);
     // The row says when every place was last read: only a reading of every place moves it.
     if only.is_none() {

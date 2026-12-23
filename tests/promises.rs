@@ -359,18 +359,14 @@ fn second_run_on_unchanged_input_reports_no_changes_and_writes_no_events() {
     let dir = Dir::new("unchanged");
     let input = dir.input("brew.txt", SAMPLE);
     immunity(&dir.store(), &input);
-    let first = common::journal_report(&dir.store());
-    assert!(first.contains("First run."), "{first}");
+    let first = status_json(&dir.store())["last_finished_run"].clone();
+    assert_eq!(first["first_run"], true, "{first}");
+    assert!(first["since_previous_run"].is_null(), "{first}");
 
     immunity(&dir.store(), &input);
-    let second = common::journal_report(&dir.store());
-    assert!(
-        second.starts_with(
-            "6 readers, 0 checkouts, 6 components. No servers known. \
-             Since last run: no changes."
-        ),
-        "{second}"
-    );
+    let status = status_json(&dir.store());
+    assert_eq!(common::changes(&status), common::NO_CHANGES);
+    assert_eq!(status["estate"]["components"], 6);
     assert!(rows(&dir.store(), LAST_RUN_EVENTS).is_empty());
 }
 
@@ -382,12 +378,11 @@ fn reader_that_could_not_read_its_scope_retracts_nothing() {
     let live_before = rows(&store, LIVE);
 
     immunity(&store, &dir.0.join("missing.txt"));
-    let report = common::journal_report(&store);
+    // Nothing changed that was seen, and the answer says it is not all of it.
+    assert_eq!(common::changes(&status_json(&store)), ([0; 3], 1));
     assert_eq!(rows(&store, LIVE), live_before);
     assert!(rows(&store, "SELECT 1 FROM assertion WHERE layer = 'retracted'").is_empty());
     assert!(rows(&store, LAST_RUN_EVENTS).is_empty());
-    assert!(report.contains("could not be read"), "{report}");
-    assert!(!report.contains("no changes"), "{report}");
     assert_eq!(
         rows(
             &store,
@@ -407,12 +402,8 @@ fn package_gone_from_input_moves_to_retracted_and_stays_queryable() {
     immunity(&store, &before);
     let after = without(SAMPLE, "git");
     immunity(&store, &dir.input("after.txt", &after));
-    let report = common::journal_report(&store);
+    assert_eq!(common::changes(&status_json(&store)), ([0, 0, 1], 0));
 
-    assert!(
-        report.contains("Since last run: +0 added, 0 changed, 1 removed."),
-        "{report}"
-    );
     let git = "component:machine:mac/brew/git";
     let live = rows(&store, LIVE);
     assert!(!live.iter().any(|r| r.starts_with(git)), "{live:?}");
@@ -438,12 +429,8 @@ fn version_change_is_one_changed_event() {
     immunity(&store, &dir.input("before.txt", SAMPLE));
     let after = SAMPLE.replace("\"2.47.0\"", "\"2.47.1\"");
     immunity(&store, &dir.input("after.txt", &after));
-    let report = common::journal_report(&store);
+    assert_eq!(common::changes(&status_json(&store)), ([0, 1, 0], 0));
 
-    assert!(
-        report.contains("Since last run: +0 added, 1 changed, 0 removed."),
-        "{report}"
-    );
     assert_eq!(
         rows(&store, LAST_RUN_EVENTS),
         ["changed|component:machine:mac/brew/git|has_version|2.47.0|2.47.1"]
@@ -692,7 +679,6 @@ fn a_package_homebrew_names_no_tap_for_is_not_taken_for_a_core_one_and_the_readi
         &["1.0"],
     );
     immunity(&store, &dir.input("brew2.txt", &input));
-    let report = common::journal_report(&store);
 
     assert_eq!(
         rows(
@@ -711,7 +697,6 @@ fn a_package_homebrew_names_no_tap_for_is_not_taken_for_a_core_one_and_the_readi
             .any(|r| r.starts_with("component:machine:mac/brew/git|")),
         "{live:?}"
     );
-    assert!(report.contains("1 reading was partial"), "{report}");
 }
 
 #[test]
@@ -736,8 +721,7 @@ fn brew_is_asked_for_its_machine_form_without_updating_itself_or_sending_analyti
         .arg(&absent)
         .arg("--checkouts-root")
         .arg(&absent));
-    let report = common::journal_report(&store);
-    assert!(report.contains("6 components"), "{report}");
+    assert_eq!(status_json(&store)["estate"]["components"], 6);
     assert_eq!(
         rows(
             &store,
@@ -973,7 +957,10 @@ fn under_partial_coverage_new_assertions_become_live_and_nothing_is_retracted() 
         .replace("22.7.4", "22.7.5");
     put(&shop, "package-lock.json", &next);
     immunity_home(&store, &brew, &absent);
-    let report = common::journal_report(&store);
+    // Removals are unknown while the reading is partial, and the answer says so.
+    let status = status_json(&store);
+    assert_eq!(common::changes(&status), ([1, 1, 0], 1));
+    assert_eq!(status["last_finished_run"]["readings"]["partial"], 1);
 
     let npm = "component:checkout:machine:mac/dev/shop/npm";
     let live = rows(&store, LIVE);
@@ -994,8 +981,6 @@ fn under_partial_coverage_new_assertions_become_live_and_nothing_is_retracted() 
             format!("added|{npm}/is-odd|part_of|NULL|checkout:machine:mac/dev/shop"),
         ]
     );
-    assert!(report.contains("1 reading was partial"), "{report}");
-    assert!(report.contains("removals unknown"), "{report}");
 
     let page = view(&store);
     let coverage = section(&page, "coverage");
@@ -1026,13 +1011,16 @@ fn server_file_without_end_is_a_machine_not_read_and_retracts_nothing() {
 
     put(&servers, "web-1.txt", &cut(WEB_1));
     immunity_all(&store, &brew, &servers, &absent);
-    let report = common::journal_report(&store);
+    let status = status_json(&store);
+    assert_eq!(common::changes(&status), ([0; 3], 1));
+    assert_eq!(
+        status["last_finished_run"]["readings"]["machines_unread"],
+        2
+    );
 
     assert_eq!(rows(&store, LIVE), live_before);
     assert!(rows(&store, "SELECT 1 FROM assertion WHERE layer = 'retracted'").is_empty());
     assert!(rows(&store, LAST_RUN_EVENTS).is_empty());
-    assert!(report.contains("2 machines could not be read"), "{report}");
-    assert!(!report.contains("no changes"), "{report}");
     assert_eq!(
         rows(
             &store,
@@ -1286,7 +1274,6 @@ fn without_homebrew_the_brew_reading_has_nothing_to_read_and_is_not_a_failure() 
         .arg(dir.0.join("nowhere").join("brew"))
         .arg("--servers-input")
         .arg(&absent));
-    let report = common::journal_report(&store);
 
     assert_eq!(
         rows(
@@ -1295,8 +1282,6 @@ fn without_homebrew_the_brew_reading_has_nothing_to_read_and_is_not_a_failure() 
         ),
         ["full|Homebrew is not installed on this machine"]
     );
-    assert!(report.contains("Homebrew is not installed"), "{report}");
-    assert!(!report.contains("could not be read"), "{report}");
 
     // On the page of what was read it is counted as having nothing to read, never listed among
     // the readings that were not full.
@@ -1326,7 +1311,9 @@ fn deleted_checkout_is_retracted_with_everything_inside_it_as_one_removed_event(
 
     std::fs::remove_dir_all(&shop).unwrap();
     immunity_home(&store, &brew, &absent);
-    let report = common::journal_report(&store);
+    let status = status_json(&store);
+    assert_eq!(common::changes(&status), ([0, 0, 1], 0));
+    assert_eq!(status["estate"]["checkouts"], 1);
 
     assert_eq!(
         rows(&store, LAST_RUN_EVENTS),
@@ -1351,15 +1338,10 @@ fn deleted_checkout_is_retracted_with_everything_inside_it_as_one_removed_event(
             format!("component:{id}/crates.io/serde|part_of|{id}"),
         ]
     );
-    assert!(
-        report.contains("1 checkout,") && report.contains("+0 added, 0 changed, 1 removed."),
-        "{report}"
-    );
 
     // Its readings no longer count: nothing is unknown about a place that is gone.
     immunity_home(&store, &brew, &absent);
-    let next = common::journal_report(&store);
-    assert!(next.contains("Since last run: no changes."), "{next}");
+    assert_eq!(common::changes(&status_json(&store)), common::NO_CHANGES);
     let page = view(&store);
     assert!(!section(&page, "coverage").contains(id));
 }
@@ -1388,7 +1370,9 @@ fn folder_that_cannot_be_listed_gives_a_partial_checkouts_reading_naming_it_and_
     checkout(&root, "work/new");
     let _locked = lock_mode(root.join("archive"));
     immunity_home(&store, &brew, &absent);
-    let report = common::journal_report(&store);
+    // One new checkout. What else changed is unknown twice over: the walk was partial, and the
+    // checkout in the folder it could not list was not read again.
+    assert_eq!(common::changes(&status_json(&store)), ([1, 0, 0], 2));
 
     assert_eq!(
         rows(
@@ -1406,11 +1390,6 @@ fn folder_that_cannot_be_listed_gives_a_partial_checkouts_reading_naming_it_and_
         assert!(live.contains(row), "{row} is no longer live");
     }
     assert!(live.contains(&"checkout:machine:mac/dev/work/new|located_on|machine:mac".to_string()));
-    assert!(
-        report.contains("Folders that could not be listed: dev/archive."),
-        "{report}"
-    );
-    assert!(!report.contains("no changes"), "{report}");
 }
 
 #[test]
@@ -1585,7 +1564,6 @@ fn a_kind_no_longer_read_is_set_aside_once_and_never_told_as_read_in_full_or_rem
         .unwrap();
     }
     immunity_all(&store, &brew, &servers, &absent);
-    let said = common::journal_report(&store);
     assert!(
         !rows(&store, LIVE).iter().any(|l| l.starts_with(wp)),
         "{:#?}",
@@ -1614,21 +1592,14 @@ fn a_kind_no_longer_read_is_set_aside_once_and_never_told_as_read_in_full_or_rem
             format!("retired|{wp}|part_of|{blog}|{why}"),
         ]
     );
-    assert!(
-        said.contains(
-            "No longer read by this version: wordpress core version, 2 facts set aside and not counted as removed."
-        ),
-        "{said}"
-    );
     // Said once, as what it is: not again as an autorun point no row names. The status of the
     // check counts every fact set aside, whatever reader wrote it.
-    assert!(!said.contains("what no row of its table"), "{said}");
     assert_eq!(status_json(&store)["last_finished_run"]["set_aside"], 2);
     let pages = view(&store);
     assert!(!pages.contains("wordpress-core"), "{pages}");
     // Once set aside, nothing more is written about it, and nothing more is said.
     immunity_all(&store, &brew, &servers, &absent);
-    let again = common::journal_report(&store);
+    assert_eq!(status_json(&store)["last_finished_run"]["set_aside"], 0);
     assert_eq!(rows(&store, latest).len(), 2);
     assert_eq!(
         rows(
@@ -1639,7 +1610,6 @@ fn a_kind_no_longer_read_is_set_aside_once_and_never_told_as_read_in_full_or_rem
         ["3"]
     );
     assert_eq!(rows(&store, entries).len(), 2);
-    assert!(!again.contains("No longer read"), "{again}");
     // One more fact of that kind, as a store an earlier version wrote, is told once too.
     Connection::open(&store)
         .unwrap()
@@ -1653,13 +1623,7 @@ fn a_kind_no_longer_read_is_set_aside_once_and_never_told_as_read_in_full_or_rem
         )
         .unwrap();
     immunity_all(&store, &brew, &servers, &absent);
-    let once_more = common::journal_report(&store);
-    assert!(
-        once_more.contains(
-            "No longer read by this version: wordpress core version, 1 fact set aside and not counted as removed."
-        ),
-        "{once_more}"
-    );
+    assert_eq!(status_json(&store)["last_finished_run"]["set_aside"], 1);
 }
 
 #[test]
@@ -1959,7 +1923,7 @@ fn two_traces_that_name_the_same_address_are_one_machine_and_each_reader_keeps_w
     put(&servers, "web-1.txt", WEB_1);
     let tailscale = fake(&h.dir.0.join("bin").join("tailscale"), TAILNET);
     h.run(&servers, &tailscale);
-    let report = common::journal_report(&h.store());
+    assert_eq!(common::servers(&status_json(&h.store())), [4, 3, 1]);
 
     assert_eq!(
         rows(
@@ -1993,10 +1957,6 @@ fn two_traces_that_name_the_same_address_are_one_machine_and_each_reader_keeps_w
             "machine:10.0.0.5|machine:web-1",
             "machine:build|machine:build-box"
         ]
-    );
-    assert!(
-        report.contains("4 servers known, 3 offered for the sweep, 1 read."),
-        "{report}"
     );
 
     // One machine under each of its names, as `immunity owner` lists it and the page shows it.
@@ -2505,7 +2465,7 @@ fn two_ports_on_one_address_are_two_servers_and_neither_is_the_one_on_port_22() 
         )),
     );
     h.run(&h.dir.0.join("absent"), &h.dir.0.join("no-tailscale"));
-    let report = common::journal_report(&h.store());
+    assert_eq!(common::servers(&status_json(&h.store())), [3, 1, 0]);
 
     assert_eq!(
         rows(
@@ -2514,10 +2474,6 @@ fn two_ports_on_one_address_are_two_servers_and_neither_is_the_one_on_port_22() 
              WHERE layer = 'live' AND predicate = 'same_as' ORDER BY subject"
         ),
         ["machine:gw|machine:nat.example.net"]
-    );
-    assert!(
-        report.contains("3 servers known, 1 offered for the sweep, 0 read."),
-        "{report}"
     );
 }
 
@@ -2572,7 +2528,7 @@ fn a_sweep_file_under_another_name_is_a_reading_of_the_machine_the_traces_know_b
         &with_identity("web-host", "100.64.0.5"),
     );
     h.run(&servers, &h.dir.0.join("no-tailscale"));
-    let report = common::journal_report(&h.store());
+    assert_eq!(common::servers(&status_json(&h.store())), [1, 1, 1]);
 
     assert_eq!(
         rows(&h.store(), SAME_AS),
@@ -2591,10 +2547,6 @@ fn a_sweep_file_under_another_name_is_a_reading_of_the_machine_the_traces_know_b
             "web-host.example.org|observed"
         ]
     );
-    assert!(
-        report.contains("1 server known, 1 offered for the sweep, 1 read."),
-        "{report}"
-    );
     // Tailscale that is not here has nothing to read and is no failure.
     assert_eq!(
         rows(
@@ -2603,7 +2555,6 @@ fn a_sweep_file_under_another_name_is_a_reading_of_the_machine_the_traces_know_b
         ),
         ["full|Tailscale is not installed on this machine"]
     );
-    assert!(!report.contains("ailscale"), "{report}");
 }
 
 #[test]
@@ -2620,7 +2571,7 @@ fn two_servers_that_share_only_loopback_link_local_bridge_addresses_or_a_default
         &servers,
         &dir.0.join("absent"),
     );
-    let report = common::journal_report(&dir.store());
+    assert_eq!(status_json(&dir.store())["estate"]["servers"], 2);
 
     assert!(rows(&dir.store(), SAME_AS).is_empty());
     assert_eq!(
@@ -2631,7 +2582,6 @@ fn two_servers_that_share_only_loopback_link_local_bridge_addresses_or_a_default
         ),
         ["203.0.113.10", "ubuntu", "ubuntu.example.org"]
     );
-    assert!(report.contains("2 servers known"), "{report}");
 }
 
 #[test]
@@ -2655,10 +2605,9 @@ fn one_server_swept_under_two_names_is_one_machine() {
         &servers,
         &dir.0.join("absent"),
     );
-    let report = common::journal_report(&dir.store());
+    assert_eq!(status_json(&dir.store())["estate"]["servers"], 1);
 
     assert_eq!(rows(&dir.store(), SAME_AS), ["machine:a|machine:b"]);
-    assert!(report.contains("1 server known"), "{report}");
 }
 
 #[test]
@@ -2795,10 +2744,9 @@ fn immunity_servers_and_immunity_run_count_the_same_servers() {
         .arg("--tailscale")
         .arg(&tailscale));
     h.run(&sweep, &tailscale);
-    let report = common::journal_report(&h.store());
+    assert_eq!(status_json(&h.store())["estate"]["servers"], 7);
 
     assert!(printed.contains("\n  7 servers known,"), "{printed}");
-    assert!(report.contains(" 7 servers known,"), "{report}");
     let old = printed
         .lines()
         .find(|l| l.starts_with("  old-db "))
@@ -2860,7 +2808,7 @@ fn another_users_device_known_only_from_the_tailnet_is_not_a_server_and_never_of
     let tailscale = fake(&h.dir.0.join("bin").join("tailscale"), TAILNET_SHARED);
     let printed = h.servers_with(&tailscale);
     h.run(&h.dir.0.join("absent"), &tailscale);
-    let report = common::journal_report(&h.store());
+    assert_eq!(common::servers(&status_json(&h.store())), [4, 1, 0]);
 
     assert_eq!(
         rows(&h.store(), RELATION),
@@ -2918,13 +2866,6 @@ fn another_users_device_known_only_from_the_tailnet_is_not_a_server_and_never_of
     let script = std::fs::read_to_string(h.dir.0.join("store/sweep/sweep.sh")).unwrap();
     assert_eq!(listed(&script), ["shared"]);
     // Other users' devices are counted apart from servers, never in one number of machines.
-    assert!(
-        report.contains(
-            " 4 servers known, 1 offered for the sweep, 0 read; \
-             3 other people's devices seen in the private network, not read."
-        ),
-        "{report}"
-    );
     assert_eq!(status_json(&h.store())["estate"]["other_devices"], 3);
 
     // `immunity owner` lists them apart from the servers, and so does the page beyond this Mac.
@@ -2971,7 +2912,11 @@ fn another_users_device_also_known_from_the_ssh_configuration_known_hosts_or_a_s
     let tailscale = fake(&h.dir.0.join("bin").join("tailscale"), TAILNET_SHARED);
     let printed = h.servers_with(&tailscale);
     h.run(&sweep, &tailscale);
-    let report = common::journal_report(&h.store());
+    let estate = status_json(&h.store())["estate"].clone();
+    assert_eq!(
+        (&estate["servers"], &estate["servers_offered"]),
+        (&6.into(), &1.into())
+    );
 
     let shared = printed
         .lines()
@@ -2994,10 +2939,6 @@ fn another_users_device_also_known_from_the_ssh_configuration_known_hosts_or_a_s
     assert_eq!(
         rows(&h.store(), SAME_AS),
         ["machine:shared|machine:shared-box"]
-    );
-    assert!(
-        report.contains(" 6 servers known, 1 offered for the sweep"),
-        "{report}"
     );
     let page = view(&h.store());
     let other = section(&page, "other-devices");
@@ -3025,9 +2966,8 @@ fn a_peer_whose_owner_the_status_does_not_give_is_treated_as_before() {
                                       "UserID": 3 } } }"#,
     );
     h.run(&h.dir.0.join("absent"), &unstated);
-    let report = common::journal_report(&h.store());
+    assert_eq!(status_json(&h.store())["estate"]["servers"], 2);
     assert!(rows(&h.store(), RELATION).is_empty());
-    assert!(report.contains(" 2 servers known,"), "{report}");
 
     let no_self = fake(
         &bin.join("no-self"),
@@ -3036,9 +2976,8 @@ fn a_peer_whose_owner_the_status_does_not_give_is_treated_as_before() {
                                               "TailscaleIPs": ["100.64.0.20"], "UserID": 3 } } }"#,
     );
     h.run(&h.dir.0.join("absent"), &no_self);
-    let report = common::journal_report(&h.store());
+    assert_eq!(status_json(&h.store())["estate"]["servers"], 1);
     assert!(rows(&h.store(), RELATION).is_empty());
-    assert!(report.contains(" 1 server known,"), "{report}");
 }
 
 /// `tailscale status --json` of the owner's own tailnet, cut to the fields that matter.
@@ -3084,7 +3023,7 @@ fn the_owners_phones_and_laptops_that_nothing_else_names_are_their_other_devices
     let servers = h.dir.0.join("sweep-files");
     put(&servers, "web-1.txt", "##taken_at\n1700000000\n");
     h.run(&servers, &tailscale);
-    let report = common::journal_report(&h.store());
+    assert_eq!(common::servers(&status_json(&h.store())), [4, 2, 0]);
 
     // What the tailnet says is kept as a fact of its own, not as the release name.
     assert_eq!(
@@ -3111,13 +3050,6 @@ fn the_owners_phones_and_laptops_that_nothing_else_names_are_their_other_devices
         ),
         (&4.into(), &2.into(), &0.into(), &1.into()),
         "{e}"
-    );
-    assert!(
-        report.contains(
-            " 4 servers known, 2 offered for the sweep, 0 read; \
-             2 of your other devices seen in the private network, not read."
-        ),
-        "{report}"
     );
     // Never in the server check, nor in what was not checked.
     let script = std::fs::read_to_string(h.sweep().join("sweep.sh")).unwrap();
@@ -3521,7 +3453,7 @@ fn a_bare_host_name_a_sweep_file_shares_with_an_unrelated_alias_does_not_merge_t
         &with_own("web-1", "eth0\t203.0.113.20/24"),
     );
     h.run(&servers, &h.dir.0.join("no-tailscale"));
-    let report = common::journal_report(&h.store());
+    assert_eq!(common::servers(&status_json(&h.store())), [2, 1, 1]);
 
     assert!(rows(&h.store(), SAME_AS).is_empty());
     assert_eq!(
@@ -3531,10 +3463,6 @@ fn a_bare_host_name_a_sweep_file_shares_with_an_unrelated_alias_does_not_merge_t
              AND subject = 'machine:db-1' AND predicate = 'known_as' ORDER BY object"
         ),
         ["203.0.113.20", "web-1"]
-    );
-    assert!(
-        report.contains("2 servers known, 1 offered for the sweep, 1 read."),
-        "{report}"
     );
 }
 
@@ -3553,13 +3481,9 @@ fn a_private_address_a_sweep_file_shares_with_an_unrelated_known_host_does_not_m
         &with_own("db-host", "eth0\t10.0.0.9/24"),
     );
     h.run(&servers, &h.dir.0.join("no-tailscale"));
-    let report = common::journal_report(&h.store());
+    assert_eq!(common::servers(&status_json(&h.store())), [2, 0, 1]);
 
     assert!(rows(&h.store(), SAME_AS).is_empty());
-    assert!(
-        report.contains("2 servers known, 0 offered for the sweep, 1 read."),
-        "{report}"
-    );
 }
 
 /// A tailnet peer whose name holds direction controls that would show `immunity` reversed.
@@ -3603,7 +3527,6 @@ fn a_reason_from_a_source_is_printed_escaped() {
     );
     let printed = h.servers_with(&tailscale);
     let run = h.run(&h.dir.0.join("absent"), &tailscale);
-    let report = common::journal_report(&h.store());
     let status = ok(immunity_cmd(&h.home)
         .args(["status", "--system-root", common::NO_SYSTEM_ROOT, "--store"])
         .arg(h.store()));
@@ -3619,7 +3542,6 @@ fn a_reason_from_a_source_is_printed_escaped() {
             "{what}: {text}"
         );
     }
-    assert!(!report.contains('\u{202E}'), "{report}");
     assert_eq!(
         rows(
             &h.store(),
@@ -3694,11 +3616,9 @@ fn each_tailscale_state_is_told_as_what_it_is_with_the_date_the_tailnet_was_last
     // Switched off.
     let off = state("off", "Stopped");
     h.run(&absent, &off);
-    let report = common::journal_report(&h.store());
     let printed = h.servers_with(&off);
     assert_eq!(latest(), ["none|not_given"]);
     assert_eq!(live(), ["machine:build-box", "machine:phone"]);
-    assert!(!report.contains("could not be read"), "{report}");
     assert!(
         printed.contains("Tailnet peers: not read, Tailscale is switched off on this Mac."),
         "{printed}"
@@ -4119,7 +4039,6 @@ fn a_tool_read_before_and_not_found_now_is_lost_sight_of_and_never_told_as_not_i
             .arg(&tailscale_at))
     };
     not_found(&h.home, &h.store());
-    let said = common::journal_report(&h.store());
     let latest = rows(
         &h.store(),
         "SELECT c.reader || '|' || c.completeness || '|' || c.cause || '|' || c.reason
@@ -4141,8 +4060,6 @@ fn a_tool_read_before_and_not_found_now_is_lost_sight_of_and_never_told_as_not_i
             ),
         ]
     );
-    assert!(said.contains("Homebrew was read before"), "{said}");
-    assert!(!said.contains("Homebrew is not installed"), "{said}");
     // Kept, and nothing journaled as removed.
     assert_eq!(
         (live("brew"), live("tailnet")),
@@ -4192,8 +4109,6 @@ fn a_tool_read_before_and_not_found_now_is_lost_sight_of_and_never_told_as_not_i
     std::fs::create_dir_all(&home).unwrap();
     let store = fresh.0.join("store").join("store.db");
     not_found(&home, &store);
-    let said = common::journal_report(&store);
-    assert!(said.contains("Homebrew is not installed"), "{said}");
     assert_eq!(
         rows(
             &store,
@@ -4240,12 +4155,11 @@ fn an_error_is_printed_escaped() {
     }
 }
 
-// A file or checkout below the folder may appear for other reasons, such as a read error.
-fn report_names_folder(report: &str, folder: &Path) -> bool {
-    report
-        .split(folder.to_str().unwrap())
-        .skip(1)
-        .any(|rest| !rest.starts_with('/'))
+/// What the latest check that finished says it was narrowed to (`run_narrowed`), if it was.
+fn narrowed_to(store: &Path) -> Option<String> {
+    let said = "SELECT text FROM journal WHERE entry = 'run_narrowed' AND run_id =
+                  (SELECT run_id FROM journal WHERE entry = 'run_finished' ORDER BY seq DESC LIMIT 1)";
+    rows(store, said).pop()
 }
 
 #[test]
@@ -4262,10 +4176,8 @@ fn a_run_given_another_checkouts_root_is_not_a_full_check_and_the_status_is_as_o
     let given = |root: &Path| immunity_all(&store, &brew, &absent, root);
     let folder = dir.0.join("dev");
     given(&folder);
-    assert!(report_names_folder(
-        &common::journal_report(&store),
-        &folder
-    ));
+    let to = narrowed_to(&store).expect("the run says what it did not read");
+    assert!(to.contains(folder.to_str().unwrap()), "{to}");
     let s = status_json(&store);
     assert_eq!(s["headline"], "not_checked", "{s:#}");
     assert!(s["this_mac"]["checked_at"].is_null(), "{s:#}");
@@ -4299,9 +4211,7 @@ fn a_run_given_another_checkouts_root_is_not_a_full_check_and_the_status_is_as_o
 
     // The home folder given by name is what a full check walks.
     check_output(&given(&dir.0), false);
-    let full = common::journal_report(&store);
-    assert!(!report_names_folder(&full, &folder), "{full}");
-    assert!(!report_names_folder(&full, &dir.0), "{full}");
+    assert_eq!(narrowed_to(&store), None);
     let s = status_json(&store);
     let end = s["last_finished_run"]["check"]["finished_at"]
         .as_i64()
@@ -4365,10 +4275,8 @@ fn a_walk_of_another_folder_keeps_the_failure_of_the_walk_before_it_outside_that
     };
     let before = faults();
     immunity_all(&store, &brew, &absent, &dir.0.join("dev"));
-    let report = common::journal_report(&store);
-    assert_eq!(walk(), ["partial|failed|work"], "{report}");
+    assert_eq!(walk(), ["partial|failed|work"]);
     assert_eq!(rows(&store, said), said_then);
-    assert!(!report.contains("could not be listed"), "{report}");
     assert_eq!(matching(), ["partial|failed|other/app/package-lock.json"]);
     assert_eq!(faults(), before);
     // A walk of the folder that failed reads it again and judges it.
@@ -4418,7 +4326,6 @@ fn an_explicit_checkouts_root_never_retracts_checkouts_found_by_the_home_walk() 
     let live_before = rows(&store, LIVE);
 
     immunity_all(&store, &brew, &absent, &dir.0.join("dev"));
-    let report = common::journal_report(&store);
     assert_eq!(rows(&store, LIVE), live_before);
     assert!(rows(&store, "SELECT 1 FROM assertion WHERE layer = 'retracted'").is_empty());
     assert_eq!(
@@ -4429,11 +4336,10 @@ fn an_explicit_checkouts_root_never_retracts_checkouts_found_by_the_home_walk() 
         ),
         ["partial|only the given folder was walked"]
     );
-    assert!(report.contains("0 removed"), "{report}");
 }
 
 #[test]
-fn a_standing_partial_reading_without_assertions_still_lets_the_report_say_no_changes() {
+fn a_standing_partial_reading_without_assertions_still_lets_the_status_say_no_changes() {
     // What is inside a container is never read in full and never asserted: nothing there
     // can disappear, so it must not keep the owner from hearing that nothing changed.
     let dir = Dir::new("standing");
@@ -4443,10 +4349,10 @@ fn a_standing_partial_reading_without_assertions_still_lets_the_report_say_no_ch
     put(&servers, "web-1.txt", WEB_1);
     immunity_home(&store, &brew, &servers);
     immunity_home(&store, &brew, &servers);
-    let report = common::journal_report(&store);
+    let status = status_json(&store);
+    assert_eq!(common::changes(&status), common::NO_CHANGES);
+    assert_eq!(status["last_finished_run"]["readings"]["partial"], 0);
 
-    assert!(report.contains("Since last run: no changes."), "{report}");
-    assert!(!report.contains("partial"), "{report}");
     assert_eq!(
         rows(
             &store,
@@ -4581,7 +4487,6 @@ fn a_checkout_outside_the_home_folder_is_found_through_an_agent_session_and_its_
 
     // Found without the home walk, its lockfiles are still read.
     ok(a.cmd().arg("--checkouts-root").arg(a.dir.0.join("absent")));
-    let report = common::journal_report(&a.store());
 
     let (app_id, tree_id) = (a.outside_id("app"), a.outside_id("tree"));
     assert_eq!(
@@ -4618,7 +4523,6 @@ fn a_checkout_outside_the_home_folder_is_found_through_an_agent_session_and_its_
         raw.lines().nth(line.parse::<usize>().unwrap() - 1),
         Some(format!("checkout\t{}", real.display()).as_str())
     );
-    assert!(report.contains("2 checkouts,"), "{report}");
 }
 
 #[test]
@@ -4694,7 +4598,6 @@ fn a_checkout_named_only_in_a_codex_session_compressed_or_not_is_found_and_an_ag
     );
     std::fs::write(&compressed, zstd_frame(format!("{meta}\n").as_bytes())).unwrap();
     a.run();
-    let report = common::journal_report(&a.store());
 
     let why = "sessions of Gemini CLI are not read";
     assert_eq!(a.agent_coverage(), [format!("partial|{why}")]);
@@ -4714,10 +4617,6 @@ fn a_checkout_named_only_in_a_codex_session_compressed_or_not_is_found_and_an_ag
     assert_eq!(
         item["examples_text"],
         serde_json::json!(["sessions of Gemini CLI"])
-    );
-    assert!(
-        report.contains("files this version does not understand yet"),
-        "{report}"
     );
     let (_, text, _) = status_out(&a.store(), &["--coverage"]);
     assert!(text.contains("Gemini CLI"), "{text}");
@@ -4825,7 +4724,7 @@ fn a_checkout_seen_by_both_readers_is_one_entity() {
     session(&a.sessions, "s1", &[&shop, &a.home.join("notes")]);
 
     a.run();
-    let report = common::journal_report(&a.store());
+    assert_eq!(status_json(&a.store())["estate"]["checkouts"], 1);
 
     let id = "checkout:machine:mac/dev/shop";
     assert_eq!(
@@ -4854,7 +4753,6 @@ fn a_checkout_seen_by_both_readers_is_one_entity() {
         ),
         ["1"]
     );
-    assert!(report.contains("1 checkout,"), "{report}");
 }
 
 #[test]
@@ -4870,12 +4768,14 @@ fn a_checkout_does_not_vanish_when_its_session_is_deleted() {
 
     std::fs::remove_file(file).unwrap();
     a.run();
-    let report = common::journal_report(&a.store());
+    assert_eq!(
+        common::changes(&status_json(&a.store())),
+        common::NO_CHANGES
+    );
 
     assert_eq!(rows(&a.store(), LIVE), live_before);
     assert!(rows(&a.store(), LAST_RUN_EVENTS).is_empty());
     assert_eq!(a.agent_coverage(), ["full|NULL"]);
-    assert!(report.contains("Since last run: no changes."), "{report}");
 }
 
 #[test]
@@ -4893,7 +4793,7 @@ fn a_checkout_whose_folder_is_gone_is_removed_once() {
 
     std::fs::remove_dir_all(&app).unwrap();
     a.run();
-    let report = common::journal_report(&a.store());
+    assert_eq!(common::changes(&status_json(&a.store())), ([0, 0, 1], 0));
 
     assert_eq!(
         rows(&a.store(), LAST_RUN_EVENTS),
@@ -4903,12 +4803,13 @@ fn a_checkout_whose_folder_is_gone_is_removed_once() {
         !rows(&a.store(), LIVE).iter().any(|r| r.contains(&id)),
         "something inside the deleted checkout is still live"
     );
-    assert!(report.contains("1 removed."), "{report}");
 
     a.run();
-    let next = common::journal_report(&a.store());
+    assert_eq!(
+        common::changes(&status_json(&a.store())),
+        common::NO_CHANGES
+    );
     assert!(rows(&a.store(), LAST_RUN_EVENTS).is_empty());
-    assert!(next.contains("Since last run: no changes."), "{next}");
 }
 
 #[test]
@@ -4921,7 +4822,7 @@ fn a_missing_session_folder_is_not_applicable_not_a_failure() {
     // The default place, inside a home folder that has no sessions.
     immunity_home(&store, &brew, &absent);
     immunity_home(&store, &brew, &absent);
-    let report = common::journal_report(&store);
+    assert_eq!(common::changes(&status_json(&store)), common::NO_CHANGES);
 
     assert_eq!(
         rows(
@@ -4932,8 +4833,6 @@ fn a_missing_session_folder_is_not_applicable_not_a_failure() {
         ["full|no sessions of Claude Code or Codex CLI on this machine"]
     );
     // Brew, the home walk, lockfiles, the accounts and two trust domains read here.
-    assert!(report.starts_with("6 readers,"), "{report}");
-    assert!(report.contains("Since last run: no changes."), "{report}");
 }
 
 /// What a run left that a reading of sessions can change: live facts, the run's coverage, its
@@ -5046,12 +4945,14 @@ fn a_store_whose_positions_were_deleted_reads_every_session_once_and_nothing_cha
     drop(conn);
 
     a.run();
-    let report = common::journal_report(&a.store());
+    assert_eq!(
+        common::changes(&status_json(&a.store())),
+        common::NO_CHANGES
+    );
 
     assert_eq!(rows(&a.store(), LIVE), before);
     assert!(rows(&a.store(), LAST_RUN_EVENTS).is_empty());
     assert_eq!(a.agent_coverage(), coverage);
-    assert!(report.contains("Since last run: no changes."), "{report}");
     assert_eq!(rows(&a.store(), "SELECT COUNT(*) FROM session_file"), ["1"]);
 }
 
@@ -6128,7 +6029,6 @@ fn a_session_folder_that_cannot_be_listed_is_a_failed_reading_not_an_empty_one()
     let _locked = lock_mode(a.sessions.clone());
 
     a.run();
-    let report = common::journal_report(&a.store());
 
     let coverage = a.agent_coverage();
     assert!(
@@ -6136,10 +6036,6 @@ fn a_session_folder_that_cannot_be_listed_is_a_failed_reading_not_an_empty_one()
         "{coverage:?}"
     );
     assert_eq!(rows(&a.store(), LIVE), live_before);
-    assert!(
-        report.contains("Agent sessions could not be read"),
-        "{report}"
-    );
 }
 
 impl Home {
@@ -6360,24 +6256,16 @@ fn a_retired_machine_is_not_counted_as_known_and_never_read_and_is_listed_with_i
     // retired is not, and it must not disappear either: it is shown with the statement.
     let h = Home::new("word-counts", Some(TWO_SERVERS), None);
     h.run(&h.absent(), &h.none());
-    let report = common::journal_report(&h.store());
-    assert!(
-        report.contains(" 2 servers known, 2 offered for the sweep, 0 read."),
-        "{report}"
-    );
+    assert_eq!(common::servers(&status_json(&h.store())), [2, 2, 0]);
 
     h.owner(&["old-box", "retired", "--reason", "Switched off in October"]);
     h.run(&h.absent(), &h.none());
-    let report = common::journal_report(&h.store());
+    let estate = status_json(&h.store());
+    assert_eq!(common::servers(&estate), [1, 1, 0]);
+    assert_eq!(estate["estate"]["machines_set_aside"], 1);
     let printed = h.servers();
     let page = view(&h.store());
 
-    assert!(
-        report.contains(
-            " 1 server known, 1 offered for the sweep, 0 read; 1 retired or disowned by the owner."
-        ),
-        "{report}"
-    );
     assert!(
         printed.contains(
             "\n  1 server known, 0 of them under several names, 1 offered for the sweep, \
@@ -6447,7 +6335,10 @@ fn facts_about_a_retired_machine_are_not_retracted_and_its_readings_go_on() {
 
     h.owner(&["web-1", "not-mine", "--reason", "A client's server"]);
     h.run(&servers, &h.none());
-    let report = common::journal_report(&h.store());
+    assert_eq!(
+        common::changes(&status_json(&h.store())),
+        common::NO_CHANGES
+    );
 
     assert_eq!(rows(&h.store(), LIVE), live_before);
     assert!(
@@ -6457,7 +6348,6 @@ fn facts_about_a_retired_machine_are_not_retracted_and_its_readings_go_on() {
         )
         .is_empty()
     );
-    assert!(report.contains("Since last run: no changes."), "{report}");
     assert_eq!(
         rows(
             &h.store(),
@@ -6527,12 +6417,10 @@ fn a_machine_swept_after_the_statement_is_shown_as_contradicted_counted_again_an
     assert!(!contradicted(&h));
     put(&h.sweep(), "web-new.txt", "");
     h.run(&h.sweep(), &h.none());
-    let report = common::journal_report(&h.store());
+    let status = status_json(&h.store());
+    assert_eq!(common::servers(&status), [1, 1, 0]);
+    assert_eq!(status["estate"]["machines_set_aside"], 1);
     assert!(!contradicted(&h));
-    assert!(
-        report.contains(" 1 server known, 1 offered for the sweep, 0 read; 1 retired"),
-        "{report}"
-    );
     std::fs::remove_file(h.sweep().join("web-new.txt")).unwrap();
 
     // Swept again after the statement: the same packages, a later reading.
@@ -6542,14 +6430,10 @@ fn a_machine_swept_after_the_statement_is_shown_as_contradicted_counted_again_an
         &format!("##taken_at\n{}\n{WEB_1}", made + 1),
     );
     h.run(&h.sweep(), &h.none());
-    let report = common::journal_report(&h.store());
-    assert!(
-        report.contains(
-            " 2 servers known, 1 offered for the sweep, 1 read; 1 retired or disowned by the owner. \
-             Seen alive after the owner's word: web-1."
-        ),
-        "{report}"
-    );
+    let status = status_json(&h.store());
+    assert_eq!(common::servers(&status), [2, 1, 1]);
+    assert_eq!(status["estate"]["machines_set_aside"], 1);
+    assert_eq!(seen_after_word(&status), ["web-1"]);
     let listing = h.owner(&[]);
     assert!(
         listing.contains("Contradicted ") && listing.contains("servers read containers on web-1"),
@@ -6621,11 +6505,7 @@ fn a_new_trace_after_the_statement_contradicts_it_and_a_later_statement_clears_i
         &format!("10.0.0.5 ssh-ed25519 {KEY}\n"),
     );
     h.run(&h.absent(), &h.none());
-    let report = common::journal_report(&h.store());
-    assert!(
-        report.contains("Seen alive after the owner's word: web-1."),
-        "{report}"
-    );
+    assert_eq!(seen_after_word(&status_json(&h.store())), ["web-1"]);
     assert!(
         h.owner(&[]).contains("Contradicted ")
             && h.owner(&[])
@@ -6645,12 +6525,10 @@ fn a_new_trace_after_the_statement_contradicts_it_and_a_later_statement_clears_i
         "{listing}"
     );
     h.run(&h.absent(), &h.none());
-    let report = common::journal_report(&h.store());
-    assert!(
-        report.contains(" 1 server known, 1 offered for the sweep, 0 read; 1 retired")
-            && !report.contains("Seen alive"),
-        "{report}"
-    );
+    let status = status_json(&h.store());
+    assert_eq!(common::servers(&status), [1, 1, 0]);
+    assert_eq!(status["estate"]["machines_set_aside"], 1);
+    assert!(seen_after_word(&status).is_empty(), "{status:#}");
 }
 
 #[test]
@@ -7011,12 +6889,9 @@ fn a_withdrawn_statement_restores_the_machine_and_stays_in_the_journal() {
     assert!(!page.contains("never finished"), "{page}");
 
     h.run(&h.absent(), &h.none());
-    let report = common::journal_report(&h.store());
-    assert!(
-        report.contains(" 2 servers known, 2 offered for the sweep, 0 read.")
-            && !report.contains("retired"),
-        "{report}"
-    );
+    let status = status_json(&h.store());
+    assert_eq!(common::servers(&status), [2, 2, 0]);
+    assert_eq!(status["estate"]["machines_set_aside"], 0);
 }
 
 #[test]
@@ -7262,7 +7137,6 @@ fn a_failed_visit_is_reported_with_when_and_why_next_to_the_earlier_reading_whic
     );
     let run = h.run(&servers, &h.none());
     assert!(!run.contains('\u{202E}'), "{run}");
-    let report = common::journal_report(&h.store());
 
     assert_eq!(rows(&h.store(), LIVE), live);
     assert!(
@@ -7314,17 +7188,6 @@ fn a_failed_visit_is_reported_with_when_and_why_next_to_the_earlier_reading_whic
         )
         .collect::<Vec<_>>()
     );
-    let web_said = "web-new was last read 2026-01-02 03:04 UTC; the latest visit failed 2026-01-03 04:00 UTC: ssh: connect to host web-new port 22: Operation timed out\\u{202e}.";
-    let db_said = "db-1 was never read; the latest visit failed 2026-01-03 04:00 UTC: Permission denied (publickey).";
-    assert!(
-        report.contains(web_said) && report.contains(db_said),
-        "{report}"
-    );
-    assert!(
-        !report.contains('\u{202E}') && !report.contains("host key"),
-        "{report}"
-    );
-
     let printed = h.servers();
     assert!(
         server_row(&printed, "web-new").contains(
@@ -7367,8 +7230,6 @@ fn a_failed_visit_is_reported_with_when_and_why_next_to_the_earlier_reading_whic
     // A visit that succeeds removes the failure, and nothing is said about it any more.
     std::fs::remove_file(servers.join("web-new.failed")).unwrap();
     h.run(&servers, &h.none());
-    let report = common::journal_report(&h.store());
-    assert!(!report.contains("web-new was"), "{report}");
     assert!(
         rows(&h.store(), latest).contains(&format!("machine:web-new|sweep visit|full|{taken}|"))
     );
@@ -7403,23 +7264,11 @@ fn what_a_server_said_takes_no_word_of_the_core_s_with_it_and_no_secret_or_mark_
         &format!("{failed_at}\nHost key verification failed for ?t={token}.\n"),
     );
     let run = h.run(&servers, &h.none());
-    let report = common::journal_report(&h.store());
     let (forged, mark) = (
         "\\u{5c}cut{gitleaks:github-pat 40}",
         "\\cut{gitleaks:github-pat 40}",
     );
     let advice = "Connect to this server once by hand and check its host key: the sweep never accepts a key for you.";
-    let web = format!(
-        "web-new was never read; the latest visit failed 2026-01-03 04:00 UTC: Host key verification failed for ?t={mark}. {advice}"
-    );
-    assert!(
-        report.contains(&format!(
-            "db-1 was never read; the latest visit failed 2026-01-03 04:00 UTC: it's down {forged}, password:"
-        )) && report.contains(&web)
-            && report.matches(mark).count() == 1,
-        "{report}"
-    );
-
     let printed = h.servers();
     assert!(
         server_row(&printed, "web-new").contains(&format!("?t={mark}. {advice}"))
@@ -7448,7 +7297,6 @@ fn what_a_server_said_takes_no_word_of_the_core_s_with_it_and_no_secret_or_mark_
     assert!(status.contains("Host key verification failed for ?t=\\\\cut{gitleaks:github-pat 40}"));
     for (name, out) in [
         ("run", &run),
-        ("journal", &report),
         ("servers", &printed),
         ("view", &page),
         ("status", &status),
@@ -7514,13 +7362,8 @@ exit 255",
     );
     put(&sweep, "db-1.failed", &failed);
     h.run(&sweep, &h.none());
-    let report = common::journal_report(&h.store());
     let printed = h.servers();
     let page = view(&h.store());
-    let visit = report
-        .lines()
-        .find(|line| line.contains("db-1 was never read"))
-        .unwrap_or_else(|| panic!("{report}"));
     let row = server_row(&printed, "db-1");
     let machine = machine_block(&page, "db-1");
     assert!(
@@ -7528,7 +7371,6 @@ exit 255",
         "{machine}"
     );
     for (text, date) in [
-        (visit, "2026-01-03 04:00 UTC"),
         (row.as_str(), "2026-01-03 04:00 UTC"),
         (machine.as_str(), "2026-01-03 04:00"),
     ] {
@@ -7541,7 +7383,7 @@ exit 255",
             assert!(text.contains(detail), "{text}");
         }
     }
-    for text in [&report, &printed, &page] {
+    for text in [&printed, &page] {
         for option in ["StrictHostKeyChecking", "UserKnownHostsFile", "accept-new"] {
             assert!(!text.contains(option), "{text}");
         }
@@ -7903,9 +7745,10 @@ fn a_new_catalogue_entry_is_reported_as_new_exactly_once() {
     f.run(&kev(&kev_base()));
 
     f.run(&kev(&kev_plus_one()));
-    let second = common::journal_report(&f.store());
-    // Promise 1 of the machine-readable form: `immunity status --json` says the same numbers.
-    assert_agrees(&second, &f.store());
+    assert_eq!(
+        catalogue_read(&f.store()),
+        serde_json::json!(["read", 4, 1, 0])
+    );
     let page = view(&f.store());
     // With the catalogue read and nothing else to look at, the summary says so of what was
     // read: no watcher runs, so the answer is in part and never calm.
@@ -7915,18 +7758,11 @@ fn a_new_catalogue_entry_is_reported_as_new_exactly_once() {
         "{page}"
     );
     f.run(&kev(&kev_plus_one()));
-    let third = common::journal_report(&f.store());
+    assert_eq!(
+        catalogue_read(&f.store()),
+        serde_json::json!(["read", 4, 0, 0])
+    );
 
-    assert!(
-        second
-            .contains("CISA catalogue: 4 exploited vulnerabilities, 1 new since the last reading;"),
-        "{second}"
-    );
-    assert!(
-        third
-            .contains("CISA catalogue: 4 exploited vulnerabilities, 0 new since the last reading;"),
-        "{third}"
-    );
     let added: Vec<String> = rows(&f.store(), THREAT_EVENTS)
         .into_iter()
         .filter(|r| r.starts_with("threat_added"))
@@ -7957,22 +7793,17 @@ fn a_second_run_on_an_unchanged_catalogue_reports_nothing_new_and_does_not_downl
     let threats = rows(&f.store(), THREATS);
 
     f.run_curl(&curl);
-    let second = common::journal_report(&f.store());
+    assert_eq!(
+        catalogue_read(&f.store()),
+        serde_json::json!(["unchanged", 3, 0, 0])
+    );
 
-    // Promise 1 of the machine-readable form: `immunity status --json` says the same numbers.
-    assert_agrees(&second, &f.store());
     let asked = requests(&f.dir.0);
     assert!(!asked[0].iter().any(|a| a.starts_with("If-None-Match")));
     assert!(
         asked[1].contains(&"If-None-Match: \"v1\"".to_string()),
         "{:?}",
         asked[1]
-    );
-    assert!(
-        second.contains(
-            "CISA catalogue: 3 exploited vulnerabilities, unchanged, 0 new since the last reading;"
-        ),
-        "{second}"
     );
     assert_eq!(rows(&f.store(), LAST_FEED_READING), ["unchanged|0|3"]);
     assert_eq!(rows(&f.store(), THREATS), threats);
@@ -7999,25 +7830,19 @@ fn the_first_reading_of_the_catalogue_is_a_baseline_and_not_a_flood_of_events() 
     let missing = ["--threats-input".as_ref(), missing.as_os_str()];
     f.run_with(&missing);
     f.run_with(&missing);
-    let failed_again = common::journal_report(&f.store());
-    // Promise 1 of the machine-readable form: `immunity status --json` says the same numbers.
-    assert_agrees(&failed_again, &f.store());
-    assert!(
-        failed_again.contains("the program knows no exploited vulnerability yet"),
-        "{failed_again}"
+    // Never read: no count of it is given.
+    assert_eq!(
+        catalogue_read(&f.store()),
+        serde_json::json!(["failed", null, null, null])
     );
 
     f.run(&kev(&kev_base()));
-    let report = common::journal_report(&f.store());
-    // Promise 1 of the machine-readable form: `immunity status --json` says the same numbers.
-    assert_agrees(&report, &f.store());
-
-    assert!(
-        report.contains(
-            "CISA catalogue: 3 exploited vulnerabilities, first reading, kept as the baseline;"
-        ),
-        "{report}"
+    assert_eq!(
+        catalogue_read(&f.store()),
+        serde_json::json!(["read", 3, 0, 0])
     );
+    assert_eq!(status_json(&f.store())["threats"]["first_reading"], true);
+
     assert_eq!(
         rows(&f.store(), THREAT_EVENTS),
         ["threats_first_read|NULL|NULL|3"]
@@ -8048,25 +7873,22 @@ fn a_catalogue_that_could_not_be_read_is_reported_as_not_read_and_adds_nothing_a
     );
 
     f.run_curl(&curl);
-    let report = common::journal_report(&f.store());
-
-    // Promise 1 of the machine-readable form: `immunity status --json` says the same numbers.
-    assert_agrees(&report, &f.store());
+    // What is new is unknown, what it held is counted, and why it failed is said.
+    assert_eq!(
+        catalogue_read(&f.store()),
+        serde_json::json!(["failed", 4, null, null])
+    );
+    let said = status_json(&f.store())["threats"].clone();
     assert!(
-        report.contains(
-            "CISA catalogue not read: curl failed, exit status: 6: curl: (6) Could not resolve host: www.cisa.gov; \
-             what is new is unknown, and the 4 exploited vulnerabilities it held at its last reading"
-        ),
-        "{report}"
+        said["reason_text"]
+            .as_str()
+            .unwrap()
+            .contains("curl: (6) Could not resolve host: www.cisa.gov"),
+        "{said}"
     );
     // No false calm: with no lockfile compared, the entries it held are said to be compared
     // with nothing, so whether any affects the estate is unknown.
-    assert!(
-        report.contains(
-            "are not compared with anything in this estate, so whether any of them affects it is unknown."
-        ),
-        "{report}"
-    );
+    assert_eq!(said["compared_ecosystems"], serde_json::json!([]));
     assert_eq!(rows(&f.store(), THREATS), threats);
     assert_eq!(rows(&f.store(), THREAT_EVENTS).len(), 2);
     assert_eq!(rows(&f.store(), LAST_FEED_READING), ["failed|1|NULL"]);
@@ -8082,10 +7904,9 @@ fn a_catalogue_that_could_not_be_read_is_reported_as_not_read_and_adds_nothing_a
         "--threats-input".as_ref(),
         f.dir.0.join("missing").as_os_str(),
     ]);
-    let report = common::journal_report(&f.store());
-    assert!(
-        report.contains("CISA catalogue not read: cannot read"),
-        "{report}"
+    assert_eq!(
+        catalogue_read(&f.store()),
+        serde_json::json!(["failed", 4, null, null])
     );
     assert_eq!(rows(&f.store(), THREATS), threats);
 }
@@ -8101,12 +7922,13 @@ fn an_answer_other_than_the_catalogue_or_not_modified_when_asked_is_a_failed_rea
             &format!("printf '\\n{code} \"v9\"\\n' >&2"),
         );
         f.run_curl(&curl);
-        let said = common::journal_report(&f.store());
-        assert!(
-            said.contains(&format!(
-                "CISA catalogue not read: the server answered {report}; the program knows no exploited vulnerability yet"
-            )),
-            "{said}"
+        assert_eq!(
+            catalogue_read(&f.store()),
+            serde_json::json!(["failed", null, null, null])
+        );
+        assert_eq!(
+            status_json(&f.store())["threats"]["reason_text"],
+            format!("the server answered {report}")
         );
     }
     assert!(rows(&f.store(), THREATS).is_empty());
@@ -8120,16 +7942,11 @@ fn an_entry_that_left_the_catalogue_is_recorded_as_gone_and_kept() {
     f.run(&kev(&kev_plus_one()));
 
     f.run(&kev(&kev_base()));
-    let report = common::journal_report(&f.store());
-    // Promise 1 of the machine-readable form: `immunity status --json` says the same numbers.
-    assert_agrees(&report, &f.store());
-
-    assert!(
-        report.contains(
-            "3 exploited vulnerabilities, 0 new since the last reading, 1 left the catalogue;"
-        ),
-        "{report}"
+    assert_eq!(
+        catalogue_read(&f.store()),
+        serde_json::json!(["read", 3, 0, 1])
     );
+
     assert_eq!(
         rows(&f.store(), THREATS),
         [
@@ -8153,18 +7970,17 @@ fn an_entry_that_left_the_catalogue_is_recorded_as_gone_and_kept() {
         "--threats-input".as_ref(),
         f.dir.0.join("missing").as_os_str(),
     ]);
-    let failed = common::journal_report(&f.store());
-    assert!(
-        failed.contains("the 3 exploited vulnerabilities it held at its last reading"),
-        "{failed}"
+    assert_eq!(
+        catalogue_read(&f.store()),
+        serde_json::json!(["failed", 3, null, null])
     );
-    // Promise 1 of the machine-readable form: `immunity status --json` says the same numbers.
-    assert_agrees(&failed, &f.store());
 
     // One that comes back is in the catalogue again, and that is news.
     f.run(&kev(&kev_plus_one()));
-    let back = common::journal_report(&f.store());
-    assert!(back.contains("1 new since the last reading;"), "{back}");
+    assert_eq!(
+        catalogue_read(&f.store()),
+        serde_json::json!(["read", 4, 1, 0])
+    );
     assert_eq!(rows(&f.store(), THREATS)[3], "CVE-2099-0100|0");
 }
 
@@ -8190,10 +8006,10 @@ fn a_catalogue_that_is_malformed_or_over_the_size_cap_is_a_failed_reading() {
     ];
     for (catalogue, reason) in cases {
         f.run(catalogue);
-        let report = common::journal_report(&f.store());
+        let said = status_json(&f.store())["threats"]["reason_text"].clone();
         assert!(
-            report.contains(&format!("CISA catalogue not read: {reason}")),
-            "{reason}: {report}"
+            said.as_str().unwrap().starts_with(reason),
+            "{reason}: {said}"
         );
         assert_eq!(rows(&f.store(), THREATS), threats, "{reason}");
         assert_eq!(rows(&f.store(), LAST_FEED_READING), ["failed|1|NULL"]);
@@ -8202,10 +8018,9 @@ fn a_catalogue_that_is_malformed_or_over_the_size_cap_is_a_failed_reading() {
     let at_cap = kev(&kev_base());
     let at_cap = format!("{at_cap}{}", " ".repeat(8 * 1024 * 1024 - at_cap.len()));
     f.run(&at_cap);
-    let report = common::journal_report(&f.store());
-    assert!(
-        report.contains("3 exploited vulnerabilities, 0 new"),
-        "{report}"
+    assert_eq!(
+        catalogue_read(&f.store()),
+        serde_json::json!(["read", 3, 0, 0])
     );
 }
 
@@ -8297,15 +8112,12 @@ fn catalogue_names_are_kept_as_read_and_do_not_enter_the_summary_or_pages() {
     ));
 
     let run = f.run(&kev(&list));
-    let report = common::journal_report(&f.store());
     let page = view(&f.store());
 
-    for text in [run, report] {
-        assert!(
-            !text.contains('\u{202E}') && !text.contains("<script") && !text.contains("yawetag"),
-            "{text}"
-        );
-    }
+    assert!(
+        !run.contains('\u{202E}') && !run.contains("<script") && !run.contains("yawetag"),
+        "{run}"
+    );
     // The pages list none of the catalogue's entries, so none of its text reaches them.
     assert!(!page.contains("<script>alert") && !page.contains('\u{202E}'));
     assert!(!page.contains("yawetag"), "{page}");
@@ -8403,7 +8215,8 @@ hi \tzlib1g\t1:1.3.dfsg-3.1ubuntu2.1\tzlib\t1:1.3.dfsg-3.1ubuntu2.1
 
     let removed = dpkg.replace("ii \tcurl", "rc \tcurl");
     run_servers(&dir, &[("web", &server(UBUNTU, "", "dpkg\n", &removed))]);
-    let report = common::journal_report(&dir.store());
+    // The folder for projects is not there, so what changed in projects is unknown.
+    assert_eq!(common::changes(&status_json(&dir.store())), ([0, 0, 1], 1));
     assert_eq!(
         rows(&store, components),
         [
@@ -8423,7 +8236,6 @@ hi \tzlib1g\t1:1.3.dfsg-3.1ubuntu2.1\tzlib\t1:1.3.dfsg-3.1ubuntu2.1
             "part_of|machine:web"
         ]
     );
-    assert!(report.contains("1 removed"), "{report}");
 }
 
 #[test]
@@ -9061,17 +8873,18 @@ impl Watch {
         id
     }
 
-    /// Check both output streams and the saved report of this same run.
+    /// Check both output streams of this run and every text the journal holds after it.
     fn run_without(&self, private: &[&str]) {
         let out = self.cmd().output().unwrap();
         assert!(out.status.success(), "{out:?}");
         assert!(!out.stdout.is_empty());
-        let report = common::journal_report(&self.store());
-        assert!(!report.trim().is_empty());
+        let texts = "SELECT text FROM journal WHERE text IS NOT NULL";
+        let journal = rows(&self.store(), texts).join("\n");
+        assert!(!journal.trim().is_empty());
         for (name, text) in [
             ("stdout", std::str::from_utf8(&out.stdout).unwrap()),
             ("stderr", std::str::from_utf8(&out.stderr).unwrap()),
-            ("journal", &report),
+            ("journal", &journal),
         ] {
             for value in private {
                 assert!(!text.contains(value), "{value} reached {name}");
@@ -9138,7 +8951,7 @@ fn first_read_places(store: &Path) -> Vec<String> {
     let mut places: Vec<String> = rows(
         store,
         "SELECT subject FROM journal WHERE entry = 'place_first_read'
-           AND run_id = (SELECT run_id FROM journal WHERE entry = 'report'
+           AND run_id = (SELECT run_id FROM journal WHERE entry = 'run_finished'
                          ORDER BY seq DESC LIMIT 1)",
     )
     .into_iter()
@@ -9485,9 +9298,9 @@ fn a_changed_watched_file_is_one_changed_event_and_new_changed_and_gone_files_ar
     std::os::unix::fs::symlink("profile-b", &profile).unwrap();
     let run = w.run();
     assert!(!run.contains('\u{202e}'), "{run}");
-    let report = common::journal_report(&w.store());
-    // Promise 1 of the machine-readable form: `immunity status --json` says the same numbers.
-    assert_agrees(&report, &w.store());
+    let status = status_json(&w.store());
+    assert_eq!(common::changes(&status), ([1, 2, 1], 0));
+    assert_eq!(common::places(&status), (3, Some([1, 2, 1])));
 
     let after = w.content(id);
     assert_eq!(
@@ -9501,20 +9314,7 @@ fn a_changed_watched_file_is_one_changed_event_and_new_changed_and_gone_files_ar
         )]
     );
     assert!(after[0].starts_with("sha256:") && after[0].len() == 7 + 64);
-    let line = report.lines().next().unwrap();
-    assert!(
-        line.contains("Since last run: +1 added, 2 changed, 1 removed.")
-            && line.contains(
-                "Watched places: 3 files, 1 new, 2 changed, 1 gone since the last reading."
-            ),
-        "{report}"
-    );
-    // Paths are text from the machine: named in a field of their own, never in the sentence,
-    // and with hidden characters shown escaped.
-    assert!(
-        !line.contains(".zshrc") && !line.contains("LaunchAgents"),
-        "{line}"
-    );
+    // Each is named in a field of its own, with hidden characters shown escaped.
     assert_eq!(
         watched_rows(&w.store()),
         sorted(&[
@@ -9531,9 +9331,7 @@ fn a_changed_watched_file_is_one_changed_event_and_new_changed_and_gone_files_ar
             &["changed", "shell profile", ".zshrc"],
             &["changed", "shell profile", ".profile"],
         ]),
-        "{report}"
     );
-    assert!(!report.contains('\u{202e}'));
 
     // The page of this Mac shows each file with when it was first seen and when its content
     // changed, a link retargeted among them.
@@ -9570,11 +9368,9 @@ fn a_changed_watched_file_is_one_changed_event_and_new_changed_and_gone_files_ar
     // A file that comes back is new, not changed.
     put(&agents, "com.example.old.plist", "<plist><dict/></plist>\n");
     w.run();
-    let report = common::journal_report(&w.store());
-    assert!(
-        report
-            .contains("Watched places: 4 files, 1 new, 0 changed, 0 gone since the last reading."),
-        "{report}"
+    assert_eq!(
+        common::places(&status_json(&w.store())),
+        (4, Some([1, 0, 0]))
     );
 }
 
@@ -9593,7 +9389,7 @@ fn a_watched_folder_that_cannot_be_listed_retracts_nothing_and_reports_no_change
     w.run();
     w.run();
     let live = rows(&w.store(), LIVE);
-    let unchanged = |report: &str| {
+    let unchanged = || {
         assert_eq!(rows(&w.store(), LIVE), live);
         assert!(
             rows(
@@ -9603,11 +9399,12 @@ fn a_watched_folder_that_cannot_be_listed_retracts_nothing_and_reports_no_change
             .is_empty()
         );
         assert!(rows(&w.store(), LAST_RUN_EVENTS).is_empty());
-        assert!(
-            report.contains("changes unknown where nothing was read")
-                && !report.contains("no changes"),
-            "{report}"
-        );
+        // Nothing seen to change, and the answer says that not all of it is known.
+        let status = status_json(&w.store());
+        assert_eq!(common::places(&status).1, Some([0; 3]));
+        let (seen, unknown) = common::changes(&status);
+        assert_eq!(seen, [0; 3]);
+        assert_ne!(unknown, 0);
     };
 
     put(
@@ -9620,8 +9417,7 @@ fn a_watched_folder_that_cannot_be_listed_retracts_nothing_and_reports_no_change
     let agents = w.home().join("Library/LaunchAgents");
     let _agents = list_only(agents);
     let run = w.run();
-    let report = common::journal_report(&w.store());
-    unchanged(&report);
+    unchanged();
     let denied = "Permission denied (os error 13)";
     assert_eq!(
         w.coverage("machine:mac", "launch agents and daemons"),
@@ -9629,12 +9425,15 @@ fn a_watched_folder_that_cannot_be_listed_retracts_nothing_and_reports_no_change
             "partial|could not be read: Library/LaunchAgents/com.example.a.plist ({denied}); /Library/LaunchDaemons ({denied})"
         )]
     );
-    assert!(
-        // The kinds of the rows read here follow, each named: with no checkout, those of each
-        // checkout read nothing.
-        report.contains("0 new, 0 changed, 0 gone since the last reading; not read in full: launch agents and daemons (partial), programs that launch agents, daemons and login hooks run (nothing read), editor tasks set to run when a checkout's folder is opened (nothing read), "),
-        "{report}"
-    );
+    // What a kind rests on that was not read is not read either, nor is a kind of each checkout
+    // where there is no checkout.
+    for kind in [
+        "programs that launch agents, daemons and login hooks run",
+        "editor tasks set to run when a checkout's folder is opened",
+    ] {
+        let coverage = w.coverage("machine:mac", kind);
+        assert!(coverage[0].starts_with("none|"), "{kind}: {coverage:?}");
+    }
     // Each place not read is named with why where a fault is said: on a fault line of the
     // status, which the run prints too, and among the faults of the full account.
     let (_, text, _) = status_out_at(&w.store(), &w.sys, &[]);
@@ -9654,21 +9453,16 @@ fn a_watched_folder_that_cannot_be_listed_retracts_nothing_and_reports_no_change
         }
         assert!(faults.contains(&format!("{place} ({denied})")), "{whole}");
     }
-    assert!(watched_rows(&w.store()).is_empty(), "{report}");
+    assert!(watched_rows(&w.store()).is_empty());
 
     // Nothing of a kind could be read: the reading read nothing.
     let ssh = lock_mode(w.home().join(".ssh"));
     w.run();
-    let report = common::journal_report(&w.store());
-    unchanged(&report);
+    unchanged();
     let coverage = w.coverage("machine:mac", "ssh access files");
     assert!(
         coverage[0].starts_with(&format!("none|could not be read: .ssh/config ({denied}); ")),
         "{coverage:?}"
-    );
-    assert!(
-        report.contains("not read in full: launch agents and daemons (partial), ssh access files (nothing read), programs that launch agents, daemons and login hooks run (nothing read), "),
-        "{report}"
     );
     // Something of the kind could be read: the reading is partial.
     put(&w.sys, "etc/ssh/ssh_config", "Host *\n");
@@ -9680,8 +9474,8 @@ fn a_watched_folder_that_cannot_be_listed_retracts_nothing_and_reports_no_change
 
     // Readable again, the change is seen.
     w.run();
-    let report = common::journal_report(&w.store());
-    assert!(report.contains("0 new, 1 changed, 0 gone"), "{report}");
+    let status = status_json(&w.store());
+    assert_eq!(common::places(&status).1, Some([0, 1, 0]));
 }
 
 #[test]
@@ -9705,7 +9499,9 @@ fn a_watched_file_that_cannot_be_read_is_never_unchanged_and_never_gone() {
     let fresh = put(w.home(), ".zlogout", "clear\n");
     let locked = (lock_mode(profile.clone()), lock_mode(fresh.clone()));
     w.run();
-    let report = common::journal_report(&w.store());
+    let status = status_json(&w.store());
+    assert_eq!(common::places(&status), (5, Some([1, 1, 0])));
+    assert_eq!(status["watched"]["content_not_read"], 3);
     let events: Vec<String> = rows(&w.store(), LAST_RUN_EVENTS)
         .into_iter()
         .filter(|e| !e.contains(".zlogout"))
@@ -9741,10 +9537,6 @@ fn a_watched_file_that_cannot_be_read_is_never_unchanged_and_never_gone() {
             {"what": "watched file over the size cap", "what_text": null, "where_count": 1}
         ])
     );
-    assert!(
-        report.contains("5 files, 1 new, 1 changed, 0 gone since the last reading; not read in full: the content of 3 files."),
-        "{report}"
-    );
     // The raw copy says the file was not read, and the view lists the readings that failed.
     let raw = std::fs::read_dir(w.home().join("raw"))
         .unwrap()
@@ -9762,19 +9554,17 @@ fn a_watched_file_that_cannot_be_read_is_never_unchanged_and_never_gone() {
 
     // Still not read: nothing is named as read for the first time.
     w.run();
-    let printed = common::journal_report(&w.store());
-    assert!(first_read_places(&w.store()).is_empty(), "{printed}");
+    assert!(first_read_places(&w.store()).is_empty());
 
     // Readable again: the change made while it could not be read is seen, and a file never
     // read before is not taken for a change, and is named as read for the first time.
     drop(locked);
     w.run();
-    let printed = common::journal_report(&w.store());
-    assert!(
-        printed.contains("5 files, 0 new, 1 changed, 0 gone"),
-        "{printed}"
+    assert_eq!(
+        common::places(&status_json(&w.store())),
+        (5, Some([0, 1, 0]))
     );
-    assert_eq!(first_read_places(&w.store()), [".zlogout"], "{printed}");
+    assert_eq!(first_read_places(&w.store()), [".zlogout"]);
 }
 
 #[test]
@@ -9872,7 +9662,6 @@ fn a_checkout_that_is_gone_takes_its_hooks_with_it() {
     let solo = checkout(w.home(), "dev/solo");
     put(&solo, ".git/hooks/commit-msg", "#!/bin/sh\n");
     w.run();
-    let report = common::journal_report(&w.store());
     let shop_id = "checkout:machine:mac/dev/shop";
     let hook = |name: &str| format!("file:machine:mac/dev/shop/.git/hooks/{name}");
     assert_eq!(
@@ -9907,10 +9696,6 @@ fn a_checkout_that_is_gone_takes_its_hooks_with_it() {
         w.coverage("checkout:machine:mac/dev/locked", hooks),
         ["none|could not be read: dev/locked/.git/hooks (Permission denied (os error 13))"]
     );
-    assert!(
-        report.contains("not read in full: hooks in 2 checkouts (nothing read)."),
-        "{report}"
-    );
     // A checkout's hooks read in full, here with none to read, are not listed among what was not
     // read; those that could not be read are.
     let page = view_at(&w.store(), &w.sys);
@@ -9921,12 +9706,11 @@ fn a_checkout_that_is_gone_takes_its_hooks_with_it() {
     std::fs::remove_file(shop.join(".git/hooks/post-merge")).unwrap();
     std::fs::remove_file(solo.join(".git/hooks/commit-msg")).unwrap();
     w.run();
-    let report = common::journal_report(&w.store());
-    assert!(report.contains("0 new, 0 changed, 2 gone"), "{report}");
+    assert_eq!(common::places(&status_json(&w.store())).1, Some([0, 0, 2]));
 
     std::fs::remove_dir_all(&shop).unwrap();
     w.run();
-    let report = common::journal_report(&w.store());
+    assert_eq!(common::places(&status_json(&w.store())), (0, Some([0; 3])));
     // Its hooks leave with it and are no event of their own; that it held a hooks folder
     // leaves the list of which checkout holds which way a project runs code by itself.
     assert_eq!(
@@ -9952,11 +9736,6 @@ fn a_checkout_that_is_gone_takes_its_hooks_with_it() {
         "something read inside the deleted checkout is still live"
     );
     assert!(w.content(&hook("pre-commit")).is_empty());
-    assert!(
-        report
-            .contains("Watched places: 0 files, 0 new, 0 changed, 0 gone since the last reading;"),
-        "{report}"
-    );
 }
 
 #[test]
@@ -9989,19 +9768,13 @@ fn the_first_reading_of_watched_places_counts_nothing_as_new() {
         "Host *\n  ServerAliveInterval 60\n",
     );
     w.run();
-    let report = common::journal_report(&w.store());
-    // Promise 1 of the machine-readable form: `immunity status --json` says the same numbers.
-    assert_agrees(&report, &w.store());
+    let status = status_json(&w.store());
+    assert_eq!(common::changes(&status), common::NO_CHANGES);
+    assert_eq!(common::places(&status), (3, None));
     // Nothing is counted as new. This Mac's own places are the baseline without a word, as no
     // earlier version read them; a checkout's hooks are told, as a project may be reached later.
     assert_eq!(first_read_places(&w.store()), ["dev/app"]);
-    assert!(watched_rows(&w.store()).is_empty(), "{report}");
-    assert!(
-        report.contains(
-            "Since last run: no changes. Watched places: 3 files, first reading, kept as the baseline."
-        ),
-        "{report}"
-    );
+    assert!(watched_rows(&w.store()).is_empty());
     // The journal still records what was found.
     let found: std::collections::BTreeSet<String> = rows(&w.store(), LAST_RUN_EVENTS)
         .iter()
@@ -10021,23 +9794,18 @@ fn the_first_hook_planted_in_a_checkout_the_store_already_held_is_new_and_named(
     put(&app, ".git/hooks/pre-push.sample", "#!/bin/sh\n");
     w.run();
     w.run();
-    let quiet = common::journal_report(&w.store());
-    assert!(quiet.contains("Since last run: no changes."), "{quiet}");
+    assert_eq!(
+        common::changes(&status_json(&w.store())),
+        common::NO_CHANGES
+    );
 
     put(&app, ".git/hooks/post-checkout", "#!/bin/sh\n");
     let fresh = checkout(w.home(), "dev/fresh");
     put(&fresh, ".git/hooks/pre-commit", "#!/bin/sh\n");
     w.run();
-    let report = common::journal_report(&w.store());
-    // Promise 1 of the machine-readable form: `immunity status --json` says the same numbers.
-    assert_agrees(&report, &w.store());
-    assert!(
-        report.contains("Since last run: +3 added, 0 changed, 0 removed.")
-            && report.contains(
-                "Watched places: 2 files, 2 new, 0 changed, 0 gone since the last reading."
-            ),
-        "{report}"
-    );
+    let status = status_json(&w.store());
+    assert_eq!(common::changes(&status), ([3, 0, 0], 0));
+    assert_eq!(common::places(&status), (2, Some([2, 0, 0])));
     assert_eq!(
         watched_rows(&w.store()),
         sorted(&[
@@ -10047,15 +9815,9 @@ fn the_first_hook_planted_in_a_checkout_the_store_already_held_is_new_and_named(
     );
 
     w.run();
-    let again = common::journal_report(&w.store());
-    // Promise 1 of the machine-readable form: `immunity status --json` says the same numbers.
-    assert_agrees(&again, &w.store());
-    assert!(
-        again.contains(
-            "Since last run: no changes. Watched places: 2 files, 0 new, 0 changed, 0 gone"
-        ),
-        "{again}"
-    );
+    let status = status_json(&w.store());
+    assert_eq!(common::changes(&status), common::NO_CHANGES);
+    assert_eq!(common::places(&status), (2, Some([0; 3])));
 }
 
 #[test]
@@ -10073,11 +9835,9 @@ fn a_watched_place_that_appears_after_the_first_reading_is_new_and_named() {
     put(w.home(), ".ssh/rc", "xauth add\n");
     put(w.home(), ".zshenv", "export LANG=C\n");
     w.run();
-    let report = common::journal_report(&w.store());
-    assert!(
-        report
-            .contains("Watched places: 3 files, 3 new, 0 changed, 0 gone since the last reading."),
-        "{report}"
+    assert_eq!(
+        common::places(&status_json(&w.store())),
+        (3, Some([3, 0, 0]))
     );
     assert_eq!(
         watched_rows(&w.store()),
@@ -10185,21 +9945,11 @@ fn a_second_run_on_unchanged_watched_places_reports_no_changes() {
     put(&shop, ".git/hooks/pre-commit", "#!/bin/sh\n");
     std::os::unix::fs::symlink("nowhere", w.home().join(".profile")).unwrap();
     w.run();
-    let first = common::journal_report(&w.store());
-    assert!(
-        first.contains("Watched places: 9 files, first reading, kept as the baseline."),
-        "{first}"
-    );
+    assert_eq!(common::places(&status_json(&w.store())), (9, None));
     w.run();
-    let second = common::journal_report(&w.store());
-    assert!(
-        second.starts_with("7 readers,")
-            && second.contains(
-                "Since last run: no changes. Watched places: 9 files, 0 new, 0 changed, 0 gone since the last reading."
-            ),
-        "{second}"
-    );
-    assert_eq!(second.lines().count(), 1, "{second}");
+    let status = status_json(&w.store());
+    assert_eq!(common::changes(&status), common::NO_CHANGES);
+    assert_eq!(common::places(&status), (9, Some([0; 3])));
     assert!(rows(&w.store(), LAST_RUN_EVENTS).is_empty());
     // A system place is named by its path from `/`, whatever root it was read under.
     assert_eq!(w.content("file:machine:mac//etc/zshrc").len(), 1);
@@ -10443,7 +10193,7 @@ fn a_place_a_new_version_starts_to_read_on_a_checked_store_is_its_silent_baselin
         &format!(
             "SELECT DISTINCT subject, text FROM journal WHERE entry = 'added'
                AND predicate = 'watched_as' AND kind IN {kinds}
-               AND run_id = (SELECT run_id FROM journal WHERE entry = 'report'
+               AND run_id = (SELECT run_id FROM journal WHERE entry = 'run_finished'
                              ORDER BY seq DESC LIMIT 1)
              ORDER BY subject"
         ),
@@ -10832,14 +10582,13 @@ fn a_login_window_preferences_file_that_is_not_read_never_reads_as_holding_no_ho
         .join("Library/Preferences/com.apple.loginwindow.plist");
     std::fs::write(&file, "\u{0}\u{1} not a property list").unwrap();
     w.run();
-    let report = common::journal_report(&w.store());
+    assert_eq!(common::places(&status_json(&w.store())).1, Some([0; 3]));
     assert_eq!(
         w.coverage("machine:mac", LOGIN_HOOK_KIND),
         [
             "none|could not be read: Library/Preferences/com.apple.loginwindow.plist (not a property list macOS can read)"
         ]
     );
-    assert!(report.contains("0 new, 0 changed, 0 gone"), "{report}");
     let lost = needs_findings(&w.store());
     assert_eq!(
         lost.iter().map(|f| f.1.as_str()).collect::<Vec<_>>(),
@@ -10973,23 +10722,6 @@ fn a_login_window_preferences_file_linked_into_documents_is_not_followed_and_tha
     assert!(coverage[0].contains("Documents"), "{coverage:?}");
 }
 
-#[test]
-fn a_watched_place_that_could_not_be_read_still_counts_its_reader() {
-    // "N readers" counts readers that had something to read, as a failed brew does.
-    let w = Watch::new("watched-reader");
-    w.run();
-    let before = common::journal_report(&w.store());
-    put(
-        w.home(),
-        "dev/tree/.git",
-        "gitdir: /invented/repo/.git/worktrees/tree\n",
-    );
-    w.run();
-    let after = common::journal_report(&w.store());
-    let readers = |line: &str| line.split(' ').next().unwrap().parse::<usize>().unwrap();
-    assert_eq!(readers(&after), readers(&before) + 1, "{before}\n{after}");
-}
-
 // The machine-readable form: `immunity status --json` and `immunity run --json`.
 
 /// `immunity status` on this store, with these arguments, as its exit code, stdout and stderr.
@@ -11012,6 +10744,19 @@ fn status_out_at(store: &Path, root: &Path, args: &[&str]) -> (Option<i32>, Stri
         String::from_utf8(out.stdout).unwrap(),
         String::from_utf8(out.stderr).unwrap(),
     )
+}
+
+/// The latest reading of the catalogue as the status gives it: how it went, how many entries it
+/// holds, how many are new and how many left it.
+fn catalogue_read(store: &Path) -> serde_json::Value {
+    let t = status_json(store)["threats"].clone();
+    serde_json::json!([t["outcome"], t["entries"], t["new"], t["gone"]])
+}
+
+/// The machines the person set aside that were seen alive after it.
+fn seen_after_word(status: &serde_json::Value) -> Vec<String> {
+    let seen = &status["estate"]["machines_seen_after_owner_word_text"];
+    serde_json::from_value(seen.clone()).unwrap()
 }
 
 /// The contract's `Status` that `immunity status --json` gives, which must answer. Every store a
@@ -11076,159 +10821,11 @@ fn counted(n: &serde_json::Value, one: &str, many: &str) -> String {
     format!("{grouped} {}", if n == 1 { one } else { many })
 }
 
-/// Promise of the machine-readable form: `immunity status --json` after a run says the numbers its
-/// report line said, because both are read from the store by one piece of code.
-fn assert_agrees(line: &str, store: &Path) {
-    let r = status_json(store);
-    // The one number the report line, `immunity status`, the app and the page all show.
-    let needs = &r["needs_a_look"]["total"];
-    let needs_said = if needs == 0 {
-        "Nothing needs a look.".to_string()
-    } else {
-        format!("{} a look, ", counted(needs, "thing needs", "things need"))
-    };
-    assert!(line.contains(&needs_said), "{needs_said}\n{line}");
-    let (e, f, w, t) = (
-        &r["estate"],
-        &r["last_finished_run"],
-        &r["watched"],
-        &r["threats"],
-    );
-    // Servers and other devices are counted apart, never as one number of machines.
-    let mut said = vec![format!(
-        "{}, {}.",
-        counted(&e["checkouts"], "checkout", "checkouts"),
-        counted(&e["components"], "component", "components")
-    )];
-    let servers = if e["servers"] == 0 {
-        " No servers known".to_string()
-    } else {
-        format!(
-            " {} known, {} offered for the sweep, {} read",
-            counted(&e["servers"], "server", "servers"),
-            e["servers_offered"],
-            e["servers_read"]
-        )
-    };
-    said.push(servers);
-    if e["other_devices"] != 0 {
-        said.push(format!(
-            "; {} seen in the private network, not read",
-            counted(&e["other_devices"], "other device", "other devices")
-        ));
-    }
-    assert!(
-        !line.contains(" machines, ") && !line.contains(" machine, "),
-        "{line}"
-    );
-    let gaps = [
-        (
-            "machines_unread",
-            "machine",
-            "machines",
-            " could not be read",
-        ),
-        ("partial", "reading was", "readings were", " partial"),
-        ("failed", "reading read", "readings read", " nothing"),
-        (
-            "not_repeated",
-            "earlier reading was",
-            "earlier readings were",
-            " not repeated",
-        ),
-    ];
-    for (key, one, many, rest) in gaps {
-        let n = &f["readings"][key];
-        if n != 0 {
-            said.push(format!("{}{rest}", counted(n, one, many)));
-        }
-    }
-    if f["first_run"] == true {
-        assert!(f["since_previous_run"].is_null());
-        said.push("First run.".to_string());
-    } else {
-        let s = &f["since_previous_run"];
-        let counts = format!(
-            "+{} added, {} changed, {} removed",
-            s["added"], s["changed"], s["removed"]
-        );
-        let unknown: Vec<&str> = f["unknown"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|u| u.as_str().unwrap())
-            .collect();
-        said.push(if !unknown.is_empty() {
-            format!("Since last run: {counts}; {}.", unknown.join(", "))
-        } else if s["added"] == 0 && s["changed"] == 0 && s["removed"] == 0 {
-            "Since last run: no changes.".to_string()
-        } else {
-            format!("Since last run: {counts}.")
-        });
-    }
-    let files = counted(&w["files"], "file", "files");
-    let since = &w["since_last_reading"];
-    said.push(if w["first_reading"] == true {
-        // Nothing to compare with: absent, never zeros.
-        assert!(since.is_null(), "{since}");
-        format!("Watched places: {files}, first reading, kept as the baseline")
-    } else {
-        format!(
-            "Watched places: {files}, {} new, {} changed, {} gone since the last reading",
-            since["new"], since["changed"], since["gone"]
-        )
-    });
-    let held =
-        |n: &serde_json::Value| counted(n, "exploited vulnerability", "exploited vulnerabilities");
-    match t["outcome"].as_str().unwrap() {
-        "read" if t["first_reading"] == true => said.push(format!(
-            "CISA catalogue: {}, first reading, kept as the baseline;",
-            held(&t["entries"])
-        )),
-        "read" => {
-            said.push(format!(
-                "CISA catalogue: {}, {} new since the last reading",
-                held(&t["entries"]),
-                t["new"]
-            ));
-            if t["gone"] != 0 {
-                said.push(format!(", {} left the catalogue;", t["gone"]));
-            }
-        }
-        "unchanged" => said.push(format!(
-            "CISA catalogue: {}, unchanged, 0 new since the last reading;",
-            held(&t["entries"])
-        )),
-        "failed" => {
-            // A reason over the field's cap ends in "…", where the line may say more: a long
-            // TMPDIR makes the path in it long.
-            let reason = t["reason_text"].as_str().unwrap();
-            said.push(match reason.strip_suffix('…') {
-                Some(cut) => format!("CISA catalogue not read: {cut}"),
-                None => format!("CISA catalogue not read: {reason};"),
-            });
-            assert!(t["new"].is_null() && t["gone"].is_null(), "{t}");
-            said.push(if t["entries"].is_null() {
-                "the program knows no exploited vulnerability yet".to_string()
-            } else {
-                format!("the {} it held at its last reading", held(&t["entries"]))
-            });
-        }
-        other => panic!("{other}"),
-    }
-    for s in said {
-        assert!(
-            line.contains(&s),
-            "the line does not say {s:?}:\n{line}\n{r:#}"
-        );
-    }
-}
-
 #[test]
-fn the_report_line_and_status_json_say_the_same_numbers_and_run_json_is_that_answer() {
-    // The journal report, `immunity status --json` after it and
-    // `immunity run --json` count by one piece of code, so they cannot disagree; the numbers of a
-    // run are read back from what it wrote, the baseline of watched places included.
+fn status_json_counts_each_change_of_a_run_once_and_run_json_is_that_answer() {
+    // `immunity status --json` and `immunity run --json` count by one piece of code, so they
+    // cannot disagree; the numbers of a run are read back from what it wrote, the baseline of
+    // watched places included.
     let w = Watch::new("json-agrees");
     let shop = checkout(w.home(), "dev/shop");
     put(&shop, ".git/hooks/pre-commit", "#!/bin/sh\n");
@@ -11246,8 +10843,11 @@ fn the_report_line_and_status_json_say_the_same_numbers_and_run_json_is_that_ans
         cmd
     };
     ok(&mut with_kev(&w));
-    let first = common::journal_report(&w.store());
-    assert_agrees(first.lines().next().unwrap(), &w.store());
+    let first = status_json_at(&w.store(), &w.sys);
+    assert_eq!(first["last_finished_run"]["first_run"], true);
+    assert!(first["last_finished_run"]["since_previous_run"].is_null());
+    assert_eq!(common::places(&first).1, None);
+    assert_eq!(first["threats"]["first_reading"], true);
 
     // Every kind of change at once, and a checkout cloned with a hook.
     put(w.home(), ".zshrc", "bindkey -v\n");
@@ -11265,19 +10865,16 @@ fn the_report_line_and_status_json_say_the_same_numbers_and_run_json_is_that_ans
     );
     put(w.home(), "kev.json", &kev(&kev_plus_one()));
     ok(&mut with_kev(&w));
-    let report = common::journal_report(&w.store());
-    let line = report.lines().next().unwrap();
-    assert_agrees(line, &w.store());
     let r = status_json_at(&w.store(), &w.sys);
     assert_eq!(
         r["watched"]["since_last_reading"],
         serde_json::json!({"new": 2, "changed": 2, "gone": 1}),
-        "{line}"
+        "{r:#}"
     );
     // The fresh checkout, its hook and the new launch agent: three additions.
     assert_eq!(
         r["last_finished_run"]["since_previous_run"]["added"], 3,
-        "{line}"
+        "{r:#}"
     );
     assert_eq!(r["threats"]["new"], 1);
 
@@ -12063,7 +11660,7 @@ fn unknown_is_never_given_as_zero_or_full() {
         .arg(fresh.0.join("absent")));
     common::rewrite_journal(
         &fresh.store(),
-        "DELETE FROM journal WHERE entry IN ('run_finished', 'report')",
+        "DELETE FROM journal WHERE entry = 'run_finished'",
     );
     let r = status_json(&fresh.store());
     assert!(r["last_run"]["finished_at"].is_null(), "{r}");
@@ -12104,7 +11701,7 @@ fn problem_groups(r: &serde_json::Value) -> Vec<String> {
 }
 
 #[test]
-fn a_lockfile_of_a_kind_without_a_reader_is_named_as_such_by_status_and_the_report() {
+fn a_lockfile_of_a_kind_without_a_reader_is_named_as_such_by_the_status_after_every_check() {
     // A lockfile this build cannot read is not a reading that failed: the build has no reader
     // for it. What the build cannot judge on this estate is part of every report, and
     // `immunity status` names it, with how many places hold it. Saying so is not a change: a second
@@ -12120,10 +11717,7 @@ fn a_lockfile_of_a_kind_without_a_reader_is_named_as_such_by_status_and_the_repo
         put(&shop, "Gemfile.lock", "version = 1\n");
     }
     let (brew, absent) = (dir.input("brew.txt", SAMPLE), dir.0.join("absent"));
-    let said = " Limits of this version: files this version does not understand yet,";
     immunity_home(&store, &brew, &absent);
-    let first = common::journal_report(&store);
-    assert!(first.contains(said), "{first}");
     // For a person, one item wherever they were found, with how many kinds, each by the name
     // the owner knows it by, and said to be a limit of this version.
     let r = status_json(&store);
@@ -12199,13 +11793,11 @@ fn a_lockfile_of_a_kind_without_a_reader_is_named_as_such_by_status_and_the_repo
     assert!(!this_mac.contains("id=\"not-understood\""), "{this_mac}");
 
     immunity_home(&store, &brew, &absent);
-    let second = common::journal_report(&store);
+    let r = status_json(&store);
+    assert_eq!(common::changes(&r), ([0; 3], 1));
     assert!(
-        second.contains(
-            " Since last run: +0 added, 0 changed, 0 removed; \
-             removals unknown where a reading was partial. "
-        ) && second.contains(said),
-        "{second}"
+        (r["not_covered"].as_array().unwrap().iter()).any(|u| u["id"] == "not-understood"),
+        "{r:#}"
     );
 
     // A kind no longer found is no longer named.
@@ -12418,10 +12010,11 @@ fn text_from_a_source_is_only_in_text_fields_shown_escaped_and_whole() {
         "<plist><dict/></plist>\n",
     );
     let printed = w.run();
-    for text in [printed, common::journal_report(&w.store())] {
-        assert!(!text.lines().next().unwrap().contains(said));
-        assert!(!text.contains(['\u{1b}', '\u{7}', '\u{202e}']), "{text:?}");
-    }
+    assert!(!printed.lines().next().unwrap().contains(said));
+    assert!(
+        !printed.contains(['\u{1b}', '\u{7}', '\u{202e}']),
+        "{printed:?}"
+    );
 
     let (code, stdout, _) = status_out_at(&w.store(), &w.sys, &["--json"]);
     assert_eq!(code, Some(0));
@@ -13736,7 +13329,7 @@ fn accounts_journaled(w: &Watch) -> Vec<String> {
         &w.store(),
         "SELECT entry || ' ' || subject || ' ' || predicate FROM journal
           WHERE reader = 'accounts' AND entry IN ('added', 'changed', 'removed')
-            AND run_id = (SELECT run_id FROM journal WHERE entry = 'report'
+            AND run_id = (SELECT run_id FROM journal WHERE entry = 'run_finished'
                           ORDER BY seq DESC LIMIT 1)
           ORDER BY seq",
     )
@@ -14494,7 +14087,7 @@ fn a_change_in_a_watched_place_stays_open_through_quiet_runs_and_is_the_number_t
         rows(
             &store,
             "SELECT subject FROM journal WHERE entry = 'finding_raised'
-           AND run_id = (SELECT run_id FROM journal WHERE entry = 'report'
+           AND run_id = (SELECT run_id FROM journal WHERE entry = 'run_finished'
                          ORDER BY seq DESC LIMIT 1)",
         )
     };
@@ -14795,12 +14388,8 @@ fn the_same_file_changing_again_is_one_open_finding_seen_later() {
     common::step_back(&w.store(), 10);
     put(w.home(), ".zshrc", "export A=3\n");
     w.run();
-    let report = common::journal_report(&w.store());
     // The threat list, not downloaded in tests, is not covered and not a thing to look at.
-    assert!(
-        report.contains(" 1 thing needs a look, none new in this run."),
-        "{report}"
-    );
+    assert_eq!(status_json(&w.store())["needs_a_look"]["total"], 1);
     let open = open_findings(&w.store(), &[]);
     assert_eq!(open.len(), 1, "{open:?}");
     assert_eq!(open[0].1, "watched.shell-profile");
@@ -14840,7 +14429,7 @@ fn seen_closes_a_finding_and_a_later_change_opens_a_new_one() {
     answer(&w.store(), &[&first, "seen"]);
     assert!(needs_findings(&w.store()).is_empty());
     w.run();
-    assert!(common::journal_report(&w.store()).contains(" Nothing needs a look."));
+    assert!(needs_findings(&w.store()).is_empty());
     let all = open_findings(&w.store(), &["--all"]);
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].2, "seen");
@@ -14964,7 +14553,6 @@ fn expected_hides_a_finding_until_its_end_and_only_a_change_after_the_mark_opens
     // The quiet one opens again, under its id, when the thing happens again.
     put(w.home(), ".zlogin", "export B=3\n");
     w.run();
-    assert!(common::journal_report(&w.store()).contains(", 1 new in this run."));
     let ids: Vec<String> = needs_findings(&w.store())
         .into_iter()
         .map(|f| f.0)
@@ -15720,9 +15308,6 @@ fn what_needs_a_look_is_listed_up_to_fifty_with_its_total() {
         );
     }
     w.run();
-    assert!(
-        common::journal_report(&w.store()).contains(" 51 things need a look, 51 new in this run.")
-    );
     let r = status_json_at(&w.store(), &w.sys);
     assert_eq!(looks(&r).as_array().unwrap().len(), 50);
     assert_eq!(r["needs_a_look"]["total"], 51);
@@ -19164,10 +18749,8 @@ fn only_confirmed_agent_checkouts_get_lockfile_coverage_and_a_narrowed_check_sti
 
         compare_agent_store_tables(&gated_store, &ungated_store);
         for store in [&gated_store, &ungated_store] {
-            assert!(report_names_folder(
-                &common::journal_report(store),
-                &a.home.join("dev")
-            ));
+            let to = narrowed_to(store).expect("the run says what it did not read");
+            assert!(to.contains(a.home.join("dev").to_str().unwrap()), "{to}");
             let status = status_json(store);
             assert_eq!(status["headline"], "not_checked", "{status}");
             assert!(status["this_mac"]["checked_at"].is_null(), "{status}");

@@ -118,9 +118,8 @@ pub(super) fn read_feeds(run: &Run, args: &Args, got: Vec<osv::Got>) -> Result<(
 
 /// Matches the packages the projects' lockfiles hold against the vulnerability data, and holds
 /// the findings of what is urgent: a malicious package, or a vulnerability attackers are using.
-/// Every other match is an answer in a list and raises nothing. Returns how many findings it
-/// opened.
-pub(super) fn match_dependencies(run: &Run) -> Result<usize, Box<dyn Error>> {
+/// Every other match is an answer in a list and raises nothing.
+pub(super) fn match_dependencies(run: &Run) -> Result<(), Box<dyn Error>> {
     let matched = vulnerabilities::match_all_at(run.tx, run.run_id, run.at, now_secs())?;
     let linked: BTreeSet<String> = {
         let mut stmt = run
@@ -193,14 +192,13 @@ pub(super) fn match_dependencies(run: &Run) -> Result<usize, Box<dyn Error>> {
             .push((component.clone(), basis));
     }
     let known = |about: &str| matched.known(run.tx, about);
-    let mut opened = 0;
     for rule in [
         findings::MALICIOUS_PACKAGE,
         findings::MALICIOUS_NAME_REMOVED,
         findings::EXPLOITED_VULNERABILITY,
     ] {
         let now = held.remove(rule).unwrap_or_default();
-        opened += findings::hold(run.tx, rule, &now, &known, run.run_id, run.at)?;
+        findings::hold(run.tx, rule, &now, &known, run.run_id, run.at)?;
     }
-    Ok(opened)
+    Ok(())
 }

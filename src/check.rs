@@ -7,7 +7,6 @@ mod machines;
 mod outside;
 mod places;
 mod projects;
-mod report;
 mod software;
 
 pub(crate) use places::watch_places;
@@ -21,9 +20,8 @@ use crate::outcome::{Code, Outcome};
 use crate::store::{Cause, Event, Gap, Reading, Statement, home};
 use crate::unit::Unit;
 use crate::{
-    agent_folders, answer, baseline, checkouts, contract, covered, escaped, events, figures,
-    findings, git_hooks, guarded, known, lifecycle, look, observed, open, osv, owner, secrets,
-    status, store, tools, vulnerabilities, watched, watcher,
+    agent_folders, answer, baseline, checkouts, contract, findings, git_hooks, guarded, known,
+    lifecycle, look, observed, open, osv, store, tools, watched,
 };
 use event_level::read_events;
 use gather::gather;
@@ -31,7 +29,6 @@ use machines::{read_servers, read_traces, resolve};
 use outside::{get_catalogue, get_feeds, match_dependencies, read_feeds, read_threats};
 use places::read_other_autoruns;
 use projects::{read_agent_folders, read_checkouts, read_lockfiles};
-use report::{needs_sentence, report};
 use software::{apply_brew, read_indicators, read_integrity};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -74,8 +71,7 @@ pub(crate) struct Args {
     pub(crate) system_root: PathBuf,
     /// The list of indicators. `None`: `indicators.json` next to the store.
     pub(crate) indicators: Option<PathBuf>,
-    /// The form of the status it answers with once the check finished; the report line and
-    /// the table of watched places for a person.
+    /// The form of the status it answers with once the check finished.
     pub(crate) form: answer::Form,
     /// Debug-only gate (`--test-gate <point>=<dir>`), absent in release builds.
     #[cfg(debug_assertions)]
@@ -190,8 +186,6 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         run_id: &run_id,
         at,
         machine: &machine,
-        notes: Vec::new(),
-        readers: 0,
         settle: Settle::default(),
     };
     apply_brew(&mut run, args, gathered.brew)?;
@@ -221,7 +215,7 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     };
     check.stage(CheckStage::Places, now_secs());
     let parsed = &mut git_hooks::Parsed::default();
-    let (mut watched, mut opened) = watch_places(
+    let (mut watched, _) = watch_places(
         &mut run,
         args,
         &found,
@@ -230,16 +224,6 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         parsed,
         Some(gathered.crontab),
     )?;
-    // What was set aside as no longer read, by this run or by a watcher since the last run's
-    // line, is said once, here: a watcher's own line is not where a person is told.
-    let set_aside = lifecycle::set_aside(run.tx, run.run_id, Some(watched::READER))?;
-    if set_aside > 0 {
-        run.notes.push(format!(
-            "No longer read by this version: what no row of its table of autorun points \
-             names, {} set aside and not counted as removed.",
-            figures::counted(set_aside as i64, "fact", "facts")
-        ));
-    }
     read_other_autoruns(&mut run, &args.home, &found, walk_failure)?;
     check.stage(CheckStage::Software, now_secs());
     let mut changed = read_integrity(&mut run, args, gathered.software)?;
@@ -256,85 +240,22 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
             changed.push(change);
         }
     }
-    opened += findings::detect(run.tx, run.run_id, run.at, &changed)?;
-    opened += accounts::read_accounts(&mut run, gathered.accounts)?;
+    findings::detect(run.tx, run.run_id, run.at, &changed)?;
+    accounts::read_accounts(&mut run, gathered.accounts)?;
     check.stage(CheckStage::Events, now_secs());
-    opened += read_events(&mut run, args, gathered.tidy_job)?;
+    read_events(&mut run, args, gathered.tidy_job)?;
     read_traces(&mut run, args)?;
-    opened += settled(&mut run, &mut watched)?;
+    settled(&mut run, &mut watched)?;
     check.stage(CheckStage::Saving, now_secs());
     resolve(&mut run)?;
     read_threats(&run, catalogue)?;
     read_feeds(&run, args, feeds)?;
-    opened += match_dependencies(&run)?;
+    match_dependencies(&run)?;
     // A mark that ended is judged after the last matcher: one on a package that left in this
     // check opens now, as a read of the finding says it is (`findings::detect`).
     findings::detect(run.tx, run.run_id, run.at, &[])?;
-    let narrowed = narrowed(&start);
-    if let Some(what) = &narrowed {
-        run.notes
-            .push(format!("Not a full check: {}.", escaped::whole(what)));
-    }
-
-    // What the line counts is read back from what the run wrote, by the code `immunity status`
-    // reads it with after the run.
-    let mark = store::RunMark {
-        id: run_id.clone(),
-        started_at: at,
-        finished_at: None,
-    };
-    // The data is judged current or not at one time for the whole line, as an answer judges it.
-    let judged = now_secs();
-    let latest = covered::latest_coverage(&tx)?;
-    let groups = store::machine_groups(&tx)?;
-    let standing = owner::standing_with(&tx, Some(&groups), None)?;
-    let counts = watched::counts(&tx)?;
-    let lacks = covered::lacks_of(&tx, &latest)?;
-    let affecting = vulnerabilities::affecting(&tx)?;
-    let summary = status::summary_with(
-        &tx,
-        mark,
-        &home,
-        judged,
-        status::SummaryCache {
-            latest: &latest,
-            groups: &groups,
-            standing: &standing,
-            counts: &counts,
-            lacks: &lacks,
-            affecting: &affecting,
-        },
-    )?;
-    // What needs a look is counted by the code `immunity status` counts it with, at the run's time.
-    let problems = status::problems(&tx, &latest)?;
-    let needs = findings::needs(&tx, at)?;
-    // What is not covered is one clause, never a count of things to look at, with the event level
-    // as `immunity status` serves it.
-    let failed = watcher::failures(&tx, &watcher::Lock::read(&home))?;
-    let level = events::served(&tx, watcher::events_failed(&failed), at)?;
-    let catalogue = summary.catalogue.as_ref();
-    let not_covered = covered::not_covered_at_with(
-        &tx,
-        &latest,
-        &problems,
-        catalogue,
-        level.as_ref(),
-        judged,
-        covered::NotCoveredCache {
-            lacks: Some(&lacks),
-            vulnerabilities: Some(&summary.vulnerabilities),
-            ..Default::default()
-        },
-    )?;
-    let mut said = needs_sentence(needs.items.len(), opened);
-    if let Some(clause) = covered::clause(&not_covered) {
-        said.push(' ');
-        said.push_str(&clause);
-    }
-    let line = report(run.readers, &run.notes, &summary, &said);
-    store::journal_note(&tx, at, &run_id, "report", &line)?;
-    if let Some(what) = &narrowed {
-        store::journal_note(&tx, at, &run_id, "run_narrowed", what)?;
+    if let Some(what) = narrowed(&start) {
+        store::journal_note(&tx, at, &run_id, "run_narrowed", &what)?;
     }
     // The time the run finished, so that its start and its end are both in the journal.
     store::journal_note(&tx, now_secs(), &run_id, "run_finished", "")?;
@@ -367,7 +288,6 @@ fn read_trust(
         at: run.at,
         observed_at: answer.observed_at,
     };
-    run.readers += 1;
     let object = match answer.value {
         ToolReading::Digest(digest) => digest,
         ToolReading::Absent(_) => watched::hash(&[]),
@@ -382,8 +302,6 @@ fn read_trust(
                 &Gap::failed(None),
                 &[],
             )?;
-            run.notes
-                .push(not_read_note("Trusted certificates", &reason));
             return Ok(None);
         }
     };
@@ -446,10 +364,6 @@ pub(crate) struct Run<'a> {
     pub(crate) at: i64,
     /// This machine's id.
     pub(crate) machine: &'a str,
-    /// Sentences for the end of the report line: inputs that were not there.
-    pub(crate) notes: Vec<String>,
-    /// Readers that had input to read.
-    pub(crate) readers: usize,
     /// What the run decides once, after its last reader.
     pub(crate) settle: Settle,
 }
@@ -708,20 +622,7 @@ pub(super) fn tool_not_found(
         &tools::lost(places),
         &[],
     )?;
-    // The places are names of places, never cut: written as the contract writes a name, so no
-    // backslash in one reads as a mark in the run's line (`escaped::whole`).
-    let shown: Vec<String> = places.iter().map(|p| escaped::whole(p)).collect();
-    run.notes.push(format!(
-        "{name}{}{}; what was read from it is kept, not counted as removed.",
-        tools::READ_BEFORE,
-        shown.join(", ")
-    ));
     Ok(true)
-}
-
-/// What the run's line says of a source that could not be read: the reason cut on its own.
-pub(super) fn not_read_note(what: &str, reason: &str) -> String {
-    format!("{what} could not be read: {}.", secrets::said(reason))
 }
 
 /// Adds to `look` as failed what the latest earlier reading of `reading`'s reader, scope and kind
@@ -961,8 +862,6 @@ mod tests {
                 run_id,
                 at: 1,
                 machine,
-                notes: Vec::new(),
-                readers: 0,
                 settle: Settle::default(),
             };
             if when_met {

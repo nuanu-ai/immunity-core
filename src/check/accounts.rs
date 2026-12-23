@@ -1,7 +1,7 @@
 //! The accounts of this Mac, gathered before the store was taken, applied as one reading.
 
 use super::gather::GatheredValue;
-use super::{Applied, Run, not_read_note};
+use super::{Applied, Run};
 use crate::baseline::Verdict;
 use crate::store::{Gap, Reading, Statement};
 use crate::{accounts, findings, open, store};
@@ -11,11 +11,11 @@ use std::error::Error;
 /// that read them is the silent baseline on any store, one checked before included, as the
 /// store's first check takes what it finds: its facts are written and journaled as a first
 /// reading, and it raises nothing. A reading that failed is `none` with its reason, never a
-/// baseline, and what was known before stays. Returns how many findings it opened.
+/// baseline, and what was known before stays.
 pub(super) fn read_accounts(
     run: &mut Run,
     gathered: GatheredValue<accounts::Found>,
-) -> Result<usize, Box<dyn Error>> {
+) -> Result<(), Box<dyn Error>> {
     let (run_id, machine) = (run.run_id.to_string(), run.machine.to_string());
     let reading = Reading {
         reader: accounts::READER,
@@ -25,15 +25,12 @@ pub(super) fn read_accounts(
         at: run.at,
         observed_at: gathered.observed_at,
     };
-    run.readers += 1;
     let seen = match gathered.value {
         accounts::Found::Read(seen) => seen,
         accounts::Found::Failed(reason, errno) => {
             let gap = Gap::failed(errno);
             run.apply(&reading, accounts::BASIS, "none", Some(&reason), &gap, &[])?;
-            run.notes
-                .push(not_read_note("The accounts of this Mac", &reason));
-            return Ok(0);
+            return Ok(());
         }
     };
     let before = store::last_raw(run.tx, accounts::READER, accounts::RAW)?
@@ -66,5 +63,6 @@ pub(super) fn read_accounts(
         Ok(verdict)
     })?;
     let observed = accounts::observed(run.tx, run.run_id, run.machine, &still)?;
-    Ok(findings::detect(run.tx, run.run_id, run.at, &observed)?)
+    findings::detect(run.tx, run.run_id, run.at, &observed)?;
+    Ok(())
 }
