@@ -1,6 +1,6 @@
 # immunity-contract
 
-`immunity-contract` (version `1.78.0`, MIT licence) holds the Rust types for Immunity Core's contract, package `immunity.v1`: the messages contract commands print in binary protobuf and in Immunity Core's own JSON.
+`immunity-contract` (version `1.79.0`, MIT licence) holds the Rust types for Immunity Core's contract, package `immunity.v1`: the messages contract commands print in binary protobuf and in Immunity Core's own JSON.
 
 The protobuf schema in [`immunity/v1/`](immunity/v1/) is the source of truth. Every message, field, and enum value is documented in those `.proto` comments, and the generated Rust types in [`src/immunity.v1.rs`](src/immunity.v1.rs) carry the same comments. Because `src/immunity.v1.rs` is committed, builds need no `protoc`. [`samples/`](samples/) holds real answers made on an invented Mac (a status, a process history, and one finding for each kind of evidence) to test client decoding; [`tests/contract_samples.rs`](../tests/contract_samples.rs) regenerates them and fails if they drift.
 
@@ -127,7 +127,7 @@ It exits without `--store` so it never writes to the default store. Arguments af
 
 ## Versions
 
-The crate version in [`Cargo.toml`](Cargo.toml) (`1.78.0`) follows the contract:
+The crate version in [`Cargo.toml`](Cargo.toml) (`1.79.0`) follows the contract:
 
 - Major version equals `format` (`1` for `immunity.v1`). Renaming, removing, or changing a field's meaning creates package `immunity.v2`, `format` `2`, and major version `2`.
 - Minor version rises on every additive schema change and whenever a field or enum value is retired to `reserved` by number and name.
@@ -145,5 +145,5 @@ Within version 1, a reader built on an older `1.x` crate reads what a newer `1.y
 - For a field group filled only by some events (such as `script`), an empty `immunity matches` answer can stay quiet after the collector stops filling it until the evaluator counts the group's bound (1,000 starts for `script`; no shipped rule reads one) ([`matches.proto`](immunity/v1/matches.proto)).
 - `Status.needs_a_look.items` caps at 50 core findings and 50 of the responder's findings (`immunity findings` lists all); `Vulnerabilities` lists cap at 200 without `--all` ([`status.proto`](immunity/v1/status.proto), [`vulnerabilities.proto`](immunity/v1/vulnerabilities.proto)).
 - `ChangedInPlace.written` does not report whether file events were lost during its window; check `immunity status` or `immunity matches` ([`findings.proto`](immunity/v1/findings.proto)).
-- Missing newer file-event kinds (`deleteextattr`, `gatekeeper_user_override`, `btm_launch_item_add`) when `create` and `rename` are recorded are reported as a non-fault limit (`kinds_not_collected`, `not_covered` `file-event-kinds-not-seen`) and never change `headline` or `this_mac.state` ([event-level.md](../docs/event-level.md)).
+- Missing newer file-event kinds (`deleteextattr`, `gatekeeper_user_override`, `btm_launch_item_add`, `openssh_login`) when `create` and `rename` are recorded are reported as a non-fault limit (`kinds_not_collected`, `not_covered` `file-event-kinds-not-seen`) and never change `headline` or `this_mac.state` ([event-level.md](../docs/event-level.md)).
 - `projects_found` covers only places this version searches. Detection limits on a Mac are in [What this version does not see](../docs/reference.md#what-this-version-does-not-see), and secret-cutting gaps are in [Secrets](../docs/reference.md#secrets-in-what-immunity-core-keeps-and-prints).

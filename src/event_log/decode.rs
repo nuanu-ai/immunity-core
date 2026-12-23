@@ -1,6 +1,6 @@
 //! The decoder of one line of the log, and the instant an event's time names.
 
-use super::types::{FileEvent, Identity, LaunchItem, ProcessStart, Signed, Users, Who};
+use super::types::{FileEvent, Identity, LaunchItem, ProcessStart, Signed, SshSignIn, Users, Who};
 use super::{FILE_KINDS, IDENTITY, Keeps, SCHEMA_VERSIONS, SCRIPT, SIGNATURE};
 use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
@@ -113,7 +113,7 @@ fn file(
 ) -> Option<FileEvent> {
     let path = |s: Option<String>| s.filter(|p| p.starts_with('/'));
     let process = process?;
-    let mut launch_item = None;
+    let (mut launch_item, mut ssh_sign_in) = (None, None);
     let (file_path, source, attribute) = match action {
         "create" => (path(e.destination)?, None, None),
         "rename" => (path(e.destination)?, Some(path(e.source)?), None),
@@ -128,6 +128,10 @@ fn file(
             launch_item = Some(Box::new(item));
             (path, None, None)
         }
+        "openssh_login" => {
+            ssh_sign_in = Some(Box::new(sign_in(*e.login?)?));
+            (String::new(), None, None)
+        }
         _ => return None,
     };
     Some(FileEvent {
@@ -137,6 +141,7 @@ fn file(
         source,
         attribute,
         launch_item,
+        ssh_sign_in,
         executable: path(process.executable)?,
         instigator: process.audit_token.into_identity(process.start_time),
         signing_id: process.signing_id,
@@ -147,6 +152,23 @@ fn file(
             (process.has_start_time, IDENTITY),
             (process.has_signing_id, SIGNATURE),
         ]),
+    })
+}
+
+/// A sign-in over SSH; `None` when it does not say whether it was accepted, which the rules
+/// compare, or was accepted with no account named, which its finding is about.
+fn sign_in(e: RawLogin) -> Option<SshSignIn> {
+    let success = e.success?;
+    if success && e.username.as_ref().is_none_or(String::is_empty) {
+        return None;
+    }
+    Some(SshSignIn {
+        success,
+        result_type: e.result_type,
+        username: e.username,
+        user_id: e.uid,
+        source_address: e.source_address,
+        source_address_type: e.source_address_type,
     })
 }
 
@@ -541,6 +563,18 @@ struct RawFile {
     file: Option<String>,
     /// Boxed: a line of any other kind holds none.
     launch: Option<Box<RawLaunch>>,
+    login: Option<Box<RawLogin>>,
+}
+
+/// The parts of an `openssh_login`.
+#[derive(Default)]
+struct RawLogin {
+    success: Option<bool>,
+    result_type: Option<i64>,
+    username: Option<String>,
+    uid: Option<i64>,
+    source_address: Option<String>,
+    source_address_type: Option<i64>,
 }
 
 /// The parts of a `btm_launch_item_add`.
@@ -611,6 +645,29 @@ impl<'de> JsonKind<'de> for OptFile {
                 "app" => {
                     f.launch.get_or_insert_default().app =
                         map.next_value_seed(Forgiving(OptProcess))?;
+                }
+                "success" => {
+                    f.login.get_or_insert_default().success =
+                        map.next_value_seed(Forgiving(OptBool))?;
+                }
+                "result_type" => {
+                    f.login.get_or_insert_default().result_type =
+                        map.next_value_seed(Forgiving(OptI64))?;
+                }
+                "username" => {
+                    f.login.get_or_insert_default().username =
+                        map.next_value_seed(Forgiving(OptStr))?;
+                }
+                "uid" => {
+                    f.login.get_or_insert_default().uid = map.next_value_seed(Forgiving(OptI64))?;
+                }
+                "source_address" => {
+                    f.login.get_or_insert_default().source_address =
+                        map.next_value_seed(Forgiving(OptStr))?;
+                }
+                "source_address_type" => {
+                    f.login.get_or_insert_default().source_address_type =
+                        map.next_value_seed(Forgiving(OptI64))?;
                 }
                 _ => {
                     map.next_value::<SkipJson>()?;
@@ -735,6 +792,7 @@ impl<'de> JsonKind<'de> for OptEvent {
                 "btm_launch_item_add" => {
                     e.files[4] = Some(map.next_value_seed(Forgiving(OptFile))?)
                 }
+                "openssh_login" => e.files[5] = Some(map.next_value_seed(Forgiving(OptFile))?),
                 "exec" => e.exec = Some(map.next_value_seed(Forgiving(OptExec))?),
                 _ => {
                     map.next_value::<SkipJson>()?;

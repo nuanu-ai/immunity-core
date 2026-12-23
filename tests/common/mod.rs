@@ -375,9 +375,9 @@ pub fn cached_collects() -> &'static [u8] {
             plist.display(),
             String::from_utf8_lossy(&out.stderr)
         );
-        // And the kind only Immunity Events asks for, so every kind is recorded.
+        // And the kinds only Immunity Events asks for, so every kind is recorded.
         let mut kinds: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
-        kinds.push("btm_launch_item_add".into());
+        kinds.extend(["btm_launch_item_add", "openssh_login"].map(String::from));
         serde_json::to_vec(&kinds).unwrap()
     })
 }
@@ -511,3 +511,13 @@ pub fn wants_a_root(args: &[&str]) -> bool {
 /// A system root that is nowhere, for a test whose own runs read no event level: what it looks
 /// at there is what it would find on a Mac with no collector, and it never reads this one's.
 pub const NO_SYSTEM_ROOT: &str = "/nonexistent/immunity-test-system-root";
+
+/// Every string in `v` that holds `marker`, with the name of the field it is under.
+pub fn holders<'a>(v: &'a serde_json::Value, key: &'a str, marker: &str, out: &mut Vec<&'a str>) {
+    match v {
+        serde_json::Value::String(s) if s.contains(marker) => out.push(key),
+        serde_json::Value::Array(items) => items.iter().for_each(|i| holders(i, key, marker, out)),
+        serde_json::Value::Object(m) => m.iter().for_each(|(k, i)| holders(i, k, marker, out)),
+        _ => {}
+    }
+}

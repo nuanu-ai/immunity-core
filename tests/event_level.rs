@@ -5359,11 +5359,11 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
             &rules["watching_rules"],
             &rules["judged"]
         ),
-        // 238 for program starts and 24 for file events, which this install collects, less the
+        // 238 for program starts and 26 for file events, which this install collects, less the
         // 130 that wait for a line that keeps who each process is or its signer: the rules that
         // read a parent, the responsible process or a signer, and the sequences keyed by who a
         // process is.
-        (&json!(true), &json!(262 - 130), &json!("all")),
+        (&json!(true), &json!(264 - 130), &json!("all")),
         "{rules:#}"
     );
     common::assert_one_match(
@@ -5719,8 +5719,13 @@ fn a_replay_over_the_log_on_disk_counts_per_rule_touches_no_store_and_prints_no_
 }
 
 // ---- File events: files created and renamed. ----
-/// Immunity Core's own rule for file events: an app or a helper set to start by itself.
-const LAUNCH_ITEM_RULE: &str = "b8ea9fae-fa67-4e7b-b220-1592b1f242f2";
+/// Immunity Core's own rules for file events: an app or a helper set to start by itself, and a
+/// sign-in over SSH accepted and refused.
+const OWN_FILE_RULES: [&str; 3] = [
+    "b8ea9fae-fa67-4e7b-b220-1592b1f242f2",
+    "f5534eb6-5beb-4c87-b48f-54ea83a91ebd",
+    "fdfb1d6d-3dc7-4846-9a57-244f814783c9",
+];
 
 /// "Axios NPM Compromise File Creation Indicators - MacOS", high: `node` creating `/tmp/6202033`.
 const AXIOS: &str = "2db0458c-05c9-4069-a26f-77becd9c8c13";
@@ -6260,7 +6265,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             .collect();
         named.sort();
         let mut all = [FILE_RULES.as_slice(), FILE_SEQUENCES.as_slice()].concat();
-        all.push(LAUNCH_ITEM_RULE);
+        all.extend(OWN_FILE_RULES);
         all.sort();
         assert_eq!(named, all);
         // A rule of a set that states no level is named with none.
@@ -6361,7 +6366,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             &rules["file_events_collected"],
             &rules["not_watching"]
         ),
-        (&json!(262), &json!(true), &json!([])),
+        (&json!(264), &json!(true), &json!([])),
         "{rules:#}"
     );
     let l = &r["event_level"];
@@ -6438,7 +6443,7 @@ fn file_events_lost_or_unreadable_judge_files_in_part_and_leave_program_starts_w
             // The rules that read a parent, the responsible process or a signer, and the
             // sequences keyed by who a process is, wait for a line that keeps who each process is
             // and its signer.
-            &json!(262 - 130),
+            &json!(264 - 130),
             &json!("part"),
             &json!(
                 "Over the last day some file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read."
@@ -8708,6 +8713,48 @@ fn the_filter_keeps_of_an_item_added_to_what_starts_by_itself_only_what_the_rule
 }
 
 #[test]
+fn the_filter_keeps_of_a_sign_in_over_ssh_only_what_the_rules_samples_hold() {
+    let sent = std::fs::read(answer("eslogger/openssh_login.jsonl")).unwrap();
+    let sent: Vec<Vec<u8>> = (sent.split(|b| *b == b'\n'))
+        .filter(|l| !l.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect();
+    let kept = filtered(&sent);
+    let accepted = include_str!("../rules/immunity/ssh_sign_in_accepted.fires.jsonl");
+    let refused = include_str!("../rules/immunity/ssh_sign_in_refused.fires.jsonl");
+    let of = |n: &[usize]| {
+        n.iter()
+            .map(|i| kept[*i].clone() + "\n")
+            .collect::<String>()
+    };
+    assert_eq!(
+        (of(&[0, 1, 4]), of(&[2, 3])),
+        (accepted.into(), refused.into())
+    );
+
+    // Without a word on whether it was accepted it is its kind with nothing in it; any other
+    // value of another shape is null.
+    for (field, whole) in [
+        ("success", false),
+        ("result_type", true),
+        ("username", true),
+        ("uid", true),
+        ("source_address", true),
+        ("source_address_type", true),
+    ] {
+        let mut line: Value = serde_json::from_slice(&sent[0]).unwrap();
+        line["event"]["openssh_login"][field] = json!(["x"]);
+        let out = filtered(&[line.to_string().into_bytes()]);
+        let out: Value = serde_json::from_str(&out[0]).unwrap();
+        let mut want: Value = serde_json::from_str(&kept[0]).unwrap();
+        want = want["event"]["openssh_login"].take();
+        want[field] = Value::Null;
+        let want = if whole { want } else { json!({}) };
+        assert_eq!(out["event"]["openssh_login"], want, "{field}");
+    }
+}
+
+#[test]
 fn installer_chooses_the_optional_kinds_eslogger_names_and_only_the_required_ones_when_it_cannot_tell()
  {
     // Both optional kinds are in the captured listing.
@@ -8823,7 +8870,8 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
             "rename",
             "deleteextattr",
             "gatekeeper_user_override",
-            "btm_launch_item_add"
+            "btm_launch_item_add",
+            "openssh_login"
         ])
     );
     assert_eq!(fe["kinds_not_collected"], json!([]));
@@ -8875,6 +8923,7 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
             {"kind": "deleteextattr", "reason": why},
             {"kind": "gatekeeper_user_override", "reason": why},
             {"kind": "btm_launch_item_add", "reason": why},
+            {"kind": "openssh_login", "reason": why},
         ])
     );
     let limit = not_covered(&earlier, "file-event-kinds-not-seen")
@@ -8891,11 +8940,12 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
             &json!(false),
             &json!("nothing"),
             &json!("not_given"),
-            &json!(3),
+            &json!(4),
             &json!([
                 "deleteextattr",
                 "gatekeeper_user_override",
-                "btm_launch_item_add"
+                "btm_launch_item_add",
+                "openssh_login"
             ]),
         ),
         "{limit:#}"
@@ -8920,7 +8970,7 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
     let cov_text = dir.immunity(&["status", "--coverage"]);
     assert!(
         cov_text.contains(
-            "Not recorded here: deleteextattr, gatekeeper_user_override, btm_launch_item_add (the collector installed here"
+            "Not recorded here: deleteextattr, gatekeeper_user_override, btm_launch_item_add, openssh_login (the collector installed here"
         ),
         "{cov_text}"
     );
@@ -8929,16 +8979,16 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
         .nth(1)
         .unwrap_or_else(|| panic!("expected Limits of this version here in {cov_text}"));
     assert!(
-        limits_section.contains("3 kinds of file event are not recorded on this Mac")
+        limits_section.contains("4 kinds of file event are not recorded on this Mac")
             && limits_section
-                .contains(r#""deleteextattr"; "gatekeeper_user_override"; "btm_launch_item_add""#),
+                .contains(r#""deleteextattr"; "gatekeeper_user_override"; "btm_launch_item_add"; "openssh_login""#),
         "{limits_section}"
     );
 
     // 3. Collector without `gatekeeper_user_override` (e.g. macOS without that event).
     std::fs::write(
         &collects,
-        br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","btm_launch_item_add"]"#,
+        br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","btm_launch_item_add","openssh_login"]"#,
     )
     .unwrap();
     dir.run_apart();
@@ -8955,7 +9005,13 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
     let fe = &no_gk["event_level"]["file_events"];
     assert_eq!(
         fe["kinds"],
-        json!(["create", "rename", "deleteextattr", "btm_launch_item_add"])
+        json!([
+            "create",
+            "rename",
+            "deleteextattr",
+            "btm_launch_item_add",
+            "openssh_login"
+        ])
     );
     assert_eq!(
         fe["kinds_not_collected"],

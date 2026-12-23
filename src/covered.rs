@@ -1868,13 +1868,15 @@ pub const EXAMPLES: usize = 3;
 /// The causes whose examples are each given, however many: the package managers not read, which
 /// a person needs by name to know what is left out, the places a lost tool was looked for, and
 /// the ways and places not read, which are counted by way and named by each of a way's names,
-/// so a first three would leave a way out unsaid.
-const EVERY_EXAMPLE: [&str; 5] = [
+/// so a first three would leave a way out unsaid; and the kinds of file event not recorded, each of
+/// which leaves its rules not watching.
+const EVERY_EXAMPLE: [&str; 6] = [
     crate::fault::NO_LONGER_READ.id,
     OTHER_MANAGERS.id,
     TOOL_LOST.id,
     PROJECT_AUTORUN.id,
     HOME_AUTORUN.id,
+    FILE_KINDS_NOT_COLLECTED.id,
 ];
 
 /// The examples of the ways or places not read: each name of each way, a name of its own, never

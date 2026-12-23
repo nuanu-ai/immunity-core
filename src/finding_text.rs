@@ -375,6 +375,10 @@ fn without_ids(e: &v1::Event) -> v1::Event {
             (f.happened_at, f.happened_nanos) = (None, None);
             f.instigator.as_mut().map(clear);
         }
+        Some(Body::SshSignIn(s)) => {
+            (s.happened_at, s.happened_nanos) = (None, None);
+            s.instigator.as_mut().map(clear);
+        }
         None => {}
     }
     e
@@ -427,6 +431,31 @@ pub(crate) fn launch_item<'a>(
     (what, out)
 }
 
+/// What a person is told of a sign-in over SSH, in the text and on the pages: how it ended, in the
+/// core's words, and, as the event gives them, the account or the name asked for and where from.
+pub(crate) fn ssh_sign_in(
+    s: &v1::SshSignIn,
+) -> (&'static str, impl Iterator<Item = (&'static str, &str)>) {
+    use v1::SshSignInResult as R;
+    let what = match R::try_from(s.result) {
+        _ if s.accepted => "accepted",
+        Ok(R::LoginExceedMaxtries) => "refused: too many attempts",
+        Ok(R::LoginRootDenied) => "refused: root may not sign in this way",
+        Ok(R::AuthFailNone) => "refused: nothing was given to prove who it was",
+        Ok(R::AuthFailPasswd) => "refused: the password was not accepted",
+        Ok(R::AuthFailKbdint) => "refused: what was typed was not accepted",
+        Ok(R::AuthFailPubkey) => "refused: the key was not accepted",
+        Ok(R::AuthFailHostbased) => "refused: the other computer was not accepted",
+        Ok(R::AuthFailGssapi) => "refused: the Kerberos sign-in was not accepted",
+        Ok(R::InvalidUser) => "refused: no account has this name",
+        _ => "refused",
+    };
+    let name = if s.accepted { "Account" } else { "Name given" };
+    let given = [(name, &s.account_text), ("From", &s.source_address_text)];
+    let given = (given.into_iter()).filter_map(|(label, text)| Some((label, text.as_deref()?)));
+    (what, given)
+}
+
 /// The blocks of a finding's events, a blank line before each, repeated events one block.
 fn events_lines(s: &Screen, events: &[v1::Event], now: i64) -> Vec<String> {
     let mut out = Vec::new();
@@ -449,6 +478,7 @@ pub(crate) fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str
         .filter_map(|e| match &e.body {
             Some(Body::ProgramStart(p)) => p.happened_at,
             Some(Body::FileEvent(f)) => f.happened_at,
+            Some(Body::SshSignIn(s)) => s.happened_at,
             None => None,
         })
         .collect();
@@ -514,6 +544,14 @@ pub(crate) fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str
         Some(Body::FileEvent(e)) if let Some(item) = &e.launch_item => {
             out.extend(headed("Set to start by itself"));
             let (what, given) = launch_item(item, &e.path_text);
+            out.extend(f("What", what));
+            for (label, text) in given {
+                out.extend(from(label, text));
+            }
+        }
+        Some(Body::SshSignIn(e)) => {
+            out.extend(headed("Sign-in over SSH"));
+            let (what, given) = ssh_sign_in(e);
             out.extend(f("What", what));
             for (label, text) in given {
                 out.extend(from(label, text));
@@ -3244,6 +3282,7 @@ mod tests {
         match &mut e.body {
             Some(v1::event::Body::ProgramStart(p)) => p.happened_at = at,
             Some(v1::event::Body::FileEvent(f)) => f.happened_at = at,
+            Some(v1::event::Body::SshSignIn(s)) => s.happened_at = at,
             None => {}
         }
         e

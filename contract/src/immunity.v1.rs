@@ -322,7 +322,7 @@ pub struct Rule {
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Event {
-    #[prost(oneof = "event::Body", tags = "1, 2")]
+    #[prost(oneof = "event::Body", tags = "1, 2, 3")]
     #[serde(flatten)]
     pub body: ::core::option::Option<event::Body>,
 }
@@ -336,6 +336,9 @@ pub mod event {
         ProgramStart(super::ProgramStart),
         #[prost(message, tag = "2")]
         FileEvent(super::FileEvent),
+        /// Since 1.79.0.
+        #[prost(message, tag = "3")]
+        SshSignIn(super::SshSignIn),
     }
 }
 /// A process, as far as the collector keeps it. Only `executable_text` is always there; the rest
@@ -670,6 +673,49 @@ pub struct LaunchItem {
     #[prost(message, optional, tag = "9")]
     pub app: ::core::option::Option<Process>,
 }
+/// A sign-in to this Mac over SSH, accepted or refused: an `openssh_login` message from
+/// `eslogger`, as macOS's own SSH server gives it. It is counted among the file events
+/// (`Evaluated.file_events`, `FileEvents`) and names no file. Since 1.79.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SshSignIn {
+    /// As in ProgramStart.
+    #[prost(int64, optional, tag = "1")]
+    pub happened_at: ::core::option::Option<i64>,
+    #[prost(uint32, optional, tag = "2")]
+    pub happened_nanos: ::core::option::Option<u32>,
+    /// Whether it was accepted, `success`.
+    #[prost(bool, tag = "3")]
+    pub accepted: bool,
+    /// How it ended, `result_type`: for a refused one, why.
+    #[prost(enumeration = "SshSignInResult", tag = "4")]
+    #[serde(
+        serialize_with = "crate::enum_name::<SshSignInResult, _>",
+        deserialize_with = "crate::enum_from_name::<SshSignInResult, _>"
+    )]
+    pub result: i32,
+    /// The account asked for, `username`. In a refused sign-in it is whatever the other side typed.
+    /// Whole.
+    #[prost(string, optional, tag = "5")]
+    pub account_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The account's user id, `uid`; absent where the event gives none.
+    #[prost(int64, optional, tag = "6")]
+    pub user_id: ::core::option::Option<i64>,
+    /// Where it came from, `source_address`, as the event gives it, and what kind of address that
+    /// is. Whole.
+    #[prost(string, optional, tag = "7")]
+    pub source_address_text: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(enumeration = "SourceAddressType", tag = "8")]
+    #[serde(
+        serialize_with = "crate::enum_name::<SourceAddressType, _>",
+        deserialize_with = "crate::enum_from_name::<SourceAddressType, _>"
+    )]
+    pub source_address_type: i32,
+    /// The process that told of it, macOS's SSH session program, as `FileEvent.instigator`.
+    #[prost(message, optional, tag = "9")]
+    pub instigator: ::core::option::Option<Process>,
+}
 /// How the parent of a program start was found. Values are added within version 1;
 /// `UNSPECIFIED`, or a value the reader does not know, is read as not found.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -880,6 +926,119 @@ impl FileAction {
             "FILE_ACTION_DELETEEXTATTR" => Some(Self::Deleteextattr),
             "FILE_ACTION_GATEKEEPER_USER_OVERRIDE" => Some(Self::GatekeeperUserOverride),
             "FILE_ACTION_BTM_LAUNCH_ITEM_ADD" => Some(Self::BtmLaunchItemAdd),
+            _ => None,
+        }
+    }
+}
+/// How a sign-in over SSH ended, as `es_openssh_login_result_type_t` of Endpoint Security names
+/// it. `UNSPECIFIED`, or a value the reader does not know, is not known; `accepted` still says
+/// whether it was accepted. Since 1.79.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SshSignInResult {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    #[serde(rename = "login_exceed_maxtries")]
+    LoginExceedMaxtries = 1,
+    #[serde(rename = "login_root_denied")]
+    LoginRootDenied = 2,
+    #[serde(rename = "auth_success")]
+    AuthSuccess = 3,
+    #[serde(rename = "auth_fail_none")]
+    AuthFailNone = 4,
+    #[serde(rename = "auth_fail_passwd")]
+    AuthFailPasswd = 5,
+    #[serde(rename = "auth_fail_kbdint")]
+    AuthFailKbdint = 6,
+    #[serde(rename = "auth_fail_pubkey")]
+    AuthFailPubkey = 7,
+    #[serde(rename = "auth_fail_hostbased")]
+    AuthFailHostbased = 8,
+    #[serde(rename = "auth_fail_gssapi")]
+    AuthFailGssapi = 9,
+    /// No account has the name asked for.
+    #[serde(rename = "invalid_user")]
+    InvalidUser = 10,
+}
+impl SshSignInResult {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SSH_SIGN_IN_RESULT_UNSPECIFIED",
+            Self::LoginExceedMaxtries => "SSH_SIGN_IN_RESULT_LOGIN_EXCEED_MAXTRIES",
+            Self::LoginRootDenied => "SSH_SIGN_IN_RESULT_LOGIN_ROOT_DENIED",
+            Self::AuthSuccess => "SSH_SIGN_IN_RESULT_AUTH_SUCCESS",
+            Self::AuthFailNone => "SSH_SIGN_IN_RESULT_AUTH_FAIL_NONE",
+            Self::AuthFailPasswd => "SSH_SIGN_IN_RESULT_AUTH_FAIL_PASSWD",
+            Self::AuthFailKbdint => "SSH_SIGN_IN_RESULT_AUTH_FAIL_KBDINT",
+            Self::AuthFailPubkey => "SSH_SIGN_IN_RESULT_AUTH_FAIL_PUBKEY",
+            Self::AuthFailHostbased => "SSH_SIGN_IN_RESULT_AUTH_FAIL_HOSTBASED",
+            Self::AuthFailGssapi => "SSH_SIGN_IN_RESULT_AUTH_FAIL_GSSAPI",
+            Self::InvalidUser => "SSH_SIGN_IN_RESULT_INVALID_USER",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SSH_SIGN_IN_RESULT_UNSPECIFIED" => Some(Self::Unspecified),
+            "SSH_SIGN_IN_RESULT_LOGIN_EXCEED_MAXTRIES" => Some(Self::LoginExceedMaxtries),
+            "SSH_SIGN_IN_RESULT_LOGIN_ROOT_DENIED" => Some(Self::LoginRootDenied),
+            "SSH_SIGN_IN_RESULT_AUTH_SUCCESS" => Some(Self::AuthSuccess),
+            "SSH_SIGN_IN_RESULT_AUTH_FAIL_NONE" => Some(Self::AuthFailNone),
+            "SSH_SIGN_IN_RESULT_AUTH_FAIL_PASSWD" => Some(Self::AuthFailPasswd),
+            "SSH_SIGN_IN_RESULT_AUTH_FAIL_KBDINT" => Some(Self::AuthFailKbdint),
+            "SSH_SIGN_IN_RESULT_AUTH_FAIL_PUBKEY" => Some(Self::AuthFailPubkey),
+            "SSH_SIGN_IN_RESULT_AUTH_FAIL_HOSTBASED" => Some(Self::AuthFailHostbased),
+            "SSH_SIGN_IN_RESULT_AUTH_FAIL_GSSAPI" => Some(Self::AuthFailGssapi),
+            "SSH_SIGN_IN_RESULT_INVALID_USER" => Some(Self::InvalidUser),
+            _ => None,
+        }
+    }
+}
+/// The kind of a source address, as `es_address_type_t` of Endpoint Security names it.
+/// `UNSPECIFIED`, or a value the reader does not know, is not known. Since 1.79.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SourceAddressType {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// No address was available.
+    #[serde(rename = "none")]
+    None = 1,
+    #[serde(rename = "ipv4")]
+    Ipv4 = 2,
+    #[serde(rename = "ipv6")]
+    Ipv6 = 3,
+    #[serde(rename = "named_socket")]
+    NamedSocket = 4,
+}
+impl SourceAddressType {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SOURCE_ADDRESS_TYPE_UNSPECIFIED",
+            Self::None => "SOURCE_ADDRESS_TYPE_NONE",
+            Self::Ipv4 => "SOURCE_ADDRESS_TYPE_IPV4",
+            Self::Ipv6 => "SOURCE_ADDRESS_TYPE_IPV6",
+            Self::NamedSocket => "SOURCE_ADDRESS_TYPE_NAMED_SOCKET",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SOURCE_ADDRESS_TYPE_UNSPECIFIED" => Some(Self::Unspecified),
+            "SOURCE_ADDRESS_TYPE_NONE" => Some(Self::None),
+            "SOURCE_ADDRESS_TYPE_IPV4" => Some(Self::Ipv4),
+            "SOURCE_ADDRESS_TYPE_IPV6" => Some(Self::Ipv6),
+            "SOURCE_ADDRESS_TYPE_NAMED_SOCKET" => Some(Self::NamedSocket),
             _ => None,
         }
     }
@@ -3161,6 +3320,8 @@ pub struct ReleaseFix {
 /// finding stands adds to it. Of a rule over items added to what starts by itself
 /// (`FileEvent.launch_item`) one stands for each item, by its path, and is about that file
 /// (`FindingRef.about_text`): an answer covers that item and no other. Since 1.78.0.
+/// Of the rule over accepted sign-ins over SSH (`SshSignIn`) one stands for each pair of account and
+/// source address, and an answer covers that pair and no other. Since 1.79.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4986,7 +5147,7 @@ pub struct Span {
     pub last_day: u64,
 }
 /// File events, as the event level records them: `create`, `rename`, `deleteextattr`,
-/// `gatekeeper_user_override` and `btm_launch_item_add`.
+/// `gatekeeper_user_override`, `btm_launch_item_add` and `openssh_login`.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4998,8 +5159,8 @@ pub struct FileEvents {
     #[prost(string, optional, tag = "2")]
     pub not_collected_reason: ::core::option::Option<::prost::alloc::string::String>,
     /// The kinds recorded here, in their order (`create`, `rename`, `deleteextattr`,
-    /// `gatekeeper_user_override`, and since 1.78.0 `btm_launch_item_add`). Before 1.58.0 this was
-    /// always `create` and `rename`.
+    /// `gatekeeper_user_override`, since 1.78.0 `btm_launch_item_add`, and since 1.79.0 `openssh_login`).
+    /// Before 1.58.0 this was always `create` and `rename`.
     #[prost(string, repeated, tag = "3")]
     pub kinds: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(message, optional, tag = "4")]
@@ -5022,7 +5183,7 @@ pub struct FileEvents {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct FileKindNotCollected {
     /// The kind, as `eslogger` names it: `create`, `rename`, `deleteextattr`,
-    /// `gatekeeper_user_override` or `btm_launch_item_add`.
+    /// `gatekeeper_user_override`, `btm_launch_item_add` or `openssh_login`.
     #[prost(string, tag = "1")]
     pub kind: ::prost::alloc::string::String,
     /// Why it is not counted as collected, in the core's words.
@@ -5102,7 +5263,7 @@ pub struct Uncovered {
     pub value_text: ::core::option::Option<::prost::alloc::string::String>,
     /// The things it is about, as the Mac names them: the first three, or every one for
     /// `read-before-not-read-now`, `package-managers-not-read`, `read-before-not-found`,
-    /// `project-autorun` and `home-autorun`. Names alone: what a source said of each is in
+    /// `project-autorun`, `home-autorun` and, since 1.79.0, `file-event-kinds-not-seen`. Names alone: what a source said of each is in
     /// `examples`. Whole.
     #[prost(string, repeated, tag = "11")]
     pub examples_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
@@ -6721,7 +6882,8 @@ pub struct CoreRule {
     pub short_title: ::prost::alloc::string::String,
 }
 /// What a finding of a published rule says, for every set that raises findings. A finding of a
-/// rule about `btm_launch_item_add` says words of its own, in the finding alone (since 1.78.0).
+/// rule about `btm_launch_item_add` says words of its own, in the finding alone (since
+/// 1.78.0), and so does one of each rule about `openssh_login` (since 1.79.0).
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -7223,7 +7385,8 @@ pub struct History {
     )]
     pub ancestors_cause: ::core::option::Option<i32>,
     /// The events of the process's tree from its first recorded image, in the order of the log: each
-    /// either a descendant's `ProgramStart` or a `FileEvent` whose actor is in the tree.
+    /// either a descendant's `ProgramStart` or a `FileEvent`, or since 1.79.0 an
+    /// `SshSignIn`, whose actor is in the tree.
     #[prost(message, repeated, tag = "6")]
     pub events: ::prost::alloc::vec::Vec<Event>,
     /// Reasons something inside what was read — from the process's first recorded image to the last

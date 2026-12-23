@@ -1,0 +1,132 @@
+{
+  "advice": "If you do not sign in to this Mac from other computers, turn off Remote Login in System Settings, under General, Sharing. If you do and cannot tell whose attempts these are, ask your coding agent to look into them.",
+  "answer": null,
+  "answered_at": 1797946143,
+  "answered_together": [],
+  "answered_with": null,
+  "answers_note": "Answer a finding only after the owner has agreed in this conversation, having been told what it is and what the options are. Pass --via agent and the reason the owner agreed to. The app shows every answer given this way.",
+  "earlier": null,
+  "evidence": {
+    "published_rule_matched": {
+      "events": [
+        {
+          "ssh_sign_in": {
+            "accepted": false,
+            "account_text": "no-such-user",
+            "happened_at": 1797942823,
+            "happened_nanos": 704931156,
+            "instigator": {
+              "codesigning_flags": 637618689,
+              "executable_text": "/usr/libexec/sshd-session",
+              "group_id": 0,
+              "instance": null,
+              "pid": 1162,
+              "pid_version": 2898,
+              "platform_binary": true,
+              "real_group_id": 0,
+              "real_user_id": 0,
+              "signing_id_text": "com.apple.sshd-session",
+              "started_at": 1797942823,
+              "started_nanos": 680092000,
+              "team_id_text": null,
+              "user_id": 0
+            },
+            "result": "invalid_user",
+            "source_address_text": "::1",
+            "source_address_type": "ipv6",
+            "user_id": null
+          }
+        },
+        {
+          "ssh_sign_in": {
+            "accepted": false,
+            "account_text": "no-such-user",
+            "happened_at": 1797942823,
+            "happened_nanos": 704607823,
+            "instigator": {
+              "codesigning_flags": 637618689,
+              "executable_text": "/usr/libexec/sshd-session",
+              "group_id": 0,
+              "instance": null,
+              "pid": 1162,
+              "pid_version": 2898,
+              "platform_binary": true,
+              "real_group_id": 0,
+              "real_user_id": 0,
+              "signing_id_text": "com.apple.sshd-session",
+              "started_at": 1797942823,
+              "started_nanos": 680092000,
+              "team_id_text": null,
+              "user_id": 0
+            },
+            "result": "invalid_user",
+            "source_address_text": "::1",
+            "source_address_type": "ipv6",
+            "user_id": null
+          }
+        }
+      ],
+      "licence": "MIT",
+      "matches": 2,
+      "occurrences": [],
+      "rule": {
+        "author_text": "Immunity Core",
+        "file": "ssh_sign_in_refused.yml",
+        "id_text": "fdfb1d6d-3dc7-4846-9a57-244f814783c9",
+        "level": "high",
+        "name": "immunity:fdfb1d6d-3dc7-4846-9a57-244f814783c9",
+        "set": "Immunity Core's own rules",
+        "source": "immunity",
+        "steps": 0,
+        "techniques_text": [
+          "T1110"
+        ],
+        "title_text": "Sign-in to This Mac over SSH Refused"
+      },
+      "source": "https://github.com/nuanu-ai/immunity-core"
+    }
+  },
+  "finding": {
+    "about_text": "machine:mac",
+    "confidence": "low",
+    "id": "f706275b5d7",
+    "rule": "immunity:fdfb1d6d-3dc7-4846-9a57-244f814783c9",
+    "severity": "high",
+    "state": "open",
+    "urgent": false
+  },
+  "first_seen_at": 1797946143,
+  "folder_text": null,
+  "format": 1,
+  "group": null,
+  "journal_seq": 473,
+  "kind": "file event matched by a published rule",
+  "kind_title": "Sign-in over SSH",
+  "last_seen_at": 1797946143,
+  "meaning": "Usual when you or a tool of yours made a mistake; strangers also try to get in this way, often if the internet can reach this Mac.",
+  "no_longer_found": null,
+  "no_longer_found_at": null,
+  "project_text": null,
+  "rests_on": [
+    {
+      "entry": "matched",
+      "kind": "immunity:fdfb1d6d-3dc7-4846-9a57-244f814783c9",
+      "new_value_text": null,
+      "old_value_text": null,
+      "predicate": null,
+      "reader": "events",
+      "recorded_at": 1797946143,
+      "run_id": "1797946142-905711000",
+      "seq": 471,
+      "subject_text": "machine:mac"
+    }
+  ],
+  "short_title": "Sign-in to this Mac over SSH refused",
+  "store_id": "f8ee6989d4b3cd6fe428e9c685743bea",
+  "technique_text": "T1110",
+  "thing": null,
+  "title": "An attempt to sign in to this Mac over SSH was refused.",
+  "value_text": "Sign-in to This Mac over SSH Refused, by Immunity Core",
+  "verdicts": null,
+  "where_text": "mac"
+}

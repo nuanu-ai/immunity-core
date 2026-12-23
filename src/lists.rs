@@ -200,6 +200,7 @@ fn happened(m: &v1::RuleMatch) -> Option<i64> {
     match m.event.as_ref()?.body.as_ref()? {
         Body::ProgramStart(s) => s.happened_at,
         Body::FileEvent(f) => f.happened_at,
+        Body::SshSignIn(s) => s.happened_at,
     }
 }
 
@@ -209,6 +210,7 @@ fn program(m: &v1::RuleMatch) -> String {
     let p = match m.event.as_ref().and_then(|e| e.body.as_ref()) {
         Some(Body::ProgramStart(s)) => s.process.as_ref(),
         Some(Body::FileEvent(f)) => f.instigator.as_ref(),
+        Some(Body::SshSignIn(s)) => s.instigator.as_ref(),
         None => None,
     };
     p.map_or_else(

@@ -634,6 +634,26 @@ fn program(executable: &str, who: &events::Identity, run: Option<u64>) -> v1::Pr
     }
 }
 
+/// The process behind a file event, with its signer.
+fn actor(f: &events::FileEvent, run: Option<u64>) -> v1::Process {
+    codesign::with_signature(
+        program(&f.executable, &f.instigator, run),
+        codesign::Signed {
+            signing_id: f.signing_id.as_deref(),
+            team_id: f.team_id.as_deref(),
+            platform_binary: f.platform_binary,
+            codesigning_flags: f.codesigning_flags,
+        },
+    )
+}
+
+/// A value of one of the header's enums that count from 0, as the contract gives it: the enum with
+/// `UNSPECIFIED` before the same names in the same order, which stands for any other number.
+fn from_zero<E: TryFrom<i32> + Into<i32>>(n: Option<i64>) -> i32 {
+    let n = n.and_then(|n| i32::try_from(n).ok()?.checked_add(1));
+    n.and_then(|n| E::try_from(n).ok()).map_or(0, Into::into)
+}
+
 /// An item added to what starts by itself, as the contract gives it.
 fn launch_item(i: &crate::event_log::types::LaunchItem) -> v1::LaunchItem {
     let signed = |s: &crate::event_log::types::Signed| v1::Process {
@@ -791,6 +811,17 @@ fn event_with(
                 }),
                 responsible_program_text: s.responsible_program.as_deref().map(whole),
             }),
+            Evidence::File(f) if let Some(s) = &f.ssh_sign_in => Body::SshSignIn(v1::SshSignIn {
+                happened_at,
+                happened_nanos,
+                accepted: s.success,
+                result: from_zero::<v1::SshSignInResult>(s.result_type),
+                account_text: s.username.as_deref().map(whole),
+                user_id: s.user_id,
+                source_address_text: s.source_address.as_deref().map(whole),
+                source_address_type: from_zero::<v1::SourceAddressType>(s.source_address_type),
+                instigator: Some(actor(f, run)),
+            }),
             Evidence::File(f) => Body::FileEvent(v1::FileEvent {
                 happened_at,
                 happened_nanos,
@@ -801,15 +832,7 @@ fn event_with(
                 source_text: f.source.as_deref().map(whole),
                 attribute_text: f.attribute.as_deref().map(whole),
                 launch_item: f.launch_item.as_deref().map(launch_item),
-                instigator: Some(codesign::with_signature(
-                    program(&f.executable, &f.instigator, run),
-                    codesign::Signed {
-                        signing_id: f.signing_id.as_deref(),
-                        team_id: f.team_id.as_deref(),
-                        platform_binary: f.platform_binary,
-                        codesigning_flags: f.codesigning_flags,
-                    },
-                )),
+                instigator: Some(actor(f, run)),
             }),
         }),
     }

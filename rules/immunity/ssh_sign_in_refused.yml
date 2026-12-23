@@ -1,0 +1,24 @@
+title: Sign-in to This Mac over SSH Refused
+id: fdfb1d6d-3dc7-4846-9a57-244f814783c9
+status: test
+description: |
+    An attempt to sign in to this Mac over SSH was refused by macOS's own SSH server. A mistyped name does this, and so does someone who tries names and passwords, as happens all the time where the internet can reach a Mac's SSH.
+    Remote Login in System Settings, General, Sharing, turns SSH sign-ins to this Mac on and off.
+references:
+    - https://developer.apple.com/documentation/endpointsecurity/es_event_openssh_login_t
+author: Immunity Core
+date: 2026-12-22
+tags:
+    - attack.credential-access
+    - attack.t1110
+logsource:
+    product: macos
+    category: file_event
+    service: openssh_login
+detection:
+    selection:
+        success: false
+    condition: selection
+falsepositives:
+    - A person or a tool that made a mistake in signing in
+level: high

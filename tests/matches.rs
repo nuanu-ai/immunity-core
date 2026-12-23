@@ -916,6 +916,7 @@ fn a_signer_value_of_the_wrong_shape_is_absent_and_the_line_is_still_read_judged
         let p = match found.event.clone().unwrap().body.unwrap() {
             v1::event::Body::ProgramStart(s) => s.instigator.unwrap(),
             v1::event::Body::FileEvent(f) => f.instigator.unwrap(),
+            v1::event::Body::SshSignIn(s) => s.instigator.unwrap(),
         };
         let (_, team, platform, flags) = signer_of_binary(&p);
         assert_eq!((team, platform, flags), (None, None, None), "{p:?}");
@@ -1279,16 +1280,6 @@ fn to(id: &str, state: &str) -> (String, Option<(String, String)>) {
         "finding".to_string(),
         Some((id.to_string(), state.to_string())),
     )
-}
-
-/// Every string in `v` that holds `marker`, with the name of the field it is under.
-fn holders<'a>(v: &'a Value, key: &'a str, marker: &str, out: &mut Vec<&'a str>) {
-    match v {
-        Value::String(s) if s.contains(marker) => out.push(key),
-        Value::Array(items) => items.iter().for_each(|i| holders(i, key, marker, out)),
-        Value::Object(m) => m.iter().for_each(|(k, i)| holders(i, k, marker, out)),
-        _ => {}
-    }
 }
 
 /// Reads an answer through every page of `limit` matches, from `after`: the matches, the
@@ -2000,8 +1991,8 @@ fn no_collector_and_no_log_is_an_answer_that_says_so_and_names_the_rules_that_ju
         .iter()
         .filter(|u| u["reason"] == "not_collected")
         .collect();
-    // 24 rules over file events and 7 sequences with a step over them.
-    assert_eq!(not_collected.len(), 31, "{m:#}");
+    // 26 rules over file events and 7 sequences with a step over them.
+    assert_eq!(not_collected.len(), 33, "{m:#}");
     assert!(not_collected.iter().all(|u| {
         let d = u["detail_text"].as_str().unwrap_or("");
         d == "the event level is not installed" || d.ends_with(": the event level is not installed")
@@ -2416,10 +2407,13 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
                 "btm_launch_item_add: the collector installed here is an earlier one and installing the event level again adds it, or this macOS does not give it"
             ),
             by_detail(
+                "openssh_login: the collector installed here is an earlier one and installing the event level again adds it, or this macOS does not give it"
+            ),
+            by_detail(
                 "the lines the collector installed here writes do not carry it: it is an earlier collector, and installing the event level again adds it"
             ),
         ),
-        (31 + 135, 11, 16, 2, 1, 1, 135),
+        (33 + 135, 11, 16, 2, 1, 1, 2, 135),
         "{not_collected:#?}"
     );
     // Installed as today, the rules for file events judge, and only the rules in part, the
@@ -3352,7 +3346,7 @@ fn arguments_are_given_whole_each_in_its_own_string_and_only_in_text_fields() {
         ])
     );
     let mut keys = Vec::new();
-    holders(&m, "", marker, &mut keys);
+    common::holders(&m, "", marker, &mut keys);
     assert_eq!(keys, ["args_text", "args_text"]);
 }
 

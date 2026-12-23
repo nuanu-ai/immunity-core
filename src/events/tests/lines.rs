@@ -1081,6 +1081,7 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
             ("create".into(), None),
             ("deleteextattr".into(), Some(15)),
             ("gatekeeper_user_override".into(), Some(1)),
+            ("openssh_login".into(), None),
             ("rename".into(), None),
         ]
     );
@@ -1090,16 +1091,18 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
     // `message()` and `cannot_see()` reflect recorded and unrecorded kinds accurately.
     let mut with_arriving = lvl;
     with_arriving.arrivals = Arrivals::from([Arrival::Kept(Some(now)); 5]);
-    // The kind this record does not name is told as not collected, then taken as collected.
+    // The kinds this record does not name are told as not collected, then taken as collected.
     let missing = message(&with_arriving)
         .file_events
         .unwrap()
         .kinds_not_collected;
-    assert_eq!(missing.len(), 1);
-    assert_eq!(missing[0].kind, "btm_launch_item_add");
-    assert!(cannot_see(&with_arriving).contains(&LAUNCH_ITEMS_NOT_SEEN));
-    with_arriving.files.kinds[4].collected = true;
-    assert!(!cannot_see(&with_arriving).contains(&LAUNCH_ITEMS_NOT_SEEN));
+    let missing: Vec<&str> = missing.iter().map(|m| m.kind.as_str()).collect();
+    assert_eq!(missing, ["btm_launch_item_add", "openssh_login"]);
+    for (k, not_seen) in [(4, LAUNCH_ITEMS_NOT_SEEN), (5, SSH_SIGN_INS_NOT_SEEN)] {
+        assert!(cannot_see(&with_arriving).contains(&not_seen));
+        with_arriving.files.kinds[k].collected = true;
+        assert!(!cannot_see(&with_arriving).contains(&not_seen));
+    }
     let full_msg = message(&with_arriving);
     assert!(!full_msg.arriving.is_empty());
     let fe = full_msg.file_events.as_ref().unwrap();
@@ -1110,7 +1113,8 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
             "rename",
             "deleteextattr",
             "gatekeeper_user_override",
-            "btm_launch_item_add"
+            "btm_launch_item_add",
+            "openssh_login"
         ]
     );
     assert!(fe.kinds_not_collected.is_empty());
@@ -1127,7 +1131,13 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
     let fe = msg_no_gk.file_events.as_ref().unwrap();
     assert_eq!(
         fe.kinds,
-        vec!["create", "rename", "deleteextattr", "btm_launch_item_add"]
+        vec![
+            "create",
+            "rename",
+            "deleteextattr",
+            "btm_launch_item_add",
+            "openssh_login"
+        ]
     );
     assert_eq!(fe.kinds_not_collected.len(), 1);
     assert_eq!(fe.kinds_not_collected[0].kind, "gatekeeper_user_override");
@@ -1192,7 +1202,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
     .unwrap();
     let daemon = std::fs::metadata(&plist).unwrap();
 
-    let whys = |c: &FileCollects| -> [Option<&'static str>; 5] {
+    let whys = |c: &FileCollects| -> [Option<&'static str>; 6] {
         std::array::from_fn(|k| c.0[k].as_ref().err().map(|e| e.why))
     };
 
@@ -1203,6 +1213,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
         [
             Some(STARTS_ONLY),
             Some(STARTS_ONLY),
+            Some(KIND_NOT_COLLECTED),
             Some(KIND_NOT_COLLECTED),
             Some(KIND_NOT_COLLECTED),
             Some(KIND_NOT_COLLECTED)
@@ -1218,6 +1229,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
         [
             None,
             None,
+            Some(KIND_NOT_COLLECTED),
             Some(KIND_NOT_COLLECTED),
             Some(KIND_NOT_COLLECTED),
             Some(KIND_NOT_COLLECTED)
@@ -1239,6 +1251,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
             None,
             None,
             Some(KIND_NOT_COLLECTED),
+            Some(KIND_NOT_COLLECTED),
             Some(KIND_NOT_COLLECTED)
         ]
     );
@@ -1247,7 +1260,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
     // 4. Full collector with exact same mtime as launch daemon: every kind Ok.
     std::fs::write(
             &rec,
-            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add"]"#,
+            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add","openssh_login"]"#,
         )
         .unwrap();
     std::fs::File::options()
@@ -1257,7 +1270,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
         .set_modified(daemon.modified().unwrap())
         .unwrap();
     let c = collects(&root, &daemon);
-    assert_eq!(whys(&c), [None; 5]);
+    assert_eq!(whys(&c), [None; 6]);
 
     // 5. Record older than launch daemon: REPLACED for every kind.
     let older = daemon.modified().unwrap() - std::time::Duration::from_secs(2);
@@ -1268,18 +1281,18 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
         .set_modified(older)
         .unwrap();
     let c = collects(&root, &daemon);
-    assert_eq!(whys(&c), [Some(REPLACED); 5]);
+    assert_eq!(whys(&c), [Some(REPLACED); 6]);
 
     // 6. Invalid JSON: NOT_A_LIST for every kind.
     std::fs::write(&rec, b"not json").unwrap();
     let c = collects(&root, &daemon);
-    assert_eq!(whys(&c), [Some(NOT_A_LIST); 5]);
+    assert_eq!(whys(&c), [Some(NOT_A_LIST); 6]);
 
     // 7. Unreadable record (mode 000): UNREAD_RECORD with errno for every kind.
     std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o000)).unwrap();
     let c = collects(&root, &daemon);
     std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(whys(&c), [Some(UNREAD_RECORD); 5]);
+    assert_eq!(whys(&c), [Some(UNREAD_RECORD); 6]);
     assert!(c.0.iter().all(|r| r.as_ref().unwrap_err().errno.is_some()));
 
     // 8. Unreachable parent directory (metadata fails with EACCES, not ENOENT): UNREAD_RECORD.
@@ -1287,7 +1300,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o000)).unwrap();
     let c = collects(&root, &daemon);
     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(whys(&c), [Some(UNREAD_RECORD); 5]);
+    assert_eq!(whys(&c), [Some(UNREAD_RECORD); 6]);
     assert!(c.0.iter().all(|r| r.as_ref().unwrap_err().errno.is_some()));
 }
 
@@ -1517,6 +1530,144 @@ fn an_item_set_to_start_by_itself_raises_a_finding_that_tells_it_and_a_list_in_a
         assert!(!text.contains("backgroundtaskmanagementd"), "{text}");
         assert!(!text.contains("/usr/libexec/smd"), "{text}");
     }
+}
+
+/// The sign-ins over SSH macOS gave, accepted and refused, as the filter writes them.
+const SSH_SIGN_INS: [&str; 2] = [
+    include_str!("../../../rules/immunity/ssh_sign_in_accepted.fires.jsonl"),
+    include_str!("../../../rules/immunity/ssh_sign_in_refused.fires.jsonl"),
+];
+
+/// The sign-in the first sample of `SSH_SIGN_INS[of]` gives with `field` set to `to`.
+fn sign_in(of: usize, field: &str, to: serde_json::Value) -> Option<Box<SshSignIn>> {
+    let sample = SSH_SIGN_INS[of].lines().next().unwrap();
+    let mut l: serde_json::Value = serde_json::from_str(sample).unwrap();
+    l["event"]["openssh_login"][field] = to;
+    match line(l.to_string().as_bytes()) {
+        Ok(Line::File { kind: 5, event, .. }) => {
+            let e = event?;
+            assert_eq!(e.path, "");
+            Some(e.ssh_sign_in.unwrap())
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_sign_in_over_ssh_is_read_with_no_path_and_one_that_cannot_be_judged_is_unreadable() {
+    let read = |of, success, result_type, name: &str, user_id, address: &str, kind| {
+        let want = SshSignIn {
+            success,
+            result_type: Some(result_type),
+            username: Some(name.into()),
+            user_id,
+            source_address: Some(address.into()),
+            source_address_type: Some(kind),
+        };
+        assert_eq!(
+            sign_in(of, "success", success.into()).as_deref(),
+            Some(&want)
+        );
+    };
+    read(0, true, 2, "example", Some(501), "192.0.2.10", 1);
+    read(1, false, 9, "no-such-user", None, "::1", 2);
+    // Neither rule could tell it, or its finding would be about no account.
+    let null = serde_json::Value::Null;
+    assert_eq!(sign_in(0, "success", null.clone()), None);
+    assert_eq!(sign_in(0, "username", null.clone()), None);
+    assert_eq!(sign_in(0, "username", "".into()), None);
+    // A refused one counts whatever its name.
+    assert_eq!(sign_in(1, "username", null).unwrap().username, None);
+}
+
+#[test]
+fn an_accepted_sign_in_is_known_by_its_account_and_one_form_of_its_address_and_a_refused_one_by_none()
+ {
+    let who = |address: Option<&str>| {
+        SshSignIn {
+            success: true,
+            username: Some("example".into()),
+            source_address: address.map(String::from),
+            ..SshSignIn::default()
+        }
+        .who()
+        .unwrap()
+    };
+    for (address, want) in [
+        (Some("192.0.2.10"), "192.0.2.10"),
+        (Some("::ffff:192.0.2.10"), "192.0.2.10"),
+        (Some("2001:DB8:0::1"), "2001:db8::1"),
+        // Two computers on two links may have one address.
+        (Some("fe80::1%en0"), "fe80::1%en0"),
+        (Some("FE80:0::1%en1"), "fe80::1%en1"),
+        (Some("fe80::1%abcdefgh12345678"), "fe80::1%abcdefgh12345678"),
+        (None, "none"),
+        (Some(""), "none"),
+        // `printf invented | shasum -a 256`.
+        (Some("invented"), "sha256:80914f0274ced542"),
+    ] {
+        assert_eq!(who(address), format!("example@{want}"), "{address:?}");
+    }
+    // A text that is no address, or an address with another scope, is told from every other
+    // and never given.
+    let texts = [
+        "none",
+        "/invented/socket",
+        "invented%en0",
+        "192.0.2.10%en0",
+        "fe80::1%",
+        "fe80::1%en-0",
+        "fe80::1%abcdefgh123456789",
+    ];
+    let ids: std::collections::BTreeSet<String> = texts.map(|t| who(Some(t))).into();
+    assert_eq!(ids.len(), texts.len());
+    for id in &ids {
+        assert!(id.starts_with("example@sha256:"), "{id}");
+        assert_eq!(id.len(), "example@sha256:".len() + 16);
+    }
+    assert_eq!(sign_in(1, "username", "x".into()).unwrap().who(), None);
+}
+
+#[test]
+fn how_a_sign_in_ended_and_where_from_are_given_by_the_names_of_macos_s_header() {
+    use crate::contract::v1::{self, SourceAddressType as T, SshSignInResult as R};
+    let given = |result: Option<i64>, address: Option<i64>| {
+        let event = Evidence::File(FileEvent {
+            action: "openssh_login",
+            ssh_sign_in: Some(Box::new(SshSignIn {
+                result_type: result,
+                source_address_type: address,
+                ..SshSignIn::default()
+            })),
+            ..FileEvent::default()
+        });
+        let args = crate::secrets::Args(Vec::new());
+        match crate::matches::event_cut(&event, &args, &Default::default()).body {
+            Some(v1::event::Body::SshSignIn(s)) => (s.result(), s.source_address_type()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let results = [
+        R::LoginExceedMaxtries,
+        R::LoginRootDenied,
+        R::AuthSuccess,
+        R::AuthFailNone,
+        R::AuthFailPasswd,
+        R::AuthFailKbdint,
+        R::AuthFailPubkey,
+        R::AuthFailHostbased,
+        R::AuthFailGssapi,
+        R::InvalidUser,
+        R::Unspecified,
+    ];
+    for (n, want) in (0..).zip(results) {
+        assert_eq!(given(Some(n), None).0, want, "{n}");
+    }
+    let kinds = [T::None, T::Ipv4, T::Ipv6, T::NamedSocket, T::Unspecified];
+    for (n, want) in (0..).zip(kinds) {
+        assert_eq!(given(None, Some(n)).1, want, "{n}");
+    }
+    assert_eq!(given(None, None), (R::Unspecified, T::Unspecified));
 }
 
 #[test]

@@ -431,7 +431,8 @@ fn each_run_keeps_sequence_gaps_and_discovers_the_kinds_again() {
             "create",
             "rename",
             "deleteextattr",
-            "btm_launch_item_add"
+            "btm_launch_item_add",
+            "openssh_login"
         ])
     );
     let starts = stand.starts();
@@ -447,7 +448,8 @@ fn each_run_keeps_sequence_gaps_and_discovers_the_kinds_again() {
             "rename",
             "deleteextattr",
             "gatekeeper_user_override",
-            "btm_launch_item_add"
+            "btm_launch_item_add",
+            "openssh_login"
         ]
     );
     let without: Vec<_> = (kinds[0].iter())
@@ -466,6 +468,7 @@ fn the_real_events_match_immunity_filter_in_files_only_the_owner_can_read() {
         include_str!("answers/eslogger/rename.jsonl"),
         include_str!("answers/eslogger/deleteextattr.jsonl"),
         include_str!("answers/eslogger/btm_launch_item_add.jsonl"),
+        include_str!("answers/eslogger/openssh_login.jsonl"),
     );
     fs::write(stand.dir.join("emit"), input).unwrap();
     fs::write(stand.dir.join("wait"), []).unwrap();
@@ -477,7 +480,7 @@ fn the_real_events_match_immunity_filter_in_files_only_the_owner_can_read() {
         stand
             .logs()
             .first()
-            .is_some_and(|path| fs::read_to_string(path).unwrap().lines().count() == 9)
+            .is_some_and(|path| fs::read_to_string(path).unwrap().lines().count() == 14)
     });
     let file = &stand.logs()[0];
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);

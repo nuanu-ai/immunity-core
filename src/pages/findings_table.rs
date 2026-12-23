@@ -388,7 +388,8 @@ fn thing_of(l: &v1::ListedFinding, f: Option<&v1::Finding>) -> String {
             }
         }
         Some(E::FileEvent(e)) => return name(&e.path_text),
-        None => {}
+        // It names no file: where the finding is says who came in, or this Mac.
+        Some(E::SshSignIn(_)) | None => {}
     }
     let about = l.finding.as_ref().map_or("", |r| r.about_text.as_str());
     name(
@@ -799,6 +800,14 @@ fn event_facts(e: &v1::Event, now: i64) -> Vec<(&'static str, String)> {
             if let Some(p) = &f.instigator {
                 facts.push(("By", named(&p.executable_text)));
             }
+        }
+        Some(Body::SshSignIn(s)) => {
+            if let Some(at) = s.happened_at {
+                facts.push(("When", view::when(at, now)));
+            }
+            let (what, given) = crate::finding_text::ssh_sign_in(s);
+            facts.push(("What", what.to_string()));
+            facts.extend(given.map(|(label, text)| (label, named(text))));
         }
         None => {}
     }

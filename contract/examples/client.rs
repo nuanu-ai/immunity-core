@@ -157,6 +157,7 @@ fn run(a: &Args) -> Result<(), Error> {
             let program = match r.event.as_ref().and_then(|e| e.body.as_ref()) {
                 Some(v1::event::Body::ProgramStart(s)) => s.process.as_ref(),
                 Some(v1::event::Body::FileEvent(f)) => f.instigator.as_ref(),
+                Some(v1::event::Body::SshSignIn(s)) => s.instigator.as_ref(),
                 None => None,
             }
             .map(|p| p.executable_text.as_str());

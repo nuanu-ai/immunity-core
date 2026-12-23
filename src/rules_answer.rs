@@ -76,7 +76,7 @@ pub fn catalogue() -> crate::contract::v1::Catalogue {
             })
             .collect(),
         // Every finding of a published rule says the same words, but one about an item set to start
-        // by itself (`findings::LAUNCH_ITEM_WORDS`); the rule is in its own field.
+        // by itself (`findings::LAUNCH_ITEM_WORDS`) or a sign-in over SSH; the rule is in its own field.
         published_rules: Some(v1::PublishedWords {
             rule: sets
                 .iter()

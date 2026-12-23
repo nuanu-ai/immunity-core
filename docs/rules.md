@@ -15,7 +15,7 @@ A rule is named `immunity:<id>` in `immunity rules`, `immunity matches` and ever
 - `level`
 - `logsource` with `product: macos` and category `process_creation` or `file_event`
 
-A `file_event` rule reads files created and renamed. To read another kind instead, name it in the logsource's `service`, as `eslogger` names it: `service: btm_launch_item_add`. A rule names one kind this way, and a name the collector does not record fails the test. While the collector on a Mac does not record that kind, the rule does not watch there.
+A `file_event` rule reads files created and renamed. To read another kind instead, name it in the logsource's `service`, as `eslogger` names it: `service: btm_launch_item_add` or `service: openssh_login`. A rule names one kind this way, and a name the collector does not record fails the test. While the collector on a Mac does not record that kind, the rule does not watch there.
 
 The level decides what a match does, as for a published rule. A match of a `high` or `critical` rule raises a finding; a match below that is counted and handed over in `immunity matches`. The finding's confidence follows `status`: medium for `stable`, low otherwise.
 
@@ -56,3 +56,4 @@ Rules read events under SigmaHQ's taxonomy. A rule that names any other field is
 | `file_event` | `Image` | the path of the program that created or renamed it |
 | `file_event`, `service: btm_launch_item_add` | `TargetFilename` | the path of the item added to what starts by itself: an app, or the property list of an agent or a daemon |
 | `file_event`, `service: btm_launch_item_add` | `item.legacy` | `true` for a property list in a launch folder, `false` for an app opened at login or a helper an app registered from its own bundle; on no other kind |
+| `file_event`, `service: openssh_login` | `success` | `true` for a sign-in to this Mac over SSH that was accepted, `false` for one refused; on no other kind. This kind has no `TargetFilename` |

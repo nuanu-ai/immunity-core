@@ -574,15 +574,15 @@ message Span {
 }
 
 // File events, as the event level records them: `create`, `rename`, `deleteextattr`,
-// `gatekeeper_user_override` and `btm_launch_item_add`.
+// `gatekeeper_user_override`, `btm_launch_item_add` and `openssh_login`.
 message FileEvents {
   // The collector installed here is established to record files created and renamed.
   bool collected = 1;
   // Why not, in the core's words. Absent when they are collected.
   optional string not_collected_reason = 2;
   // The kinds recorded here, in their order (`create`, `rename`, `deleteextattr`,
-  // `gatekeeper_user_override`, and since 1.78.0 `btm_launch_item_add`). Before 1.58.0 this was
-  // always `create` and `rename`.
+  // `gatekeeper_user_override`, since 1.78.0 `btm_launch_item_add`, and since 1.79.0 `openssh_login`).
+  // Before 1.58.0 this was always `create` and `rename`.
   repeated string kinds = 3;
   Span events = 4;
   Span lost = 5;
@@ -597,7 +597,7 @@ message FileEvents {
 // Since 1.58.0.
 message FileKindNotCollected {
   // The kind, as `eslogger` names it: `create`, `rename`, `deleteextattr`,
-  // `gatekeeper_user_override` or `btm_launch_item_add`.
+  // `gatekeeper_user_override`, `btm_launch_item_add` or `openssh_login`.
   string kind = 1;
   // Why it is not counted as collected, in the core's words.
   string reason = 2;
@@ -649,7 +649,7 @@ message Uncovered {
   optional string value_text = 10;
   // The things it is about, as the Mac names them: the first three, or every one for
   // `read-before-not-read-now`, `package-managers-not-read`, `read-before-not-found`,
-  // `project-autorun` and `home-autorun`. Names alone: what a source said of each is in
+  // `project-autorun`, `home-autorun` and, since 1.79.0, `file-event-kinds-not-seen`. Names alone: what a source said of each is in
   // `examples`. Whole.
   repeated string examples_text = 11;
   // Where it holds: on every Mac, a limit of this version that no reading here raised, or on

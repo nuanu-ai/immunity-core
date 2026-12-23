@@ -431,7 +431,7 @@ pub static SIGMA_TAXONOMY: Schema = Schema {
     process: &FIELDS,
     file: &FILE_FIELDS,
     numbers: &[],
-    booleans: &["item.legacy"],
+    booleans: &["item.legacy", "success"],
     links: true,
     folded: None,
     kept: &crate::events::SIGMA_KEPT,
@@ -640,6 +640,8 @@ pub static ELASTIC_BEHAVIOUR: Source = Source {
 pub const IMMUNITY_SHIPPED: &[(&str, &str)] = shipped![
     "rules/immunity";
     "launch_item_registered.yml",
+    "ssh_sign_in_accepted.yml",
+    "ssh_sign_in_refused.yml",
 ];
 
 /// Immunity Core's own rules over the event log, in Sigma, read as SigmaHQ's are and under its
@@ -3724,9 +3726,9 @@ mod tests {
             8
         );
         assert_eq!(
-            // One more over file events: Immunity Core's own.
+            // Three more over file events: Immunity Core's own.
             (rules.evaluated(Kind::Process), rules.evaluated(Kind::File)),
-            (69 + 74 + 95, 5 + 10 + 8 + 1)
+            (69 + 74 + 95, 5 + 10 + 8 + 3)
         );
         // No two rules share an id: the store counts matches by a rule's id.
         let all: Vec<&str> = rules
@@ -6011,7 +6013,7 @@ mod tests {
             (&sigma["process_fields"], &sigma["file_fields"]),
             (
                 &json!(["Image", "CommandLine", "ParentImage"]),
-                &json!(["TargetFilename", "Image", "item.legacy"])
+                &json!(["TargetFilename", "Image", "item.legacy", "success"])
             )
         );
         assert_eq!(sigma["commit"], COMMIT);
@@ -6662,7 +6664,12 @@ mod tests {
         });
         let mut seen = BTreeSet::new();
         files.retain(|f| seen.insert((f.path.clone(), f.executable.clone())));
-        for line in include_str!("../rules/immunity/launch_item_registered.fires.jsonl").lines() {
+        let own = concat!(
+            include_str!("../rules/immunity/launch_item_registered.fires.jsonl"),
+            include_str!("../rules/immunity/ssh_sign_in_accepted.fires.jsonl"),
+            include_str!("../rules/immunity/ssh_sign_in_refused.fires.jsonl"),
+        );
+        for line in own.lines() {
             let Ok(crate::events::Line::File { event: Some(e), .. }) =
                 crate::events::line(line.as_bytes())
             else {
@@ -7425,6 +7432,7 @@ mod tests {
                 source: None,
                 attribute: attr.map(String::from),
                 launch_item: None,
+                ssh_sign_in: None,
                 executable: "/usr/local/bin/node".into(),
                 signing_id: None,
                 team_id: None,
@@ -7491,6 +7499,7 @@ mod tests {
             source: None,
             attribute: (action == "deleteextattr").then(|| "com.apple.quarantine".into()),
             launch_item: None,
+            ssh_sign_in: None,
             executable: "/usr/bin/xattr".into(),
             signing_id: None,
             team_id: None,
@@ -7771,6 +7780,10 @@ mod tests {
         assert_eq!(
             kinds("    service: btm_launch_item_add\n"),
             Some(crate::events::FILE_LAUNCH_ITEM)
+        );
+        assert_eq!(
+            kinds("    service: openssh_login\n"),
+            Some(crate::events::FILE_SSH_SIGN_IN)
         );
         assert_eq!(kinds("    service: open\n"), None);
         assert_eq!(kinds("    service: [create]\n"), None);

@@ -451,12 +451,19 @@ pub type FileTake = fn(&FileEvent, &str) -> Option<String>;
 
 /// The Sigma fields a file event gives the rules for file events, and how each is taken; the
 /// table above `FileEvent` says why.
-pub const FILE_SIGMA_FIELDS: [(&str, FileTake); 3] = [
-    ("TargetFilename", |_, name| Some(name.to_string())),
+pub const FILE_SIGMA_FIELDS: [(&str, FileTake); 4] = [
+    // A sign-in over SSH names no file.
+    ("TargetFilename", |_, name| {
+        (!name.is_empty()).then(|| name.to_string())
+    }),
     ("Image", |f, _| Some(f.executable.clone())),
     // Of `btm_launch_item_add` alone, a boolean, as eslogger names it.
     ("item.legacy", |f, _| {
         boolean(f.launch_item.as_ref().map(|i| i.legacy))
+    }),
+    // Of `openssh_login` alone, as `item.legacy`.
+    ("success", |f, _| {
+        boolean(f.ssh_sign_in.as_ref().map(|s| s.success))
     }),
 ];
 

@@ -169,7 +169,7 @@ impl Log {
         std::fs::create_dir_all(collects.parent().unwrap()).unwrap();
         std::fs::write(
             &collects,
-            r#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add"]"#,
+            r#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add","openssh_login"]"#,
         )
         .unwrap();
         Self { _dir: dir, root }
@@ -216,6 +216,7 @@ fn event_tags(h: &v1::History) -> Vec<(&'static str, String)> {
                 ("start", s.process.as_ref().unwrap().executable_text.clone())
             }
             v1::event::Body::FileEvent(f) => ("file", f.path_text.clone()),
+            v1::event::Body::SshSignIn(s) => ("sign-in", s.account_text.clone().unwrap()),
         })
         .collect()
 }

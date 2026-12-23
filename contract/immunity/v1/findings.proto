@@ -702,6 +702,8 @@ message ReleaseFix {
 // finding stands adds to it. Of a rule over items added to what starts by itself
 // (`FileEvent.launch_item`) one stands for each item, by its path, and is about that file
 // (`FindingRef.about_text`): an answer covers that item and no other. Since 1.78.0.
+// Of the rule over accepted sign-ins over SSH (`SshSignIn`) one stands for each pair of account and
+// source address, and an answer covers that pair and no other. Since 1.79.0.
 message PublishedRuleMatched {
   Rule rule = 1;
   // How many events it matched since the finding was raised, for a sequence rule how many times
