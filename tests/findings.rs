@@ -393,6 +393,48 @@ fn a_place_where_code_runs_by_itself_is_read_whole_with_what_changed_and_what_it
 }
 
 #[test]
+fn a_proxy_is_read_whole_with_a_hidden_character_in_its_service_server_or_url_written_out() {
+    // Whoever changed the setting wrote the three, and could reorder what is shown of them.
+    let e = Estate::new("proxy-hidden");
+    let settings = (e.system()).join("Library/Preferences/SystemConfiguration/preferences.plist");
+    e.put(&settings, &common::network_settings(0));
+    e.run();
+    let url = "<key>ProxyAutoConfigEnable</key><integer>1</integer>\
+               <key>ProxyAutoConfigURLString</key>\
+               <string>http://proxy.example.com/a\u{202e}b.pac</string>";
+    let ftp = "<key>FTPPassive</key>";
+    let on = common::network_settings(1)
+        .replace(">Ethernet<", ">Ether\u{202e}net<")
+        .replace(">proxy.example.com<", ">proxy\u{202e}.example.com<")
+        .replacen(ftp, &format!("{url}{ftp}"), 1);
+    e.put(&settings, &on);
+    e.run();
+    let proxy = |kind: &str| {
+        let listed = e.json(&["findings"]);
+        let ids = (listed["findings"].as_array().unwrap().iter())
+            .map(|f| f["finding"]["id"].as_str().unwrap().to_string());
+        ids.map(|id| e.finding(&id)["evidence"]["place_changed"]["proxy"].clone())
+            .find(|p| p["kind"] == kind)
+            .unwrap()
+    };
+    assert_eq!(
+        proxy("web"),
+        json!({
+            "kind": "web", "service_text": "Ether\\u{202e}net",
+            "server_text": "proxy\\u{202e}.example.com", "port": 8080, "url_text": null,
+        })
+    );
+    assert_eq!(
+        proxy("configuration_url"),
+        json!({
+            "kind": "configuration_url", "service_text": "Ether\\u{202e}net",
+            "server_text": null, "port": null,
+            "url_text": "http://proxy.example.com/a\\u{202e}b.pac",
+        })
+    );
+}
+
+#[test]
 fn a_removed_watched_file_s_finding_carries_the_digest_the_file_had() {
     // A shell profile, a Git hook and the login hook key of the login window's preferences read
     // once, then removed: each finding that it is gone rests on the digest it had, of the file

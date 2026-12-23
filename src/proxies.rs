@@ -162,19 +162,6 @@ pub fn kind_name(kind: i32) -> &'static str {
     found.map_or("Proxy", |(.., name)| name)
 }
 
-/// The same of the kind an absolute path is an entry of.
-pub fn name_of(path: &str) -> Option<&'static str> {
-    let part = path
-        .strip_prefix('/')?
-        .strip_prefix(FILE)?
-        .strip_prefix("#/")?;
-    let part = part.split('/').next();
-    KINDS
-        .iter()
-        .find(|(p, ..)| Some(*p) == part)
-        .map(|(.., name)| *name)
-}
-
 /// The proxy in one line: its service, its kind, and its server and port or its URL. It holds
 /// text from the settings, so it goes only where a name from the Mac goes.
 pub fn line(p: &ProxySet) -> String {

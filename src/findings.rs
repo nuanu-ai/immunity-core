@@ -2155,8 +2155,7 @@ impl This {
 
 /// Where a thing is, from its entity id, as a person recognises it: a path under the home
 /// folder as `~/…`, a path outside it as it is, a switch of remote access by its name in System
-/// Settings (`autorun::remote_switch`), a proxy by its kind (`proxies::name_of`), a machine by its
-/// name, this Mac by its name
+/// Settings (`autorun::remote_switch`), a machine by its name, this Mac by its name
 /// now, a container with its machine, an account by its name, and the machine first for a file,
 /// checkout or account on a machine other than `this`. Anything else is shown as its id.
 pub fn place(id: &str, this: Option<&This>) -> String {
@@ -2207,7 +2206,7 @@ pub fn place(id: &str, this: Option<&This>) -> String {
     else {
         return id.to_string();
     };
-    let path = if let Some(name) = autorun::remote_switch(path).or_else(|| proxies::name_of(path)) {
+    let path = if let Some(name) = autorun::remote_switch(path) {
         name.to_string()
     } else if path.starts_with('/') {
         path.to_string()
