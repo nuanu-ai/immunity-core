@@ -58,7 +58,8 @@ message History {
   // was found; absent when `empty_reason` is set.
   optional AncestorsCause ancestors_cause = 5;
   // The events of the process's tree from its first recorded image, in the order of the log: each
-  // either a descendant's `ProgramStart` or a `FileEvent` whose actor is in the tree.
+  // either a descendant's `ProgramStart` or a `FileEvent`, or since 1.79.0 an
+  // `SshSignIn`, whose actor is in the tree.
   repeated Event events = 6;
   // Reasons something inside what was read — from the process's first recorded image to the last
   // line the second pass read — is known to be lost or could not be placed. Empty when none holds

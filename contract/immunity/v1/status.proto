@@ -314,6 +314,10 @@ message RulesNow {
   repeated RuleMatches matched_last_day = 15;
   // How many rules matched in the last day.
   optional uint64 matched_last_day_total = 16;
+  // The rules for connections evaluated in full, and of them those that watch now, which are among
+  // `watching_rules`. The second is absent before any reading of the event level. Since 1.80.0.
+  uint64 connection_rules = 17;
+  optional uint64 watching_connection_rules = 18;
 }
 
 // How much of the last day the rules judged. `UNSPECIFIED`, or a value the reader does not know,
@@ -350,6 +354,8 @@ enum NotWatchingReason {
   NOT_WATCHING_REASON_NOT_YET_KNOWN = 4;
   // Lines gave what it reads values and then stopped: the collector no longer fills it.
   NOT_WATCHING_REASON_NO_LONGER_ARRIVING = 5;
+  // A rule for connections, and they are not collected as events (`Connections`). Since 1.80.0.
+  NOT_WATCHING_REASON_CONNECTIONS_NOT_COLLECTED = 6;
 }
 
 // How many events a rule matched.
@@ -563,6 +569,8 @@ message EventLevel {
   // 1.76.0.
   optional uint64 sensor_delay_seconds = 35;
   optional int64 sensor_delay_at = 36;
+  // Connections collected as events. Since 1.80.0.
+  Connections connections = 37;
 }
 
 // A count since the latest finished full check, and over the last day. `last_day` is summed from
@@ -573,16 +581,30 @@ message Span {
   uint64 last_day = 2;
 }
 
-// File events, as the event level records them: `create`, `rename`, `deleteextattr` and
-// `gatekeeper_user_override`.
+// Connections, which a program outside the core gives the collector as events
+// (`docs/event-level.md`). How many were read and lost is among the counts of `FileEvents`, with
+// the kinds the collector takes from macOS. Since 1.80.0.
+message Connections {
+  // The event level runs, and by the latest line of its log on it that program is there now.
+  bool collected = 1;
+  // Why not, in the core's words. Absent when they are collected.
+  optional string not_collected_reason = 2;
+  // Since when that program is there. Absent when they are not collected.
+  optional int64 since_at = 3;
+}
+
+// File events, as the event level records them: `create`, `rename`, `deleteextattr`,
+// `gatekeeper_user_override`, `btm_launch_item_add` and `openssh_login`.
 message FileEvents {
   // The collector installed here is established to record files created and renamed.
   bool collected = 1;
   // Why not, in the core's words. Absent when they are collected.
   optional string not_collected_reason = 2;
   // The kinds recorded here, in their order (`create`, `rename`, `deleteextattr`,
-  // `gatekeeper_user_override`). Before 1.58.0 this was always `create` and `rename`.
+  // `gatekeeper_user_override`, since 1.78.0 `btm_launch_item_add`, and since 1.79.0 `openssh_login`).
+  // Before 1.58.0 this was always `create` and `rename`.
   repeated string kinds = 3;
+  // Since 1.80.0 the four counts hold the connections as well (`Connections`).
   Span events = 4;
   Span lost = 5;
   Span unknown_losses = 6;
@@ -595,8 +617,8 @@ message FileEvents {
 // One kind of file event that the collector installed here is not established to record.
 // Since 1.58.0.
 message FileKindNotCollected {
-  // The kind, as `eslogger` names it: `create`, `rename`, `deleteextattr` or
-  // `gatekeeper_user_override`.
+  // The kind, as `eslogger` names it: `create`, `rename`, `deleteextattr`,
+  // `gatekeeper_user_override`, `btm_launch_item_add` or `openssh_login`.
   string kind = 1;
   // Why it is not counted as collected, in the core's words.
   string reason = 2;
@@ -648,7 +670,7 @@ message Uncovered {
   optional string value_text = 10;
   // The things it is about, as the Mac names them: the first three, or every one for
   // `read-before-not-read-now`, `package-managers-not-read`, `read-before-not-found`,
-  // `project-autorun` and `home-autorun`. Names alone: what a source said of each is in
+  // `project-autorun`, `home-autorun` and, since 1.79.0, `file-event-kinds-not-seen`. Names alone: what a source said of each is in
   // `examples`. Whole.
   repeated string examples_text = 11;
   // Where it holds: on every Mac, a limit of this version that no reading here raised, or on
@@ -725,7 +747,7 @@ message FinishedCheck {
   repeated string unknown = 5;
   // Facts closed since the check before as no longer read by this version, by this check or by
   // a watcher's reading in between, each with a journal entry `retired`: never counted as
-  // removed in `since_previous_run`. The check's line says the same. Since 1.10.0.
+  // removed in `since_previous_run`. Since 1.10.0.
   uint64 set_aside = 6;
 }
 
@@ -808,7 +830,7 @@ message WatchedKind {
   // Since 1.75.0, `remote access setting` covers Remote Login, Screen Sharing, Remote Apple
   // Events and Remote Management; `files` counts those that are on, Screen Sharing not while
   // Remote Management, which then controls it, is.
-  // Since 1.80.0, `proxy setting` covers the proxies of every network service in the network
+  // Since 1.81.0, `proxy setting` covers the proxies of every network service in the network
   // settings; `files` counts those that are on, each kind on each service apart.
   string kind = 1;
   uint64 files = 2;

@@ -150,12 +150,20 @@ pub struct Users {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileEvent {
     pub timestamp: String,
-    /// `create`, `rename`, `deleteextattr` or `gatekeeper_user_override`, one of `FILE_KINDS`.
+    /// One of `FILE_KINDS`.
     pub action: &'static str,
     pub path: String,
     pub source: Option<String>,
     /// The extended attribute removed, for `deleteextattr`.
     pub attribute: Option<String>,
+    /// The item registered to start by itself, for `btm_launch_item_add`; `path` is the item's.
+    pub launch_item: Option<Box<LaunchItem>>,
+    /// The sign-in, for `openssh_login`, which names no file: `path` is then empty.
+    pub ssh_sign_in: Option<Box<SshSignIn>>,
+    /// The connection, for `connection`, which names no file either: the
+    /// process below is then the program start the connection joined, and `executable` is empty
+    /// when it joined none.
+    pub connection: Option<Box<Connection>>,
     pub executable: String,
     pub instigator: Identity,
     pub signing_id: Option<String>,
@@ -164,6 +172,111 @@ pub struct FileEvent {
     pub codesigning_flags: Option<i64>,
     /// Which of `KEEPS` the collector that wrote the line kept.
     pub kept: Keeps,
+}
+
+/// What an item added to what starts by itself is (`btm_launch_item_add`): `item` of the event and
+/// what stands beside it, each absent where the line does not give it. `ESMessage.h` says what
+/// each means. A finding's evidence keeps it as JSON (`rule_file_evidence.attribute`), so the
+/// names of its fields are what the store holds.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LaunchItem {
+    /// `es_btm_item_type_t`, by its number.
+    pub item_type: Option<i64>,
+    /// Whether the item is a property list in a launch folder and not registered by an app.
+    pub legacy: bool,
+    pub managed: Option<bool>,
+    pub user_id: Option<i64>,
+    /// `executable_path`, made absolute in the app when it is relative and the app is given.
+    pub program: Option<String>,
+    pub item_url: String,
+    pub app_url: Option<String>,
+    /// Who asked for the item to be added, and the app that registered it.
+    pub instigator: Option<Signed>,
+    pub app: Option<Signed>,
+}
+
+/// A sign-in to this Mac over SSH, accepted or refused, as macOS's SSH server tells it
+/// (`openssh_login`), each part but the first absent where the line does not give it. A finding's
+/// evidence keeps it as JSON, as it does a `LaunchItem`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SshSignIn {
+    pub success: bool,
+    /// `es_openssh_login_result_type_t`, by its number.
+    pub result_type: Option<i64>,
+    /// The account asked for. In a refused sign-in it is whatever the other side typed.
+    pub username: Option<String>,
+    pub user_id: Option<i64>,
+    pub source_address: Option<String>,
+    /// `es_address_type_t`, by its number.
+    pub source_address_type: Option<i64>,
+}
+
+impl SshSignIn {
+    /// Who came in and from where, `<account>@<address>`, for an accepted sign-in; `None` for a
+    /// refused one. The address is written in one form, with the scope a link-local one carries:
+    /// two computers on two links may have the same. A text that is no address stands as its
+    /// digest, never as given, and `none` where there is no text.
+    pub fn who(&self) -> Option<String> {
+        use std::net::{IpAddr, Ipv6Addr};
+        let account = self.username.as_ref().filter(|_| self.success)?;
+        let given = self.source_address.as_deref().unwrap_or_default();
+        let scoped = || {
+            let (address, scope) = given.split_once('%')?;
+            let known =
+                (1..=16).contains(&scope.len()) && scope.bytes().all(|b| b.is_ascii_alphanumeric());
+            let address = address.parse::<Ipv6Addr>().ok().filter(|_| known)?;
+            Some(format!("{address}%{scope}"))
+        };
+        let address = match given.parse::<IpAddr>() {
+            _ if given.is_empty() => "none".to_string(),
+            Ok(address) => address.to_canonical().to_string(),
+            Err(_) => scoped().unwrap_or_else(|| {
+                let digest = crate::sha256::hex(given.as_bytes());
+                format!("sha256:{}", &digest[..16])
+            }),
+        };
+        Some(format!("{account}@{address}"))
+    }
+}
+
+/// One connection of a process of this Mac, as the writer outside this repository gives it
+/// (`docs/event-level.md`), with the arguments and the parent's program of the program start it
+/// joined. A finding's evidence keeps it as JSON, as it does a `LaunchItem`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Connection {
+    pub pid: i64,
+    pub pid_version: i64,
+    pub direction: Direction,
+    /// The IP protocol number.
+    pub protocol: u8,
+    pub remote_address: String,
+    pub remote_port: u16,
+    pub local_address: Option<String>,
+    pub local_port: Option<u16>,
+    pub remote_name: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Where the line of the program start it joined is.
+    #[serde(skip)]
+    pub start: Option<super::parent::LinePlace>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    In,
+    #[default]
+    Out,
+}
+
+/// A program by its path, with the identifiers of its signer.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Signed {
+    pub executable: String,
+    pub signing_id: Option<String>,
+    pub team_id: Option<String>,
 }
 
 /// An opaque word of the core's own that names one image of one process within one run of the

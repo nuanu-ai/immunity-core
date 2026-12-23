@@ -8,11 +8,13 @@ use super::counts::{
     put_failed, put_files, put_level, state,
 };
 use super::evaluate::{Into, Placing, read_file, unwritten};
+use super::level::KindCollected;
 #[cfg(test)]
 use super::records::Judged;
-use super::records::{Hits, Matched, Write, insert_order, record, record_evidence, record_rules};
+use super::records::{
+    Hits, Matched, Of, Write, insert_order, record, record_evidence, record_rules,
+};
 use super::{BATCH_BUDGET, EVIDENCE, FAILED, NOT_INSTALLED, PAUSED};
-use crate::event_log::FILE_KINDS;
 #[cfg(test)]
 use crate::event_log::files::open_hook;
 use crate::event_log::files::{
@@ -21,6 +23,7 @@ use crate::event_log::files::{
 };
 #[cfg(test)]
 pub(super) use crate::event_log::files::{OpenStep, with_open_hook};
+use crate::event_log::{CONNECTION_AT, FILE_KINDS};
 use crate::sigma::{Meta, Rules};
 use rusqlite::{Connection, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -104,6 +107,9 @@ pub(super) struct Left {
     pub(super) files: BTreeMap<String, FileAt>,
     pub(super) last_seq: Option<u64>,
     pub(super) file_seq: [Option<u64>; FILE_KINDS.len()],
+    /// Whether connections are collected, by the last line of the run that a writer of them came
+    /// or went: since when, or why not, as text; neither before such a line.
+    pub(super) connected: KindCollected,
     /// The run of the filter (`Key::run`) that the held sequence numbers were last taken in;
     /// `None` before any line is read or after migrating from an earlier store format.
     pub(super) last_run: Option<u64>,
@@ -559,6 +565,7 @@ impl Reader {
             inode: 0,
             last_seq: &mut left.last_seq,
             file_seq: &mut left.file_seq,
+            connected: &mut left.connected,
             last_run: &mut left.last_run,
             arrivals: arrivals.then_some(&mut left.arrivals),
             pending: &mut left.pending,
@@ -736,7 +743,10 @@ impl Reader {
                 // Whether each kind of file event is collected is part of the conclusion: a write
                 // that concludes nothing leaves it as the last conclusion did.
                 for (k, kind) in FILE_KINDS.iter().enumerate() {
+                    // Whether connections are is no part of it: the lines read say that.
+                    let by_lines = k == CONNECTION_AT;
                     let (collected, why) = match self.installed_at {
+                        _ if by_lines => (l.connected.collected, l.connected.why.as_deref()),
                         Some(_) => {
                             let c = &self.collects.0[k];
                             (c.is_ok(), c.as_ref().err().map(|e| e.why))
@@ -755,7 +765,7 @@ impl Reader {
                             collected,
                             why,
                             l.file_seq[k].map(|s| s as i64),
-                            conclude,
+                            conclude || by_lines,
                         ],
                     )?;
                 }
@@ -811,7 +821,9 @@ impl Reader {
                     if self.batch.went {
                         d.removed_seq = d.removed_seq.max(give_gone(tx)?);
                     }
-                    insert_order(tx, &self.batch.matched, &files, None, &mut d.seq_numbers)?;
+                    let items =
+                        insert_order(tx, &self.batch.matched, &files, None, &mut d.seq_numbers)?;
+                    d.items.extend(items);
                     d.take(&self.left, std::mem::take(&mut self.batch));
                 }
             }
@@ -826,11 +838,17 @@ impl Reader {
                 (&d.tally, &d.file_tally, d.shadowed, &d.lacked, &d.parents),
             )?;
             let (opened, went) = record_rules(tx, &at, &d.rules)?;
-            for (rule, finding) in &went {
+            for ((rule, _), finding) in went.iter().filter(|((_, item), _)| item.is_none()) {
                 tx.execute(
                     "UPDATE rule_line SET finding = ?1
                      WHERE seq > ?2 AND rule = ?3 AND not_judged IS NULL",
                     params![finding, d.start_seq, rule],
+                )?;
+            }
+            for (seq, of) in &d.items {
+                tx.execute(
+                    "UPDATE rule_line SET finding = ?1 WHERE seq = ?2",
+                    params![went.get(of), seq],
                 )?;
             }
             record_evidence(tx, &at, &d.rules, &went, &d.seq_numbers)?;
@@ -938,7 +956,7 @@ pub(super) fn replay_with_budget(
         let b = std::mem::take(&mut r.batch);
         add_tally(&mut tally, &b.tally);
         add_file_tally(&mut file_tally, &b.file_tally);
-        for (id, hits) in b.matched.rules {
+        for ((id, _), hits) in b.matched.rules {
             matched.entry(id).or_insert((hits.meta, 0)).1 += hits.count;
         }
         for j in b.matched.order.iter().filter(|j| j.not_judged.is_some()) {
@@ -1013,7 +1031,10 @@ struct Drain {
     last_run: Option<u64>,
     version: Option<u64>,
     counted: Option<String>,
-    rules: BTreeMap<&'static str, Hits>,
+    rules: BTreeMap<Of, Hits>,
+    /// The `rule_line.seq` of each match about an item, which `rule_line` does not name: rare
+    /// events, one short row each.
+    items: Vec<(i64, Of)>,
     seq_numbers: BTreeMap<(String, u64, &'static str), i64>,
     matches: usize,
     removed_seq: i64,
@@ -1046,8 +1067,8 @@ impl Drain {
         self.version = b.version.or(self.version);
         self.counted.clone_from(&left.counted);
         self.matches += b.matched.matches;
-        for (id, hits) in b.matched.rules {
-            let entry = self.rules.entry(id).or_insert(Hits {
+        for (of, hits) in b.matched.rules {
+            let entry = self.rules.entry(of).or_insert(Hits {
                 meta: hits.meta,
                 count: 0,
                 first: None,

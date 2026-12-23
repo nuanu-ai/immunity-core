@@ -1,16 +1,14 @@
 //! Server sweep files, local server traces and machine identity resolution.
 
-use super::{Args, Run, not_looked_into, not_looked_into_when_met, not_read_note, tool_not_found};
+use super::{Args, Run, not_looked_into, not_looked_into_when_met, tool_not_found};
 use crate::store::{Cause, Gap, Reading, Statement};
 use crate::{
-    escaped, figures, guarded, known_hosts, lifecycle, resolver, servers, ssh_config, store, sweep,
-    tailnet, traces,
+    guarded, known_hosts, lifecycle, resolver, servers, ssh_config, store, tailnet, traces,
 };
 use std::error::Error;
 use std::path::Path;
 
-/// Retires the kinds of a reader this version no longer reads (`lifecycle::retire`), and says
-/// so once in the run's line, in its own words: never as something removed.
+/// Retires the kinds of a reader this version no longer reads (`lifecycle::retire`).
 fn retire(run: &mut Run, reader: &'static str, kinds: &[(&str, &str)]) -> rusqlite::Result<()> {
     let run_id = run.run_id.to_string();
     for (kind, why) in kinds {
@@ -22,13 +20,7 @@ fn retire(run: &mut Run, reader: &'static str, kinds: &[(&str, &str)]) -> rusqli
             at: run.at,
             observed_at: run.at,
         };
-        let (facts, scopes) = lifecycle::retire(run.tx, &reading, why)?;
-        if scopes > 0 {
-            run.notes.push(format!(
-                "No longer read by this version: {kind}, {} set aside and not counted as removed.",
-                figures::counted(facts as i64, "fact", "facts")
-            ));
-        }
+        lifecycle::retire(run.tx, &reading, why)?;
     }
     Ok(())
 }
@@ -39,16 +31,8 @@ pub(super) fn read_servers(run: &mut Run, dir: Option<&Path>) -> Result<(), Box<
     retire(run, servers::READER, &servers::RETIRED)?;
     let default = run.home.join("sweep");
     let Some(dir) = dir.or(Some(&default)).filter(|d| d.is_dir()) else {
-        run.notes.push(match dir {
-            Some(dir) => format!(
-                "No server files: {} is not a folder.",
-                escaped::whole(&dir.display().to_string())
-            ),
-            None => "No server sweep has been run.".to_string(),
-        });
         return Ok(());
     };
-    run.readers += 1;
     let run_id = run.run_id.to_string();
     for input in servers::inputs(dir)? {
         let machine = format!("machine:{}", input.name);
@@ -108,28 +92,8 @@ pub(super) fn read_servers(run: &mut Run, dir: Option<&Path>) -> Result<(), Box<
                 &o.statements,
             )?;
         }
-        if let Some(f) = failed {
-            let last = store::last_read(run.tx, servers::READER, &machine)?;
-            run.notes.push(visit_note(&input.name, last, f));
-        }
     }
     Ok(())
-}
-
-/// What the run's line says of a server whose latest visit failed. The reason is cut on its own
-/// (`sweep::failed_visit`): the line is put together from cut pieces and never cut whole, which
-/// could take the core's words with it. The name is a name, never cut, and written as the
-/// contract writes one, so no backslash in it reads as a mark (`escaped::whole`).
-pub(super) fn visit_note(name: &str, last: Option<i64>, f: &servers::Failure) -> String {
-    format!(
-        "{} {}; {}",
-        escaped::whole(name),
-        last.map_or("was never read".to_string(), |t| format!(
-            "was last read {}",
-            figures::utc(t)
-        )),
-        sweep::failed_visit(f.at, &f.reason)
-    )
 }
 
 /// The three local traces of servers, each its own reading of this machine.
@@ -183,7 +147,6 @@ pub(super) fn read_traces(run: &mut Run, args: &Args) -> Result<(), Box<dyn Erro
                 run.apply(&reading, basis, "full", Some(note), &Gap::default(), &[])?
             }
             traces::Found::Read(seen) => {
-                run.readers += 1;
                 let input = format!("{reader}.txt");
                 let raw_file = run.keep_raw(reader, &input, seen.extract.as_bytes())?;
                 let statements = seen.statements(&raw_file);
@@ -202,11 +165,8 @@ pub(super) fn read_traces(run: &mut Run, args: &Args) -> Result<(), Box<dyn Erro
                 )?;
             }
             traces::Found::Failed(reason, errno) => {
-                run.readers += 1;
                 let gap = Gap::failed(errno);
                 run.apply(&reading, basis, "none", Some(&reason), &gap, &[])?;
-                run.notes
-                    .push(not_read_note(&format!("The {kind}"), &reason));
             }
             // Switched off by the owner: nothing was asked of it, what was known from it stays
             // as it was, and the source does not give it now. Said once, in what is not

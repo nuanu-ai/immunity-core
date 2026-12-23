@@ -16,8 +16,8 @@ pub use crate::store::{Latest, latest_coverage, this_machine};
 pub(crate) use crate::store::{lacks_of, latest_all};
 mod limits;
 pub use limits::{
-    ACCOUNTS_NOT_READ, CLOSED_FILES_NOT_READ, LIMITS, MANAGERS_ELSEWHERE, NOT_COMPARED,
-    PERSISTENCE_NOT_READ, RUN_IN_TURN_NOT_READ,
+    ACCOUNTS_NOT_READ, CLOSED_FILES_NOT_READ, GO_BEYOND_GO_MOD, LIMITS, MANAGERS_ELSEWHERE,
+    NOT_COMPARED, PERSISTENCE_NOT_READ, RUN_IN_TURN_NOT_READ,
 };
 mod watched_kinds;
 pub use watched_kinds::{kinds_read_by, watched_message};
@@ -415,7 +415,7 @@ pub struct Cause {
     pub class: store::Cause,
     /// Where it is, unless the item says otherwise.
     pub scope: &'static str,
-    /// What it is in a few words, for the report line.
+    /// What it is in a few words.
     pub kind: &'static str,
     pub title: [&'static str; 2],
     pub meaning: &'static str,
@@ -859,6 +859,7 @@ pub const CAUSES: [&Cause; 35] = [
     &CLOSED_FILES_NOT_READ,
     &RUN_IN_TURN_NOT_READ,
     &NOT_COMPARED,
+    &GO_BEYOND_GO_MOD,
     &ACCOUNTS_NOT_READ,
     &limits::CERTIFICATES_NOT_READ,
     &limits::SHARING_NOT_READ,
@@ -1053,7 +1054,7 @@ fn with_reason(place: String, reason: Option<&str>) -> Example {
 }
 
 /// What the program does not cover, one item per cause, in the order of `CAUSES`: what the
-/// owner can fix first. `level` is the event level as the answer serves it (`events::served`).
+/// owner can fix first. `level` is the event level as the answer serves it (`events::serve`).
 /// The threat data is judged at this moment (`not_covered_at`), for the tests: an answer judges
 /// it at the time it gives as its own.
 #[cfg(test)]
@@ -1869,13 +1870,15 @@ pub const EXAMPLES: usize = 3;
 /// The causes whose examples are each given, however many: the package managers not read, which
 /// a person needs by name to know what is left out, the places a lost tool was looked for, and
 /// the ways and places not read, which are counted by way and named by each of a way's names,
-/// so a first three would leave a way out unsaid.
-const EVERY_EXAMPLE: [&str; 5] = [
+/// so a first three would leave a way out unsaid; and the kinds of file event not recorded, each of
+/// which leaves its rules not watching.
+const EVERY_EXAMPLE: [&str; 6] = [
     crate::fault::NO_LONGER_READ.id,
     OTHER_MANAGERS.id,
     TOOL_LOST.id,
     PROJECT_AUTORUN.id,
     HOME_AUTORUN.id,
+    FILE_KINDS_NOT_COLLECTED.id,
 ];
 
 /// The examples of the ways or places not read: each name of each way, a name of its own, never
@@ -1902,23 +1905,6 @@ pub fn causes() -> Vec<crate::contract::v1::CauseWords> {
             advice: c.advice.to_string(),
         })
         .collect()
-}
-
-/// What is not covered, for the report line, each by name: what the owner can fix, then
-/// the limits of this version. What the program cannot judge here is part of every report.
-pub fn clause(list: &[Uncovered]) -> Option<String> {
-    let said: Vec<String> = [(YOU, "You can fix"), (NOTHING, "Limits of this version")]
-        .into_iter()
-        .filter_map(|(who, head)| {
-            let kinds: Vec<&str> = list
-                .iter()
-                .filter(|u| u.cause.who == who)
-                .map(|u| u.cause.kind)
-                .collect();
-            (!kinds.is_empty()).then(|| format!("{head}: {}.", kinds.join(", ")))
-        })
-        .collect();
-    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// Formats a run id from `prefix` and `d` since the Unix epoch as `{prefix}{secs}-{nanos:09}`.

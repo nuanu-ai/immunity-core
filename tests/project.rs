@@ -90,6 +90,8 @@ impl Home {
             .arg(no("osv-npm.zip"))
             .arg("--osv-pypi-input")
             .arg(no("osv-pypi.zip"))
+            .arg("--osv-go-input")
+            .arg(no("osv-go.zip"))
             .arg("--system-root")
             .arg(no("no-system"))
             .args(extra)

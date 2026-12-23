@@ -19,6 +19,8 @@ pub const CHECK_ARG: &str = "--background-check";
 /// text the cut of secrets reads (`secrets::LINE_CAP`), as a detail longer is withheld whole.
 const SAID_CAP: u64 = crate::secrets::LINE_CAP as u64;
 
+/// The full check as the watcher starts it. It prints nothing when it went through, as nobody
+/// reads its answer, and the `Failure` as JSON when it did not (`main::run_cmd`).
 pub fn command(binary: &std::path::Path) -> Command {
     let mut command = Command::new(binary);
     command
@@ -270,15 +272,10 @@ fn kept(mut out: impl Read) -> Vec<u8> {
 
 /// Why a check failed in its own words: the code of the `Failure` it printed and what that
 /// quoted, cut for secrets and then at most `TEXT_CAP` characters of it, so a cap never leaves
-/// part of a secret the cut would not know. It is data: only the code is read, and a check that
-/// committed and could not read its answer back (`answer_unreadable`, `unread` in `main.rs`)
-/// finished, which is no failure.
+/// part of a secret the cut would not know. It is data: only the code is read.
 fn reason(said: &[u8]) -> Option<Result<(), String>> {
     let failure: crate::contract::v1::Failure = serde_json::from_slice(said).ok()?;
     let error = failure.errors.first()?;
-    if error.code == "answer_unreadable" {
-        return Some(Ok(()));
-    }
     Some(Err(match error.detail_text.as_deref() {
         Some(detail) => {
             let cut = crate::secrets::said_within(

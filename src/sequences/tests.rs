@@ -24,7 +24,8 @@ pub(crate) fn invented(files: &[String]) -> &'static Rules {
 
 /// A sequence rule file in the shape the translator writes: one Sigma document for each distinct
 /// step, each with its record, then the correlation with the rule's own fields and its record. A
-/// step named `f:<name>` is a file created or renamed under that name; `*`, every program start;
+/// step named `f:<name>` is a file created or renamed under that name; `c:<address>`, a connection
+/// to that address; `*`, every program start;
 /// any other, a program start whose command line holds the step's name between spaces. A step
 /// listed N times in a row is `with runs=N`. `keys` are the `group-by`, none for a sequence with no
 /// key; `timespan` is whole seconds, as `9s`. The rule is marked high.
@@ -49,6 +50,11 @@ pub(crate) fn rule_file(id: &str, steps: &[&str], keys: &[&str], timespan: &str)
                 "file_event",
                 "[\"create\", \"rename\"]",
                 format!("file.name: '{name}'"),
+            ),
+            None if step.starts_with("c:") => (
+                "network_connection",
+                "[\"connection\"]",
+                format!("destination.ip: '{}'", &step[2..]),
             ),
             None if *step == "*" => (
                 "process_creation",

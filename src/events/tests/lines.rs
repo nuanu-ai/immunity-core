@@ -1077,9 +1077,12 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
     assert_eq!(
         stored_seqs,
         vec![
+            ("btm_launch_item_add".into(), None),
+            ("connection".into(), None),
             ("create".into(), None),
             ("deleteextattr".into(), Some(15)),
             ("gatekeeper_user_override".into(), Some(1)),
+            ("openssh_login".into(), None),
             ("rename".into(), None),
         ]
     );
@@ -1089,6 +1092,18 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
     // `message()` and `cannot_see()` reflect recorded and unrecorded kinds accurately.
     let mut with_arriving = lvl;
     with_arriving.arrivals = Arrivals::from([Arrival::Kept(Some(now)); 5]);
+    // The kinds this record does not name are told as not collected, then taken as collected.
+    let missing = message(&with_arriving)
+        .file_events
+        .unwrap()
+        .kinds_not_collected;
+    let missing: Vec<&str> = missing.iter().map(|m| m.kind.as_str()).collect();
+    assert_eq!(missing, ["btm_launch_item_add", "openssh_login"]);
+    for (k, not_seen) in [(4, LAUNCH_ITEMS_NOT_SEEN), (5, SSH_SIGN_INS_NOT_SEEN)] {
+        assert!(cannot_see(&with_arriving).contains(&not_seen));
+        with_arriving.files.kinds[k].collected = true;
+        assert!(!cannot_see(&with_arriving).contains(&not_seen));
+    }
     let full_msg = message(&with_arriving);
     assert!(!full_msg.arriving.is_empty());
     let fe = full_msg.file_events.as_ref().unwrap();
@@ -1098,7 +1113,9 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
             "create",
             "rename",
             "deleteextattr",
-            "gatekeeper_user_override"
+            "gatekeeper_user_override",
+            "btm_launch_item_add",
+            "openssh_login"
         ]
     );
     assert!(fe.kinds_not_collected.is_empty());
@@ -1113,7 +1130,16 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
     };
     let msg_no_gk = message(&partial);
     let fe = msg_no_gk.file_events.as_ref().unwrap();
-    assert_eq!(fe.kinds, vec!["create", "rename", "deleteextattr"]);
+    assert_eq!(
+        fe.kinds,
+        vec![
+            "create",
+            "rename",
+            "deleteextattr",
+            "btm_launch_item_add",
+            "openssh_login"
+        ]
+    );
     assert_eq!(fe.kinds_not_collected.len(), 1);
     assert_eq!(fe.kinds_not_collected[0].kind, "gatekeeper_user_override");
     assert_eq!(fe.kinds_not_collected[0].reason, KIND_NOT_COLLECTED);
@@ -1177,7 +1203,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
     .unwrap();
     let daemon = std::fs::metadata(&plist).unwrap();
 
-    let whys = |c: &FileCollects| -> [Option<&'static str>; 4] {
+    let whys = |c: &FileCollects| -> [Option<&'static str>; 6] {
         std::array::from_fn(|k| c.0[k].as_ref().err().map(|e| e.why))
     };
 
@@ -1188,6 +1214,8 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
         [
             Some(STARTS_ONLY),
             Some(STARTS_ONLY),
+            Some(KIND_NOT_COLLECTED),
+            Some(KIND_NOT_COLLECTED),
             Some(KIND_NOT_COLLECTED),
             Some(KIND_NOT_COLLECTED)
         ]
@@ -1203,6 +1231,8 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
             None,
             None,
             Some(KIND_NOT_COLLECTED),
+            Some(KIND_NOT_COLLECTED),
+            Some(KIND_NOT_COLLECTED),
             Some(KIND_NOT_COLLECTED)
         ]
     );
@@ -1215,13 +1245,23 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
     )
     .unwrap();
     let c = collects(&root, &daemon);
-    assert_eq!(whys(&c), [None, None, None, Some(KIND_NOT_COLLECTED)]);
+    assert_eq!(
+        whys(&c),
+        [
+            None,
+            None,
+            None,
+            Some(KIND_NOT_COLLECTED),
+            Some(KIND_NOT_COLLECTED),
+            Some(KIND_NOT_COLLECTED)
+        ]
+    );
     assert!(c.create_rename().is_ok());
 
-    // 4. Full collector with exact same mtime as launch daemon: all four Ok.
+    // 4. Full collector with exact same mtime as launch daemon: every kind Ok.
     std::fs::write(
             &rec,
-            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
+            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add","openssh_login"]"#,
         )
         .unwrap();
     std::fs::File::options()
@@ -1231,7 +1271,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
         .set_modified(daemon.modified().unwrap())
         .unwrap();
     let c = collects(&root, &daemon);
-    assert_eq!(whys(&c), [None, None, None, None]);
+    assert_eq!(whys(&c), [None; 6]);
 
     // 5. Record older than launch daemon: REPLACED for every kind.
     let older = daemon.modified().unwrap() - std::time::Duration::from_secs(2);
@@ -1242,18 +1282,18 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
         .set_modified(older)
         .unwrap();
     let c = collects(&root, &daemon);
-    assert_eq!(whys(&c), [Some(REPLACED); 4]);
+    assert_eq!(whys(&c), [Some(REPLACED); 6]);
 
     // 6. Invalid JSON: NOT_A_LIST for every kind.
     std::fs::write(&rec, b"not json").unwrap();
     let c = collects(&root, &daemon);
-    assert_eq!(whys(&c), [Some(NOT_A_LIST); 4]);
+    assert_eq!(whys(&c), [Some(NOT_A_LIST); 6]);
 
     // 7. Unreadable record (mode 000): UNREAD_RECORD with errno for every kind.
     std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o000)).unwrap();
     let c = collects(&root, &daemon);
     std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(whys(&c), [Some(UNREAD_RECORD); 4]);
+    assert_eq!(whys(&c), [Some(UNREAD_RECORD); 6]);
     assert!(c.0.iter().all(|r| r.as_ref().unwrap_err().errno.is_some()));
 
     // 8. Unreachable parent directory (metadata fails with EACCES, not ENOENT): UNREAD_RECORD.
@@ -1261,7 +1301,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o000)).unwrap();
     let c = collects(&root, &daemon);
     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(whys(&c), [Some(UNREAD_RECORD); 4]);
+    assert_eq!(whys(&c), [Some(UNREAD_RECORD); 6]);
     assert!(c.0.iter().all(|r| r.as_ref().unwrap_err().errno.is_some()));
 }
 
@@ -1302,9 +1342,8 @@ fn gatekeeper_override_line_raises_a_high_finding_in_the_store() {
     read(&tx, "run-1", "machine:mac", &root, now, tidy_job(&root)).unwrap();
     tx.commit().unwrap();
 
-    let found: Vec<(String, Option<&'static str>)> = crate::findings::needs(&conn, now)
-        .unwrap()
-        .items
+    let all = crate::findings::all(&conn, now).unwrap();
+    let found: Vec<(String, Option<&'static str>)> = crate::status::needs_of(&all)
         .into_iter()
         .map(|i| (i.rule, i.severity))
         .collect();
@@ -1315,4 +1354,376 @@ fn gatekeeper_override_line_raises_a_high_finding_in_the_store() {
             Some("high")
         )]
     );
+}
+
+/// The five additions macOS gave, as the filter writes them: the rule's own samples.
+const LAUNCH_ITEMS: [&str; 2] = [
+    include_str!("../../../rules/immunity/launch_item_registered.silent.jsonl"),
+    include_str!("../../../rules/immunity/launch_item_registered.fires.jsonl"),
+];
+
+#[test]
+fn an_item_added_to_what_starts_by_itself_is_read_with_its_path_and_one_not_made_out_is_unreadable()
+{
+    let read = |l: &str| match line(l.as_bytes()) {
+        Ok(Line::File { kind: 4, event, .. }) => event,
+        other => panic!("{l}: {other:?}"),
+    };
+    let told: Vec<_> = (LAUNCH_ITEMS.iter().flat_map(|text| text.lines()))
+        .map(|l| {
+            let e = read(l).unwrap();
+            let i = e.launch_item.unwrap();
+            (e.path, i.item_type.unwrap(), i.legacy, i.program)
+        })
+        .collect();
+    let row = |path: &str, item_type, legacy, program: Option<&str>| {
+        (
+            path.to_string(),
+            item_type,
+            legacy,
+            program.map(str::to_string),
+        )
+    };
+    let app = "/Applications/Example Helper.app";
+    assert_eq!(
+        told,
+        [
+            row(
+                "/Users/example/Library/LaunchAgents/com.example.sample-agent.plist",
+                3,
+                true,
+                Some("/usr/bin/true")
+            ),
+            row(
+                "/Library/LaunchDaemons/com.example.sample-daemon.plist",
+                4,
+                true,
+                Some("/usr/bin/true")
+            ),
+            row("/System/Applications/Calculator.app", 1, false, None),
+            row(
+                &format!("{app}/Contents/Library/LaunchAgents/com.example.helper-agent.plist"),
+                3,
+                false,
+                Some(&format!("{app}/Contents/MacOS/example-true"))
+            ),
+            row(app, 1, false, None),
+        ]
+    );
+    // A program given by its whole path is that path, though the app is given beside it.
+    let agent = LAUNCH_ITEMS[1].lines().nth(1).unwrap();
+    let whole = agent.replace(
+        r#""executable_path":"Contents/MacOS/example-true""#,
+        r#""executable_path":"/usr/local/bin/helper""#,
+    );
+    let item = read(&whole).unwrap().launch_item.unwrap();
+    assert_eq!(item.program.as_deref(), Some("/usr/local/bin/helper"));
+    // Without a path, or without the word the rule compares, it is counted and never quiet.
+    for (part, other) in [
+        (
+            r#""app_url":"file:///Applications/Example%20Helper.app/""#,
+            r#""app_url":null"#,
+        ),
+        (
+            r#""item_url":"Contents/"#,
+            r#""item_url":"https://example.com/"#,
+        ),
+        (
+            r#""item_url":"Contents/"#,
+            r#""item_url":"%2e%2e/Other.app/"#,
+        ),
+        (
+            r#""executable_path":"Contents/"#,
+            r#""executable_path":"../Other.app/"#,
+        ),
+        (r#""legacy":false"#, r#""legacy":null"#),
+    ] {
+        let changed = agent.replace(part, other);
+        assert_ne!(changed, agent);
+        assert_eq!(read(&changed), None, "{changed}");
+    }
+}
+
+#[test]
+fn an_item_set_to_start_by_itself_raises_a_finding_that_tells_it_and_a_list_in_a_launch_folder_none()
+ {
+    use crate::contract::v1::{self, LaunchItemType as T};
+    let dir = crate::common::Scratch::new("launch-item-finding");
+    let root = dir.join("root");
+    let now = crate::figures::now_secs();
+    crate::events::installed_lists(&root, now);
+    std::fs::create_dir_all(root.join(LOG)).unwrap();
+    let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+    let mut read_file = |name: &str, lines: &[&str]| {
+        std::fs::write(root.join(LOG).join(name), lines.join("\n") + "\n").unwrap();
+        let tx = conn.transaction().unwrap();
+        crate::store::put_entity(&tx, "machine:mac").unwrap();
+        read(&tx, name, "machine:mac", &root, now, tidy_job(&root)).unwrap();
+        tx.commit().unwrap();
+        crate::status::needs_of(&crate::findings::all(&conn, now).unwrap())
+    };
+    let silent: Vec<&str> = LAUNCH_ITEMS[0].lines().collect();
+    let fires: Vec<&str> = LAUNCH_ITEMS[1].lines().collect();
+    let first = "exec-20261222T100000-20261222T100000.jsonl";
+    assert!(read_file(first, &silent).is_empty());
+    let found = read_file("exec-20261222T110000-20261222T110000.jsonl", &fires);
+    assert_eq!(found.len(), 3);
+    assert!(found.iter().all(|f| f.rule.starts_with("immunity:")));
+    assert!(found.iter().all(|f| f.severity == Some("high")));
+
+    // Read back from the store, the evidence is what the lines gave.
+    let whole: Vec<v1::Finding> = (found.iter())
+        .map(|f| crate::finding_answer::one(&conn, &f.id, &[], false, now))
+        .map(|f| f.unwrap().unwrap())
+        .collect();
+    let item = |f: &v1::Finding| -> (String, v1::LaunchItem) {
+        let Some(v1::evidence::Body::PublishedRuleMatched(m)) =
+            f.evidence.as_ref().and_then(|e| e.body.clone())
+        else {
+            panic!("{f:?}");
+        };
+        let [
+            v1::Event {
+                body: Some(v1::event::Body::FileEvent(e)),
+            },
+        ] = &m.events[..]
+        else {
+            panic!("{m:?}");
+        };
+        assert_eq!(e.action, v1::FileAction::BtmLaunchItemAdd as i32);
+        assert_eq!(e.attribute_text, None);
+        (e.path_text.clone(), e.launch_item.clone().unwrap())
+    };
+    let items: Vec<_> = whole.iter().map(item).collect();
+    let (_, agent) = (items.iter())
+        .find(|(_, i)| i.r#type == T::Agent as i32)
+        .unwrap();
+    let app = "/Applications/Example Helper.app";
+    assert_eq!(
+        *agent,
+        v1::LaunchItem {
+            r#type: T::Agent as i32,
+            legacy: false,
+            managed: Some(false),
+            user_id: Some(501),
+            program_text: Some(format!("{app}/Contents/MacOS/example-true")),
+            item_url_text: "Contents/Library/LaunchAgents/com.example.helper-agent.plist".into(),
+            app_url_text: Some("file:///Applications/Example%20Helper.app/".into()),
+            instigator: Some(v1::Process {
+                executable_text: "/usr/libexec/smd".into(),
+                signing_id_text: Some("com.apple.xpc.smd".into()),
+                ..Default::default()
+            }),
+            app: Some(v1::Process {
+                executable_text: format!("{app}/Contents/MacOS/example-helper"),
+                signing_id_text: Some("com.example.helper".into()),
+                ..Default::default()
+            }),
+        }
+    );
+    // A person is told each item by its path and by the app that added it, or by who asked
+    // where macOS names no app, and never the service of macOS that carried it.
+    for (f, (path, item)) in whole.iter().zip(&items) {
+        let text = crate::finding_text::finding(f, &crate::screen::Screen::pipe());
+        assert!(text.contains(path), "{text}");
+        let by = item.app.as_ref().or(item.instigator.as_ref()).unwrap();
+        assert!(text.contains(&by.executable_text), "{text}");
+        assert!(!text.contains("backgroundtaskmanagementd"), "{text}");
+        assert!(!text.contains("/usr/libexec/smd"), "{text}");
+    }
+}
+
+/// The sign-ins over SSH macOS gave, accepted and refused, as the filter writes them.
+const SSH_SIGN_INS: [&str; 2] = [
+    include_str!("../../../rules/immunity/ssh_sign_in_accepted.fires.jsonl"),
+    include_str!("../../../rules/immunity/ssh_sign_in_refused.fires.jsonl"),
+];
+
+/// The sign-in the first sample of `SSH_SIGN_INS[of]` gives with `field` set to `to`.
+fn sign_in(of: usize, field: &str, to: serde_json::Value) -> Option<Box<SshSignIn>> {
+    let sample = SSH_SIGN_INS[of].lines().next().unwrap();
+    let mut l: serde_json::Value = serde_json::from_str(sample).unwrap();
+    l["event"]["openssh_login"][field] = to;
+    match line(l.to_string().as_bytes()) {
+        Ok(Line::File { kind: 5, event, .. }) => {
+            let e = event?;
+            assert_eq!(e.path, "");
+            Some(e.ssh_sign_in.unwrap())
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_sign_in_over_ssh_is_read_with_no_path_and_one_that_cannot_be_judged_is_unreadable() {
+    let read = |of, success, result_type, name: &str, user_id, address: &str, kind| {
+        let want = SshSignIn {
+            success,
+            result_type: Some(result_type),
+            username: Some(name.into()),
+            user_id,
+            source_address: Some(address.into()),
+            source_address_type: Some(kind),
+        };
+        assert_eq!(
+            sign_in(of, "success", success.into()).as_deref(),
+            Some(&want)
+        );
+    };
+    read(0, true, 2, "example", Some(501), "192.0.2.10", 1);
+    read(1, false, 9, "no-such-user", None, "::1", 2);
+    // Neither rule could tell it, or its finding would be about no account.
+    let null = serde_json::Value::Null;
+    assert_eq!(sign_in(0, "success", null.clone()), None);
+    assert_eq!(sign_in(0, "username", null.clone()), None);
+    assert_eq!(sign_in(0, "username", "".into()), None);
+    // A refused one counts whatever its name.
+    assert_eq!(sign_in(1, "username", null).unwrap().username, None);
+}
+
+#[test]
+fn an_accepted_sign_in_is_known_by_its_account_and_one_form_of_its_address_and_a_refused_one_by_none()
+ {
+    let who = |address: Option<&str>| {
+        SshSignIn {
+            success: true,
+            username: Some("example".into()),
+            source_address: address.map(String::from),
+            ..SshSignIn::default()
+        }
+        .who()
+        .unwrap()
+    };
+    for (address, want) in [
+        (Some("192.0.2.10"), "192.0.2.10"),
+        (Some("::ffff:192.0.2.10"), "192.0.2.10"),
+        (Some("2001:DB8:0::1"), "2001:db8::1"),
+        // Two computers on two links may have one address.
+        (Some("fe80::1%en0"), "fe80::1%en0"),
+        (Some("FE80:0::1%en1"), "fe80::1%en1"),
+        (Some("fe80::1%abcdefgh12345678"), "fe80::1%abcdefgh12345678"),
+        (None, "none"),
+        (Some(""), "none"),
+        // `printf invented | shasum -a 256`.
+        (Some("invented"), "sha256:80914f0274ced542"),
+    ] {
+        assert_eq!(who(address), format!("example@{want}"), "{address:?}");
+    }
+    // A text that is no address, or an address with another scope, is told from every other
+    // and never given.
+    let texts = [
+        "none",
+        "/invented/socket",
+        "invented%en0",
+        "192.0.2.10%en0",
+        "fe80::1%",
+        "fe80::1%en-0",
+        "fe80::1%abcdefgh123456789",
+    ];
+    let ids: std::collections::BTreeSet<String> = texts.map(|t| who(Some(t))).into();
+    assert_eq!(ids.len(), texts.len());
+    for id in &ids {
+        assert!(id.starts_with("example@sha256:"), "{id}");
+        assert_eq!(id.len(), "example@sha256:".len() + 16);
+    }
+    assert_eq!(sign_in(1, "username", "x".into()).unwrap().who(), None);
+}
+
+#[test]
+fn how_a_sign_in_ended_and_where_from_are_given_by_the_names_of_macos_s_header() {
+    use crate::contract::v1::{self, SourceAddressType as T, SshSignInResult as R};
+    let given = |result: Option<i64>, address: Option<i64>| {
+        let event = Evidence::File(FileEvent {
+            action: "openssh_login",
+            ssh_sign_in: Some(Box::new(SshSignIn {
+                result_type: result,
+                source_address_type: address,
+                ..SshSignIn::default()
+            })),
+            ..FileEvent::default()
+        });
+        let args = crate::secrets::Args(Vec::new());
+        match crate::matches::event_cut(&event, &args, &Default::default()).body {
+            Some(v1::event::Body::SshSignIn(s)) => (s.result(), s.source_address_type()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let results = [
+        R::LoginExceedMaxtries,
+        R::LoginRootDenied,
+        R::AuthSuccess,
+        R::AuthFailNone,
+        R::AuthFailPasswd,
+        R::AuthFailKbdint,
+        R::AuthFailPubkey,
+        R::AuthFailHostbased,
+        R::AuthFailGssapi,
+        R::InvalidUser,
+        R::Unspecified,
+    ];
+    for (n, want) in (0..).zip(results) {
+        assert_eq!(given(Some(n), None).0, want, "{n}");
+    }
+    let kinds = [T::None, T::Ipv4, T::Ipv6, T::NamedSocket, T::Unspecified];
+    for (n, want) in (0..).zip(kinds) {
+        assert_eq!(given(None, Some(n)).1, want, "{n}");
+    }
+    assert_eq!(given(None, None), (R::Unspecified, T::Unspecified));
+}
+
+#[test]
+fn the_answer_of_matches_tells_what_each_item_is_and_the_team_that_signed_its_app() {
+    use crate::contract::v1::{self, LaunchItemType as T};
+    // `es_btm_item_type_t`, by its number, and one this build does not know.
+    let types = [
+        (0, T::UserItem),
+        (1, T::App),
+        (2, T::LoginItem),
+        (3, T::Agent),
+        (4, T::Daemon),
+        (9, T::Unspecified),
+    ];
+    let dir = crate::common::Scratch::new("launch-item-types");
+    let root = dir.join("root");
+    let now = crate::figures::now_secs();
+    crate::events::installed_lists(&root, now);
+    std::fs::create_dir_all(root.join(LOG)).unwrap();
+    let sample = LAUNCH_ITEMS[1].lines().nth(1).unwrap();
+    let mut text = String::new();
+    for (seq, (number, _)) in types.iter().enumerate() {
+        let mut l: serde_json::Value = serde_json::from_str(sample).unwrap();
+        l["seq_num"] = json!(seq);
+        let e = &mut l["event"]["btm_launch_item_add"];
+        e["item"]["item_type"] = json!(number);
+        e["app"]["team_id"] = json!("EXAMPLE123");
+        text += &format!("{l}\n");
+    }
+    let name = "exec-20261222T100000-20261222T100000.jsonl";
+    std::fs::write(root.join(LOG).join(name), text).unwrap();
+    let store = dir.join("store.db");
+    let mut conn = crate::store::open_or_make(&store).unwrap();
+    let tx = conn.transaction().unwrap();
+    crate::store::put_entity(&tx, "machine:mac").unwrap();
+    read(&tx, "events-1", "machine:mac", &root, now, tidy_job(&root)).unwrap();
+    tx.commit().unwrap();
+    let args = crate::matches::MatchesArgs {
+        store,
+        form: crate::answer::Form::Json,
+        after: None,
+        limit: 100,
+        single: false,
+        system_root: root.to_path_buf(),
+    };
+    let answer = crate::matches::read(&args, now).ok().unwrap();
+    let told: Vec<(i32, Option<String>)> = (answer.matches.iter())
+        .map(|m| match m.event.as_ref().and_then(|e| e.body.as_ref()) {
+            Some(v1::event::Body::FileEvent(e)) => {
+                let i = e.launch_item.as_ref().unwrap();
+                (i.r#type, i.app.as_ref().unwrap().team_id_text.clone())
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let want = types.map(|(_, t)| (t as i32, Some("EXAMPLE123".to_string())));
+    assert_eq!(told, want);
 }

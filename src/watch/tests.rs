@@ -422,14 +422,6 @@ fn a_full_check_that_failed_stands_in_the_status_with_the_reason_it_printed() {
 }
 
 #[test]
-fn a_full_check_that_committed_and_could_not_read_its_answer_back_is_no_failed_check() {
-    let (error, exit) = crate::unread(&Outcome::new(Code::StoreBusy, "database is locked"));
-    assert_eq!(exit, 1);
-    let failed = after_check("watch-check-committed", error);
-    assert!(failed.is_empty(), "{failed:?}");
-}
-
-#[test]
 fn a_conclusion_with_a_loss_since_the_latest_check_asks_for_a_full_check_only_while_running() {
     let (dir, lock) = held("watch-check-soon");
     let args = args_in(&dir);
@@ -750,7 +742,8 @@ fn checked_with_crontab(dir: &Path, crontab: PathBuf) -> (WatchArgs, PathBuf) {
         threats_input: Some(absent.clone()),
         osv_crates_input: Some(absent.clone()),
         osv_npm_input: Some(absent.clone()),
-        osv_pypi_input: Some(absent),
+        osv_pypi_input: Some(absent.clone()),
+        osv_go_input: Some(absent),
         curl: None,
         system_root: sys.clone(),
         indicators: None,
@@ -1008,7 +1001,8 @@ fn a_finding_about_a_file_of_a_project_that_is_gone_keeps_its_own_words_and_is_n
         threats_input: Some(absent.clone()),
         osv_crates_input: Some(absent.clone()),
         osv_npm_input: Some(absent.clone()),
-        osv_pypi_input: Some(absent),
+        osv_pypi_input: Some(absent.clone()),
+        osv_go_input: Some(absent),
         ..reader_args(&w)
     })
     .unwrap();
@@ -1339,6 +1333,7 @@ fn a_checkout_that_comes_under_the_home_folder_is_watched_with_no_stream_started
             osv_crates_input: Some(absent.clone()),
             osv_npm_input: Some(absent.clone()),
             osv_pypi_input: Some(absent.clone()),
+            osv_go_input: Some(absent.clone()),
             ..reader_args(&args)
         })
         .unwrap();

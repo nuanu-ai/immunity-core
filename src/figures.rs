@@ -65,11 +65,6 @@ pub fn utc(secs: i64) -> String {
     format!("{date} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60)
 }
 
-/// UTC seconds as `YYYY-MM-DD HH:MM UTC`, or `missing` when none is given.
-pub fn utc_or(secs: Option<i64>, missing: &str) -> String {
-    secs.map(utc).unwrap_or_else(|| missing.to_string())
-}
-
 /// UTC seconds as ISO 8601 in UTC, `YYYY-MM-DDTHH:MM:SSZ`, for the machine-readable form.
 pub fn iso(secs: i64) -> String {
     let (date, rest) = civil(secs);

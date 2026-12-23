@@ -322,7 +322,7 @@ pub struct Rule {
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Event {
-    #[prost(oneof = "event::Body", tags = "1, 2")]
+    #[prost(oneof = "event::Body", tags = "1, 2, 3, 4")]
     #[serde(flatten)]
     pub body: ::core::option::Option<event::Body>,
 }
@@ -336,6 +336,12 @@ pub mod event {
         ProgramStart(super::ProgramStart),
         #[prost(message, tag = "2")]
         FileEvent(super::FileEvent),
+        /// Since 1.79.0.
+        #[prost(message, tag = "3")]
+        SshSignIn(super::SshSignIn),
+        /// Since 1.80.0.
+        #[prost(message, tag = "4")]
+        Connection(super::Connection),
     }
 }
 /// A process, as far as the collector keeps it. Only `executable_text` is always there; the rest
@@ -586,8 +592,8 @@ pub struct Cut {
     #[prost(uint64, tag = "3")]
     pub length: u64,
 }
-/// A file event: a `create`, `rename`, `deleteextattr` or `gatekeeper_user_override` message from
-/// `eslogger`, as the collector keeps it.
+/// A file event: a `create`, `rename`, `deleteextattr`, `gatekeeper_user_override` or
+/// `btm_launch_item_add` message from `eslogger`, as the collector keeps it.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -604,7 +610,8 @@ pub struct FileEvent {
     )]
     pub action: i32,
     /// The file created, where a renamed file went, the file whose extended attribute was removed,
-    /// or the file whose Gatekeeper check was overridden. Whole.
+    /// the file whose Gatekeeper check was overridden, or the item added to what starts by itself,
+    /// from its URL. Whole.
     #[prost(string, tag = "4")]
     pub path_text: ::prost::alloc::string::String,
     /// Where a renamed file was. Absent for any other action.
@@ -626,6 +633,140 @@ pub struct FileEvent {
     /// The checkout containing `source_text`, as in `Event`. Since 1.74.0.
     #[prost(string, optional, tag = "9")]
     pub source_checkout_id_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The item added to what starts by itself, for `btm_launch_item_add`. Absent for any other
+    /// action. Since 1.78.0.
+    #[prost(message, optional, tag = "10")]
+    pub launch_item: ::core::option::Option<LaunchItem>,
+}
+/// An app or a background helper macOS was asked to start by itself: `item` of a
+/// `btm_launch_item_add` and what stands beside it. Since 1.78.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LaunchItem {
+    #[prost(enumeration = "LaunchItemType", tag = "1")]
+    #[serde(
+        serialize_with = "crate::enum_name::<LaunchItemType, _>",
+        deserialize_with = "crate::enum_from_name::<LaunchItemType, _>"
+    )]
+    pub r#type: i32,
+    /// It is a property list in a launch folder, and not registered by an app.
+    #[prost(bool, tag = "2")]
+    pub legacy: bool,
+    /// A management profile manages it.
+    #[prost(bool, optional, tag = "3")]
+    pub managed: ::core::option::Option<bool>,
+    /// The account it is for, by its user id; 4294967294 is nobody.
+    #[prost(int64, optional, tag = "4")]
+    pub user_id: ::core::option::Option<i64>,
+    /// The program it starts, `executable_path`, absolute where the app is given. macOS gives none
+    /// for an app opened at login. Whole.
+    #[prost(string, optional, tag = "5")]
+    pub program_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// Its URL and the URL of the app it belongs to, as the event gives them. A relative
+    /// `item_url_text` is relative to `app_url_text`; `FileEvent.path_text` is its path. Whole.
+    #[prost(string, tag = "6")]
+    pub item_url_text: ::prost::alloc::string::String,
+    #[prost(string, optional, tag = "7")]
+    pub app_url_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The process that asked for it to be added, often a service of macOS that asks for others,
+    /// and the app that registered it: of each its program and its signer's ids alone.
+    #[prost(message, optional, tag = "8")]
+    pub instigator: ::core::option::Option<Process>,
+    #[prost(message, optional, tag = "9")]
+    pub app: ::core::option::Option<Process>,
+}
+/// A sign-in to this Mac over SSH, accepted or refused: an `openssh_login` message from
+/// `eslogger`, as macOS's own SSH server gives it. It is counted among the file events
+/// (`Evaluated.file_events`, `FileEvents`) and names no file. Since 1.79.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SshSignIn {
+    /// As in ProgramStart.
+    #[prost(int64, optional, tag = "1")]
+    pub happened_at: ::core::option::Option<i64>,
+    #[prost(uint32, optional, tag = "2")]
+    pub happened_nanos: ::core::option::Option<u32>,
+    /// Whether it was accepted, `success`.
+    #[prost(bool, tag = "3")]
+    pub accepted: bool,
+    /// How it ended, `result_type`: for a refused one, why.
+    #[prost(enumeration = "SshSignInResult", tag = "4")]
+    #[serde(
+        serialize_with = "crate::enum_name::<SshSignInResult, _>",
+        deserialize_with = "crate::enum_from_name::<SshSignInResult, _>"
+    )]
+    pub result: i32,
+    /// The account asked for, `username`. In a refused sign-in it is whatever the other side typed.
+    /// Whole.
+    #[prost(string, optional, tag = "5")]
+    pub account_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The account's user id, `uid`; absent where the event gives none.
+    #[prost(int64, optional, tag = "6")]
+    pub user_id: ::core::option::Option<i64>,
+    /// Where it came from, `source_address`, as the event gives it, and what kind of address that
+    /// is. Whole.
+    #[prost(string, optional, tag = "7")]
+    pub source_address_text: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(enumeration = "SourceAddressType", tag = "8")]
+    #[serde(
+        serialize_with = "crate::enum_name::<SourceAddressType, _>",
+        deserialize_with = "crate::enum_from_name::<SourceAddressType, _>"
+    )]
+    pub source_address_type: i32,
+    /// The process that told of it, macOS's SSH session program, as `FileEvent.instigator`.
+    #[prost(message, optional, tag = "9")]
+    pub instigator: ::core::option::Option<Process>,
+}
+/// A connection of a process of this Mac, as a writer outside the core gives it
+/// (`docs/event-level.md`), with the program start it joined. Since 1.80.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Connection {
+    /// As in ProgramStart.
+    #[prost(int64, optional, tag = "1")]
+    pub happened_at: ::core::option::Option<i64>,
+    #[prost(uint32, optional, tag = "2")]
+    pub happened_nanos: ::core::option::Option<u32>,
+    #[prost(enumeration = "ConnectionDirection", tag = "3")]
+    #[serde(
+        serialize_with = "crate::enum_name::<ConnectionDirection, _>",
+        deserialize_with = "crate::enum_from_name::<ConnectionDirection, _>"
+    )]
+    pub direction: i32,
+    /// The IP protocol number: 6 for TCP, 17 for UDP.
+    #[prost(uint32, tag = "4")]
+    pub protocol: u32,
+    /// The address and the port of the other side, the address in its canonical form without a
+    /// scope. Whole.
+    #[prost(string, tag = "5")]
+    pub remote_address_text: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "6")]
+    pub remote_port: u32,
+    /// The port on this Mac. Absent when the writer did not know it.
+    #[prost(uint32, optional, tag = "7")]
+    pub local_port: ::core::option::Option<u32>,
+    /// The name the connection was asked for by. Absent when the system gave none, which says
+    /// nothing of whether there was one. Whole.
+    #[prost(string, optional, tag = "8")]
+    pub remote_name_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The process, from the program start with its pid and pid version. When no such start is in the
+    /// log, `executable_text` is empty and only `pid`, `pid_version` and `instance` are given.
+    #[prost(message, optional, tag = "9")]
+    pub process: ::core::option::Option<Process>,
+    /// The arguments of that start, as `ProgramStart.args_text` and `ProgramStart.cuts`.
+    #[prost(string, repeated, tag = "10")]
+    pub args_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(message, repeated, tag = "11")]
+    pub cuts: ::prost::alloc::vec::Vec<Cut>,
+    /// The program of that start's parent. Absent when not known. Whole.
+    #[prost(string, optional, tag = "12")]
+    pub parent_executable_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The address on this Mac, in the same form. Absent when the writer did not know it. Whole.
+    #[prost(string, optional, tag = "13")]
+    pub local_address_text: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// How the parent of a program start was found. Values are added within version 1;
 /// `UNSPECIFIED`, or a value the reader does not know, is read as not found.
@@ -745,6 +886,52 @@ impl ParentCause {
         }
     }
 }
+/// What starts by itself, as `es_btm_item_type_t` of Endpoint Security names it. Since 1.78.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum LaunchItemType {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    #[serde(rename = "user_item")]
+    UserItem = 1,
+    #[serde(rename = "app")]
+    App = 2,
+    #[serde(rename = "login_item")]
+    LoginItem = 3,
+    #[serde(rename = "agent")]
+    Agent = 4,
+    #[serde(rename = "daemon")]
+    Daemon = 5,
+}
+impl LaunchItemType {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "LAUNCH_ITEM_TYPE_UNSPECIFIED",
+            Self::UserItem => "LAUNCH_ITEM_TYPE_USER_ITEM",
+            Self::App => "LAUNCH_ITEM_TYPE_APP",
+            Self::LoginItem => "LAUNCH_ITEM_TYPE_LOGIN_ITEM",
+            Self::Agent => "LAUNCH_ITEM_TYPE_AGENT",
+            Self::Daemon => "LAUNCH_ITEM_TYPE_DAEMON",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "LAUNCH_ITEM_TYPE_UNSPECIFIED" => Some(Self::Unspecified),
+            "LAUNCH_ITEM_TYPE_USER_ITEM" => Some(Self::UserItem),
+            "LAUNCH_ITEM_TYPE_APP" => Some(Self::App),
+            "LAUNCH_ITEM_TYPE_LOGIN_ITEM" => Some(Self::LoginItem),
+            "LAUNCH_ITEM_TYPE_AGENT" => Some(Self::Agent),
+            "LAUNCH_ITEM_TYPE_DAEMON" => Some(Self::Daemon),
+            _ => None,
+        }
+    }
+}
 /// What happened to a file, as `eslogger` names the event. `UNSPECIFIED`, or a value the reader
 /// does not know, is read as something it cannot judge.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -763,6 +950,9 @@ pub enum FileAction {
     /// A Gatekeeper user override on a file (`gatekeeper_user_override`). Since 1.58.0.
     #[serde(rename = "gatekeeper_user_override")]
     GatekeeperUserOverride = 4,
+    /// An item added to what starts by itself (`btm_launch_item_add`). Since 1.78.0.
+    #[serde(rename = "btm_launch_item_add")]
+    BtmLaunchItemAdd = 5,
 }
 impl FileAction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -776,6 +966,7 @@ impl FileAction {
             Self::Rename => "FILE_ACTION_RENAME",
             Self::Deleteextattr => "FILE_ACTION_DELETEEXTATTR",
             Self::GatekeeperUserOverride => "FILE_ACTION_GATEKEEPER_USER_OVERRIDE",
+            Self::BtmLaunchItemAdd => "FILE_ACTION_BTM_LAUNCH_ITEM_ADD",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -786,6 +977,157 @@ impl FileAction {
             "FILE_ACTION_RENAME" => Some(Self::Rename),
             "FILE_ACTION_DELETEEXTATTR" => Some(Self::Deleteextattr),
             "FILE_ACTION_GATEKEEPER_USER_OVERRIDE" => Some(Self::GatekeeperUserOverride),
+            "FILE_ACTION_BTM_LAUNCH_ITEM_ADD" => Some(Self::BtmLaunchItemAdd),
+            _ => None,
+        }
+    }
+}
+/// How a sign-in over SSH ended, as `es_openssh_login_result_type_t` of Endpoint Security names
+/// it. `UNSPECIFIED`, or a value the reader does not know, is not known; `accepted` still says
+/// whether it was accepted. Since 1.79.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SshSignInResult {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    #[serde(rename = "login_exceed_maxtries")]
+    LoginExceedMaxtries = 1,
+    #[serde(rename = "login_root_denied")]
+    LoginRootDenied = 2,
+    #[serde(rename = "auth_success")]
+    AuthSuccess = 3,
+    #[serde(rename = "auth_fail_none")]
+    AuthFailNone = 4,
+    #[serde(rename = "auth_fail_passwd")]
+    AuthFailPasswd = 5,
+    #[serde(rename = "auth_fail_kbdint")]
+    AuthFailKbdint = 6,
+    #[serde(rename = "auth_fail_pubkey")]
+    AuthFailPubkey = 7,
+    #[serde(rename = "auth_fail_hostbased")]
+    AuthFailHostbased = 8,
+    #[serde(rename = "auth_fail_gssapi")]
+    AuthFailGssapi = 9,
+    /// No account has the name asked for.
+    #[serde(rename = "invalid_user")]
+    InvalidUser = 10,
+}
+impl SshSignInResult {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SSH_SIGN_IN_RESULT_UNSPECIFIED",
+            Self::LoginExceedMaxtries => "SSH_SIGN_IN_RESULT_LOGIN_EXCEED_MAXTRIES",
+            Self::LoginRootDenied => "SSH_SIGN_IN_RESULT_LOGIN_ROOT_DENIED",
+            Self::AuthSuccess => "SSH_SIGN_IN_RESULT_AUTH_SUCCESS",
+            Self::AuthFailNone => "SSH_SIGN_IN_RESULT_AUTH_FAIL_NONE",
+            Self::AuthFailPasswd => "SSH_SIGN_IN_RESULT_AUTH_FAIL_PASSWD",
+            Self::AuthFailKbdint => "SSH_SIGN_IN_RESULT_AUTH_FAIL_KBDINT",
+            Self::AuthFailPubkey => "SSH_SIGN_IN_RESULT_AUTH_FAIL_PUBKEY",
+            Self::AuthFailHostbased => "SSH_SIGN_IN_RESULT_AUTH_FAIL_HOSTBASED",
+            Self::AuthFailGssapi => "SSH_SIGN_IN_RESULT_AUTH_FAIL_GSSAPI",
+            Self::InvalidUser => "SSH_SIGN_IN_RESULT_INVALID_USER",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SSH_SIGN_IN_RESULT_UNSPECIFIED" => Some(Self::Unspecified),
+            "SSH_SIGN_IN_RESULT_LOGIN_EXCEED_MAXTRIES" => Some(Self::LoginExceedMaxtries),
+            "SSH_SIGN_IN_RESULT_LOGIN_ROOT_DENIED" => Some(Self::LoginRootDenied),
+            "SSH_SIGN_IN_RESULT_AUTH_SUCCESS" => Some(Self::AuthSuccess),
+            "SSH_SIGN_IN_RESULT_AUTH_FAIL_NONE" => Some(Self::AuthFailNone),
+            "SSH_SIGN_IN_RESULT_AUTH_FAIL_PASSWD" => Some(Self::AuthFailPasswd),
+            "SSH_SIGN_IN_RESULT_AUTH_FAIL_KBDINT" => Some(Self::AuthFailKbdint),
+            "SSH_SIGN_IN_RESULT_AUTH_FAIL_PUBKEY" => Some(Self::AuthFailPubkey),
+            "SSH_SIGN_IN_RESULT_AUTH_FAIL_HOSTBASED" => Some(Self::AuthFailHostbased),
+            "SSH_SIGN_IN_RESULT_AUTH_FAIL_GSSAPI" => Some(Self::AuthFailGssapi),
+            "SSH_SIGN_IN_RESULT_INVALID_USER" => Some(Self::InvalidUser),
+            _ => None,
+        }
+    }
+}
+/// The kind of a source address, as `es_address_type_t` of Endpoint Security names it.
+/// `UNSPECIFIED`, or a value the reader does not know, is not known. Since 1.79.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SourceAddressType {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// No address was available.
+    #[serde(rename = "none")]
+    None = 1,
+    #[serde(rename = "ipv4")]
+    Ipv4 = 2,
+    #[serde(rename = "ipv6")]
+    Ipv6 = 3,
+    #[serde(rename = "named_socket")]
+    NamedSocket = 4,
+}
+impl SourceAddressType {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SOURCE_ADDRESS_TYPE_UNSPECIFIED",
+            Self::None => "SOURCE_ADDRESS_TYPE_NONE",
+            Self::Ipv4 => "SOURCE_ADDRESS_TYPE_IPV4",
+            Self::Ipv6 => "SOURCE_ADDRESS_TYPE_IPV6",
+            Self::NamedSocket => "SOURCE_ADDRESS_TYPE_NAMED_SOCKET",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SOURCE_ADDRESS_TYPE_UNSPECIFIED" => Some(Self::Unspecified),
+            "SOURCE_ADDRESS_TYPE_NONE" => Some(Self::None),
+            "SOURCE_ADDRESS_TYPE_IPV4" => Some(Self::Ipv4),
+            "SOURCE_ADDRESS_TYPE_IPV6" => Some(Self::Ipv6),
+            "SOURCE_ADDRESS_TYPE_NAMED_SOCKET" => Some(Self::NamedSocket),
+            _ => None,
+        }
+    }
+}
+/// Which side opened a connection. `UNSPECIFIED`, or a value the reader does not know, is not
+/// known. Since 1.80.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ConnectionDirection {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// The other side: it came in to this Mac.
+    #[serde(rename = "in")]
+    In = 1,
+    /// The process on this Mac.
+    #[serde(rename = "out")]
+    Out = 2,
+}
+impl ConnectionDirection {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "CONNECTION_DIRECTION_UNSPECIFIED",
+            Self::In => "CONNECTION_DIRECTION_IN",
+            Self::Out => "CONNECTION_DIRECTION_OUT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CONNECTION_DIRECTION_UNSPECIFIED" => Some(Self::Unspecified),
+            "CONNECTION_DIRECTION_IN" => Some(Self::In),
+            "CONNECTION_DIRECTION_OUT" => Some(Self::Out),
             _ => None,
         }
     }
@@ -1883,6 +2225,11 @@ pub enum NotJudgedReason {
     /// know whether the parent's team signature is trusted.
     #[serde(rename = "signer_not_known")]
     SignerNotKnown = 3,
+    /// The event is a connection, and something of it that the rule reads is not known, such as its
+    /// process, whose start is not in the log, its name or its account; what the rule reads of the
+    /// rest does not settle it. Since 1.80.0.
+    #[serde(rename = "connection_not_known")]
+    ConnectionNotKnown = 4,
 }
 impl NotJudgedReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -1897,6 +2244,7 @@ impl NotJudgedReason {
                 "NOT_JUDGED_REASON_EFFECTIVE_PARENT_NOT_KNOWN"
             }
             Self::SignerNotKnown => "NOT_JUDGED_REASON_SIGNER_NOT_KNOWN",
+            Self::ConnectionNotKnown => "NOT_JUDGED_REASON_CONNECTION_NOT_KNOWN",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1908,6 +2256,7 @@ impl NotJudgedReason {
                 Some(Self::EffectiveParentNotKnown)
             }
             "NOT_JUDGED_REASON_SIGNER_NOT_KNOWN" => Some(Self::SignerNotKnown),
+            "NOT_JUDGED_REASON_CONNECTION_NOT_KNOWN" => Some(Self::ConnectionNotKnown),
             _ => None,
         }
     }
@@ -2156,7 +2505,7 @@ pub enum UnevaluatedReason {
     InPart = 5,
     /// A rule for file events, and the collector here is not installed or not established to
     /// record them; or a rule that reads what the collector here does not keep, its fields in
-    /// `fields_text`.
+    /// `fields_text`. Since 1.80.0 also a rule for connections where they are not collected as events.
     #[serde(rename = "not_collected")]
     NotCollected = 6,
     /// The four below are a translation's reasons for not taking a rule of a set translated into
@@ -2203,6 +2552,10 @@ pub enum UnevaluatedReason {
     /// know whether the parent's team signature is trusted.
     #[serde(rename = "signer_not_known")]
     SignerNotKnown = 17,
+    /// It could not judge the connections counted in `events`, because something it reads of them is
+    /// not known. See `Matches.not_judged`. Since 1.80.0.
+    #[serde(rename = "connection_not_known")]
+    ConnectionNotKnown = 18,
 }
 impl UnevaluatedReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2231,6 +2584,7 @@ impl UnevaluatedReason {
                 "UNEVALUATED_REASON_EFFECTIVE_PARENT_NOT_KNOWN"
             }
             Self::SignerNotKnown => "UNEVALUATED_REASON_SIGNER_NOT_KNOWN",
+            Self::ConnectionNotKnown => "UNEVALUATED_REASON_CONNECTION_NOT_KNOWN",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2256,6 +2610,7 @@ impl UnevaluatedReason {
                 Some(Self::EffectiveParentNotKnown)
             }
             "UNEVALUATED_REASON_SIGNER_NOT_KNOWN" => Some(Self::SignerNotKnown),
+            "UNEVALUATED_REASON_CONNECTION_NOT_KNOWN" => Some(Self::ConnectionNotKnown),
             _ => None,
         }
     }
@@ -2319,7 +2674,7 @@ pub struct ListedFinding {
     /// Where the thing is, as a person recognises it: a path under the home folder as `~/…`, a
     /// machine by its name. Whole. Since 1.75.0, for `watched.remote-access`, the switch's name in
     /// System Settings, such as `Screen Sharing`; `about_text` holds its file, with its key for all
-    /// but Remote Management. Since 1.80.0, for `watched.proxy`, the proxy in one line: its network
+    /// but Remote Management. Since 1.81.0, for `watched.proxy`, the proxy in one line: its network
     /// service, its kind, and its server and port or its URL, the first and the last of them text
     /// from the settings; `about_text` holds its file, its kind and a digest.
     #[prost(string, tag = "4")]
@@ -2477,13 +2832,13 @@ pub struct Finding {
     pub answered_with: ::core::option::Option<FindingRef>,
     /// The journal's latest sequence number in the state of the store this answer was read from:
     /// what the reader has seen. An answer passes it back as `--journal-seq`, and is refused with
-    /// `changed_since_read` when, after it, a finding it answers gained a match of its published
-    /// rule, a newer reading it rests on, a verdict that went to it, raised it or names it, an
+    /// `changed_since_read` when, after it, a finding it answers gained a match (of its rule about
+    /// the same thing), a newer reading it rests on, a verdict that went to it, raised it or names it, an
     /// answer given or taken back, its clearing, or the end of an `expected` mark that a check
     /// recorded; for a rule's finding, the same of the `verdict.suspicious` finding of its rule
     /// about the same thing that it shows in `verdicts`, one raised since included. A match of the
     /// finding's own rule does not refuse `expected`, which already quiets every later match of
-    /// the rule; it refuses `seen` and `reopen`. One number covers every finding of the store, so
+    /// the rule about the same thing; it refuses `seen` and `reopen`. One number covers every finding of the store, so
     /// it covers both findings of a pair; when they were read in two answers, pass the smaller of
     /// the two. Required with `--with` and, on `seen` and `expected`, with `--via agent` and
     /// `--via app`. `Findings` and `Status` carry it too. Since 1.9.0.
@@ -2639,7 +2994,7 @@ pub mod evidence {
 /// `no`. An entry `changed` from `no` to `yes` is a hook that became executable, as Git needs it
 /// to run it; when its content did not change, no `has_content` entry stands beside it. A hook that
 /// is no longer executable raises nothing by that alone.
-/// Since 1.80.0, for `watched.proxy`, `has_content` is `proxy ` and the JSON of its `ProxySet`: one
+/// Since 1.81.0, for `watched.proxy`, `has_content` is `proxy ` and the JSON of its `ProxySet`: one
 /// kind of proxy with one value on one network service is one finding, named in `about_text` by a
 /// digest of the three, so an answer to it covers no other proxy.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -2691,14 +3046,14 @@ pub struct PlaceChanged {
     #[prost(bool, optional, tag = "6")]
     pub attributes_only: ::core::option::Option<bool>,
     /// For `watched.proxy`, the proxy that was turned on, as the latest reading this finding rests on
-    /// found it, not a look now. Absent for other rules. Since 1.80.0.
+    /// found it, not a look now. Absent for other rules. Since 1.81.0.
     #[prost(message, optional, tag = "7")]
     pub proxy: ::core::option::Option<ProxySet>,
 }
 /// A proxy that is on in this Mac's network settings, as the file macOS keeps them in holds it.
 /// Whether this Mac uses the network service it is set on is not said. Any account that may change
 /// the settings wrote its texts. A password in one is `***`, and so are a URL's query and fragment.
-/// Since 1.80.0.
+/// Since 1.81.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -3071,9 +3426,10 @@ pub struct PackageRecord {
     pub exploited: ::core::option::Option<bool>,
     #[prost(string, optional, tag = "6")]
     pub summary_text: ::core::option::Option<::prost::alloc::string::String>,
-    /// Every release the record names as a fix, over every interval, where it gives them. Some may
-    /// be below a release the project declares, so none of them is by itself the release to move
-    /// to: that is `first_fixed_text` in `release_fixes`.
+    /// Every release the record names as a fix, over every interval, where it gives them; where one
+    /// vulnerability comes as several records, as in Go's data, every release any of them names.
+    /// Some may be below a release the project declares, so none of them is by itself the release
+    /// to move to: that is `first_fixed_text` in `release_fixes`.
     #[prost(string, repeated, tag = "7")]
     pub fixed_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// The first fix of each release of `releases` (in `VulnerablePackage` or `AffectedPackage`)
@@ -3099,7 +3455,11 @@ pub struct ReleaseFix {
     pub first_fixed_text: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// A published rule's matches. One finding stands for a rule on this Mac: a match of a rule whose
-/// finding stands adds to it.
+/// finding stands adds to it. Of a rule over items added to what starts by itself
+/// (`FileEvent.launch_item`) one stands for each item, by its path, and is about that file
+/// (`FindingRef.about_text`): an answer covers that item and no other. Since 1.78.0.
+/// Of the rule over accepted sign-ins over SSH (`SshSignIn`) one stands for each pair of account and
+/// source address, and an answer covers that pair and no other. Since 1.79.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -3884,7 +4244,7 @@ pub struct UnreadPlace {
     pub ecosystem: ::prost::alloc::string::String,
     /// `partial`, some of them read; `not_read`, with the ecosystem `any` for a project the
     /// reading of lockfiles did not open; `no_reader`, lockfiles of a kind this version has no
-    /// reader for, such as `go.sum`, in an ecosystem no data is matched for, so the project was
+    /// reader for, such as `Gemfile.lock`, in an ecosystem no data is matched for, so the project was
     /// compared with nothing there; or `none_found`, the project was opened and no lockfile this
     /// version knows of was found in it, with the ecosystem `any`. A project with any such place
     /// is never answered "does not affect" for any record, since the store does not keep every
@@ -4240,9 +4600,10 @@ pub struct PackageAnswerOf {
     /// affects it.
     #[prost(message, repeated, tag = "4")]
     pub entries: ::prost::alloc::vec::Vec<DeclaredRelease>,
-    /// Every release the record names as a fix, over every interval. Some may be below a declared
-    /// release, so none of them is by itself the release to move to: that is `first_fixed_text` of
-    /// each entry.
+    /// Every release the record names as a fix, over every interval; where one vulnerability comes
+    /// as several records, as in Go's data, every release any of them names. Some may be below a
+    /// declared release, so none of them is by itself the release to move to: that is
+    /// `first_fixed_text` of each entry.
     #[prost(string, repeated, tag = "5")]
     pub fixed_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(int64, optional, tag = "6")]
@@ -4659,6 +5020,12 @@ pub struct RulesNow {
     /// How many rules matched in the last day.
     #[prost(uint64, optional, tag = "16")]
     pub matched_last_day_total: ::core::option::Option<u64>,
+    /// The rules for connections evaluated in full, and of them those that watch now, which are among
+    /// `watching_rules`. The second is absent before any reading of the event level. Since 1.80.0.
+    #[prost(uint64, tag = "17")]
+    pub connection_rules: u64,
+    #[prost(uint64, optional, tag = "18")]
+    pub watching_connection_rules: ::core::option::Option<u64>,
 }
 /// A rule evaluated in full that does not watch while the level runs.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -4961,6 +5328,9 @@ pub struct EventLevel {
     pub sensor_delay_seconds: ::core::option::Option<u64>,
     #[prost(int64, optional, tag = "36")]
     pub sensor_delay_at: ::core::option::Option<i64>,
+    /// Connections collected as events. Since 1.80.0.
+    #[prost(message, optional, tag = "37")]
+    pub connections: ::core::option::Option<Connections>,
 }
 /// A count since the latest finished full check, and over the last day. `last_day` is summed from
 /// rows that each hold what was read in ten seconds, so it may also hold what was read up to ten
@@ -4974,8 +5344,25 @@ pub struct Span {
     #[prost(uint64, tag = "2")]
     pub last_day: u64,
 }
-/// File events, as the event level records them: `create`, `rename`, `deleteextattr` and
-/// `gatekeeper_user_override`.
+/// Connections, which a program outside the core gives the collector as events
+/// (`docs/event-level.md`). How many were read and lost is among the counts of `FileEvents`, with
+/// the kinds the collector takes from macOS. Since 1.80.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Connections {
+    /// The event level runs, and by the latest line of its log on it that program is there now.
+    #[prost(bool, tag = "1")]
+    pub collected: bool,
+    /// Why not, in the core's words. Absent when they are collected.
+    #[prost(string, optional, tag = "2")]
+    pub not_collected_reason: ::core::option::Option<::prost::alloc::string::String>,
+    /// Since when that program is there. Absent when they are not collected.
+    #[prost(int64, optional, tag = "3")]
+    pub since_at: ::core::option::Option<i64>,
+}
+/// File events, as the event level records them: `create`, `rename`, `deleteextattr`,
+/// `gatekeeper_user_override`, `btm_launch_item_add` and `openssh_login`.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4987,9 +5374,11 @@ pub struct FileEvents {
     #[prost(string, optional, tag = "2")]
     pub not_collected_reason: ::core::option::Option<::prost::alloc::string::String>,
     /// The kinds recorded here, in their order (`create`, `rename`, `deleteextattr`,
-    /// `gatekeeper_user_override`). Before 1.58.0 this was always `create` and `rename`.
+    /// `gatekeeper_user_override`, since 1.78.0 `btm_launch_item_add`, and since 1.79.0 `openssh_login`).
+    /// Before 1.58.0 this was always `create` and `rename`.
     #[prost(string, repeated, tag = "3")]
     pub kinds: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Since 1.80.0 the four counts hold the connections as well (`Connections`).
     #[prost(message, optional, tag = "4")]
     pub events: ::core::option::Option<Span>,
     #[prost(message, optional, tag = "5")]
@@ -5009,8 +5398,8 @@ pub struct FileEvents {
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct FileKindNotCollected {
-    /// The kind, as `eslogger` names it: `create`, `rename`, `deleteextattr` or
-    /// `gatekeeper_user_override`.
+    /// The kind, as `eslogger` names it: `create`, `rename`, `deleteextattr`,
+    /// `gatekeeper_user_override`, `btm_launch_item_add` or `openssh_login`.
     #[prost(string, tag = "1")]
     pub kind: ::prost::alloc::string::String,
     /// Why it is not counted as collected, in the core's words.
@@ -5090,7 +5479,7 @@ pub struct Uncovered {
     pub value_text: ::core::option::Option<::prost::alloc::string::String>,
     /// The things it is about, as the Mac names them: the first three, or every one for
     /// `read-before-not-read-now`, `package-managers-not-read`, `read-before-not-found`,
-    /// `project-autorun` and `home-autorun`. Names alone: what a source said of each is in
+    /// `project-autorun`, `home-autorun` and, since 1.79.0, `file-event-kinds-not-seen`. Names alone: what a source said of each is in
     /// `examples`. Whole.
     #[prost(string, repeated, tag = "11")]
     pub examples_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
@@ -5193,7 +5582,7 @@ pub struct FinishedCheck {
     pub unknown: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// Facts closed since the check before as no longer read by this version, by this check or by
     /// a watcher's reading in between, each with a journal entry `retired`: never counted as
-    /// removed in `since_previous_run`. The check's line says the same. Since 1.10.0.
+    /// removed in `since_previous_run`. Since 1.10.0.
     #[prost(uint64, tag = "6")]
     pub set_aside: u64,
 }
@@ -5323,7 +5712,7 @@ pub struct WatchedKind {
     /// Since 1.75.0, `remote access setting` covers Remote Login, Screen Sharing, Remote Apple
     /// Events and Remote Management; `files` counts those that are on, Screen Sharing not while
     /// Remote Management, which then controls it, is.
-    /// Since 1.80.0, `proxy setting` covers the proxies of every network service in the network
+    /// Since 1.81.0, `proxy setting` covers the proxies of every network service in the network
     /// settings; `files` counts those that are on, each kind on each service apart.
     #[prost(string, tag = "1")]
     pub kind: ::prost::alloc::string::String,
@@ -6226,6 +6615,9 @@ pub enum NotWatchingReason {
     /// Lines gave what it reads values and then stopped: the collector no longer fills it.
     #[serde(rename = "no_longer_arriving")]
     NoLongerArriving = 5,
+    /// A rule for connections, and they are not collected as events (`Connections`). Since 1.80.0.
+    #[serde(rename = "connections_not_collected")]
+    ConnectionsNotCollected = 6,
 }
 impl NotWatchingReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -6242,6 +6634,9 @@ impl NotWatchingReason {
             Self::KeptNeverFilled => "NOT_WATCHING_REASON_KEPT_NEVER_FILLED",
             Self::NotYetKnown => "NOT_WATCHING_REASON_NOT_YET_KNOWN",
             Self::NoLongerArriving => "NOT_WATCHING_REASON_NO_LONGER_ARRIVING",
+            Self::ConnectionsNotCollected => {
+                "NOT_WATCHING_REASON_CONNECTIONS_NOT_COLLECTED"
+            }
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -6257,6 +6652,9 @@ impl NotWatchingReason {
             "NOT_WATCHING_REASON_KEPT_NEVER_FILLED" => Some(Self::KeptNeverFilled),
             "NOT_WATCHING_REASON_NOT_YET_KNOWN" => Some(Self::NotYetKnown),
             "NOT_WATCHING_REASON_NO_LONGER_ARRIVING" => Some(Self::NoLongerArriving),
+            "NOT_WATCHING_REASON_CONNECTIONS_NOT_COLLECTED" => {
+                Some(Self::ConnectionsNotCollected)
+            }
             _ => None,
         }
     }
@@ -6457,6 +6855,9 @@ pub struct Rules {
     pub events: ::prost::alloc::string::String,
     #[prost(string, tag = "6")]
     pub file_events: ::prost::alloc::string::String,
+    /// The same for connections. Since 1.80.0.
+    #[prost(string, tag = "16")]
+    pub connections: ::prost::alloc::string::String,
     #[prost(message, optional, tag = "7")]
     pub totals: ::core::option::Option<RuleTotals>,
     /// The rules evaluated in full, in part, and not at all. Within each, the most severe level
@@ -6521,6 +6922,9 @@ pub struct RuleSet {
     pub file_fields: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(message, optional, tag = "13")]
     pub totals: ::core::option::Option<RuleTotals>,
+    /// The fields its rules are given of a connection. Since 1.80.0.
+    #[prost(string, repeated, tag = "14")]
+    pub connection_fields: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -6710,7 +7114,9 @@ pub struct CoreRule {
     #[prost(string, tag = "11")]
     pub short_title: ::prost::alloc::string::String,
 }
-/// What a finding of a published rule says, for every set that raises findings.
+/// What a finding of a published rule says, for every set that raises findings. A finding of a
+/// rule about `btm_launch_item_add` says words of its own, in the finding alone (since
+/// 1.78.0), and so does one of each rule about `openssh_login` (since 1.79.0).
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -7212,7 +7618,8 @@ pub struct History {
     )]
     pub ancestors_cause: ::core::option::Option<i32>,
     /// The events of the process's tree from its first recorded image, in the order of the log: each
-    /// either a descendant's `ProgramStart` or a `FileEvent` whose actor is in the tree.
+    /// either a descendant's `ProgramStart` or a `FileEvent`, or since 1.79.0 an
+    /// `SshSignIn`, whose actor is in the tree.
     #[prost(message, repeated, tag = "6")]
     pub events: ::prost::alloc::vec::Vec<Event>,
     /// Reasons something inside what was read — from the process's first recorded image to the last

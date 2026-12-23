@@ -3,7 +3,7 @@
 use super::gather::{GatheredValue, Software};
 use super::{
     Applied, Args, Run, Visited, carry_failed, not_looked_into_when_met,
-    not_looked_into_when_met_at, not_read_note, tool_not_found,
+    not_looked_into_when_met_at, tool_not_found,
 };
 use crate::baseline::Verdict;
 use crate::store::{Cause, Gap, Lack, Reading, Statement};
@@ -33,7 +33,6 @@ pub(super) fn apply_brew(
     };
     match found {
         brew::Found::Output(raw) => {
-            run.readers += 1;
             let raw_file = run.keep_raw(brew::READER, brew::RAW, raw.as_bytes())?;
             let (statements, partial) = brew::statements(&raw, &machine, &raw_file);
             let completeness = if partial.is_some() { "partial" } else { "full" };
@@ -55,23 +54,18 @@ pub(super) fn apply_brew(
                 Some(at) => vec![at.display().to_string()],
                 None => brew::places(),
             };
-            if !tool_not_found(
+            tool_not_found(
                 run,
                 &reading,
                 brew::BASIS,
                 brew::NOT_INSTALLED,
                 brew::NAME,
                 &places,
-            )? {
-                run.notes
-                    .push("Homebrew is not installed, nothing to read.".to_string());
-            }
+            )?;
         }
         brew::Found::Failed(reason, errno) => {
-            run.readers += 1;
             let gap = Gap::failed(errno);
             run.apply(&reading, brew::BASIS, "none", Some(&reason), &gap, &[])?;
-            run.notes.push(not_read_note("Homebrew", &reason));
         }
     }
     // Homebrew is looked for only at its two places, which no folder macOS asks permission
@@ -156,9 +150,6 @@ pub(super) fn read_integrity(
             &gap,
             &statements,
         )?;
-    }
-    if kinds.iter().any(|k| k.look.present > 0) {
-        run.readers += 1;
     }
     let mut guarded: Vec<PathBuf> = kinds.iter().flat_map(|k| k.look.guarded.clone()).collect();
     guarded.extend(read_managers(run, args)?);
@@ -347,7 +338,6 @@ pub(super) fn read_indicators(
     {
         return Ok(Vec::new());
     }
-    run.readers += 1;
     let (run_id, machine, at) = (run.run_id.to_string(), run.machine.to_string(), run.at);
     let on_machine = |kind: &'static str| Reading {
         reader: indicators::READER,
@@ -526,7 +516,6 @@ pub(super) fn read_indicators(
     // aside as retired, never told as removed.
     let match_kind = on_machine(indicators::MATCH_KIND);
     let unowned = |path: &str| visited.owner(path).is_none();
-    let mut retired = 0;
     for (subject, object, source_ref) in &live {
         let Some(i) = on_list.get(object) else {
             continue;
@@ -537,7 +526,7 @@ pub(super) fn read_indicators(
         if !kept(subject) {
             if subject.strip_prefix(&in_files).is_some_and(unowned) {
                 let why = indicators::NO_PROJECT;
-                retired += look::retire_facts(run.tx, &match_kind, subject, Some(object), why)?;
+                look::retire_facts(run.tx, &match_kind, subject, Some(object), why)?;
             }
             continue;
         }
@@ -566,13 +555,6 @@ pub(super) fn read_indicators(
         gap: &gap,
         compared: "full",
     };
-    if retired > 0 {
-        let n = figures::counted(retired as i64, "match", "matches");
-        run.notes.push(format!(
-            "Set aside and not counted as removed: {n} of the indicator list whose file no \
-             project this run looked into holds."
-        ));
-    }
     let with_basis: Vec<(&str, &Statement)> =
         statements.iter().map(|s| (indicators::BASIS, s)).collect();
     run.apply_judged(&match_kind, &applied, &with_basis, &|_| true, &mut |_| {
@@ -636,8 +618,6 @@ mod tests {
             run_id: "run-1",
             at: 1,
             machine: "machine:mac",
-            notes: Vec::new(),
-            readers: 0,
             settle: Settle::default(),
         };
         let thing = |subject: &str| integrity::Thing {
@@ -724,8 +704,6 @@ mod tests {
                 run_id: "run-2",
                 at: 2,
                 machine: "machine:mac",
-                notes: Vec::new(),
-                readers: 0,
                 settle: Settle::default(),
             };
             let moved = keep_lists(&run, [((0, 0), integrity::KEGS, thing)].into_iter());

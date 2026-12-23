@@ -106,6 +106,7 @@ impl Mac {
             .args(["--osv-crates-input", "none", "--osv-npm-input"])
             .arg(p("npm.zip"))
             .args(["--osv-pypi-input", "none"])
+            .args(["--osv-go-input", "none"])
             .arg("--checkouts-root")
             .arg(p("home"))
             .arg("--sessions-root")
@@ -320,13 +321,8 @@ fn prepare(mac: &Mac) -> String {
         system.join(TIDY),
     )
     .unwrap();
-    let extracted = Command::new("/usr/bin/plutil")
-        .args(["-extract", "ProgramArguments", "json", "-o"])
-        .arg(system.join(COLLECTS))
-        .arg(system.join(PLIST))
-        .status()
-        .unwrap();
-    assert!(extracted.success());
+    // Every kind recorded, as Immunity Events records them.
+    std::fs::write(system.join(COLLECTS), common::cached_collects()).unwrap();
     let log = format!("system/{LOG}/exec-20261004T00.jsonl");
     mac.put(&log, &padding(1));
     log
@@ -499,6 +495,15 @@ esac
     // The answers: the status, and each finding whole, one of each kind of evidence.
     let mut answers: BTreeMap<String, Value> = BTreeMap::new();
     let status = mac.json(&["status"]);
+    // An app that registered a background helper of its own, as macOS gave it.
+    let items = include_str!("../rules/immunity/launch_item_registered.fires.jsonl");
+    mac.append(&log, &format!("{}\n", items.lines().nth(1).unwrap()));
+    // And sign-ins over SSH, one accepted and one refused.
+    let accepted = include_str!("../rules/immunity/ssh_sign_in_accepted.fires.jsonl");
+    mac.append(&log, &format!("{}\n", accepted.lines().next().unwrap()));
+    let refused = include_str!("../rules/immunity/ssh_sign_in_refused.fires.jsonl");
+    mac.append(&log, refused);
+    mac.run();
     for f in mac.json(&["findings", "--all"])["findings"]
         .as_array()
         .unwrap()
@@ -512,7 +517,15 @@ esac
                 .is_some_and(|e| !e.is_empty())
                 || v["evidence"]["indicator_matched"]["process"].is_object()
         };
-        let name = format!("finding-{}.json", kind(&one));
+        let event = &one["evidence"]["published_rule_matched"]["events"][0];
+        let name = match &event["ssh_sign_in"]["accepted"] {
+            Value::Bool(true) => "finding-ssh_sign_in_accepted.json".to_string(),
+            Value::Bool(false) => "finding-ssh_sign_in_refused.json".to_string(),
+            _ if event["file_event"]["launch_item"].is_object() => {
+                "finding-launch_item.json".to_string()
+            }
+            _ => format!("finding-{}.json", kind(&one)),
+        };
         if answers
             .get(&name)
             .is_none_or(|had| !events(had) && events(&one))
@@ -530,6 +543,12 @@ esac
         "no finding of {found:?}: {:?}",
         answers.keys()
     );
+    for own in ["launch_item", "ssh_sign_in_accepted", "ssh_sign_in_refused"] {
+        assert!(
+            answers.contains_key(&format!("finding-{own}.json")),
+            "{own}"
+        );
+    }
     // The password is in no answer; each place it was is cut, and listed as cut.
     for (name, v) in &answers {
         assert!(!v.to_string().contains(&password()), "{name}");
@@ -743,13 +762,8 @@ fn a_client_reads_a_process_history_sample_with_values_of_real_size() {
         system.join(PLIST),
     )
     .unwrap();
-    let extracted = Command::new("/usr/bin/plutil")
-        .args(["-extract", "ProgramArguments", "json", "-o"])
-        .arg(system.join(COLLECTS))
-        .arg(system.join(PLIST))
-        .status()
-        .unwrap();
-    assert!(extracted.success());
+    // Every kind recorded, as Immunity Events records them.
+    std::fs::write(system.join(COLLECTS), common::cached_collects()).unwrap();
     let start_iso = "2026-10-04T01:00:01.123456Z";
     let start_micros = "1791075601123456";
     let history_log = format!("system/{LOG}/exec-20261004T010000-20261004T010000.jsonl");

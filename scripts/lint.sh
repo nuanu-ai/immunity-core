@@ -52,11 +52,12 @@ fi
 # rustfmt closes at the first column), and src/event_log/files.rs, whose readers of what the collector
 # and its installer write (the log read by offset, the record of what is collected, the notes
 # of what was removed) are not yet moved and are their own change.
-# The collector is a program of its own that shares no module with the core.
+# The collector and its filter are programs of their own that share no module with the core, and
+# what the filter opens is a named pipe, which src/open.rs refuses.
 sources=$(git -c core.quotePath=false ls-files 'src/*.rs') ||
   fail "could not list the sources, whose reads of files are checked"
 if reads=$(printf '%s\n' "$sources" | /usr/bin/grep -vxE \
-  'src/(open|store|service|event_log/files|bin/immunity-collector)\.rs|src/.*/tests(\.rs|/.*)' | /usr/bin/tr '\n' '\0' |
+  'src/(open|store|service|event_log/files|bin/immunity-collector|bin/filter/connections)\.rs|src/.*/tests(\.rs|/.*)' | /usr/bin/tr '\n' '\0' |
   /usr/bin/xargs -0 /usr/bin/awk '
   skip { if ($0 ~ /^}/) skip = 0; next }
   test { test = 0; if ($0 ~ /^(pub(\([a-z]+\))? )?mod [a-z0-9_]+ \{$/) { skip = 1; next } }

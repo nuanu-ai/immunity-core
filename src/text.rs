@@ -72,6 +72,38 @@ fn grouped(n: u64) -> String {
     count(n, "", "").trim_end().to_string()
 }
 
+/// Why a rule checked in full does not watch on this Mac, as the status names it.
+/// `files_collected` is whether the collector installed here records files created and renamed:
+/// when it does, a `FileEventsNotCollected` rule needs a kind of file event not recorded here
+/// (such as `deleteextattr` or `btm_launch_item_add`), never files created and renamed.
+pub(crate) fn not_watching(reason: i32, files_collected: bool) -> &'static str {
+    use v1::NotWatchingReason as R;
+    match R::try_from(reason) {
+        Ok(R::FileEventsNotCollected) if files_collected => {
+            "Not watching on this Mac: a kind of file event it looks for is not recorded here. Installing the event level again adds the kinds this macOS names."
+        }
+        Ok(R::FileEventsNotCollected) => {
+            "Not watching on this Mac: the collector installed here records program starts only. Installing the event level again adds files created and renamed."
+        }
+        Ok(R::ConnectionsNotCollected) => {
+            "Not watching on this Mac: connections are not collected as events here."
+        }
+        Ok(R::CollectorDoesNotKeep) => {
+            "Not watching on this Mac: it reads what the collector installed here does not keep. Installing the event level again adds it."
+        }
+        Ok(R::KeptNeverFilled) => {
+            "Not watching on this Mac: it reads what the collector keeps and no line has given a value for yet."
+        }
+        Ok(R::NoLongerArriving) => {
+            "Not watching on this Mac: it reads what the collector keeps, and the latest lines give no value for it."
+        }
+        Ok(R::NotYetKnown) => {
+            "Not watching on this Mac: it reads what no line read so far would carry, so whether the collector keeps it is not yet known."
+        }
+        _ => "Not watching on this Mac.",
+    }
+}
+
 /// How many rules evaluated in full are not watching because a kind of file event they look for
 /// is not recorded on this Mac.
 pub(crate) fn file_rules_not_collected(r: &v1::RulesNow) -> u64 {
@@ -96,6 +128,14 @@ pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
         );
     };
     let watching_file_rules = r.watching_file_rules.unwrap_or(0);
+    let connection_rules = r.watching_connection_rules.unwrap_or(0);
+    let connections = match connection_rules {
+        0 => String::new(),
+        n => format!(
+            " {} every connection.",
+            count(n, "more checks", "more check")
+        ),
+    };
     let matched = count(r.matches_last_day.unwrap_or(0), "time", "times");
     let mut said = if r.file_events_collected == Some(true) {
         let missing_files = file_rules_not_collected(r);
@@ -117,9 +157,9 @@ pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
             String::new()
         };
         format!(
-            "{head} The event level is on, so {} of them are watching this Mac: {} every program start and {} every file event; {} more are checked in part.{not_recorded} In the last day they matched {matched}.",
+            "{head} The event level is on, so {} of them are watching this Mac: {} every program start and {} every file event; {} more are checked in part.{connections}{not_recorded} In the last day they matched {matched}.",
             watching_rules,
-            watching_rules - watching_file_rules,
+            watching_rules - watching_file_rules - connection_rules,
             watching_file_rules,
             r.in_part
         )
@@ -179,18 +219,6 @@ impl Matched {
         }
     }
 
-    /// The same counts from the store's totals, for the report line of a check and the pages.
-    pub fn of_totals(t: &crate::vulnerabilities::Totals) -> Self {
-        let (no_lockfile, not_read) = crate::vulnerabilities::project_counts(&t.unread_places);
-        Matched {
-            known: t.records as u64,
-            unknown_packages: t.packages_unknown as u64,
-            compared: t.projects_compared as u64,
-            not_read: not_read as u64,
-            no_lockfile: no_lockfile as u64,
-        }
-    }
-
     /// A project was compared in full, none was left out by a lockfile not wholly read or
     /// missing, and no package cannot be told: only then is a count said of the packages the
     /// projects use.
@@ -201,8 +229,8 @@ impl Matched {
             && self.unknown_packages == 0
     }
 
-    /// The one sentence about known vulnerabilities in the projects' packages, which the status,
-    /// the report line of a check and the pages say. The count goes with the number of projects
+    /// The one sentence about known vulnerabilities in the projects' packages, which the status
+    /// and the pages say. The count goes with the number of projects
     /// compared in full, and what was not compared is said beside it by count. With none
     /// compared it says so and why, and gives no count of zero, which a reader would take for a
     /// clean result. `projects` is how many projects the store holds, `None` when not known:

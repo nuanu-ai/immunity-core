@@ -25,6 +25,7 @@ use std::path::Path;
 mod bun;
 mod cargo;
 mod commit;
+mod gomod;
 mod npm;
 mod pdm;
 mod pipfile;
@@ -40,6 +41,7 @@ mod yarn;
 use bun::bun;
 use cargo::cargo;
 pub use commit::commit;
+use gomod::gomod;
 use npm::npm;
 use pnpm::pnpm;
 pub use pypi::pypi_normalized;
@@ -116,7 +118,7 @@ type Reader = fn(&str, &str) -> Parsed;
 /// `npm-shrinkwrap.json` is in the format of `package-lock.json`, as npm documents it.
 /// `yarn.lock` is read in the formats of Yarn 1 and of Yarn 2 and later. A row gets a reader
 /// only with a feed for its ecosystem in `osv::FEEDS` (a test below holds it).
-const FORMATS: [(&str, &str, Option<Reader>); 12] = [
+const FORMATS: [(&str, &str, Option<Reader>); 13] = [
     ("package-lock.json", "npm", Some(npm)),
     ("npm-shrinkwrap.json", "npm", Some(npm)),
     ("pnpm-lock.yaml", "npm", Some(|text, _| pnpm(text))),
@@ -129,7 +131,11 @@ const FORMATS: [(&str, &str, Option<Reader>); 12] = [
     ("pylock.toml", "PyPI", pylock::READ),
     ("Pipfile.lock", "PyPI", pipfile::READ),
     ("requirements.txt", "PyPI", requirements::READ),
+    (GO_MOD, "Go", Some(|text, _| gomod(text))),
 ];
+const GO_MOD: &str = "go.mod";
+/// A Go workspace.
+const GO_WORK: &str = "go.work";
 /// Kinds a file is also named by in a pattern: the prefix, one or more characters none of
 /// which is `.`, and the suffix, ignoring case. PEP 751 names a named lock `pylock.<name>.toml`,
 /// `^pylock\.([^.]+)\.toml$` (packaging.python.org, "pylock.toml specification").
@@ -149,17 +155,19 @@ pub fn has_reader(ecosystem: &str) -> bool {
 /// Lockfiles this build has no reader for, by name, with the ecosystem whose packages each
 /// declares, as OSV names it. Data, from OSV-Scanner's list of supported lockfiles
 /// (google.github.io/osv-scanner, "Supported languages and lockfiles", read on 16 November
-/// 2026), with `go.sum` for Go, Swift's `Package.resolved`, CocoaPods' `Podfile.lock` and Nix's
+/// 2026), with Go's `go.work`, Swift's `Package.resolved`, CocoaPods' `Podfile.lock` and Nix's
 /// `flake.lock`, whose ecosystems OSV does not name, and Bun's binary `bun.lockb`, which Bun's
 /// documentation of its lockfile (bun.com/docs/install/lockfile) gives as the earlier form of
-/// `bun.lock`. The
-/// manifests that page lists beside the lockfiles (`go.mod`, `pom.xml`, `deps.json` and the
+/// `bun.lock`. A `go.work` chooses versions across the modules of a workspace, so what their
+/// `go.mod` files list is not what is built. `go.sum` is not here: it holds checksums of modules
+/// that are not built too, and `go.mod` is read. The
+/// manifests that page lists beside the lockfiles (`pom.xml`, `deps.json` and the
 /// like) are not lockfiles and are not here. A lockfile of a name on no list is not known to be
 /// one and cannot be said (docs/threats.md).
 const NOT_SUPPORTED: [(&str, Option<&str>); 17] = [
     ("bun.lockb", Some("npm")),
     ("composer.lock", Some("Packagist")),
-    ("go.sum", Some("Go")),
+    (GO_WORK, Some("Go")),
     ("Package.resolved", Some("SwiftURL")),
     ("Gemfile.lock", Some("RubyGems")),
     ("gems.locked", Some("RubyGems")),
@@ -539,6 +547,8 @@ pub struct Opened {
     look: Look,
     /// Each lockfile the walk found, in the walk's order: `None` for one not opened, a link.
     taken: Vec<Option<Taken>>,
+    /// A workspace that holds for its `go.mod` from above it (`workspace_above`).
+    above: Option<String>,
 }
 
 /// A lockfile that is opened: its own size, and for a kind with a reader the text
@@ -593,6 +603,26 @@ fn open_within(checkout: &Checkout, cap: u64) -> Option<Opened> {
     take_within(checkout, &walk(&checkout.path), cap)
 }
 
+/// The `go.work` in the nearest folder above a checkout, up to the home folder, by its path as a
+/// checkout's is given. Go looks for one upward from where it is run, so it chooses the versions of
+/// a `go.mod` in the checkout as one inside it does.
+fn workspace_above(checkout: &Checkout) -> Option<String> {
+    let (mut rel, mut dir) = (checkout.rel.as_str(), checkout.path.as_path());
+    while !["", "."].contains(&rel) {
+        rel = rel.rsplit_once('/').map_or("", |(above, _)| above);
+        dir = dir.parent()?;
+        let found = std::fs::symlink_metadata(dir.join(GO_WORK));
+        if !found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return Some(
+                format!("{rel}/{GO_WORK}")
+                    .trim_start_matches('/')
+                    .to_string(),
+            );
+        }
+    }
+    None
+}
+
 fn take_within(checkout: &Checkout, walked: &Walk, cap: u64) -> Option<Opened> {
     let prefix = if checkout.rel == "." {
         String::new()
@@ -619,6 +649,9 @@ fn take_within(checkout: &Checkout, walked: &Walk, cap: u64) -> Option<Opened> {
         lockfiles: walked.lockfiles.clone(),
         look,
         taken,
+        above: (walked.lockfiles.iter().any(|file| file.kind == GO_MOD))
+            .then(|| workspace_above(checkout))
+            .flatten(),
     })
 }
 
@@ -636,9 +669,9 @@ impl Opened {
     /// The files a full reading of the checkout opens, each by its path as the reading names
     /// it, with the SHA-256 of the bytes its reader got. `None` when the reading cannot
     /// be full whatever those files hold: the walk did not read all it looked at, or a lockfile
-    /// it found is a link, has no reader, or could not be read as text.
+    /// it found is a link, has no reader, or could not be read as text, or a workspace is above.
     pub fn files(&self) -> Option<Vec<crate::unchanged::File>> {
-        if self.look.cause().is_some() {
+        if self.look.cause().is_some() || self.above.is_some() {
             return None;
         }
         (self.lockfiles.iter().zip(&self.taken))
@@ -654,18 +687,19 @@ impl Opened {
 
     /// Parses what was taken and says what the checkout declares, as the reading `id`.
     pub fn read(self, id: &str) -> Outcome {
-        read_taken(&self.prefix, self.lockfiles, self.look, self.taken, id)
+        read_taken(self, id)
     }
 }
 
 /// The reading of what a walk found and took (`Opened::read`).
-fn read_taken(
-    prefix: &str,
-    lockfiles: Vec<Lockfile>,
-    walked_look: Look,
-    taken: Vec<Option<Taken>>,
-    id: &str,
-) -> Outcome {
+fn read_taken(opened: Opened, id: &str) -> Outcome {
+    let Opened {
+        prefix,
+        lockfiles,
+        look: walked_look,
+        taken,
+        above,
+    } = opened;
     let mut look = Look::default();
     // Kinds and versions with no reader, with the lockfiles of each.
     let mut not_supported: BTreeMap<String, Vec<Unit>> = BTreeMap::new();
@@ -678,6 +712,9 @@ fn read_taken(
     let mut deps: BTreeMap<(&str, String), Found> = BTreeMap::new();
     let mut no_reader = |kind: String, unit| not_supported.entry(kind).or_default().push(unit);
 
+    if let Some(work) = above {
+        no_reader(GO_WORK.to_string(), Unit::whole(work));
+    }
     for (file, taken) in lockfiles.iter().zip(taken) {
         let source = format!("{prefix}{}", file.rel);
         let (name, unit) = (file.kind, Unit::whole(&source));

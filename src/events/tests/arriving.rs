@@ -185,7 +185,7 @@ fn a_parent_s_arguments_are_read_only_for_a_rule_that_reads_them_or_a_finding_s_
     write_at(&dir, f1, &high, now - 2);
     r.relist(now, u64::MAX, |_, _| {});
     assert!(matches!(r.found, Found::Read), "{:?}", r.found);
-    let ev = r.batch.matched.rules["95361ce5-c891-4b0a-87ca-e24607884a96"]
+    let ev = r.batch.matched.rules[&("95361ce5-c891-4b0a-87ca-e24607884a96", None)]
         .first
         .as_ref()
         .unwrap();

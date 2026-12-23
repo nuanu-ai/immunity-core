@@ -66,7 +66,7 @@ message ListedFinding {
   // Where the thing is, as a person recognises it: a path under the home folder as `~/…`, a
   // machine by its name. Whole. Since 1.75.0, for `watched.remote-access`, the switch's name in
   // System Settings, such as `Screen Sharing`; `about_text` holds its file, with its key for all
-  // but Remote Management. Since 1.80.0, for `watched.proxy`, the proxy in one line: its network
+  // but Remote Management. Since 1.81.0, for `watched.proxy`, the proxy in one line: its network
   // service, its kind, and its server and port or its URL, the first and the last of them text
   // from the settings; `about_text` holds its file, its kind and a digest.
   string where_text = 4;
@@ -179,13 +179,13 @@ message Finding {
   FindingRef answered_with = 20;
   // The journal's latest sequence number in the state of the store this answer was read from:
   // what the reader has seen. An answer passes it back as `--journal-seq`, and is refused with
-  // `changed_since_read` when, after it, a finding it answers gained a match of its published
-  // rule, a newer reading it rests on, a verdict that went to it, raised it or names it, an
+  // `changed_since_read` when, after it, a finding it answers gained a match (of its rule about
+  // the same thing), a newer reading it rests on, a verdict that went to it, raised it or names it, an
   // answer given or taken back, its clearing, or the end of an `expected` mark that a check
   // recorded; for a rule's finding, the same of the `verdict.suspicious` finding of its rule
   // about the same thing that it shows in `verdicts`, one raised since included. A match of the
   // finding's own rule does not refuse `expected`, which already quiets every later match of
-  // the rule; it refuses `seen` and `reopen`. One number covers every finding of the store, so
+  // the rule about the same thing; it refuses `seen` and `reopen`. One number covers every finding of the store, so
   // it covers both findings of a pair; when they were read in two answers, pass the smaller of
   // the two. Required with `--with` and, on `seen` and `expected`, with `--via agent` and
   // `--via app`. `Findings` and `Status` carry it too. Since 1.9.0.
@@ -312,7 +312,7 @@ message Evidence {
 // `no`. An entry `changed` from `no` to `yes` is a hook that became executable, as Git needs it
 // to run it; when its content did not change, no `has_content` entry stands beside it. A hook that
 // is no longer executable raises nothing by that alone.
-// Since 1.80.0, for `watched.proxy`, `has_content` is `proxy ` and the JSON of its `ProxySet`: one
+// Since 1.81.0, for `watched.proxy`, `has_content` is `proxy ` and the JSON of its `ProxySet`: one
 // kind of proxy with one value on one network service is one finding, named in `about_text` by a
 // digest of the three, so an answer to it covers no other proxy.
 message PlaceChanged {
@@ -351,14 +351,14 @@ message PlaceChanged {
   // that the entry was there. Absent when the store has no such observation. Since 1.65.0.
   optional bool attributes_only = 6;
   // For `watched.proxy`, the proxy that was turned on, as the latest reading this finding rests on
-  // found it, not a look now. Absent for other rules. Since 1.80.0.
+  // found it, not a look now. Absent for other rules. Since 1.81.0.
   optional ProxySet proxy = 7;
 }
 
 // A proxy that is on in this Mac's network settings, as the file macOS keeps them in holds it.
 // Whether this Mac uses the network service it is set on is not said. Any account that may change
 // the settings wrote its texts. A password in one is `***`, and so are a URL's query and fragment.
-// Since 1.80.0.
+// Since 1.81.0.
 message ProxySet {
   ProxyKind kind = 1;
   // The name of the network service it is set on, such as `Wi-Fi`. Absent when the file gives none.
@@ -714,9 +714,10 @@ message PackageRecord {
   // catalogue was never read or is not current, so that not known is never read as off the list.
   optional bool exploited = 5;
   optional string summary_text = 6;
-  // Every release the record names as a fix, over every interval, where it gives them. Some may
-  // be below a release the project declares, so none of them is by itself the release to move
-  // to: that is `first_fixed_text` in `release_fixes`.
+  // Every release the record names as a fix, over every interval, where it gives them; where one
+  // vulnerability comes as several records, as in Go's data, every release any of them names.
+  // Some may be below a release the project declares, so none of them is by itself the release
+  // to move to: that is `first_fixed_text` in `release_fixes`.
   repeated string fixed_text = 7;
   // The first fix of each release of `releases` (in `VulnerablePackage` or `AffectedPackage`)
   // that this record affects and that the core looked for, each release once. An affected
@@ -737,7 +738,11 @@ message ReleaseFix {
 }
 
 // A published rule's matches. One finding stands for a rule on this Mac: a match of a rule whose
-// finding stands adds to it.
+// finding stands adds to it. Of a rule over items added to what starts by itself
+// (`FileEvent.launch_item`) one stands for each item, by its path, and is about that file
+// (`FindingRef.about_text`): an answer covers that item and no other. Since 1.78.0.
+// Of the rule over accepted sign-ins over SSH (`SshSignIn`) one stands for each pair of account and
+// source address, and an answer covers that pair and no other. Since 1.79.0.
 message PublishedRuleMatched {
   Rule rule = 1;
   // How many events it matched since the finding was raised, for a sequence rule how many times

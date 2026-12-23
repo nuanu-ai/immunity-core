@@ -793,3 +793,24 @@ pub fn checked_text(text: &str) -> String {
     Scripts::new(nowhere, nowhere, nowhere).check(text, None, "a script's text");
     text.to_string()
 }
+
+/// A connection as its writer gives it into the pipe, numbered `seq`, before the starts of `full`.
+pub fn connection(seq: u64) -> String {
+    format!(
+        r#"{{"schema_version":1,"seq_num":{seq},"time":"2026-10-04T00:00:01.5Z","event":{{"connection":{{"pid":402,"pid_version":9402,"direction":"out","protocol":6,"remote_address":"203.0.113.5","remote_port":443}}}}}}"#
+    )
+}
+
+/// Opens the pipe at `fifo` as a writer has to, without waiting, once the filter reads it.
+pub fn connections_writer(fifo: &Path) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    let begun = std::time::Instant::now();
+    loop {
+        let mut open = std::fs::OpenOptions::new();
+        match open.write(true).custom_flags(libc::O_NONBLOCK).open(fifo) {
+            Ok(file) => return file,
+            Err(e) => assert!(begun.elapsed() < Duration::from_secs(20), "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}

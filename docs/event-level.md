@@ -1,6 +1,6 @@
 # The event level
 
-Without the optional collector, Immunity Core sees files, installed software and 30-second samples of running programs. The collector adds program starts with command lines, files created and renamed, extended attributes removed and Gatekeeper user overrides (where macOS gives them), letting published SigmaHQ and Elastic rules for macOS evaluate on this Mac.
+Without the optional collector, Immunity Core sees files, installed software and 30-second samples of running programs. The collector adds program starts with command lines, files created and renamed, extended attributes removed, Gatekeeper user overrides, items added to what starts by itself and sign-ins over SSH (where macOS gives them), letting published SigmaHQ and Elastic rules for macOS evaluate on this Mac.
 
 The collector requires macOS 15 or later, as the core does, and runs under `ai.nuanu.immunity.core`.
 
@@ -61,11 +61,11 @@ Grant Full Disk Access to `/usr/bin/eslogger` in System Settings, Privacy & Secu
 
 The install stops and removes an earlier collector before it loads this one. While an earlier recording or cleanup property list remains, the core reads the earlier jobs.
 
-The earlier four launch daemons run as root under `/Library/LaunchDaemons`, invoking macOS binaries and the core's own filter, `immunity-filter`, by absolute path. `immunity` never runs as root; it reads the log and talks to the switch socket as the unprivileged user. `immunity-filter` is a separate program of the same crate: it shares no module with `immunity`, parses with `serde` and `serde_json`, reads standard input and writes standard output, and asks macOS how much memory `eslogger` holds, one call through `libc`. It opens no file and no connection.
+The earlier four launch daemons run as root under `/Library/LaunchDaemons`, invoking macOS binaries and the core's own filter, `immunity-filter`, by absolute path. `immunity` never runs as root; it reads the log and talks to the switch socket as the unprivileged user. `immunity-filter` is a separate program of the same crate: it shares no module with `immunity`, parses with `serde` and `serde_json`, reads standard input and the pipe of [connections](#connections), writes standard output, and asks macOS how much memory `eslogger` holds, one call through `libc`. It opens nothing else.
 
 | Label | Program | Role |
 |---|---|---|
-| `ai.nuanu.immunity.core.eslogger` | `/usr/bin/eslogger exec create rename` (plus `deleteextattr` and `gatekeeper_user_override` when listed by `eslogger --list-events`) | Streams Endpoint Security JSON into the FIFO; started by the filter, which asks `launchd` to stop it on exit |
+| `ai.nuanu.immunity.core.eslogger` | `/usr/bin/eslogger exec create rename` (plus `deleteextattr` and `gatekeeper_user_override` when listed by `eslogger --list-events`; never `btm_launch_item_add` or `openssh_login`, which only Immunity Events asks for) | Streams Endpoint Security JSON into the FIFO; started by the filter, which asks `launchd` to stop it on exit |
 | `ai.nuanu.immunity.core.event-filter` | `immunity-event-filter collect.sh` | Starts `eslogger` on the FIFO, filters fields with `immunity-filter`, rotates logs with `/usr/sbin/rotatelogs`, and asks `launchd` to stop `eslogger` on exit |
 | `ai.nuanu.immunity.core.event-tidy` | `immunity-log-cleanup tidy-job.sh` (every minute) | Asks `launchd` to stop `eslogger` when it finds it running with the filter gone (skipping the check if the shared switch lock is held), then runs `tidy.sh` to delete logs by age and byte cap and trim error logs |
 | `ai.nuanu.immunity.core.event-switch` | `immunity-event-switch switch.zsh` (socket-activated) | Activated by `launchd` on connections to `switch/sock`; reads one byte (`0` stop, `1` start) and runs `recording.sh` under `run/switch.lock` so `immunity off` and `immunity on` stop and start recording without a password |
@@ -78,7 +78,7 @@ Scripts under `scripts/event-level/` are their own description:
 - `uninstall`: under `run/switch.lock`, unloads all four daemons and deletes their plists and `event-level/` (or with `--keep-log`, unloads `event-filter` then `eslogger`, deletes their two plists, empties `off/`, and leaves `event-tidy`, `event-switch` and `event-level/` in place).
 - `recording.sh`: shared stopping (`event-filter`, wait, `eslogger`, wait) and loading (`eslogger`, then `event-filter`) used by `install`, `uninstall`, and `switch.zsh`, plus moving the two recording property lists between `/Library/LaunchDaemons` and `off/` with `mv` so modification times stay intact.
 - `switch.zsh`: `/bin/zsh -f` socket handler using `zsh/system` `sysread` with a byte and time bound; refuses anything other than a single `0` or `1` before taking `run/switch.lock`, runs `recording.sh` cut off from the connection with output sent to `scripts.err`, and replies with one short status word after releasing the lock.
-- `collect.sh`: makes the FIFO if absent, kickstarts `eslogger`, pipes `immunity-filter` into `rotatelogs`, and asks `launchd` to stop `eslogger` and waits for the pipeline to drain whenever the filter ends.
+- `collect.sh`: makes the FIFO, and the one for [connections](#connections), if absent, kickstarts `eslogger`, pipes `immunity-filter` into `rotatelogs`, and asks `launchd` to stop `eslogger` and waits for the pipeline to drain whenever the filter ends.
 - `immunity-filter` (built from `src/bin/immunity-filter.rs`, not kept in this folder): allowlist filter keeping only fields Immunity Core reads, which ends its run when `eslogger` holds more than 1 GiB ([When the collector falls behind](#when-the-collector-falls-behind)).
 - `rotated.sh`: rotation hook reading the cap from the tidy plist and calling `tidy.sh`.
 - `tidy-job.sh`: tries `run/switch.lock` without waiting and, when free, checks whether `eslogger` runs while the filter is known not to, asks `launchd` to stop it and writes one line to `scripts.err` if so (or notes an unreadable filter state without stopping `eslogger`), releases the lock, and runs `tidy.sh`.
@@ -92,11 +92,13 @@ Installed locations: `/Library/Application Support/ai.nuanu.immunity.core/event-
 `immunity-filter` keeps an explicit allowlist of fields, so fields Apple adds are not written. Every value passes a shape check (string, whole number written as one, digits only, from `0` to `2^53 - 1`, boolean, or string list; anything else becomes `null`, including a number with a fraction, an exponent or a minus sign whatever its value, such as `1.0` or `1e3`, which `jq` took as whole), and `audit_token` is accepted as an object or 8-element `audit_token_t` array. See `src/bin/immunity-filter.rs` and `contract/immunity/v1/event.proto` (`Process`, `Identity`, `ProgramStart`, `FileEvent`) for exact field definitions.
 
 - Program starts (`exec`): `schema_version`, `version`, `seq_num`, `global_seq_num`, `time`; target executable, `args`, `cwd`, `script.path` (when an interpreter runs a script); target `audit_token` (`pid`, `pidversion`, `euid`, `egid`, `ruid`, `rgid`), `start_time`, `ppid`, `parent_audit_token`, `responsible_audit_token`, `group_id`; target signer (`signing_id`, `team_id`, `is_platform_binary`, `codesigning_flags`); and the pre-`exec` process (`process.executable.path`, the instigator) with its identity, `start_time`, and signer.
-- File events (`create`, `rename`, plus `deleteextattr` and `gatekeeper_user_override` where supported and requested): `schema_version`, `seq_num`, `time`; acting process path, identity, `start_time`, and signer; `destination` (plus `source` for `rename`), `target` and `extattr` for `deleteextattr`, or `file` (path string or object with `path`) and optional `sha256` for `gatekeeper_user_override`.
+- File events (`create`, `rename`, plus `deleteextattr`, `gatekeeper_user_override`, `btm_launch_item_add` and `openssh_login` where supported and requested): `schema_version`, `seq_num`, `time`; acting process path, identity, `start_time`, and signer; `destination` (plus `source` for `rename`), `target` and `extattr` for `deleteextattr`, or `file` (path string or object with `path`) and optional `sha256` for `gatekeeper_user_override`; for `btm_launch_item_add`, macOS's word that an app, an agent or a daemon was added to what starts by itself, `item` (`item_type`, `legacy`, `managed`, `uid`, `item_url`, `app_url`), `executable_path`, and the path, `signing_id` and `team_id` of `instigator` (who asked) and of `app` (the app that registered it). The acting process of that kind is macOS's own background task daemon. For `openssh_login`, a sign-in to this Mac over SSH that macOS's SSH server accepted or refused: `success`, `result_type`, `username`, `uid`, `source_address` and `source_address_type`; the acting process is macOS's SSH session program.
+
+The path of a `btm_launch_item_add` is its `item_url`, or, where that is relative, the file it names inside the app of `app_url`; CoreFoundation reads both. An item that gives no path this way, or no `legacy`, counts as an unreadable file event. An `openssh_login` names no file and has no path; one without `success`, or accepted with no `username`, counts as unreadable too.
 
 A `pid` with its `pidversion` names one execution within a boot (`start_time` marks fork time; `exec` advances `pidversion`).
 
-Never written: process environments, file descriptors, and file contents. Not collected: files modified in place, closed, or deleted; `fork` and `exit`; and network connections (`eslogger` emits no network events).
+Never written: process environments, file descriptors, and file contents. Not collected: files modified in place, closed, or deleted; `fork` and `exit`; and network connections, which `eslogger` does not give and another writer can ([Connections](#connections)).
 
 Malformed or `path_truncated` file events become empty event objects with sequence numbers kept so the reader counts them as unreadable file events. Non-JSON lines (such as raw control characters), non-objects, lines without an event, a lone UTF-16 surrogate in a kept value, a kept field or the event's kind given twice, a number JSON does not allow or that is past what a double holds (such as `01` or `1e400`), and a line that begins with a byte-order mark become `{"unreadable":true}` and count once as unreadable. A lone surrogate in a value the filter skips, such as the environment, changes nothing. The filter never stops on a line it cannot read.
 
@@ -107,7 +109,7 @@ Malformed or `path_truncated` file events become empty event objects with sequen
 The filter therefore bounds what `eslogger` holds, with one number in `collect.sh`: 1 GiB (`HELD_MIB`). `collect.sh` gives the filter the pid `launchd` names for `eslogger`'s job, and the filter runs once over the whole stream:
 
 - At every fiftieth line (the first line among them), which it reads and writes whole, the filter asks macOS for the physical footprint of `eslogger` (`proc_pid_rusage`, the figure Activity Monitor shows as Memory).
-- While the footprint is over half the bound (512 MiB), the filter lets `create` and `rename` lines go: it reads each line and writes only its kind with nothing in it, its `schema_version`, `seq_num` and `time`, as it writes a file event whose shape it does not know. Each such line is counted (`unreadable_file_events`) and marks this Mac watched in part. Program starts, `deleteextattr` and Gatekeeper overrides are still written whole. A look at or under half the bound ends this.
+- While the footprint is over half the bound (512 MiB), the filter lets `create` and `rename` lines go: it reads each line and writes only its kind with nothing in it, its `schema_version`, `seq_num` and `time`, as it writes a file event whose shape it does not know. Each such line is counted (`unreadable_file_events`) and marks this Mac watched in part. Program starts and the other file events are still written whole. A look at or under half the bound ends this.
 - At a look that finds the footprint over the bound, the filter writes the line it read and ends in silence. It writes nothing on `scripts.err`: such an end is the bound at work, and the level is not shown as `failing` for it, unless `eslogger` does not stop within five seconds of being asked, which `collect.sh` says there as at any other end. `collect.sh` then asks `launchd` to stop `eslogger`, and what `eslogger` held goes with it. `launchd` starts the filter again (`KeepAlive`, no sooner than ten seconds after its last start), and the filter starts a new `eslogger`, which holds nothing yet. `collect.sh` itself exits with `rotatelogs`'s status, 0, as when the filter fails.
 - A footprint that cannot be read changes nothing. A job for which `launchd` names no pid counts as not running, and the collector fails as it does when `eslogger` does not start.
 
@@ -144,6 +146,45 @@ What the reader takes and refuses:
 - An unknown `schema_version` (only `1` is known) or a line without a field the reader needs fails the reading at that file. Earlier files stay read, and the reader does not move past the line.
 
 The store keeps no copy of the log. It keeps counts, the place reached in each file, and for each match where its line is. Only a finding's evidence stores arguments from the log (the first match and up to five latest), with recognised secrets cut out before storage and again on output ([reference.md](reference.md#secrets-in-what-immunity-core-keeps-and-prints)). Rules are evaluated on the lines as written, in memory.
+
+## Connections
+
+`eslogger` gives no connections. A program outside this repository, such as a content filter, can write them as events, and the collector puts them into its log. This section is the format such a writer has to produce.
+
+The way in is a named pipe, `/Library/Application Support/ai.nuanu.immunity.core/event-level/run/connections.fifo`. The collector makes it, for root alone (mode `600`), and records without connections when anything but a pipe is there. One writer at a time opens it for writing without waiting (`O_NONBLOCK`), which fails with `ENXIO` while nobody reads, and keeps it open for as long as it gives connections. It writes whole lines in the order of time, each ended by a newline and at most 4 KiB long.
+
+The pipe holds about 8 KiB. The writer keeps what the pipe does not take and writes it in order when it can, up to a bound of its own. What it drops past that still raises its `seq_num`. The system may take a part of a line longer than 512 bytes; the writer then writes the rest of it first.
+
+Each line is one JSON object with `schema_version` (`1`), `seq_num`, `time` (UTC, as `2026-10-04T00:00:02.000002Z`) and `event`, an object with exactly one key:
+
+```json
+{"schema_version":1,"seq_num":0,"time":"2026-10-04T00:00:01.000000Z","event":{"started":{}}}
+{"schema_version":1,"seq_num":1,"time":"2026-10-04T00:00:02.000002Z","event":{"connection":{"pid":402,"pid_version":9002,"direction":"out","protocol":6,"remote_address":"203.0.113.5","remote_port":443,"local_address":"192.0.2.10","local_port":50000,"remote_name":"www.example.com"}}}
+```
+
+- `started` is the first line of every run of the writer. The numbering begins again after it: the next line's `seq_num` is one more than this line's.
+- `connection` is one connection. `seq_num` rises by one for each connection the writer saw, whether or not it could write it, so a gap is what was lost.
+
+| Field of `connection` | What it holds |
+|---|---|
+| `pid`, `pid_version` | The process, from its audit token |
+| `direction` | `out` when this Mac opened it, `in` when the other side did |
+| `protocol` | The IP protocol number: 6 for TCP, 17 for UDP |
+| `remote_address`, `remote_port` | The other side; the address as text, IPv4 or IPv6 |
+| `local_address`, `local_port` | This Mac's side; optional |
+| `remote_name` | The name the connection was asked for by; optional |
+
+A writer leaves out what the system did not give it, and never writes a stand-in such as a zero address: what is left out is not known, and a zero address would be taken for one. A line without a required field, with an address that is none, with another `schema_version` or with another event is not taken, nor is one that is too long.
+
+`immunity-filter` holds each connection in memory until `eslogger` gave a later time, so the start of its process stands before it in the log. One held for three minutes is written as it is, since `eslogger` is then far behind. Connections are written in the order they came and only together with a line of `eslogger`: while `eslogger` is silent the log is not written to, which is how Immunity Core knows that nothing is recorded. Past 16 MiB held, what comes is let go. What comes while nothing is recorded is not taken, and what is held when a run ends is not written.
+
+In the place of lines let go or not taken the filter writes `{"schema_version":1,"event":{"connections_lost":{}}}`, one for as many as follow each other: connections were lost here, how many is not known.
+
+The filter also writes a line when a writer opens the pipe and when it goes, and at the start of a run with a writer there: `{"schema_version":1,"event":{"connections":{"at":1759536000,"attached":true}}}`, where `at` is the Unix time that writer came. It takes its place among the connections, so it too waits for a line of `eslogger`. Of several with no connection between them only the latest is written.
+
+A writer that went is an interruption: it counts as a loss of a size not known, and this Mac is watched in part until the next full check. After that check connections are simply not collected. A Mac that never had a writer counts nothing. `event_level.connections` says whether connections are collected: the event level is `running`, and the latest such line of this run of the collector says a writer is there. Until then no rule about connections counts as watching, and no answer rests on there having been none.
+
+Each connection is joined to the program start in the log with its `pid` and `pid_version`, which gives the process, its arguments, account, signer and parent. Of a connection that matched no rule only its count is kept, and a row for each rule that could not judge it. `immunity history` leaves connections out.
 
 ## The parent of a program start
 
@@ -191,6 +232,7 @@ Every loss is counted, and a loss of unknown size is never counted as zero.
 - Restarts: a `seq_num` at or below the previous one, or a new run of the filter, means `eslogger` started again (crash, reboot, a filter restart, or the filter ending its run past its bound in [When the collector falls behind](#when-the-collector-falls-behind)), counted as one unknown-size loss (`restarts` / `unknown_losses`). A new run counts one for program starts and one for file events whenever anything was read before, whichever of them the run before it wrote.
 - Unread deletions: a file deleted, replaced, or truncated before read to end counts in `files_removed_unread` (`deleted_unread`), reconciled against `removed` (by note hash). Cap deletions after full reading count in `files_removed_by_cap` (`deleted_early`) and are not a detection loss; they only shorten re-reads for `immunity matches` and verdicts.
 - Unreadable lines and events: `{"unreadable":true}` markers absorb into the next sequence gap so they count once as unreadable (one count may shift between kinds while the total stays exact). Oversized or non-JSON lines and file events that were malformed, truncated, or let go when the collector fell behind are also counted.
+- Connections: a gap in the writer's numbering, a `started` line after others were read, a writer that went and connections the filter lost count with the file events and hold `this_mac.state` as they do.
 
 Coverage is judged over 24 hours; any loss, unreadable line, or unread deletion marks it partial (`not_given`). A loss keeps `this_mac.state` at `watched_in_part` only while read since the latest finished full check (by journal sequence, not wall clock). A subsequent finished full check clears `watched_in_part`, while `last_day` counts and caveats keep the loss for 24 hours.
 
@@ -212,7 +254,7 @@ Loss counters and spans are defined in `contract/immunity/v1/status.proto` (`Eve
 
 When either collector is `silent` or `failing` and the log volume has less than 64 KiB free for a buffered write, `log_free_bytes` gives the space left.
 
-A kind counts only when both the latest stored reading and the current inspection confirm it. A status request saves nothing. A change in the kinds collected leaves losses already measured in the log in the counts and in the judgment of the last day. If a reading found a kind missing, a new reading must confirm it before its rules watch again. Each file event kind (`create`, `rename`, `deleteextattr`, `gatekeeper_user_override`) counts as collected only when `collects` names it and is not older than the active recording daemon's property list. Missing `create` or `rename` sets `file_events.collected` to false and marks file rules as not watching. Missing `deleteextattr` or `gatekeeper_user_override` is a non-fault limit (`file-event-kinds-not-seen`, listed under "Limits of this version here" in `immunity status --coverage`, omitted from short `immunity status`); re-running `install` adds supported kinds.
+A kind counts only when both the latest stored reading and the current inspection confirm it. A status request saves nothing. A change in the kinds collected leaves losses already measured in the log in the counts and in the judgment of the last day. If a reading found a kind missing, a new reading must confirm it before its rules watch again. Each file event kind (`create`, `rename`, `deleteextattr`, `gatekeeper_user_override`, `btm_launch_item_add`, `openssh_login`) counts as collected only when `collects` names it and is not older than the active recording daemon's property list. Missing `create` or `rename` sets `file_events.collected` to false and marks file rules as not watching. Any other kind missing is a non-fault limit, and a rule that looks for it does not watch (`file-event-kinds-not-seen`, listed under "Limits of this version here" in `immunity status --coverage`, omitted from short `immunity status`); installing Immunity Events adds the kinds this macOS gives.
 
 Optional field groups (`identity`, `script`, `signature`) are inferred solely from the active log file via one marker per kind (`event.exec.target.start_time`, `event.exec.script`, `event.exec.target.codesigning_flags` on `exec`; `process.start_time`, `process.signing_id` on file events). One null line moves `identity` or `signature` to `no_longer_arriving`; 1,000 consecutive starts without a script move `script` to `no_longer_arriving`. Rules needing a non-arriving group report as not watching instead of silent.
 
@@ -220,17 +262,18 @@ All status, evaluator, series, caveat, and field-group fields are defined in `co
 
 ## The rules
 
-Immunity Core compiles three published Sigma rule sets into the binary and evaluates them in memory with `sigma-rust` (nothing is fetched at runtime):
+Immunity Core compiles three published Sigma rule sets and its own rules into the binary and evaluates them in memory with `sigma-rust` (nothing is fetched at runtime):
 
 | Set | Source and licence | Shipped | Full | In part | Not taken | Events and levels |
 |---|---|---:|---:|---:|---:|---|
 | SigmaHQ (`rules/sigma/`) | `SigmaHQ/sigma` `d7c9da1`, DRL 1.1 | 75 | 74 | 1 | 0 | 70 process, 5 file (13 high, 41 medium, 14 low, 7 informational) |
 | Elastic detection (`rules/elastic/`) | `elastic/detection-rules` `032ac5e`, Elastic 2.0 (from EQL and KQL) | 96 of 185 | 84 | 12 | 89 | 77 process, 12 file, 7 sequences (1 critical, 33 high, 53 medium, 9 low) |
 | Elastic behaviour (`rules/elastic-behaviour/`) | `elastic/protections-artifacts` `a87715d`, Elastic 2.0 (from EQL) | 115 of 278 | 103 | 12 | 163 | 89 process, 6 file, 20 sequences (no level; kill actions ignored) |
+| Immunity Core's own (`rules/immunity/`) | This repository | 3 | 3 | 0 | 0 | 3 file (high) |
 
-With file events collected, 261 rules evaluate in full, 25 in part, and 252 are not taken (`rules/elastic/not-taken.tsv`, `rules/elastic-behaviour/not-taken.tsv`). Run `immunity rules --all` or `immunity rules --json` for every rule ID, title, status, and reason.
+With every kind collected, 264 rules evaluate in full, 25 in part, and 252 are not taken (`rules/elastic/not-taken.tsv`, `rules/elastic-behaviour/not-taken.tsv`). Run `immunity rules --all` or `immunity rules --json` for every rule ID, title, status, and reason.
 
-Rules are named `sigma:<id>`, `elastic:<id>`, or `elastic-behaviour:<id>`. Eleven titles overlap across sets among evaluated rules (14 across all listed); matches count in each set and listings name the set. Process rules run on `exec`; file rules run on their declared `kinds` (`create` and `rename` for SigmaHQ). A literal prefilter skips rules that cannot match.
+Rules are named `sigma:<id>`, `elastic:<id>`, `elastic-behaviour:<id>`, or `immunity:<id>`. Eleven titles overlap across sets among evaluated rules (14 across all listed); matches count in each set and listings name the set. Process rules run on `exec`; file rules run on their declared `kinds` (`create` and `rename` for SigmaHQ; a rule of Immunity Core's own may name one in its `service`, see [rules.md](rules.md#where-it-goes)). A literal prefilter skips rules that cannot match.
 
 SigmaHQ rules receive four fields, with `/private/etc`, `/private/tmp`, and `/private/var` also offered without `/private`:
 
@@ -240,6 +283,10 @@ SigmaHQ rules receive four fields, with `/private/etc`, `/private/tmp`, and `/pr
 | `CommandLine` | `event.exec.args` joined by spaces (empty arguments skipped) | `process.args` |
 | `ParentImage` | Resolved parent executable ([The parent of a program start](#the-parent-of-a-program-start)) | `process.parent.executable` |
 | `TargetFilename` | Created file or rename destination | `file.path` |
+
+On `btm_launch_item_add` a rule of Immunity Core's own receives `TargetFilename` and `Image` as above, and `item.legacy`, true for a property list in a launch folder. The one shipped rule on it, `launch_item_registered.yml`, fires where it is false: an app opened at login, or a helper an app registered from its own bundle. A list in a launch folder is told by the watched places, with its content.
+
+On `openssh_login` it receives `Image` and `success`, and no `TargetFilename`. Two shipped rules read it: `ssh_sign_in_accepted.yml` where `success` is true and `ssh_sign_in_refused.yml` where it is false.
 
 Translated Elastic rules receive ECS fields (no `/private` aliasing; case-folded `immunity.folded.<field>` copies for case-insensitive regexes):
 
@@ -259,12 +306,22 @@ Translated Elastic rules receive ECS fields (no `/private` aliasing; case-folded
 | `process.parent.code_signature.team_id`, `process.parent.code_signature.signing_id`, `process.parent.code_signature.exists`, `process.parent.code_signature.trusted` | On starts, the same identifiers and booleans as for the program started, from the parent's own start line |
 | `process.code_signature.exists`, `process.code_signature.trusted` | Booleans from the signer's `codesigning_flags`, `signing_id`, `team_id` and `is_platform_binary` (requires `signature`): of the program started, and on `create`, `rename` and `deleteextattr` of the acting process; absent on `gatekeeper_user_override`. Not signed (`CS_SIGNED` off): `false`, `false`. Ad hoc or linker-signed (`CS_ADHOC`), no team, not a platform binary: `true`, `false`. A platform binary the kernel holds valid (`CS_PLATFORM_BINARY`, `CS_VALID`), no team, not ad hoc: `true`, `true`. A team's signature, a certificate with no team, a platform binary not valid, or values that contradict each other: `trusted` not known, and `exists` too where `CS_SIGNED` is off. Flags not given: both not known ([When a field is not known](#when-a-field-is-not-known)) |
 
+A rule about a [connection](#connections) receives these, and of the table above the fields of the process its connection joined, with its parent's program and without its parent's arguments and signer:
+
+| Elastic field | From a connection |
+|---|---|
+| `event.type`, `event.action` | `start`; `connection_attempted` for one that went out, `connection_accepted` for one that came in |
+| `network.direction`, `network.transport` | `egress` or `ingress`; `tcp` or `udp`, not known for another protocol |
+| `source.ip`, `source.port` | The side that opened it: this Mac's for one that went out |
+| `destination.ip`, `destination.address`, `destination.port` | The side it was opened to: this Mac's for one that came in |
+| `destination.domain` | The name of the other side of one that went out. A rule that reads it by value is evaluated in part, and one that asks whether it is there is not evaluated |
+
 Why 25 rules evaluate in part: 1 SigmaHQ rule reads Windows-only `OriginalFileName` in an OR branch; 12 Elastic detection and 12 Elastic behaviour rules omit branches for fields left out of the translation (`process.Ext.effective_parent.*`, `process.pe.original_file_name`, `file.Ext.header_bytes`, and `process.parent.code_signature.*` in a sequence's step), unrecorded events (file modify/open/overwrite, `fork`), wildcard backslashes, EQL regexes, or `descendant of` (4 of them sequences).
 
 What a match does:
 
 - Every match counts hourly for a week and enters the queue for `immunity matches`.
-- `high` and `critical` rules raise one finding per rule (`sigma:<id>` or `elastic:<id>`); repeats add count and evidence. Confidence is `medium` for `stable` and `low` otherwise (no shipped rule is `stable`, so none is urgent).
+- `high` and `critical` rules raise one finding per rule (`sigma:<id>` or `elastic:<id>`); repeats add count and evidence. A rule over `btm_launch_item_add` raises one per item, by its path, so an answer covers that item and no other. The rule over accepted SSH sign-ins raises one per pair of account and source address, the one over refused ones a single finding about this Mac. Confidence is `medium` for `stable` and `low` otherwise (no shipped rule is `stable`, so none is urgent).
 - Lower-severity rules and Elastic behaviour rules (`LEVEL_NOT_STATED`, `raised: level_not_stated`, sorted after leveled rules) raise no finding by themselves.
 - Title, authors, ATT&CK techniques, source URL, and licence travel with findings and matches.
 
@@ -307,7 +364,7 @@ A completed sequence is one match, at its last event, with its earlier steps. A 
 
 Main gaps across SigmaHQ (`d7c9da1`), Elastic detection (`032ac5e`), and Elastic behaviour (`a87715d`) for macOS:
 
-- Network connections (`eslogger` has none; requires an Apple-entitled network extension).
+- Network connections, unless another program writes them ([Connections](#connections)).
 - Matchable `process.entity_id` (`(pid, start_time)` is used only for sequence keys).
 - Certificate trust for a team's signature (`code_signature.trusted`; `eslogger` gives signing IDs and `CS_*` flags, not chain trust).
 - Unrecorded events: `fork`, library loads, and files modified, opened, closed, or deleted.
@@ -346,6 +403,8 @@ They are populated only while the parent's `exec` line remains in the same run's
 
 ## Limits
 
+- Sign-ins over SSH: only macOS's own SSH server tells of them, so one through another server is not told. An attempt that offers no key and no password leaves no event. An address handed out anew reads as a computer not seen before, and a computer that takes over a known address reads as the known one. A link-local address is told apart by the interface of this Mac it came by, so the same computer by another interface reads as another. A sign-in with no address given is known by its account alone.
+- Connections: not seen are those of the kernel, those made before their writer started, and the names of connections not made through the system's own networking interfaces. A connection whose program start has left the log, or came before the log began, joins no process. No rule that needs its process matches it, and it is counted. A writer that hangs with the pipe open still counts as there.
 - Full Disk Access auto-listing: Apple does not document adding `/usr/bin/eslogger` to System Settings automatically on first refusal.
 - Backups and secrets: installing the event level with this version or later asks Time Machine (`/usr/bin/tmutil addexclusion`) to skip `/Library/Application Support/ai.nuanu.immunity.core/event-level/log` in backups made from then on. When Time Machine does not confirm it, the installer says so in one line and goes on. Earlier backups, local APFS snapshots, other backup tools, and disk clones may still hold unredacted command lines; a log folder made anew, as after a removal, is asked for again by its install; and an install made by an earlier version has not asked, until the event level is installed again ([Who can read the log](#who-can-read-the-log); output redaction limits live in [reference.md](reference.md#secrets-in-what-immunity-core-keeps-and-prints)).
 - Install and uninstall races: concurrent `install` and `uninstall` can break installation. Both scripts treat a job `launchctl print` cannot query as not loaded, so an uninstall unable to query `launchd` deletes files and reports success while a job may stay loaded.

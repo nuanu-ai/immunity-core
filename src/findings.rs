@@ -1837,9 +1837,9 @@ pub fn journal_seq(conn: &Connection) -> rusqlite::Result<i64> {
 ///
 /// One exemption, by what the answer says. `seen` says the person looked at what is there, so
 /// anything that joined since refuses it. `expected` says more of this is expected, and quiets
-/// every later match of the rule until the mark ends: a match of the finding's own rule that
-/// joined between the read and the answer is no different from one a second after it, and does
-/// not refuse it. Everything else still does, a verdict first of all: it is another party's
+/// every later match of the rule about the same thing until the mark ends: a match of the
+/// finding's own rule that joined between the read and the answer is no different from one a
+/// second after it, and does not refuse it. Everything else still does, a verdict first of all: it is another party's
 /// statement about the thing, not more of the same. `reopen` is checked as `seen` is.
 pub fn unchanged(
     tx: &Transaction,
@@ -1873,7 +1873,7 @@ pub fn unchanged(
                  OR EXISTS (SELECT 1 FROM verdict WHERE finding = ?1 AND journal > ?2)
                  OR (?3 AND EXISTS (SELECT 1 FROM journal j JOIN finding f ON f.id = ?1
                                      WHERE j.seq > ?2 AND j.entry = 'matched'
-                                       AND j.kind = f.rule))",
+                                       AND j.kind = f.rule AND j.subject = f.about))",
             params![id, seq, matches_join],
             |r| r.get(0),
         )?;
@@ -1996,17 +1996,6 @@ fn in_force(f: &Found, now: i64) -> bool {
     f.answered_at.is_some()
         && !f.superseded
         && (f.state == "seen" || (f.state == "expected" && f.until.is_some_and(|u| u > now)))
-}
-
-/// Every finding whose answer is in force now, whoever gave it, the latest answer first.
-pub fn answered(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Item>> {
-    let found = all(conn, now)?;
-    let mut items: Vec<Item> = found.iter().filter(|f| f.in_force).map(item).collect();
-    items.sort_by(|a, b| {
-        let at = |i: &Item| i.answer.as_ref().map(|a| a.at);
-        at(b).cmp(&at(a)).then_with(|| settled(a, b))
-    });
-    Ok(items)
 }
 
 #[derive(Debug)]
@@ -2156,7 +2145,8 @@ impl This {
 /// Where a thing is, from its entity id, as a person recognises it: a path under the home
 /// folder as `~/…`, a path outside it as it is, a switch of remote access by its name in System
 /// Settings (`autorun::remote_switch`), a machine by its name, this Mac by its name
-/// now, a container with its machine, an account by its name, and the machine first for a file,
+/// now, a container with its machine, an account by its name, an account signed in to over SSH with
+/// the address it was from, and the machine first for a file,
 /// checkout or account on a machine other than `this`. Anything else is shown as its id.
 pub fn place(id: &str, this: Option<&This>) -> String {
     // A check is shown by the machine it read.
@@ -2197,6 +2187,18 @@ pub fn place(id: &str, this: Option<&This>) -> String {
         return match this.is_some_and(|t| t.id != machine) {
             true => format!("{}: {name}", place(machine, this)),
             false => name.to_string(),
+        };
+    }
+    if let Some((machine, who)) = (id.strip_prefix("ssh_sign_in:")).and_then(|r| r.split_once('/'))
+        && let Some((account, address)) = who.rsplit_once('@')
+    {
+        let from = match address == "none" || address.starts_with("sha256:") {
+            true => "an address not known",
+            false => address,
+        };
+        return match this.is_some_and(|t| t.id != machine) {
+            true => format!("{}: {account} from {from}", place(machine, this)),
+            false => format!("{account} from {from}"),
         };
     }
     let Some((machine, path)) = ["file:", "checkout:"]
@@ -2299,11 +2301,15 @@ pub fn kind_title(kind: &str) -> &str {
 
 /// The title for a person of a published file rule's finding, by the file event kinds the rule
 /// reads: `"Extended attribute removed"` for `deleteextattr`, `"Gatekeeper override"` for
-/// `gatekeeper_user_override`, and `"File created or renamed"` otherwise.
+/// `gatekeeper_user_override`, `"Set to start by itself"` for `btm_launch_item_add`,
+/// `"Sign-in over SSH"` for `openssh_login`, `"Network connection"` for a connection, and `"File created or renamed"` otherwise.
 pub fn file_kind_title(file_kinds: crate::events::FileKinds) -> &'static str {
     match file_kinds {
         crate::events::FILE_DELETEEXTATTR => "Extended attribute removed",
         crate::events::FILE_GATEKEEPER_OVERRIDE => "Gatekeeper override",
+        crate::events::FILE_LAUNCH_ITEM => "Set to start by itself",
+        crate::events::FILE_SSH_SIGN_IN => "Sign-in over SSH",
+        crate::events::CONNECTION => "Network connection",
         _ => kind_title(PUBLISHED_FILE_KIND),
     }
 }
@@ -2380,12 +2386,48 @@ pub fn sequence_words(source: &crate::sigma::Source) -> Words {
     }
 }
 
+/// The words for a finding of a rule about items added to what starts by itself, which are no
+/// files a person would look at: what was added, by whom, and where macOS lets them take it out.
+const LAUNCH_ITEM_WORDS: Words = Words {
+    title: Cow::Borrowed("An app or a background helper was set to start by itself on this Mac."),
+    short: Cow::Borrowed("App or helper set to start by itself"),
+    meaning: Cow::Borrowed(
+        "Many apps set this up to update themselves or to run in the background, and malicious software does the same to come back after a restart.",
+    ),
+    advice: Cow::Borrowed(
+        "If you installed or opened this app just before, it is likely the app's own. If not, turn the item off in System Settings, General, Login Items & Extensions, or ask your agent to look into it.",
+    ),
+};
+
+/// The words for a finding of the rule about accepted sign-ins over SSH, and of the one about
+/// refused ones.
+const SSH_ACCEPTED_WORDS: Words = Words::fixed(
+    "Someone signed in to this Mac over SSH.",
+    "Signed in to this Mac over SSH",
+    "Usual when you or a tool of yours connects from a computer you know; otherwise someone else can use this account here.",
+    "If you do not know who signed in, turn off Remote Login in System Settings, under General, Sharing, and change the password of the account named here. If you cannot tell, ask your coding agent to look into it.",
+);
+const SSH_REFUSED_WORDS: Words = Words::fixed(
+    "An attempt to sign in to this Mac over SSH was refused.",
+    "Sign-in to this Mac over SSH refused",
+    "Usual when you or a tool of yours made a mistake; strangers also try to get in this way, often if the internet can reach this Mac.",
+    "If you do not sign in to this Mac from other computers, turn off Remote Login in System Settings, under General, Sharing. If you do and cannot tell whose attempts these are, ask your coding agent to look into them.",
+);
+
 /// The meanings of a set's findings, for a rule about program starts, about file events and
 /// a sequence rule, each naming the set.
 fn meanings(source: &crate::sigma::Source) -> [Cow<'static, str>; 3] {
     [START_ORDINARY, FILE_ORDINARY, SEQUENCE_ORDINARY]
         .map(|ordinary| Cow::Owned(format!("{ordinary}, according to {}.", source.set)))
 }
+
+/// The words for a finding of a rule about connections.
+const CONNECTION_WORDS: Words = Words::fixed(
+    "A connection was made on this Mac that a published detection rule marks as high risk.",
+    "Connection a published rule marks as risky",
+    "Tools and apps often make such connections; attackers do too.",
+    "Check whether you, your agent or a tool you use made the connection shown here. If nobody knows it, ask your coding agent to look into it.",
+);
 
 /// The kind of a published rule's finding, by the kind of event it is about, and its words: a
 /// sequence rule's say it rests on a sequence, decided by its steps and never by the kind of
@@ -2396,7 +2438,16 @@ fn published_kind_and_words(
 ) -> (&'static str, Words) {
     let (starts, files) = published_words(m.source);
     let (kind, words) = match l.kind {
+        Some(crate::sigma::Kind::File) if l.file_kinds == crate::events::FILE_LAUNCH_ITEM => {
+            (PUBLISHED_FILE_KIND, LAUNCH_ITEM_WORDS)
+        }
+        Some(crate::sigma::Kind::File) if l.file_kinds == crate::events::FILE_SSH_SIGN_IN => {
+            let accepted = l.file == "ssh_sign_in_accepted.yml";
+            let words = [SSH_REFUSED_WORDS, SSH_ACCEPTED_WORDS][usize::from(accepted)].clone();
+            (PUBLISHED_FILE_KIND, words)
+        }
         Some(crate::sigma::Kind::File) => (PUBLISHED_FILE_KIND, files),
+        Some(crate::sigma::Kind::Connection) => (PUBLISHED_FILE_KIND, CONNECTION_WORDS),
         _ => (PUBLISHED_KIND, starts),
     };
     match m.steps {
@@ -2625,21 +2676,13 @@ pub fn item(f: &Found) -> Item {
     }
 }
 
-/// Everything that needs a look now, newest first.
-pub struct Needs {
-    pub items: Vec<Item>,
-}
-
-/// The open findings. What the program does not cover is not among them: it is apart, in
-/// `covered.rs`, and never something to look at.
-pub fn needs(conn: &Connection, now: i64) -> rusqlite::Result<Needs> {
-    let mut items: Vec<Item> = all(conn, now)?
-        .iter()
-        .filter(|f| f.state == "open")
-        .map(item)
-        .collect();
-    order(&mut items);
-    Ok(Needs { items })
+/// How many findings are open in the store. Only right after a `detect` of the same transaction
+/// is that how many need a look: it opens again those whose `expected` mark ended, which are
+/// still `expected` in the store before it.
+pub fn open_count(conn: &Connection) -> rusqlite::Result<usize> {
+    let sql = "SELECT COUNT(*) FROM finding WHERE state = 'open'";
+    conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+        .map(|n| n as usize)
 }
 
 /// The order of everything that needs a look, and of findings: urgent first, then the most
@@ -3233,6 +3276,18 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_over_ssh_is_shown_with_its_address_and_scope_and_never_with_a_digest() {
+        let place =
+            |from: &str| super::place(&format!("ssh_sign_in:machine:mac/example@{from}"), None);
+        for address in ["192.0.2.10", "fe80::1%en0"] {
+            assert!(place(address).contains(address));
+        }
+        let unknown = place("none");
+        assert!(unknown.contains("example") && !unknown.contains("none"));
+        assert_eq!(place("sha256:0123456789abcdef"), unknown);
+    }
+
+    #[test]
     fn every_rule_has_a_short_title_a_list_can_show_whole_and_no_two_share_one() {
         // A list names a finding by its rule's short title: at most 44 characters, a name in
         // sentence case and not a sentence, and one name for one rule, so that two rules never
@@ -3247,6 +3302,9 @@ mod tests {
             crate::verdict::WORDS,
             crate::verdict::WORDS_EVENT_GONE,
             super::KEPT_WORDS,
+            super::LAUNCH_ITEM_WORDS,
+            super::SSH_ACCEPTED_WORDS,
+            super::SSH_REFUSED_WORDS,
         ]);
         // A place of any kind that could not be read is listed under a name of its own.
         let mut kinds: Vec<&'static str> = super::rules().iter().map(|r| r.kind).collect();

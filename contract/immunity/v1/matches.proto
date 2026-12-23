@@ -168,6 +168,10 @@ enum NotJudgedReason {
   // Since 1.69.0 also when the parent's own start keeps no signer or the rule needs to
   // know whether the parent's team signature is trusted.
   NOT_JUDGED_REASON_SIGNER_NOT_KNOWN = 3;
+  // The event is a connection, and something of it that the rule reads is not known, such as its
+  // process, whose start is not in the log, its name or its account; what the rule reads of the
+  // rest does not settle it. Since 1.80.0.
+  NOT_JUDGED_REASON_CONNECTION_NOT_KNOWN = 4;
 }
 
 // How far the evaluator has read the log, whether it is reading it now, and what the lines it
@@ -512,7 +516,7 @@ enum UnevaluatedReason {
   UNEVALUATED_REASON_IN_PART = 5;
   // A rule for file events, and the collector here is not installed or not established to
   // record them; or a rule that reads what the collector here does not keep, its fields in
-  // `fields_text`.
+  // `fields_text`. Since 1.80.0 also a rule for connections where they are not collected as events.
   UNEVALUATED_REASON_NOT_COLLECTED = 6;
   // The four below are a translation's reasons for not taking a rule of a set translated into
   // Sigma. It correlates several events in a sequence.
@@ -547,4 +551,7 @@ enum UnevaluatedReason {
   // Since 1.69.0 also when the parent's own start keeps no signer or the rule needs to
   // know whether the parent's team signature is trusted.
   UNEVALUATED_REASON_SIGNER_NOT_KNOWN = 17;
+  // It could not judge the connections counted in `events`, because something it reads of them is
+  // not known. See `Matches.not_judged`. Since 1.80.0.
+  UNEVALUATED_REASON_CONNECTION_NOT_KNOWN = 18;
 }

@@ -1,0 +1,30 @@
+title: App or Background Helper Set to Start by Itself
+id: b8ea9fae-fa67-4e7b-b220-1592b1f242f2
+status: test
+description: |
+    An app was added to what opens at login, or an app registered a background helper of its own that starts by itself. macOS tells of the same with its notice "Background Items Added". Many apps do this for ordinary work, such as updating themselves, and malicious software does it to come back after a restart.
+    To see everything that starts by itself, open System Settings, General, Login Items & Extensions, and remove or turn off what is not yours.
+references:
+    - https://developer.apple.com/documentation/endpointsecurity/es_event_btm_launch_item_add_t
+    - https://developer.apple.com/documentation/servicemanagement/smappservice
+author: Immunity Core
+date: 2026-12-22
+tags:
+    - attack.persistence
+    - attack.privilege-escalation
+    - attack.t1547.015
+    - attack.t1543.001
+    - attack.t1543.004
+logsource:
+    product: macos
+    category: file_event
+    service: btm_launch_item_add
+# Silent on a property list in a launch folder (`legacy` true): the watched places tell that one,
+# with its content.
+detection:
+    selection:
+        item.legacy: false
+    condition: selection
+falsepositives:
+    - Apps a person installs or sets to open at login
+level: high

@@ -1,0 +1,105 @@
+{
+  "advice": "If you do not know who signed in, turn off Remote Login in System Settings, under General, Sharing, and change the password of the account named here. If you cannot tell, ask your coding agent to look into it.",
+  "answer": null,
+  "answered_at": 1797946143,
+  "answered_together": [],
+  "answered_with": null,
+  "answers_note": "Answer a finding only after the owner has agreed in this conversation, having been told what it is and what the options are. Pass --via agent and the reason the owner agreed to. The app shows every answer given this way.",
+  "earlier": null,
+  "evidence": {
+    "published_rule_matched": {
+      "events": [
+        {
+          "ssh_sign_in": {
+            "accepted": true,
+            "account_text": "example",
+            "happened_at": 1797942783,
+            "happened_nanos": 89673832,
+            "instigator": {
+              "codesigning_flags": 637618689,
+              "executable_text": "/usr/libexec/sshd-session",
+              "group_id": 0,
+              "instance": null,
+              "pid": 1088,
+              "pid_version": 2742,
+              "platform_binary": true,
+              "real_group_id": 0,
+              "real_user_id": 0,
+              "signing_id_text": "com.apple.sshd-session",
+              "started_at": 1797942782,
+              "started_nanos": 777178000,
+              "team_id_text": null,
+              "user_id": 0
+            },
+            "result": "auth_success",
+            "source_address_text": "192.0.2.10",
+            "source_address_type": "ipv4",
+            "user_id": 501
+          }
+        }
+      ],
+      "licence": "MIT",
+      "matches": 1,
+      "occurrences": [],
+      "rule": {
+        "author_text": "Immunity Core",
+        "file": "ssh_sign_in_accepted.yml",
+        "id_text": "f5534eb6-5beb-4c87-b48f-54ea83a91ebd",
+        "level": "high",
+        "name": "immunity:f5534eb6-5beb-4c87-b48f-54ea83a91ebd",
+        "set": "Immunity Core's own rules",
+        "source": "immunity",
+        "steps": 0,
+        "techniques_text": [
+          "T1021.004",
+          "T1078"
+        ],
+        "title_text": "Sign-in to This Mac over SSH"
+      },
+      "source": "https://github.com/nuanu-ai/immunity-core"
+    }
+  },
+  "finding": {
+    "about_text": "ssh_sign_in:machine:mac/example@192.0.2.10",
+    "confidence": "low",
+    "id": "f5d064cae35",
+    "rule": "immunity:f5534eb6-5beb-4c87-b48f-54ea83a91ebd",
+    "severity": "high",
+    "state": "open",
+    "urgent": false
+  },
+  "first_seen_at": 1797946143,
+  "folder_text": null,
+  "format": 1,
+  "group": null,
+  "journal_seq": 473,
+  "kind": "file event matched by a published rule",
+  "kind_title": "Sign-in over SSH",
+  "last_seen_at": 1797946143,
+  "meaning": "Usual when you or a tool of yours connects from a computer you know; otherwise someone else can use this account here.",
+  "no_longer_found": null,
+  "no_longer_found_at": null,
+  "project_text": null,
+  "rests_on": [
+    {
+      "entry": "matched",
+      "kind": "immunity:f5534eb6-5beb-4c87-b48f-54ea83a91ebd",
+      "new_value_text": null,
+      "old_value_text": null,
+      "predicate": null,
+      "reader": "events",
+      "recorded_at": 1797946143,
+      "run_id": "1797946142-905711000",
+      "seq": 469,
+      "subject_text": "ssh_sign_in:machine:mac/example@192.0.2.10"
+    }
+  ],
+  "short_title": "Signed in to this Mac over SSH",
+  "store_id": "f8ee6989d4b3cd6fe428e9c685743bea",
+  "technique_text": "T1021.004",
+  "thing": null,
+  "title": "Someone signed in to this Mac over SSH.",
+  "value_text": "Sign-in to This Mac over SSH, by Immunity Core",
+  "verdicts": null,
+  "where_text": "example from 192.0.2.10"
+}

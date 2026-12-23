@@ -3,12 +3,13 @@
 use super::arrivals::{Arrival, Arrivals, of};
 use super::counts::{COUNTS, FileTally, TOTAL_COLUMNS, Tally, arrivals, collected, tallies};
 use super::{
-    CANNOT_SEE, DAY, EXTATTR_NOT_SEEN, FAILED, FAILING, FILES_NOT_SEEN, FileKinds,
-    GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES, KIND, LEVEL, NOT_INSTALLED, PAUSED, READER, REFUSED,
-    RUNNING, SILENT, SILENT_AFTER,
+    CANNOT_SEE, CONNECTIONS_NEVER, CONNECTIONS_NOT_SEEN, DAY, EXTATTR_NOT_SEEN, FAILED, FAILING,
+    FILES_NOT_SEEN, FileKinds, GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES, KIND,
+    LAUNCH_ITEMS_NOT_SEEN, LEVEL, NOT_INSTALLED, PAUSED, READER, REFUSED, RUNNING, SILENT,
+    SILENT_AFTER, SSH_SIGN_INS_NOT_SEEN,
 };
 use crate::event_log::files::{KIND_NOT_COLLECTED, NotCollected, missing_kind_why};
-use crate::event_log::{FILE_KINDS, Keeps};
+use crate::event_log::{CONNECTION_AT, FILE_KINDS, Keeps};
 use crate::store::Cause;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -83,7 +84,7 @@ impl Files {
     /// A look can withdraw a claim for a kind. Only a reading can establish a new one.
     fn withdraw_unconfirmed(
         &mut self,
-        kinds: &[Result<(), NotCollected>; FILE_KINDS.len()],
+        kinds: &[Result<(), NotCollected>; CONNECTION_AT],
         now: i64,
     ) {
         for (kind, live) in self.kinds.iter_mut().zip(kinds) {
@@ -124,7 +125,7 @@ impl Files {
 
 impl Level {
     /// Since when file events are not seen while the store says the level runs: the collector
-    /// installed records less than this build reads. A failed reading by the watcher (`served`)
+    /// installed records less than this build reads. A failed reading by the watcher (`serve`)
     /// never hides this. If the latest reading held the claim, the time is that of the look
     /// that withdrew it.
     pub fn files_not_collected(&self) -> Option<i64> {
@@ -141,6 +142,7 @@ impl Level {
         FILE_KINDS
             .iter()
             .enumerate()
+            .take(CONNECTION_AT)
             .skip(2)
             .filter(|(i, _)| !self.files.kinds[*i].collected)
             .map(|(i, kind)| {
@@ -151,6 +153,17 @@ impl Level {
                 (*kind, reason)
             })
             .collect()
+    }
+
+    /// Why connections are not collected, `None` when they are: a kind of `FILE_KINDS` that is
+    /// not the collector's, and so none of `kinds_not_collected`.
+    pub fn connections_not_collected(&self) -> Option<&str> {
+        let k = &self.files.kinds[CONNECTION_AT];
+        match self.state == RUNNING {
+            false => Some("the event level does not run"),
+            true if k.collected => None,
+            true => Some(k.why.as_deref().unwrap_or(CONNECTIONS_NEVER)),
+        }
     }
 
     /// The rules for file events watch: the level runs and its collector records file events.
@@ -216,7 +229,7 @@ impl Watching {
             && !l.silenced_by(self.missing)
             && match l.kind {
                 Some(crate::sigma::Kind::Process) => self.starts,
-                Some(crate::sigma::Kind::File) => {
+                Some(crate::sigma::Kind::File | crate::sigma::Kind::Connection) => {
                     self.starts && l.file_kinds != 0 && (l.file_kinds & !self.files == 0)
                 }
                 None => false,
@@ -371,15 +384,6 @@ pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
     }))
 }
 
-/// The level as served at `now` with no live look at the collector (`serve`).
-pub fn served(
-    conn: &Connection,
-    failed: Option<(i64, &str)>,
-    now: i64,
-) -> rusqlite::Result<Option<Level>> {
-    Ok(serve(level(conn, now)?, failed, None, now))
-}
-
 /// The level as served at `now`, from `level` as its latest reading left it and `live`, a look
 /// at the collector's files taken now (`source_now`). The look can take a claim away and never
 /// gives one; a reading gives it.
@@ -410,6 +414,9 @@ pub fn serve(
         Some(super::Source::Read(l)) => {
             level.silent_after = l.silent_after;
             level.files.withdraw_unconfirmed(&l.kinds, now);
+            if l.new_run {
+                level.files.kinds[CONNECTION_AT] = KindCollected::default();
+            }
             if l.state != RUNNING && (level.state == RUNNING || stopped_stored) {
                 level = judged(level, l, now);
             }
@@ -474,7 +481,7 @@ fn stopped(mut level: Level, state: &str, at: i64) -> Level {
     level
 }
 
-/// The latest readings as `served` says them: while the level is served failed, that failed
+/// The latest readings as `serve` says them: while the level is served failed, that failed
 /// reading stands for this Mac's reading of program starts, in place of the store's row, or
 /// beside the rest when the store has none. So `covered::not_covered` names it once, among the
 /// readings that failed. A stored row that failed already says it with its own reason and is
@@ -624,6 +631,9 @@ pub(super) fn tally_since(conn: &Connection, since: Since) -> rusqlite::Result<(
 /// collector installed here does not record.
 pub fn cannot_see(l: &Level) -> Vec<&'static str> {
     let mut said = CANNOT_SEE.to_vec();
+    if l.connections_not_collected().is_none() {
+        said[0] = CONNECTIONS_NOT_SEEN;
+    }
     if !l.files.collected {
         said.push(FILES_NOT_SEEN);
     }
@@ -632,6 +642,12 @@ pub fn cannot_see(l: &Level) -> Vec<&'static str> {
     }
     if !l.files.kinds[3].collected {
         said.push(GATEKEEPER_NOT_SEEN);
+    }
+    if !l.files.kinds[4].collected {
+        said.push(LAUNCH_ITEMS_NOT_SEEN);
+    }
+    if !l.files.kinds[5].collected {
+        said.push(SSH_SIGN_INS_NOT_SEEN);
     }
     said
 }
@@ -682,7 +698,7 @@ pub fn message(l: &Level) -> crate::contract::v1::EventLevel {
         file_events: Some({
             let mut kinds = Vec::new();
             let mut kinds_not_collected = Vec::new();
-            for (i, kind) in FILE_KINDS.iter().enumerate() {
+            for (i, kind) in FILE_KINDS[..CONNECTION_AT].iter().enumerate() {
                 if l.files.kinds[i].collected {
                     kinds.push((*kind).to_string());
                 } else {
@@ -735,6 +751,15 @@ pub fn message(l: &Level) -> crate::contract::v1::EventLevel {
             .as_ref()
             .and_then(|c| c.as_ref().err().map(|why| crate::secrets::said(why))),
         no_longer_arriving: l.arrivals.no_longer(),
+        connections: Some({
+            let why = l.connections_not_collected();
+            let since = l.files.kinds[CONNECTION_AT].why.as_deref();
+            v1::Connections {
+                collected: why.is_none(),
+                not_collected_reason: why.map(str::to_string),
+                since_at: since.filter(|_| why.is_none()).and_then(|t| t.parse().ok()),
+            }
+        }),
         ..Default::default()
     }
 }

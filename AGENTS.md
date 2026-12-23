@@ -34,7 +34,7 @@ The rules for anyone who changes this code, a person or an AI coding agent. Read
 
 ## What the core is
 
-This repository is the detection core: collection, the store, rules from published sources, findings with their confidence and coverage, the user's answers and the commands. The core sends nothing about the Mac out, takes no command from the network and holds no model; the collector's root job takes two requests, stop and start the recording, on a local socket only the reader's account can reach. Its only network requests are the public threat data described in `docs/threats.md`, and they never depend on what is on the Mac.
+This repository is the detection core: collection, the store, rules from published sources, findings with their confidence and coverage, the user's answers and the commands. The core sends nothing about the Mac out, takes no command from the network and holds no model; the collector's root job takes two requests, stop and start the recording, on a local socket only the reader's account can reach, and reads connections from a named pipe only root can write. Its only network requests are the public threat data described in `docs/threats.md`, and they never depend on what is on the Mac.
 
 What is done about a finding (triage by a model, response, handing work to an agent) belongs to the responder, a separate program outside this repository. The responder runs the core's binary unchanged and talks to it only by running its commands. It shares no code with the core except the types generated from the schema, the crate `immunity-contract` in `contract/`.
 

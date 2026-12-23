@@ -176,20 +176,41 @@ pub fn open_store(store: &Path) -> rusqlite::Connection {
     conn
 }
 
-/// Require the latest run to have finished and written its report. An older report must not stand in
-/// for a missing one. What the command printed is available on its stdout.
-pub fn journal_report(store: &Path) -> String {
-    open_store(store)
-        .query_row(
-            "SELECT report.text FROM journal AS report
-             JOIN journal AS done ON done.run_id = report.run_id AND done.entry = 'run_finished'
-             WHERE report.entry = 'report' AND report.run_id = (
-                 SELECT run_id FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1
-             )",
-            [],
-            |row| row.get(0),
-        )
-        .expect("the finished run must have a report")
+/// What the latest check counted since the one before it, read from `immunity status --json`: how
+/// many things were added, changed and removed, and how many reasons the answer gives that not all
+/// of it is known. The check that finished must be the latest that started: an older one must not
+/// stand in for one that failed.
+pub fn changes(status: &serde_json::Value) -> ([u64; 3], usize) {
+    let run = &status["last_finished_run"];
+    assert_eq!(run["check"]["id"], status["last_run"]["id"], "{run}");
+    let since = &run["since_previous_run"];
+    (
+        numbers(since, ["added", "changed", "removed"]),
+        run["unknown"].as_array().unwrap().len(),
+    )
+}
+
+/// Nothing changed, and nothing about that is unknown: the one answer that says so.
+pub const NO_CHANGES: ([u64; 3], usize) = ([0; 3], 0);
+
+/// The servers the status counts: known, offered for the server check, and read.
+pub fn servers(status: &serde_json::Value) -> [u64; 3] {
+    let of = ["servers", "servers_offered", "servers_read"];
+    numbers(&status["estate"], of)
+}
+
+/// The files watched now, and how many the latest check found new, changed and gone; `None` at the
+/// first reading, which has nothing to compare with.
+pub fn places(status: &serde_json::Value) -> (u64, Option<[u64; 3]>) {
+    let w = &status["watched"];
+    let since = &w["since_last_reading"];
+    assert_eq!(w["first_reading"], since.is_null(), "{w}");
+    let since = (!since.is_null()).then(|| numbers(since, ["new", "changed", "gone"]));
+    (w["files"].as_u64().unwrap(), since)
+}
+
+fn numbers(of: &serde_json::Value, names: [&str; 3]) -> [u64; 3] {
+    names.map(|n| of[n].as_u64().unwrap_or_else(|| panic!("no {n}: {of}")))
 }
 
 /// The bytes of a store once its writer has finished, including commits still in its `-wal`.
@@ -368,7 +389,10 @@ pub fn cached_collects() -> &'static [u8] {
             plist.display(),
             String::from_utf8_lossy(&out.stderr)
         );
-        out.stdout
+        // And the kinds only Immunity Events asks for, so every kind is recorded.
+        let mut kinds: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+        kinds.extend(["btm_launch_item_add", "openssh_login"].map(String::from));
+        serde_json::to_vec(&kinds).unwrap()
     })
 }
 
@@ -501,3 +525,13 @@ pub fn wants_a_root(args: &[&str]) -> bool {
 /// A system root that is nowhere, for a test whose own runs read no event level: what it looks
 /// at there is what it would find on a Mac with no collector, and it never reads this one's.
 pub const NO_SYSTEM_ROOT: &str = "/nonexistent/immunity-test-system-root";
+
+/// Every string in `v` that holds `marker`, with the name of the field it is under.
+pub fn holders<'a>(v: &'a serde_json::Value, key: &'a str, marker: &str, out: &mut Vec<&'a str>) {
+    match v {
+        serde_json::Value::String(s) if s.contains(marker) => out.push(key),
+        serde_json::Value::Array(items) => items.iter().for_each(|i| holders(i, key, marker, out)),
+        serde_json::Value::Object(m) => m.iter().for_each(|(k, i)| holders(i, k, marker, out)),
+        _ => {}
+    }
+}

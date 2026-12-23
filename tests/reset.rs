@@ -1003,6 +1003,7 @@ fn a_check_whose_store_is_replaced_after_start_ends_as_moved_and_writes_nothing_
             "--osv-crates-input",
             "--osv-npm-input",
             "--osv-pypi-input",
+            "--osv-go-input",
             "--tailscale",
             "--sessions-root",
             "--servers-input",

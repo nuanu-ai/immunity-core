@@ -4,7 +4,7 @@ Commands, the contract for programs and agents, secret redaction, files kept on 
 
 ## Events, matches and findings
 
-An event is a program start, a file created or renamed, an extended attribute removed or a Gatekeeper override, as the collector's log records it. The store keeps no event.
+An event is a program start, a file created or renamed, an extended attribute removed, a Gatekeeper override, an item added to what starts by itself or a sign-in over SSH, as the collector's log records it. The store keeps no event.
 
 A match is one published rule matching one event. [`immunity matches`](#immunity-matches) returns the matches of rules of every level, and only a match of a rule marked high or critical raises a finding.
 
@@ -12,7 +12,7 @@ A finding is what Immunity Core decides a person should look at, listed by [`imm
 
 ## What is watched
 
-Immunity Core watches persistence places, the programs startup items run, installed software for in-place changes, files that make developer tools run code by themselves, project lockfiles against OSV and CISA KEV, this user's running programs and internet connections, user-supplied indicators, and, with the optional collector, program starts and file events against 286 published macOS rules (261 evaluated in full, 25 in part). See [readers.md](readers.md) for what each reader inspects, when it runs, what it records, and what it leaves out.
+Immunity Core watches persistence places, the programs startup items run, installed software for in-place changes, files that make developer tools run code by themselves, project lockfiles against OSV and CISA KEV, this user's running programs and internet connections, user-supplied indicators, and, with the optional collector, program starts and file events against 286 published macOS rules and three of its own (264 evaluated in full, 25 in part). See [readers.md](readers.md) for what each reader inspects, when it runs, what it records, and what it leaves out.
 
 ## Commands
 
@@ -91,7 +91,7 @@ In text mode, errors print to standard error with nothing on standard output: `e
 
 ### Flags for tests
 
-`--brew`, `--checkouts-root`, `--tailscale`, `--dscl`, and `--indicators` are documented with their readers in [readers.md](readers.md). `--threats-input`, `--osv-crates-input`, `--osv-npm-input`, `--osv-pypi-input`, and `--curl` are in [threats.md](threats.md). `--launchctl` and `--home` (for `on` and `off`, required together) are in [core-service.md](core-service.md).
+`--brew`, `--checkouts-root`, `--tailscale`, `--dscl`, and `--indicators` are documented with their readers in [readers.md](readers.md). `--threats-input`, `--osv-crates-input`, `--osv-npm-input`, `--osv-pypi-input`, `--osv-go-input`, and `--curl` are in [threats.md](threats.md). `--launchctl` and `--home` (for `on` and `off`, required together) are in [core-service.md](core-service.md).
 
 `--brew-input`, `--servers-input`, `--sessions-root`, `--system-root`, `--tailscale`, and feed inputs replace their source whole and count as a full check. Use them only with a dedicated `--store`; an empty stand-in against a real store retracts real facts as gone.
 
@@ -104,7 +104,7 @@ In text mode, errors print to standard error with nothing on standard output: `e
 
 ## The contract
 
-Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.80.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
+Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.81.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
 
 Every contract command answers with one message in one of three forms: binary protobuf (`--proto`), one line of Immunity Core's serde JSON (`--json`), or human text rendered from that message alone (neither flag). Programs should always pass `--proto` or `--json`; passing both fails with JSON `Failure`, and `immunity verdict` refuses calls without either.
 
@@ -133,7 +133,7 @@ Every field of `Status`, `Headline`, and `Condition` is documented in `contract/
 - Take freshness from `this_mac.fresh` of a `Status` asked now. A cached `Status` is never calm once `fresh_for_seconds` (7200) have elapsed since `this_mac.checked_at`, and it can stop being fresh earlier by the length of its check, because a check is aged from its start: ask again before showing calm from a cached answer.
 - `check_stage` and `last_run.stopped_in` read `feeds/check-<run id>.lock`; `stopped_in` is checked only after seeing that lock free and re-reading the store, and reflects the last noted stage (a check waiting for the store after downloads still shows `downloading`).
 - `watched.kinds[].fresh` includes runs narrowed with `--checkouts-root`; treat a kind as empty only when `coverage` is `full` and `fresh` is true.
-- A failed download of CISA KEV or OSV data raises no `not_covered` cause while prior data stays current (2 hours for crates.io and CISA KEV, 26 hours for npm and PyPI); `threats` and `vulnerability_data` still report the failure.
+- A failed download of CISA KEV or OSV data raises no `not_covered` cause while prior data stays current (2 hours for crates.io and CISA KEV, 26 hours for npm, PyPI and Go); `threats` and `vulnerability_data` still report the failure.
 
 ### `immunity project`, `immunity program` and `immunity machine`
 
@@ -288,15 +288,16 @@ To remove Immunity Core:
 `immunity status --coverage` lists active gaps and limits on this Mac, and `immunity view` collects them in its final section:
 
 - Blocking or stopping anything: Immunity Core reports only and never blocks, suspends, or kills a process.
-- Connections at connection time and hostnames: sockets are sampled every 30 seconds and record IP addresses only (`eslogger` has no network event).
-- Files modified in place, opened, closed, or removed: the collector records `create` and `rename`, plus `deleteextattr` and `gatekeeper_user_override` where macOS gives them.
+- Connections at connection time and hostnames: sockets are sampled every 30 seconds and record IP addresses only, unless another program writes connections as events ([event-level.md](event-level.md#connections)).
+- Files modified in place, opened, closed, or removed: the collector records `create` and `rename`, plus `deleteextattr`, `gatekeeper_user_override`, `btm_launch_item_add` and `openssh_login` where macOS gives them.
+- What already starts by itself outside the launch folders: an app opened at login or a helper an app registered from its own bundle is told when it is added while the collector records, never listed, and its removal is not told.
 - `fork` and `exit` events: the collector does not record them; rules that upstream evaluates on `fork` run here on `exec` alone.
-- Partial and excluded published rules: of 286 shipped rules, 25 evaluate in part (1 SigmaHQ, 12 Elastic detection, 12 Elastic behaviour), while 89 Elastic detection rules and 163 Elastic behaviour rules are not evaluated at all. Run `immunity rules` or see [event-level.md](event-level.md#what-published-rules-need-that-the-level-does-not-give).
+- Partial and excluded published rules: of 286 shipped published rules, 25 evaluate in part (1 SigmaHQ, 12 Elastic detection, 12 Elastic behaviour), while 89 Elastic detection rules and 163 Elastic behaviour rules are not evaluated at all. Run `immunity rules` or see [event-level.md](event-level.md#what-published-rules-need-that-the-level-does-not-give).
 - Program starts and file creators without the collector: command lines at start, parent processes, file creators, and all published rules require the collector.
 - Parent start times and deleted log-file line counts: `eslogger` omits parent start time in `exec`, and `evaluated.gone` in `immunity matches` reports only that lines were lost.
 - Which process modified a watched file in place.
 - Unreadable interpreter command lines: counted in `arguments_unreadable` while keeping the sample reading full unless this build cannot parse the system argument layout at all (`arguments_layout_unknown`).
-- Vulnerability and indicator limits: vulnerabilities match only npm, crates.io, and PyPI lockfiles (never installed apps, Homebrew, servers, or other ecosystems); indicators match only projects the checkout search found. See [threats.md](threats.md#limits).
+- Vulnerability and indicator limits: vulnerabilities match only npm, crates.io, PyPI and Go lockfiles (never installed apps, Homebrew, servers, or other ecosystems); indicators match only projects the checkout search found. See [threats.md](threats.md#limits).
 - Mac reader, watched-place, autorun, and server limits: see [readers.md](readers.md#limits).
 - Background service limits: see [core-service.md](core-service.md#limits).
 - Secret forms Immunity Core cannot recognize (and therefore may print):

@@ -1032,6 +1032,8 @@ pub fn read_by_the_core(root: &Path) -> Value {
             "absent",
             "--osv-pypi-input",
             "absent",
+            "--osv-go-input",
+            "absent",
         ])
         .args(["--curl", "/usr/bin/false"])
         .arg("--servers-input")

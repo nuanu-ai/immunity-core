@@ -64,7 +64,7 @@ fn about(what: &str) -> &'static str {
             "The accounts of this Mac, which of them are hidden from the login window, who is in the administrators' group, whether root can sign in, and whether the guest account is on."
         }
         covered::DEPENDENCIES => {
-            "Packages your projects list in their crates.io, npm and PyPI lockfiles. Each check compares those it can read with the known vulnerabilities and malicious packages of those ecosystems."
+            "Packages your projects list in their crates.io, npm, PyPI and Go lockfiles. Each check compares those it can read with the known vulnerabilities and malicious packages of those ecosystems."
         }
         _ => crate::autorun::about(what),
     }
