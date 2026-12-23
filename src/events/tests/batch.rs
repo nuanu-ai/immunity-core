@@ -752,6 +752,49 @@ fn a_row_whose_parent_has_long_arguments_is_charged_without_them_and_evidence_ke
 }
 
 #[test]
+fn a_row_is_charged_for_the_name_of_the_thing_its_finding_is_about() {
+    // The one row of a log that holds the first line of `sample` with `from` in it made `to`.
+    let charge = |tag: &str, sample: &str, from: &str, to: &str| {
+        let root = installed(&format!("batch-thing-charge-{tag}"));
+        let line = sample.lines().next().unwrap();
+        assert!(line.contains(from), "{tag}");
+        write_at(&root, &named(0), &(line.replace(from, to) + "\n"), NOW);
+        let mut r = Reader::at(&root, Left::default());
+        r.relist(NOW, u64::MAX, |_, _| {});
+        let [row] = &r.batch.matched.order[..] else {
+            panic!("{tag}: {:?}", r.batch.matched.order);
+        };
+        row.charge()
+    };
+    let item = include_str!("../../../rules/immunity/launch_item_registered.fires.jsonl");
+    let sign_in = include_str!("../../../rules/immunity/ssh_sign_in_accepted.fires.jsonl");
+    let long = "x".repeat(1_000);
+    for (tag, sample, from, short) in [
+        (
+            "item",
+            item,
+            "/System/Applications/Calculator",
+            "/Users/example/a",
+        ),
+        (
+            "sign-in",
+            sign_in,
+            r#""username":"example"#,
+            r#""username":"example"#,
+        ),
+    ] {
+        let short_charge = charge(&format!("{tag}-short"), sample, from, short);
+        let long_charge = charge(
+            &format!("{tag}-long"),
+            sample,
+            from,
+            &format!("{short}{long}"),
+        );
+        assert_eq!(long_charge - short_charge, 1_000, "{tag}");
+    }
+}
+
+#[test]
 fn an_earlier_file_s_matches_survive_a_later_file_s_failure() {
     // Once a store holds a conclusion, batches end at file ends so an earlier file's matches
     // survive a later file's failure at any allowance; on a fresh store, they survive once the
