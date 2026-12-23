@@ -16,6 +16,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 - A check reads which certificates this Mac was told to trust beyond Apple's own, for every account and for this account. A change after the first reading raises `watched.trust` (T1553.004, medium severity, low confidence), and the finding says so when the settings read as before again. `immunity status` lists `trusted certificates` among what is watched and `certificates-not-read` among the limits, and `immunity run` takes `--security <path>`. Contract 1.72.0.
 - Full checks compare the account's `crontab -l` output and `/etc/crontab` as `cron table` entries under `cron tables`. The first reading sets a silent baseline. An addition, edit or removal raises `watched.cron` (T1053.003, medium severity, low confidence). Contract 1.71.0.
 - A person's pause for Immunity Events. `sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/pause"` stops the recording and keeps the log until `pause --lift`; `immunity on`, an install over the installed collector and a restart leave it, and a pause carried over from the earlier collector is lifted the same way. `scripts/collector/install` installs the script beside `uninstall`.
+- Go projects are compared with known vulnerabilities. `go.mod` is read, its `replace` lines applied, and its modules are compared with OSV's Go data, the new feed `osv-go`, downloaded once a day (`--osv-go-input` gives it from a file). A `go.mod` below `go 1.17` or with no `go` line does not list every module that is built, so such a project, and one with a `go.work` in it or in a folder above it, is read in part. Go's own version is not read, so a vulnerability of its standard library or toolchain is not judged, which the new limit `go-beyond-go-mod` says; `go.sum` is no longer named as a lockfile with no reader. Contract 1.77.0.
 - `immunity matches` and `immunity status` say how late the sensor's events reach the event log: `sensor_delay_seconds`, the time from the newest event with a time in the log to the log's last write, and `sensor_delay_at`, when that was. Both are absent when the delay is not known. `immunity status --coverage` says it too. Contract 1.76.0.
 
 ### Changed
@@ -24,6 +25,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
+- A vulnerability record whose range has no `introduced` event, or that names no package of its feed's ecosystem, is answered `unknown` with `version_cannot_be_compared` in every feed; it was `not_affected`.
 - Turning Watch events off and on again, or lifting a pause, within ten seconds starts the recording again at once. Before, it could take up to ten seconds to come back.
 - An administrator's account that is removed or renamed while its identifier stays in the administrators' group no longer raises `accounts.administrator`.
 - The install and the removal of Immunity Events work over a collector of 0.4.7 or earlier. That collector has no recording switch and made no lock for one, and both commands stopped at the missing lock.

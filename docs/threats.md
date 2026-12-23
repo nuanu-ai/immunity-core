@@ -1,6 +1,6 @@
 # Threats
 
-A threat is outside knowledge: a vulnerability record or an indicator from an incident report. Immunity Core fetches CISA's Known Exploited Vulnerabilities (KEV) catalogue and OSV vulnerability data for npm, crates.io and PyPI, matches them against project lockfiles with four answers, and matches a user-supplied indicator list against watched files, opened checkout texts and sampled connections.
+A threat is outside knowledge: a vulnerability record or an indicator from an incident report. Immunity Core fetches CISA's Known Exploited Vulnerabilities (KEV) catalogue and OSV vulnerability data for npm, crates.io, PyPI and Go, matches them against project lockfiles with four answers, and matches a user-supplied indicator list against watched files, opened checkout texts and sampled connections.
 
 ## Where rules and data come from
 
@@ -10,14 +10,14 @@ A threat is outside knowledge: a vulnerability record or an indicator from an in
 | [Elastic detection rules](https://github.com/elastic/detection-rules) | 96 of 185 macOS detection rules (77 process starts, 12 file events, 7 event sequences) at commit `032ac5e`, translated into Sigma by a program without hand edits and checked against Elasticsearch's documented meaning on invented events; the other 89 are listed with the reason | Elastic License 2.0; see [`rules/elastic/NOTICE`](../rules/elastic/NOTICE) | Compiled into the program |
 | [Elastic protections artifacts](https://github.com/elastic/protections-artifacts) | 115 of 278 macOS behaviour rules (89 process starts, 6 file events, 20 event sequences) at commit `a87715d`, translated and checked the same way; they state no level, and their upstream process-stopping action is not taken; the other 163 are listed with the reason | Elastic License 2.0; see [`rules/elastic-behaviour/NOTICE`](../rules/elastic-behaviour/NOTICE) | Compiled into the program |
 | [MITRE ATT&CK](https://attack.mitre.org) | macOS techniques and the 13 tactics of Enterprise ATT&CK, release 20.1 | MITRE's ATT&CK licence; see [`rules/attack/NOTICE`](../rules/attack/NOTICE) | Compiled into the program |
-| [OSV](https://osv.dev) | Vulnerability and malicious package records for npm, crates.io and PyPI, from sources including the GitHub Advisory Database, RustSec, the Python Packaging Advisory Database and OpenSSF Malicious Packages | Each record keeps its source's licence; the source is named beside every record shown | Downloaded: crates.io at every check, npm and PyPI once a day |
+| [OSV](https://osv.dev) | Vulnerability and malicious package records for npm, crates.io, PyPI and Go, from sources including the GitHub Advisory Database, RustSec, the Python Packaging Advisory Database, the Go Vulnerability Database and OpenSSF Malicious Packages | Each record keeps its source's licence; the source is named beside every record shown | Downloaded: crates.io at every check, npm, PyPI and Go once a day |
 | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | The catalogue of vulnerabilities known to be exploited | CC0 | Downloaded at every check |
 
 Test data copied from another project carries a `NOTICE` in its folder under `tests/`, such as `tests/osv/NOTICE`, `tests/semver/NOTICE` and `tests/pep440/NOTICE`.
 
 ## What is asked of the network
 
-These four requests are the only network requests Immunity Core makes. Each is built from the feed's address and from what was downloaded from that feed before (its ETag, and for a download that was cut its generation and the bytes held), never from what is on the Mac, so nothing about the Mac leaves it. Matching runs locally.
+These five requests are the only network requests Immunity Core makes. Each is built from the feed's address and from what was downloaded from that feed before (its ETag, and for a download that was cut its generation and the bytes held), never from what is on the Mac, so nothing about the Mac leaves it. Matching runs locally.
 
 | Source | Address | When | Current for | Size cap | Time limit |
 |---|---|---|---|---|---|
@@ -25,6 +25,7 @@ These four requests are the only network requests Immunity Core makes. Each is b
 | OSV, crates.io | `https://osv-vulnerabilities.storage.googleapis.com/crates.io/all.zip` | Every check | 2 hours | 64 MiB | 120 s |
 | OSV, npm | `https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip` | Last good reading over 24 hours old | 26 hours | 512 MiB | 900 s |
 | OSV, PyPI | `https://osv-vulnerabilities.storage.googleapis.com/PyPI/all.zip` | Last good reading over 24 hours old | 26 hours | 128 MiB | 180 s |
+| OSV, Go | `https://osv-vulnerabilities.storage.googleapis.com/Go/all.zip` | Last good reading over 24 hours old | 26 hours | 64 MiB | 120 s |
 
 A download starts with the last ETag when one is stored. The command below asks for an OSV archive.
 
@@ -48,7 +49,7 @@ Only a `206` for that generation with curl exit 0 completes the archive. If that
 - Feeds are fetched under their own lock before the store is locked for the check, so downloads block neither watchers nor `immunity status`. A second check stops at that lock and writes nothing.
 - Time limits apply per request. A hung curl is stopped 15 s past `--max-time`, and stderr is capped at 64 KiB.
 - A [background check](core-service.md) can keep reading after the downloads for as long as it makes progress.
-- For tests and offline use, `--threats-input <file>`, `--osv-crates-input <file>`, `--osv-npm-input <file>` and `--osv-pypi-input <file>` read saved copies, and `--curl <path>` runs another curl.
+- For tests and offline use, `--threats-input <file>`, `--osv-crates-input <file>`, `--osv-npm-input <file>`, `--osv-pypi-input <file>` and `--osv-go-input <file>` read saved copies, and `--curl <path>` runs another curl.
 
 An ecosystem is matched when the build has both a feed and a lockfile reader for it; every feed's ecosystem meets this condition. Only matched ecosystems have places, answers and counts, and appear in `immunity status`, the run's line and `immunity view`. An unmatched feed is still downloaded, read, counted and listed with `matched: false` in `vulnerability_data.feeds` and `vulnerability_data.matched: false` (`true` only when every feed is matched); stale data for it is not a status item, and a failed download appears on the downloads line.
 
@@ -112,12 +113,14 @@ Every package declared by lockfiles read in the latest check is matched by its r
 - npm: `package-lock.json` and `npm-shrinkwrap.json` (versions 2 and 3; both are read when a folder holds both), `pnpm-lock.yaml` (versions 5.0 to 5.4, 6.0 and 9.0, every document in the file), `yarn.lock` (Yarn 1, and Yarn 2 and later with `__metadata.version` 4, 5, 6 and 8 to 10), `bun.lock` (versions 0 to 3).
 - crates.io: `Cargo.lock`, parsed whole as TOML with the `toml` crate as cargo reads it.
 - PyPI: `uv.lock` (version 1), `poetry.lock` (versions 2.0 and 2.1), `pdm.lock` (versions 4.0 to 4.5), `pylock.toml` and `pylock.<name>.toml` (version 1.0), `Pipfile.lock` (spec 6), `requirements.txt`.
+- Go: `go.mod`, each `require` with the file's `replace` applied.
 
 ### Registry and name rules
 
-- crates.io names are compared as Cargo compares them, and npm names exactly. PyPI names are kept as given and compared in PEP 503 normalised form: lower case, with each run of `-`, `_` and `.` collapsed to one `-`.
+- crates.io names are compared as Cargo compares them, and npm and Go names exactly. PyPI names are kept as given and compared in PEP 503 normalised form: lower case, with each run of `-`, `_` and `.` collapsed to one `-`.
 - Public registry entries are compared. Entries from git, a path or another registry receive "don't know".
 - Entries with a name and version but no recorded index are also compared: `pdm.lock` by default, and any non-link entry without `resolved` in `package-lock.json` or `npm-shrinkwrap.json` (including bundled dependencies and lockfiles written with `omit-lockfile-registry-resolved`). Matching releases receive `affected`; non-matching releases receive "don't know" with `index_not_recorded`, because a private index can serve its own build under the same name and version.
+- A Go module replaced by another module is compared as that module at its version; one replaced by a folder is from a path.
 - On npm's public registry, an address counts as the registry's only when it is `<name>/-/<name without its scope>-<version>.tgz` for that entry's name and version. Any other address leaves the package not established.
 - In `pnpm-lock.yaml`, an entry with only an integrity hash is treated as npm's public registry, and a host in a key of versions 5 and 6 means another registry. In `bun.lock`, a row with an empty address is treated as npm's public registry. In Yarn 2 and later, an entry resolved as `npm:<version>` is treated as npm's public registry.
 
@@ -127,6 +130,8 @@ A project's lockfile reading is partial when:
 
 - a package's name or version cannot be established, including every bundled dependency in `pnpm-lock.yaml` (which writes no version for one);
 - a lockfile has an unsupported version (treated as a kind with no reader and named as such);
+- a `go.mod` has no `go` line or one below 1.17, so it does not list every module that is built (the modules it lists are still compared), or the project holds a `go.work`;
+- a `go.mod` holds a line Go would refuse, has no `module`, or says two things of one module: two versions required, a version required and excluded, or two replacements (no module from it is reported);
 - a `Cargo.lock` is not valid TOML, or holds a crate whose name or version is missing or not a string (no crate from it is reported);
 - a lockfile is found and not opened: a symbolic link, or a lockfile kind with no reader (from a list taken from OSV-Scanner). A regular file of a kind with a reader is opened at any depth, in `vendor` and in hidden folders too, as OSV-Scanner and Trivy do.
 
@@ -137,10 +142,12 @@ The store keeps only the ecosystem of each record's own feed. A project with a l
 ### Version comparison and stored answers
 
 - Versions are evaluated with the OSV schema's `IsVulnerable` algorithm in each ecosystem's version order, parsed strictly with no coercion.
-- npm and crates.io use SemVer precedence via the `semver` crate and compare `SEMVER` and `ECOSYSTEM` ranges.
+- npm, crates.io and Go use SemVer precedence via the `semver` crate and compare `SEMVER` and `ECOSYSTEM` ranges. A Go version is read without its leading `v`; `+incompatible` is build metadata and a pseudo-version a prerelease.
 - PyPI uses PEP 440 ("Version specifiers") via the `pep440_rs` crate, including PEP 440 normalisation (`1.0` equals `1.0.0`, `1.0-1` is a post release). Only `ECOSYSTEM` ranges are compared for PyPI; a `SEMVER` range there is an unknown range kind.
 - `introduced: "0"` sorts below every release.
 - A record's fixes are every `fixed` event of every range, kept as `fixed_text`. They can include a release below a declared one, so none of them is by itself the release to move to. Each release the record affects also gets its own first fix (`first_fixed_text`, `release_fixes`): the lowest of those fixes that is above the release in its scheme's order and that the record itself does not affect, each candidate judged as a declared release is. A candidate another interval affects, or that cannot be told, is skipped. A release has none when no fix the record names is above it, or when every one above it is skipped: the stored entry keeps `first_fixed` as null, `first_fixed_known` is true without `first_fixed_text`, and its entry in `release_fixes` has no fix. For a release the record does not affect, and in an answer kept by a build before contract 1.60.0, the first fix is not known: the stored entry has no `first_fixed` key, `first_fixed_known` is false, and `release_fixes` has no entry for the release. The text for a person lists every fix the record names only where no release's first fix is known. The first fix is read after the answer and does not change it.
+- In Go's data one vulnerability has a `GO-` and a `GHSA-` record, which may name the module differently (a package inside it, a fork, another case). Its records that share a name, an id or an alias such as a CVE, directly or through one another, are each compared by what all of them name, so none says "does not affect" where another says "affected" or cannot tell.
+- A range with no `introduced` event, and a record that names no package of the ecosystem, cannot be read: `unknown` with `version_cannot_be_compared`.
 - Withdrawn records, records gone from the feed, and RustSec informational advisories are not answered.
 - Every check computes an answer per record, checkout and package, storing its basis: the lockfile lines with versions, the record's `modified`, the feed reading and when it was made. Changed answers move the previous answer to `vulnerability_answer_past`.
 
@@ -165,7 +172,7 @@ Only malicious packages and exploited vulnerabilities raise findings. Every othe
 - `immunity vulnerabilities [--json]` lists "affects me" answers, malicious and exploited first, then by the source's label, up to 200 with the total, or every answer with `--all`.
 - `immunity vulnerability <id> [--json]` gives the answer for one record id or CVE id across every checkout whose lockfiles were read. An id absent from the data is unknown, never "not affected".
 - `immunity status --json` includes a `vulnerabilities` section beside what needs a look, never counted in it, with distinct record counts: `affected_records`, `affected_packages`, `affected_projects`, `affected_records_by_label`. The app's panel leaves them out; they appear in the report.
-- Wherever a record's text is shown, its source is named beside the record's id: the GitHub Advisory Database, RustSec, OpenSSF's Malicious Packages, or the Python Packaging Advisory Database.
+- Wherever a record's text is shown, its source is named beside the record's id: the GitHub Advisory Database, RustSec, OpenSSF's Malicious Packages, the Python Packaging Advisory Database, or the Go Vulnerability Database.
 
 ## Four answers
 
@@ -175,7 +182,7 @@ An answer is per vulnerability and place, where a place is a scope and a kind.
 |---|---|---|
 | Affects me | `affected` | An exact match on an observed or declared fact. Wins over every reason below. |
 | Don't know | `unknown`, with `reason` | Coverage, feed freshness, registry provenance or version comparison is incomplete. Lockfiles pick the first applicable reason in order: `not_from_registry`, `version_cannot_be_compared`, `data_does_not_cover_this_version`, `index_not_recorded`, `place_not_read`, `feed_not_read`, `no_matcher`. |
-| Does not affect me, known for certain | `not_affected`, `certainty: known`, with OpenVEX `fixed` or `vulnerable_code_not_present` (store reason `fixed` or `not_in_range`) | Full and fresh coverage of the place, successful current feed readings, data covering the release, and no fact resting only on `mentioned`. For lockfiles: ecosystem lockfiles read in full in the latest check, within 2 hours of the answer; feed read within 2 hours for crates.io or 26 hours for npm and PyPI, with its newest record changed within 7 days; every entry from the public registry with its index recorded and a version parsed strictly by its ecosystem's scheme. |
+| Does not affect me, known for certain | `not_affected`, `certainty: known`, with OpenVEX `fixed` or `vulnerable_code_not_present` (store reason `fixed` or `not_in_range`) | Full and fresh coverage of the place, successful current feed readings, data covering the release, and no fact resting only on `mentioned`. For lockfiles: ecosystem lockfiles read in full in the latest check, within 2 hours of the answer; feed read within 2 hours for crates.io or 26 hours for npm, PyPI and Go, with its newest record changed within 7 days; every entry from the public registry with its index recorded and a version parsed strictly by its ecosystem's scheme. |
 | Does not affect me, no signs | `not_affected`, `certainty: no_signs` | Everything else. For lockfiles, a catalogue CVE that no record in the data names. |
 
 `index_not_recorded` is the last per-entry reason because it is assigned only after the release is compared. Feed freshness is re-evaluated at query time: `immunity vulnerability <id>`, the totals and `immunity view` pages return `unknown` with `feed_not_read` once the underlying feed is not current, whatever the check that wrote the answer found. The age of the lockfile reading is judged the same way: once a project's latest reading of lockfiles is more than 2 hours old or dated ahead of the clock (`store::age`), its answers that were `not_affected` are `unknown`, with `place_not_read` unless the feed is not current too, and it is counted and listed as a project not read. An `affected` answer stays.
@@ -192,7 +199,7 @@ An answer is per vulnerability and place, where a place is a scope and a kind.
 | Place or state | Ecosystem | Meaning |
 |---|---|---|
 | `unread` | ecosystem | Project lockfiles of one ecosystem were not all read (for example, a project with only a `bun.lockb`), whether or not a package was read there |
-| `no_reader` | unmatched ecosystem | Project holds lockfiles with no reader in an ecosystem with no matched data (such as `go.sum` or `Gemfile.lock`), naming the kinds |
+| `no_reader` | unmatched ecosystem | Project holds lockfiles with no reader in an ecosystem with no matched data (such as `Gemfile.lock`), naming the kinds |
 | `not_read` | `any` | Lockfile reader did not open the project in the latest check |
 | `none_found` | `any` | Project opened with no lockfile found; counted once in `totals.projects_without_lockfile`, never as a row per record |
 | partial reading with none of the above | `none` | Partial lockfile reading in the latest check leaving no ecosystem place (for example, a lockfile of no ecosystem a record names); projects are not all compared, so no answer says none is known, and no record's answer changes |
@@ -259,7 +266,8 @@ Folders skipped by design during the lockfile search do not make this reading pa
 
 ## Limits
 
-- Vulnerability matching covers only npm, crates.io and PyPI lockfiles. Installed software, Homebrew, servers' packages (including distribution packages and containers) and other ecosystems are not matched against OSV or CISA KEV. Status states that no vulnerability is matched against those places, so whether one affects them is unknown, and lists this among the limits of this version.
+- Vulnerability matching covers only npm, crates.io, PyPI and Go lockfiles. Installed software, Homebrew, servers' packages (including distribution packages and containers) and other ecosystems are not matched against OSV or CISA KEV. Status states that no vulnerability is matched against those places, so whether one affects them is unknown, and lists this among the limits of this version.
+- A Go project is compared by what its `go.mod` lists. Go's own version is not read, so a vulnerability of Go itself (its standard library, its toolchain) is not judged: what a record says of `stdlib` or `toolchain` is not taken from the archive, and a record that names nothing else is not held. A `go.work`, in the project or in a folder above it up to the home folder, chooses versions this version does not work out, so with one the project is read in part, as it is with no `go` line or one below 1.17. A `vendor` folder is not checked against `go.mod`. OSV names a Go entry by its module's path. A record that names something else, such as a package inside the module, is matched only through another record of the same vulnerability that names the module.
 - Lockfile answers speak only for what lockfiles declare, not for what is installed in `node_modules` or deployed.
 - `pnpm-lock.yaml`, `bun.lock` and Yarn 2 and later do not record which registry a package came from, so a project whose private registry serves its own build under a public name and version can be answered as not affected.
 - A PyPI release with a PEP 440 local version label (such as `1.2+x`) receives `not_from_registry` because PyPI accepts no local version, and an advisory version with a local label cannot be compared.

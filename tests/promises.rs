@@ -164,7 +164,9 @@ fn no_vulnerability_data(cmd: &mut Command, home: &Path) {
         .arg("--osv-npm-input")
         .arg(home.join("osv-npm.zip"))
         .arg("--osv-pypi-input")
-        .arg(home.join("osv-pypi.zip"));
+        .arg(home.join("osv-pypi.zip"))
+        .arg("--osv-go-input")
+        .arg(home.join("osv-go.zip"));
 }
 
 /// npm's vulnerability data as a run reads it: an archive of these public records from
@@ -817,6 +819,8 @@ fn a_program_in_the_current_folder_or_reached_through_a_relative_path_entry_is_n
         .arg(&absent)
         .arg("--osv-pypi-input")
         .arg(&absent)
+        .arg("--osv-go-input")
+        .arg(&absent)
         .arg("--system-root")
         .arg(&absent)
         .arg("--servers-input")
@@ -1451,6 +1455,8 @@ fn by_default_nothing_is_written_to_the_working_folder_and_the_store_is_in_the_u
         .arg("--osv-npm-input")
         .arg(dir.0.join("no-osv"))
         .arg("--osv-pypi-input")
+        .arg(dir.0.join("no-osv"))
+        .arg("--osv-go-input")
         .arg(dir.0.join("no-osv"))
         .arg("--system-root")
         .arg(dir.0.join("no-system")))
@@ -5629,9 +5635,9 @@ fn the_mac_itself_is_never_a_place_whose_lockfiles_were_not_read_only_its_projec
     let why = "not_read its lockfiles were not read in the latest check";
     assert_eq!(
         places,
-        ["PyPI", "crates.io", "npm"].map(|e| format!("~/dev/shop {e} {why}"))
+        ["Go", "PyPI", "crates.io", "npm"].map(|e| format!("~/dev/shop {e} {why}"))
     );
-    assert_eq!(counts, [3, 3, 1, 3, 1]);
+    assert_eq!(counts, [4, 4, 1, 4, 1]);
     assert_eq!(answered, ["~/dev/shop unknown", "~/dev/tree not_affected"]);
 }
 
@@ -11034,12 +11040,13 @@ fn status_json_at(store: &Path, root: &Path) -> serde_json::Value {
 /// The causes that hold on every Mac: the limits of this version, which no reading of this Mac
 /// raises (`covered::LIMITS`), and the places not checked on this macOS while none is checked on
 /// any version.
-const EVERY_MAC: [&str; 9] = [
+const EVERY_MAC: [&str; 10] = [
     "autorun-not-checked-on-this-macos",
     "persistence-not-read",
     "closed-files-not-read",
     "run-in-turn-not-read",
     "vulnerabilities-not-compared",
+    "go-beyond-go-mod",
     "package-managers-elsewhere-not-found",
     "accounts-not-read",
     "certificates-not-read",
@@ -11902,12 +11909,6 @@ fn unknown_is_never_given_as_zero_or_full() {
     assert_eq!(none["not_computed"].as_array().unwrap().len(), 15);
     // With no store, this Mac has not been checked: said, not left out.
     assert_eq!(none["this_mac"]["state"], "not_checked");
-    assert!(
-        none["cannot_judge"].as_array().unwrap().contains(
-            &"no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm and PyPI yet".into()
-        ),
-        "{none}"
-    );
     // What a hook, a file the terminal runs at start or a startup item runs in turn is said
     // to be not read, by name.
     assert!(
@@ -12518,8 +12519,8 @@ fn lists_are_capped_with_their_totals_and_names_and_times_are_stable() {
     // is the capped lists plus the fixed sections, with room: it was 64 KiB until the event
     // level and the published rules got sections of their own, and 80 KiB until the places not
     // checked on this macOS were told, and 96 KiB until the kinds of the rows read here were
-    // told among the watched places.
-    assert!(stdout.len() < 112 * 1024, "{} bytes", stdout.len());
+    // told among the watched places, and 112 KiB until remote access and Go's limit were told.
+    assert!(stdout.len() < 128 * 1024, "{} bytes", stdout.len());
     let r = &serde_json::from_str::<serde_json::Value>(&stdout).unwrap();
     // The rules that matched: the ten that matched most, with the total of rules and of
     // matches.

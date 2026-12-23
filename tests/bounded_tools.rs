@@ -336,6 +336,8 @@ fn run_with_tools(dir: &Scratch, brew: &Path, tailscale: &Path) -> Output {
     .arg(dir.join("no-npm.zip"))
     .arg("--osv-pypi-input")
     .arg(dir.join("no-pypi.zip"))
+    .arg("--osv-go-input")
+    .arg(dir.join("no-go.zip"))
     .arg("--system-root")
     .arg(dir.join("no-system"));
     let out = run_bounded(&mut cmd, TEST_WAIT);

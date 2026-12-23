@@ -63,10 +63,11 @@ pub(crate) struct Args {
     /// A saved copy of the threat catalogue to read instead of fetching it.
     pub(crate) threats_input: Option<PathBuf>,
     /// Saved archives of the vulnerability data to read instead of fetching them: crates.io's,
-    /// npm's and PyPI's.
+    /// npm's, PyPI's and Go's.
     pub(crate) osv_crates_input: Option<PathBuf>,
     pub(crate) osv_npm_input: Option<PathBuf>,
     pub(crate) osv_pypi_input: Option<PathBuf>,
+    pub(crate) osv_go_input: Option<PathBuf>,
     /// The curl to fetch the catalogue and the vulnerability data with instead of the system's.
     pub(crate) curl: Option<PathBuf>,
     /// The folder that `/Library` and `/etc` are resolved under for watched places: `/`
