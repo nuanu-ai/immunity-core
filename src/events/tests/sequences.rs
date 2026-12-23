@@ -9,13 +9,13 @@ use crate::sequences::tests::{L, created, invented, rule_file, start};
 const NOW: i64 = 1_791_090_000;
 
 /// A log file of the run of the collector started at `run`, of the hour `hour`.
-fn file(run: u32, hour: u32) -> String {
+pub(super) fn file(run: u32, hour: u32) -> String {
     format!("exec-20261004T{run:02}0013-20261004T{hour:02}0000.jsonl")
 }
 
 /// A store of its own that holds this Mac, and a system root with the collector installed whose
 /// log is empty, read once so that the store holds a conclusion and readings in parts write.
-fn store(tag: &str) -> (crate::common::Scratch, crate::common::Scratch, Connection) {
+pub(super) fn store(tag: &str) -> (crate::common::Scratch, crate::common::Scratch, Connection) {
     let dir = crate::common::Scratch::new(tag);
     let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
     let mac =
@@ -30,7 +30,7 @@ fn store(tag: &str) -> (crate::common::Scratch, crate::common::Scratch, Connecti
 
 /// One write of what `r` read since its last; false, with `r` reloaded, when another reader
 /// wrote since `r` began, or when the write is not committed.
-fn write(conn: &mut Connection, r: &mut Reader, conclude: bool, commit: bool) -> bool {
+pub(super) fn write(conn: &mut Connection, r: &mut Reader, conclude: bool, commit: bool) -> bool {
     let tx = conn.transaction().unwrap();
     crate::store::put_entity(&tx, "machine:mac").unwrap();
     let wrote = r
@@ -47,12 +47,12 @@ fn write(conn: &mut Connection, r: &mut Reader, conclude: bool, commit: bool) ->
 }
 
 /// A reader of the log under `root` from the store's frontier, with `rules`.
-fn reader(conn: &Connection, root: &Path, rules: &'static Rules) -> Reader {
+pub(super) fn reader(conn: &Connection, root: &Path, rules: &'static Rules) -> Reader {
     Reader::load(conn, root).unwrap().with_rules(rules)
 }
 
 /// One reading of every whole line, written.
-fn whole(conn: &mut Connection, root: &Path, rules: &'static Rules) {
+pub(super) fn whole(conn: &mut Connection, root: &Path, rules: &'static Rules) {
     let mut r = reader(conn, root, rules);
     for _ in 0..32 {
         r.relist(NOW, u64::MAX, |_, _| {});
@@ -67,7 +67,7 @@ fn whole(conn: &mut Connection, root: &Path, rules: &'static Rules) {
 
 /// Every row of the record, each with its earlier events: the file and offset of its line, the
 /// rule, whether it was not judged, and the steps' files and offsets.
-fn recorded(conn: &Connection) -> Vec<String> {
+pub(super) fn recorded(conn: &Connection) -> Vec<String> {
     let mut q = conn
         .prepare(
             "SELECT f.name, r.offset, r.rule, r.not_judged IS NOT NULL,
@@ -91,7 +91,7 @@ fn recorded(conn: &Connection) -> Vec<String> {
     .collect()
 }
 
-fn row(file: &str, offset: u64, rule: &str, not_judged: bool, steps: &str) -> String {
+pub(super) fn row(file: &str, offset: u64, rule: &str, not_judged: bool, steps: &str) -> String {
     format!("{file}:{offset} {rule} not_judged={not_judged} [{steps}]")
 }
 
@@ -116,7 +116,7 @@ fn replayed(root: &Path, rules: &'static Rules) -> Vec<String> {
 }
 
 /// Writes these lines, each to its file, in order: where each line begins.
-fn logged(root: &Path, lines: &[(String, String)]) -> Vec<u64> {
+pub(super) fn logged(root: &Path, lines: &[(String, String)]) -> Vec<u64> {
     let mut offsets = Vec::new();
     for (name, line) in lines {
         let path = root.join(LOG).join(name);
@@ -159,7 +159,7 @@ struct Event {
 /// What the rows of the sequence rules are, from the meaning alone: in the order of the log, an
 /// event of a step takes, for its key, the newest sequence that reached the step before, and every
 /// older one goes; a sequence spans from its first event's own time to its last's, at most the
-/// rule's span; an event is taken for the later steps first; a time more
+/// rule's span and no less than nothing; an event is taken for the later steps first; a time more
 /// than τ before the latest is the clock set back, and nothing pending before it is joined. Every
 /// pending sequence is kept in a list, none dropped. With the rows, each rule's completions in the
 /// order of the log, each its events by their place in `events`.
@@ -182,11 +182,14 @@ fn naive(events: &[Event]) -> (Vec<String>, BTreeMap<String, Vec<Vec<usize>>>) {
             {
                 let (first, mut seq) = match k {
                     0 => (e.ms, Vec::new()),
-                    _ => match lists.get_mut(&(k - 1, key)).and_then(|l| {
-                        let newest = l.pop();
-                        l.clear();
-                        newest
-                    }) {
+                    // One that began after this event is left to a later one.
+                    _ => match (lists.get_mut(&(k - 1, key)))
+                        .filter(|l| l.last().is_some_and(|(first, _)| *first <= e.ms))
+                        .and_then(|l| {
+                            let newest = l.pop();
+                            l.clear();
+                            newest
+                        }) {
                         Some((first, seq)) if e.ms - first <= span => (first, seq),
                         _ => continue,
                     },
@@ -443,7 +446,7 @@ fn shadowed_log(root: &Path) -> (usize, String) {
 }
 
 /// The events judged in a shadow, as the store's totals hold them.
-fn shadowed(conn: &Connection) -> i64 {
+pub(super) fn shadowed(conn: &Connection) -> i64 {
     totals(conn).unwrap()[COUNTS - 1]
 }
 
@@ -484,7 +487,7 @@ fn every_line_judged_in_a_shadow_counts_exactly_once_and_the_same_for_every_read
 }
 
 /// `immunity matches --json` of the store at `store` under `root`, with `rules`, after `after`.
-fn ask(rules: &Rules, store: &Path, root: &Path, after: Option<&str>) -> v1::Matches {
+pub(super) fn ask(rules: &Rules, store: &Path, root: &Path, after: Option<&str>) -> v1::Matches {
     let args = crate::matches::MatchesArgs {
         store: store.to_path_buf(),
         form: crate::answer::Form::Json,
@@ -736,7 +739,7 @@ fn a_step_not_judged_is_told_as_not_judged_and_never_a_silent_no_hit() {
 
 /// The finding of the rule `name` under `rules`, by its id, with what it rests on as
 /// `immunity finding` gives it; `None` when there is none.
-fn finding_of(
+pub(super) fn finding_of(
     conn: &Connection,
     rules: &'static Rules,
     name: &str,
@@ -1475,13 +1478,13 @@ fn a_parent_s_arguments_are_read_for_a_start_only_where_it_may_complete_a_sequen
     });
     std::fs::set_permissions(&p0, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(matches!(r.found, Found::Read), "{:?}", r.found);
-    assert!(r.batch.matched.rules.contains_key("pm"));
+    assert!(r.batch.matched.rules.contains_key(&("pm", None)));
     assert!(write(&mut conn, &mut r, true, true));
     // Completing the raising sequence reads the parent's arguments for its evidence.
     logged(&root, &[child(4, "a"), child(5, "b")]);
     r.relist(NOW, u64::MAX, |_, _| {});
     assert!(matches!(r.found, Found::Read), "{:?}", r.found);
-    let ev = r.batch.matched.rules["pr"].first.as_ref().unwrap();
+    let ev = r.batch.matched.rules[&("pr", None)].first.as_ref().unwrap();
     let Evidence::Start(s) = &ev.event else {
         panic!("expected start evidence");
     };

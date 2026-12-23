@@ -1205,7 +1205,7 @@ fn history_agrees_in_json_protobuf_and_text_fails_in_form_and_never_opens_a_stor
     std::fs::create_dir_all(collects.parent().unwrap()).unwrap();
     std::fs::write(
         &collects,
-        r#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
+        r#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add","openssh_login"]"#,
     )
     .unwrap();
     let log_dir = sys.join("Library/Application Support/ai.nuanu.immunity.core/event-level/log");

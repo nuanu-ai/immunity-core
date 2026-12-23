@@ -15,7 +15,8 @@
     "an account whose name begins with an underscore, as the accounts macOS makes for its own services are named, is not told as new or gone; network and mobile accounts are not read; an account hidden by a number under 500 or by the login window's own list is not told as hidden; an account made and removed between two checks is not seen; and the guest account turned on by a profile that manages this Mac is not seen",
     "Apple's own list of trusted certificates and the certificates themselves are not read. A replacement with the same name and settings between checks goes unseen.",
     "sharing settings other than Remote Login, Screen Sharing, Remote Management and Remote Apple Events, such as File Sharing, are not read; a switch turned on and off again between two checks is not seen; and what a profile that manages this Mac sets is not seen",
-    "none of the 111 places where code can be set to run by itself was checked on macOS 27, the version this Mac runs: a place Apple moved or dropped in this version may be read where it no longer is, or not read where it now is"
+    "a proxy a program sets for itself is not read, only those in the network settings; one set and turned off again between two checks is not seen; and whether this Mac uses the network service a proxy is set on is not judged",
+    "none of the 112 places where code can be set to run by itself was checked on macOS 27, the version this Mac runs: a place Apple moved or dropped in this version may be read where it no longer is, or not read where it now is"
   ],
   "check_stage": null,
   "check_stage_started_at": null,
@@ -83,7 +84,7 @@
   ],
   "coverage": {
     "failed": 5,
-    "full": 28,
+    "full": 29,
     "implied_by_unreached": 0,
     "no_reader": 0,
     "none": 4,
@@ -496,7 +497,7 @@
     ],
     "problems_total": 40,
     "read_nothing": 36,
-    "readings": 72,
+    "readings": 73,
     "unreached": [],
     "unreached_total": 0
   },
@@ -521,7 +522,7 @@
     "arriving": [],
     "cannot_see": [
       "connections: eslogger gives no network event",
-      "changes to files that already exist, and files removed: the only file events are files created and renamed, extended attributes removed and Gatekeeper overrides, each where the collector installed here records it",
+      "changes to files that already exist, and files removed: the only file events are files created and renamed, extended attributes removed, Gatekeeper overrides, items added to what starts by itself and sign-ins over SSH, each where the collector installed here records it",
       "program starts and file events while the level is not running, and those eslogger still held when the collector fell behind and started it anew",
       "program starts and file events the kernel dropped: counted, not seen",
       "program starts and file events deleted to keep the log under its size cap before they were read: counted, not seen",
@@ -636,7 +637,9 @@
         "create",
         "rename",
         "deleteextattr",
-        "gatekeeper_user_override"
+        "gatekeeper_user_override",
+        "btm_launch_item_add",
+        "openssh_login"
       ],
       "kinds_not_collected": [],
       "lost": {
@@ -810,7 +813,12 @@
       "last_day": 0,
       "since_check": 0
     },
-    "written_at": 1795677917
+    "written_at": 1795677917,
+    "connections": {
+      "collected": false,
+      "not_collected_reason": "no program on this Mac gives connections as events",
+      "since_at": null
+    }
   },
   "format": 1,
   "headline": "needs_a_look",
@@ -905,6 +913,7 @@
             "attributes_only": false,
             "change": "changed",
             "presence_only": false,
+            "proxy": null,
             "read_as_before_at": null,
             "runs": [],
             "started_by": []
@@ -952,6 +961,7 @@
             "attributes_only": null,
             "change": "first_read",
             "presence_only": null,
+            "proxy": null,
             "read_as_before_at": null,
             "runs": [],
             "started_by": []
@@ -1191,7 +1201,7 @@
     {
       "advice": "Nothing to do. This is a limit of this version.",
       "class": "no_reader",
-      "count": 111,
+      "count": 112,
       "examples": [],
       "examples_text": [],
       "fault": false,
@@ -1202,7 +1212,7 @@
       "meaning": "This Mac runs macOS 27, and no record says these were checked on it. Apple moves and drops such places between versions, so one moved or dropped in this version may be read where it no longer is, or not read where it now is.",
       "scope": "this_mac",
       "since_at": null,
-      "title": "111 places where code can be set to run by itself were not checked on this version of macOS.",
+      "title": "112 places where code can be set to run by itself were not checked on this version of macOS.",
       "value_text": null,
       "who": "nothing"
     },
@@ -1367,6 +1377,24 @@
       "value_text": null,
       "watched_kinds": [],
       "who": "nothing"
+    },
+    {
+      "advice": "Nothing to do. This is a limit of this version.",
+      "class": "no_reader",
+      "count": 1,
+      "examples": [],
+      "examples_text": [],
+      "fault": false,
+      "holds_on": "every_mac",
+      "id": "proxies-not-read",
+      "kind": "proxies set elsewhere than in the network settings",
+      "meaning": "The proxies in the network settings of this Mac are read. One that a program sets for itself is not, and one set and turned off again between two checks is not seen. A proxy is told as set whether or not this Mac uses the network service it is set on.",
+      "scope": "this_mac",
+      "since_at": null,
+      "title": "Some proxies this Mac's traffic can go through are not told.",
+      "value_text": null,
+      "watched_kinds": [],
+      "who": "nothing"
     }
   ],
   "rules": {
@@ -1447,7 +1475,9 @@
     "shipped": 198,
     "watching": true,
     "watching_file_rules": 13,
-    "watching_rules": 175
+    "watching_rules": 175,
+    "connection_rules": 0,
+    "watching_connection_rules": 0
   },
   "running": false,
   "statements_outside_app": {
@@ -1531,6 +1561,11 @@
         "count": 3,
         "how": "live",
         "what": "remote access settings"
+      },
+      {
+        "count": 1,
+        "how": "live",
+        "what": "proxy settings"
       },
       {
         "count": 1,
@@ -1777,7 +1812,7 @@
     ],
     "changes_total": 1,
     "content_not_read": 6,
-    "files": 15,
+    "files": 16,
     "first_reading": false,
     "kinds": [
       {
@@ -1889,6 +1924,23 @@
         "files": 3,
         "fresh": true,
         "kind": "remote access setting",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1795677917,
+        "readings": {
+          "full": 1,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": null
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 1,
+        "fresh": true,
+        "kind": "proxy setting",
         "presence_only": 0,
         "presence_only_note": null,
         "read_at": 1795677917,

@@ -18,7 +18,7 @@ use crate::figures::{capital, counted};
 use crate::findings::{self, This};
 use crate::secrets::{Name, Said};
 use crate::view::{self, Out, cell, when};
-use crate::{autorun, integrity, watched};
+use crate::{autorun, integrity, proxies, watched};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
@@ -44,6 +44,9 @@ fn about(what: &str) -> &'static str {
         }
         watched::REMOTE_KIND => {
             "The ways into this Mac over the network that are turned on under Sharing in System Settings, of these four: Remote Login, Screen Sharing (not while Remote Management controls it), Remote Management and Remote Apple Events."
+        }
+        watched::PROXY_KIND => {
+            "The proxies turned on in the network settings of this Mac, which its web traffic can go through: each with the network service it is set on."
         }
         watched::CRON_KIND => "Commands scheduled by your account or in /etc/crontab.",
         "git hooks in projects" => {
@@ -489,7 +492,8 @@ fn list_head(out: &mut String, (gap, count): Head, listed: usize, none: &str) {
 }
 
 /// The watched files of one kind: where each is, when it was first seen and when its content last
-/// changed, from the answer's facts. Only checksums are kept, never content. `gap` is what the
+/// changed, from the answer's facts. Only checksums are kept, never content, but for a proxy, which
+/// is told by what it is. `gap` is what the
 /// list cannot claim. An entry watched only for presence says so instead of when it changed, and
 /// one whose content the latest reading did not read says that. One read by its attributes alone
 /// says when a change of it was seen after its attributes were first read, from the status's
@@ -523,11 +527,14 @@ fn files(
     let mut stamp = |at| times.entry(at).or_insert_with(|| when(at, now)).clone();
     for (id, first) in of_kind {
         out.push_str("<tr>");
-        cell(out, "mono", &s.place(id))?;
+        let content = s.values(id, "has_content");
+        let proxy = (content.iter())
+            .find_map(|f| proxies::of_content(&contract::unescape(&f.object_text)))
+            .map(|p| Name::of(&proxies::line(&p)).html());
+        cell(out, "mono", &proxy.unwrap_or_else(|| s.place(id)))?;
         cell(out, "nowrap", &stamp(first.observed_at))?;
         // Changed when its content or link target now was first read by a later run than the one
         // that first saw it, told by run and not by time, which two runs may share.
-        let content = s.values(id, "has_content");
         let since = (content.iter().chain(s.values(id, "links_to").iter()))
             .flat_map(|f| &f.assertions)
             .max_by_key(|a| a.observed_at);

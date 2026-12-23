@@ -25,9 +25,10 @@ const LOG: &str = "Library/Application Support/ai.nuanu.immunity.core/event-leve
 const COLLECTS: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/collects";
 /// Where the samples are committed, from the repository.
 const OUT: &str = "contract/samples";
-/// Every kind of evidence the core can emit, by its key in `Evidence`.
-const KINDS: [&str; 8] = [
+/// Every kind of evidence the core can emit, by its key in `Evidence`, a proxy's apart.
+const KINDS: [&str; 9] = [
     "place_changed",
+    "place_changed-proxy",
     "changed_in_place",
     "indicator_matched",
     "detached_process",
@@ -234,8 +235,11 @@ fn processes(at: i64, start: i64) -> Value {
     })
 }
 
-/// The kind of a finding's evidence: its one key.
+/// The kind of a finding's evidence: its one key, with `-proxy` for a place that is a proxy.
 fn kind(finding: &Value) -> String {
+    if finding["evidence"]["place_changed"]["proxy"].is_object() {
+        return "place_changed-proxy".to_string();
+    }
     finding["evidence"]
         .as_object()
         .and_then(|o| o.keys().next().cloned())
@@ -317,13 +321,8 @@ fn prepare(mac: &Mac) -> String {
         system.join(TIDY),
     )
     .unwrap();
-    let extracted = Command::new("/usr/bin/plutil")
-        .args(["-extract", "ProgramArguments", "json", "-o"])
-        .arg(system.join(COLLECTS))
-        .arg(system.join(PLIST))
-        .status()
-        .unwrap();
-    assert!(extracted.success());
+    // Every kind recorded, as Immunity Events records them.
+    std::fs::write(system.join(COLLECTS), common::cached_collects()).unwrap();
     let log = format!("system/{LOG}/exec-20261004T00.jsonl");
     mac.put(&log, &padding(1));
     log
@@ -360,6 +359,8 @@ fn a_client_reads_real_answers_of_every_kind_of_evidence_with_values_of_real_siz
     let mac = Mac::new();
     // The first check: the baseline.
     let log = prepare(&mac);
+    let network = "system/Library/Preferences/SystemConfiguration/preferences.plist";
+    mac.put(network, &common::network_settings(0));
     mac.run();
 
     // What happens after it: a shell profile changed into one an indicator names, code appended
@@ -403,6 +404,8 @@ esac
         ),
     );
     mode(&mac, "dscl", 0o755);
+    // A web proxy turned on.
+    mac.put(network, &common::network_settings(1));
     mac.run();
     // Two samples a minute apart see a detached `node` given code, whose ancestor is in the log
     // that `immunity finding <id>` reads.
@@ -492,6 +495,15 @@ esac
     // The answers: the status, and each finding whole, one of each kind of evidence.
     let mut answers: BTreeMap<String, Value> = BTreeMap::new();
     let status = mac.json(&["status"]);
+    // An app that registered a background helper of its own, as macOS gave it.
+    let items = include_str!("../rules/immunity/launch_item_registered.fires.jsonl");
+    mac.append(&log, &format!("{}\n", items.lines().nth(1).unwrap()));
+    // And sign-ins over SSH, one accepted and one refused.
+    let accepted = include_str!("../rules/immunity/ssh_sign_in_accepted.fires.jsonl");
+    mac.append(&log, &format!("{}\n", accepted.lines().next().unwrap()));
+    let refused = include_str!("../rules/immunity/ssh_sign_in_refused.fires.jsonl");
+    mac.append(&log, refused);
+    mac.run();
     for f in mac.json(&["findings", "--all"])["findings"]
         .as_array()
         .unwrap()
@@ -505,7 +517,15 @@ esac
                 .is_some_and(|e| !e.is_empty())
                 || v["evidence"]["indicator_matched"]["process"].is_object()
         };
-        let name = format!("finding-{}.json", kind(&one));
+        let event = &one["evidence"]["published_rule_matched"]["events"][0];
+        let name = match &event["ssh_sign_in"]["accepted"] {
+            Value::Bool(true) => "finding-ssh_sign_in_accepted.json".to_string(),
+            Value::Bool(false) => "finding-ssh_sign_in_refused.json".to_string(),
+            _ if event["file_event"]["launch_item"].is_object() => {
+                "finding-launch_item.json".to_string()
+            }
+            _ => format!("finding-{}.json", kind(&one)),
+        };
         if answers
             .get(&name)
             .is_none_or(|had| !events(had) && events(&one))
@@ -523,6 +543,12 @@ esac
         "no finding of {found:?}: {:?}",
         answers.keys()
     );
+    for own in ["launch_item", "ssh_sign_in_accepted", "ssh_sign_in_refused"] {
+        assert!(
+            answers.contains_key(&format!("finding-{own}.json")),
+            "{own}"
+        );
+    }
     // The password is in no answer; each place it was is cut, and listed as cut.
     for (name, v) in &answers {
         assert!(!v.to_string().contains(&password()), "{name}");
@@ -627,7 +653,7 @@ fn a_client_has_a_status_of_real_size_to_be_drawn_from() {
     // Every kind of place Immunity Core watches, with a watcher running, in the core's words (the table
     // in `src/covered.rs` and the rows of `src/autorun.rs`), each found in the binary; counts of
     // real size, up to seven digits, invented.
-    let kinds: [(&str, u64, &str); 20] = [
+    let kinds: [(&str, u64, &str); 21] = [
         ("startup items", 14, "live"),
         ("login and logout hooks", 1, "live"),
         ("shell startup files", 6, "live"),
@@ -635,6 +661,7 @@ fn a_client_has_a_status_of_real_size_to_be_drawn_from() {
         ("login and password modules", 23, "live"),
         ("sudo policy files", 2, "live"),
         ("remote access settings", 3, "live"),
+        ("proxy settings", 1, "live"),
         ("cron tables", 1, "hourly"),
         ("trusted certificates", 2, "hourly"),
         ("git hooks in projects", 412, "live"),
@@ -735,13 +762,8 @@ fn a_client_reads_a_process_history_sample_with_values_of_real_size() {
         system.join(PLIST),
     )
     .unwrap();
-    let extracted = Command::new("/usr/bin/plutil")
-        .args(["-extract", "ProgramArguments", "json", "-o"])
-        .arg(system.join(COLLECTS))
-        .arg(system.join(PLIST))
-        .status()
-        .unwrap();
-    assert!(extracted.success());
+    // Every kind recorded, as Immunity Events records them.
+    std::fs::write(system.join(COLLECTS), common::cached_collects()).unwrap();
     let start_iso = "2026-10-04T01:00:01.123456Z";
     let start_micros = "1791075601123456";
     let history_log = format!("system/{LOG}/exec-20261004T010000-20261004T010000.jsonl");

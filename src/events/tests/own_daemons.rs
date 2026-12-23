@@ -445,7 +445,7 @@ impl Mac {
         }
         std::fs::write(
             root.join(COLLECTS),
-            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
+            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add","openssh_login"]"#,
         )
         .unwrap();
         // A recent exec event so the collector reads as running.
@@ -715,7 +715,7 @@ fn a_look_that_loses_the_record_of_file_events_withdraws_their_rules_and_calm() 
         assert!(!files.collected, "{reason}");
         assert_eq!(files.not_collected_reason.as_deref(), Some(reason));
         assert!(files.kinds.is_empty());
-        assert_eq!(files.kinds_not_collected.len(), FILE_KINDS.len());
+        assert_eq!(files.kinds_not_collected.len(), CONNECTION_AT);
         assert_eq!(files.kinds_not_collected[0].reason, reason);
         let rules = msg.rules.unwrap();
         assert_eq!(rules.watching_file_rules, Some(0));
@@ -751,11 +751,24 @@ fn a_look_can_withdraw_a_file_event_kind_and_a_reading_can_restore_it() {
     let collects = mac.root.join(COLLECTS);
     let full = std::fs::read(&collects).unwrap();
     let before = mac.status();
-    std::fs::write(&collects, br#"["exec","create","rename","deleteextattr"]"#).unwrap();
+    std::fs::write(
+        &collects,
+        br#"["exec","create","rename","deleteextattr","btm_launch_item_add","openssh_login"]"#,
+    )
+    .unwrap();
     let msg = mac.status();
     let files = msg.event_level.unwrap().file_events.unwrap();
     assert!(files.collected);
-    assert_eq!(files.kinds, ["create", "rename", "deleteextattr"]);
+    assert_eq!(
+        files.kinds,
+        [
+            "create",
+            "rename",
+            "deleteextattr",
+            "btm_launch_item_add",
+            "openssh_login"
+        ]
+    );
     assert_eq!(files.kinds_not_collected.len(), 1);
     assert_eq!(
         files.kinds_not_collected[0].kind,
@@ -774,19 +787,29 @@ fn a_look_can_withdraw_a_file_event_kind_and_a_reading_can_restore_it() {
     std::fs::write(&collects, &full).unwrap();
     assert_eq!(
         mac.status().event_level.unwrap().file_events.unwrap().kinds,
-        FILE_KINDS
+        FILE_KINDS[..CONNECTION_AT]
     );
-    std::fs::write(&collects, br#"["exec","create","rename","deleteextattr"]"#).unwrap();
+    std::fs::write(
+        &collects,
+        br#"["exec","create","rename","deleteextattr","btm_launch_item_add","openssh_login"]"#,
+    )
+    .unwrap();
     mac.read();
     std::fs::write(&collects, full).unwrap();
     assert_eq!(
         mac.status().event_level.unwrap().file_events.unwrap().kinds,
-        ["create", "rename", "deleteextattr"]
+        [
+            "create",
+            "rename",
+            "deleteextattr",
+            "btm_launch_item_add",
+            "openssh_login"
+        ]
     );
     mac.read();
     assert_eq!(
         mac.status().event_level.unwrap().file_events.unwrap().kinds,
-        FILE_KINDS
+        FILE_KINDS[..CONNECTION_AT]
     );
 }
 

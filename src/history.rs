@@ -16,10 +16,10 @@
 
 use crate::ancestors::{self, Cause, Locate, Query};
 use crate::contract::{v1, value_of};
-use crate::event_log::FILE_KINDS;
 use crate::event_log::decode::{self, Line};
 use crate::event_log::files::{self, Ended, Joined, LogFile, Presence};
 use crate::event_log::types::{FileEvent, Identity, ProcessStart};
+use crate::event_log::{CONNECTION_AT, FILE_KINDS};
 use crate::events::Evidence;
 use crate::{answer, finding_answer, matches};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -419,6 +419,8 @@ impl Pass2 {
         match decode::line(bytes) {
             Err(why) => Break(Stop::Schema(why)),
             Ok(Line::Exec { seq, start, .. }) => self.step_exec(seq, *start, bytes.len() + 1),
+            // A connection is no answer about a process here, and its loss none either.
+            Ok(Line::File { kind, .. }) if kind == CONNECTION_AT => Continue(()),
             Ok(Line::File { kind, seq, event }) => {
                 self.step_file(kind, seq, event.map(|b| *b), bytes.len() + 1)
             }
@@ -427,7 +429,9 @@ impl Pass2 {
                 self.pending_markers += u64::from(matches!(line, Line::Marker));
                 Continue(())
             }
-            Ok(Line::Other) => Continue(()),
+            Ok(Line::Other | Line::Started { .. } | Line::Attached(_) | Line::ConnectionsLost) => {
+                Continue(())
+            }
         }
     }
 

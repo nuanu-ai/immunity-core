@@ -662,6 +662,18 @@ fn event_level_long(l: &v1::EventLevel) -> String {
             .collect();
         line.push(format!("Not recorded here: {}.", parts.join("; ")));
     }
+    // Said only once a writer came or went; the answer says it always.
+    let connections = l.connections.as_ref().filter(|_| running);
+    match connections.map(|c| (c.since_at, c.not_collected_reason.as_deref())) {
+        Some((Some(since), _)) => line.push(format!(
+            "Connections are collected as events since {}.",
+            crate::figures::utc(since)
+        )),
+        Some((_, Some(why))) if why != crate::events::CONNECTIONS_NEVER => {
+            line.push(format!("Connections are not collected as events: {why}."));
+        }
+        _ => {}
+    }
     unstopped(&line.join(" ")).to_string()
 }
 

@@ -446,7 +446,7 @@ fn a_rule_that_reads_what_does_not_arrive_is_handed_over_as_judging_nothing_with
     let rules = signer();
     let on = Arrival::Kept(Some(1));
     let sig = |a| Arrivals::from([on, on, a, on, a]);
-    let ok = [Ok(()), Ok(()), Ok(()), Ok(())];
+    let ok = [const { Ok(()) }; 7];
     for (state, why) in [
         (Arrival::NotKept, NOT_KEPT),
         (Arrival::Kept(None), NEVER_FILLED),
@@ -1250,6 +1250,7 @@ fn a_start_not_judged_keeps_the_collector_from_running_for_a_reader_that_reads_o
         collects: true,
         kinds: std::array::from_fn(|_| Ok(())),
         waiting: false,
+        new_run: false,
         foreign: 0,
     };
     let source = events::Source::Read(Box::new(looked));
@@ -1333,7 +1334,7 @@ fn a_sequence_rule_is_told_as_not_watching_without_who_the_processes_are_or_its_
     let all = Arrivals::from([on, on, on, on, on]);
     let no_identity = Arrivals::from([Arrival::NotKept, on, on, Arrival::NotKept, on]);
     let why = v1::UnevaluatedReason::NotCollected as i32;
-    let ok = [Ok(()), Ok(()), Ok(()), Ok(())];
+    let ok = [const { Ok(()) }; 7];
     let who = invented(&[rule_file("who", &["a", "b"], &["process.entity_id"], "9s")]);
     assert!(unevaluated(who, &ok, Some(&all), None).is_empty());
     let listed = unevaluated(who, &ok, Some(&no_identity), None);
@@ -1351,7 +1352,7 @@ fn a_sequence_rule_is_told_as_not_watching_without_who_the_processes_are_or_its_
     );
     let host = invented(&[rule_file("host", &["a", "b"], &["host.id"], "9s")]);
     assert!(unevaluated(host, &ok, Some(&no_identity), None).is_empty());
-    let not_collected: [Result<(), String>; 4] =
+    let not_collected: [Result<(), String>; 7] =
         std::array::from_fn(|_| Err("file events are not collected".to_string()));
     assert!(unevaluated(host, &not_collected, Some(&all), None).is_empty());
     let files = invented(&[rule_file("files", &["f:x.txt", "a"], &["host.id"], "9s")]);
@@ -1366,7 +1367,7 @@ fn a_sequence_rule_keyed_by_a_field_its_collector_did_not_keep_is_told_as_not_wa
     // signatures writes it, and without it the key is absent on every line and the step never
     // matches, so the rule is handed over as judging nothing, never left quiet.
     use crate::sequences::tests::{invented, rule_file};
-    let ok = [Ok(()), Ok(()), Ok(()), Ok(())];
+    let ok = [const { Ok(()) }; 7];
     let on = Arrival::Kept(Some(1));
     let all = Arrivals::from([on, on, on, on, on]);
     let unsigned = Arrivals::from([on, on, Arrival::NotKept, on, Arrival::NotKept]);
@@ -1389,7 +1390,7 @@ fn a_sequence_rule_needs_what_each_of_its_steps_needs_and_is_named_for_a_line_of
     use crate::events::Lacked;
     use crate::sequences::tests::{invented, rule_file};
     use crate::sigma::Kind;
-    let ok = [Ok(()), Ok(()), Ok(()), Ok(())];
+    let ok = [const { Ok(()) }; 7];
     let on = Arrival::Kept(Some(1));
     let no_identity = Arrivals::from([Arrival::NotKept, on, on, Arrival::NotKept, on]);
     // One step reads the parent's arguments, the first or the second, so the rule needs who the
@@ -1562,12 +1563,9 @@ fn rehydrate_start_attaches_parent_and_responsible_and_event_vs_event_cut_keep_r
         source: None,
         attribute: None,
         executable: "/bin/cp".to_string(),
-        signing_id: None,
-        team_id: None,
-        platform_binary: None,
-        codesigning_flags: None,
         instigator: events::Identity::default(),
         kept: 0,
+        ..Default::default()
     });
     assert_eq!(
         rehydrate_start(&dir.0, &mut file_ev, Some(&parent), Some(&resp)).unwrap(),
@@ -1673,16 +1671,13 @@ fn process_instance_joins_same_image_within_one_run_and_is_absent_without_run_or
         source: None,
         attribute: None,
         executable: "/bin/dd".to_string(),
-        signing_id: None,
-        team_id: None,
-        platform_binary: None,
-        codesigning_flags: None,
         instigator: events::Identity {
             pid: Some(402),
             pid_version: Some(9402),
             ..Default::default()
         },
         kept: 0,
+        ..Default::default()
     });
     let v1::Event {
         body: Some(v1::event::Body::ProgramStart(ps)),
@@ -1766,12 +1761,15 @@ fn rare_file_kind_rules_are_unevaluated_with_their_kind_named_until_collected_an
             ),
         ],
     );
-    let ok_all = [Ok(()), Ok(()), Ok(()), Ok(())];
+    let ok_all = [const { Ok(()) }; 7];
     let earlier = [
         Ok(()),
         Ok(()),
         Err(events::KIND_NOT_COLLECTED.to_string()),
         Err(events::KIND_NOT_COLLECTED.to_string()),
+        Err(events::KIND_NOT_COLLECTED.to_string()),
+        Err(events::KIND_NOT_COLLECTED.to_string()),
+        Ok(()),
     ];
     let replaced = std::array::from_fn(|_| Err(events::REPLACED.to_string()));
     let no_gk = [
@@ -1779,6 +1777,9 @@ fn rare_file_kind_rules_are_unevaluated_with_their_kind_named_until_collected_an
         Ok(()),
         Ok(()),
         Err(events::KIND_NOT_COLLECTED.to_string()),
+        Ok(()),
+        Ok(()),
+        Ok(()),
     ];
     let none = crate::events::Arrivals::default();
 
@@ -1822,6 +1823,17 @@ fn rare_file_kind_rules_are_unevaluated_with_their_kind_named_until_collected_an
     // Full collector: none unevaluated.
     assert!(unevaluated(&rules, &ok_all, Some(&none), None).is_empty());
 
+    // A rule of the core's own names its kind too, and is not counted as judging without it.
+    let own = crate::sigma::Rules::load_as(&crate::sigma::IMMUNITY, crate::sigma::IMMUNITY_SHIPPED);
+    assert!(unevaluated(&own, &ok_all, Some(&none), None).is_empty());
+    let list = unevaluated(&own, &earlier, Some(&none), None);
+    let not = v1::UnevaluatedReason::NotCollected as i32;
+    assert!(list.iter().all(|u| u.reason == not), "{list:?}");
+    let said: Vec<_> = list.iter().map(|u| u.detail_text.clone()).collect();
+    let kinds = ["btm_launch_item_add", "openssh_login", "openssh_login"];
+    let why = kinds.map(|k| Some(format!("{k}: {}", events::KIND_NOT_COLLECTED)));
+    assert_eq!(said, why);
+
     // A translated file rule with an unknown kind is reported in `unevaluated` as `not_parsed`
     // even when every file kind is collected.
     let bad = crate::sigma::Rules::load_as(
@@ -1847,12 +1859,9 @@ fn rare_file_kind_rules_are_unevaluated_with_their_kind_named_until_collected_an
         source: None,
         attribute: Some("com.apple.quarantine".into()),
         executable: "/usr/bin/xattr".into(),
-        signing_id: None,
-        team_id: None,
-        platform_binary: None,
-        codesigning_flags: None,
         instigator: events::Identity::default(),
         kept: 0,
+        ..Default::default()
     });
     let v1::Event {
         body: Some(v1::event::Body::FileEvent(fe)),
@@ -1870,12 +1879,9 @@ fn rare_file_kind_rules_are_unevaluated_with_their_kind_named_until_collected_an
         source: None,
         attribute: None,
         executable: "/usr/sbin/spctl".into(),
-        signing_id: None,
-        team_id: None,
-        platform_binary: None,
-        codesigning_flags: None,
         instigator: events::Identity::default(),
         kept: 0,
+        ..Default::default()
     });
     let v1::Event {
         body: Some(v1::event::Body::FileEvent(fe)),

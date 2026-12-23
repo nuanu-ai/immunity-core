@@ -2,8 +2,8 @@
 // (`matches.proto`) and a finding of a published rule (`findings.proto`) give them. Version 1 of
 // the contract; how a message is read is in `common.proto`.
 //
-// Values that will be added. A reader meets values of `FileAction`, `ParentFound`, `ParentCause`
-// and of a rule's `Level`, and cases of `Event`'s `body`, that it does not know: the core adds
+// Values that will be added. A reader meets values of `FileAction`, `LaunchItemType`,
+// `SshSignInResult`, `SourceAddressType`, `ConnectionDirection`, `ParentFound`, `ParentCause` and of a rule's `Level`, and cases of `Event`'s `body`, that it does not know: the core adds
 // them within version 1. It
 // treats one it does not know as something it cannot judge; a rule's level it does not know it
 // reads as the highest, as `common.proto` says, and that level never decides whether a match
@@ -58,6 +58,10 @@ message Event {
   oneof body {
     ProgramStart program_start = 1;
     FileEvent file_event = 2;
+    // Since 1.79.0.
+    SshSignIn ssh_sign_in = 3;
+    // Since 1.80.0.
+    Connection connection = 4;
   }
 }
 
@@ -284,15 +288,16 @@ message Cut {
   uint64 length = 3;
 }
 
-// A file event: a `create`, `rename`, `deleteextattr` or `gatekeeper_user_override` message from
-// `eslogger`, as the collector keeps it.
+// A file event: a `create`, `rename`, `deleteextattr`, `gatekeeper_user_override` or
+// `btm_launch_item_add` message from `eslogger`, as the collector keeps it.
 message FileEvent {
   // As in ProgramStart.
   optional int64 happened_at = 1;
   optional uint32 happened_nanos = 2;
   FileAction action = 3;
   // The file created, where a renamed file went, the file whose extended attribute was removed,
-  // or the file whose Gatekeeper check was overridden. Whole.
+  // the file whose Gatekeeper check was overridden, or the item added to what starts by itself,
+  // from its URL. Whole.
   string path_text = 4;
   // Where a renamed file was. Absent for any other action.
   optional string source_text = 5;
@@ -308,6 +313,42 @@ message FileEvent {
   optional string path_checkout_id_text = 8;
   // The checkout containing `source_text`, as in `Event`. Since 1.74.0.
   optional string source_checkout_id_text = 9;
+  // The item added to what starts by itself, for `btm_launch_item_add`. Absent for any other
+  // action. Since 1.78.0.
+  LaunchItem launch_item = 10;
+}
+
+// An app or a background helper macOS was asked to start by itself: `item` of a
+// `btm_launch_item_add` and what stands beside it. Since 1.78.0.
+message LaunchItem {
+  LaunchItemType type = 1;
+  // It is a property list in a launch folder, and not registered by an app.
+  bool legacy = 2;
+  // A management profile manages it.
+  optional bool managed = 3;
+  // The account it is for, by its user id; 4294967294 is nobody.
+  optional int64 user_id = 4;
+  // The program it starts, `executable_path`, absolute where the app is given. macOS gives none
+  // for an app opened at login. Whole.
+  optional string program_text = 5;
+  // Its URL and the URL of the app it belongs to, as the event gives them. A relative
+  // `item_url_text` is relative to `app_url_text`; `FileEvent.path_text` is its path. Whole.
+  string item_url_text = 6;
+  optional string app_url_text = 7;
+  // The process that asked for it to be added, often a service of macOS that asks for others,
+  // and the app that registered it: of each its program and its signer's ids alone.
+  Process instigator = 8;
+  Process app = 9;
+}
+
+// What starts by itself, as `es_btm_item_type_t` of Endpoint Security names it. Since 1.78.0.
+enum LaunchItemType {
+  LAUNCH_ITEM_TYPE_UNSPECIFIED = 0;
+  LAUNCH_ITEM_TYPE_USER_ITEM = 1;
+  LAUNCH_ITEM_TYPE_APP = 2;
+  LAUNCH_ITEM_TYPE_LOGIN_ITEM = 3;
+  LAUNCH_ITEM_TYPE_AGENT = 4;
+  LAUNCH_ITEM_TYPE_DAEMON = 5;
 }
 
 // What happened to a file, as `eslogger` names the event. `UNSPECIFIED`, or a value the reader
@@ -320,4 +361,99 @@ enum FileAction {
   FILE_ACTION_DELETEEXTATTR = 3;
   // A Gatekeeper user override on a file (`gatekeeper_user_override`). Since 1.58.0.
   FILE_ACTION_GATEKEEPER_USER_OVERRIDE = 4;
+  // An item added to what starts by itself (`btm_launch_item_add`). Since 1.78.0.
+  FILE_ACTION_BTM_LAUNCH_ITEM_ADD = 5;
+}
+
+// A sign-in to this Mac over SSH, accepted or refused: an `openssh_login` message from
+// `eslogger`, as macOS's own SSH server gives it. It is counted among the file events
+// (`Evaluated.file_events`, `FileEvents`) and names no file. Since 1.79.0.
+message SshSignIn {
+  // As in ProgramStart.
+  optional int64 happened_at = 1;
+  optional uint32 happened_nanos = 2;
+  // Whether it was accepted, `success`.
+  bool accepted = 3;
+  // How it ended, `result_type`: for a refused one, why.
+  SshSignInResult result = 4;
+  // The account asked for, `username`. In a refused sign-in it is whatever the other side typed.
+  // Whole.
+  optional string account_text = 5;
+  // The account's user id, `uid`; absent where the event gives none.
+  optional int64 user_id = 6;
+  // Where it came from, `source_address`, as the event gives it, and what kind of address that
+  // is. Whole.
+  optional string source_address_text = 7;
+  SourceAddressType source_address_type = 8;
+  // The process that told of it, macOS's SSH session program, as `FileEvent.instigator`.
+  Process instigator = 9;
+}
+
+// How a sign-in over SSH ended, as `es_openssh_login_result_type_t` of Endpoint Security names
+// it. `UNSPECIFIED`, or a value the reader does not know, is not known; `accepted` still says
+// whether it was accepted. Since 1.79.0.
+enum SshSignInResult {
+  SSH_SIGN_IN_RESULT_UNSPECIFIED = 0;
+  SSH_SIGN_IN_RESULT_LOGIN_EXCEED_MAXTRIES = 1;
+  SSH_SIGN_IN_RESULT_LOGIN_ROOT_DENIED = 2;
+  SSH_SIGN_IN_RESULT_AUTH_SUCCESS = 3;
+  SSH_SIGN_IN_RESULT_AUTH_FAIL_NONE = 4;
+  SSH_SIGN_IN_RESULT_AUTH_FAIL_PASSWD = 5;
+  SSH_SIGN_IN_RESULT_AUTH_FAIL_KBDINT = 6;
+  SSH_SIGN_IN_RESULT_AUTH_FAIL_PUBKEY = 7;
+  SSH_SIGN_IN_RESULT_AUTH_FAIL_HOSTBASED = 8;
+  SSH_SIGN_IN_RESULT_AUTH_FAIL_GSSAPI = 9;
+  // No account has the name asked for.
+  SSH_SIGN_IN_RESULT_INVALID_USER = 10;
+}
+
+// The kind of a source address, as `es_address_type_t` of Endpoint Security names it.
+// `UNSPECIFIED`, or a value the reader does not know, is not known. Since 1.79.0.
+enum SourceAddressType {
+  SOURCE_ADDRESS_TYPE_UNSPECIFIED = 0;
+  // No address was available.
+  SOURCE_ADDRESS_TYPE_NONE = 1;
+  SOURCE_ADDRESS_TYPE_IPV4 = 2;
+  SOURCE_ADDRESS_TYPE_IPV6 = 3;
+  SOURCE_ADDRESS_TYPE_NAMED_SOCKET = 4;
+}
+
+// A connection of a process of this Mac, as a writer outside the core gives it
+// (`docs/event-level.md`), with the program start it joined. Since 1.80.0.
+message Connection {
+  // As in ProgramStart.
+  optional int64 happened_at = 1;
+  optional uint32 happened_nanos = 2;
+  ConnectionDirection direction = 3;
+  // The IP protocol number: 6 for TCP, 17 for UDP.
+  uint32 protocol = 4;
+  // The address and the port of the other side, the address in its canonical form without a
+  // scope. Whole.
+  string remote_address_text = 5;
+  uint32 remote_port = 6;
+  // The port on this Mac. Absent when the writer did not know it.
+  optional uint32 local_port = 7;
+  // The name the connection was asked for by. Absent when the system gave none, which says
+  // nothing of whether there was one. Whole.
+  optional string remote_name_text = 8;
+  // The process, from the program start with its pid and pid version. When no such start is in the
+  // log, `executable_text` is empty and only `pid`, `pid_version` and `instance` are given.
+  Process process = 9;
+  // The arguments of that start, as `ProgramStart.args_text` and `ProgramStart.cuts`.
+  repeated string args_text = 10;
+  repeated Cut cuts = 11;
+  // The program of that start's parent. Absent when not known. Whole.
+  optional string parent_executable_text = 12;
+  // The address on this Mac, in the same form. Absent when the writer did not know it. Whole.
+  optional string local_address_text = 13;
+}
+
+// Which side opened a connection. `UNSPECIFIED`, or a value the reader does not know, is not
+// known. Since 1.80.0.
+enum ConnectionDirection {
+  CONNECTION_DIRECTION_UNSPECIFIED = 0;
+  // The other side: it came in to this Mac.
+  CONNECTION_DIRECTION_IN = 1;
+  // The process on this Mac.
+  CONNECTION_DIRECTION_OUT = 2;
 }

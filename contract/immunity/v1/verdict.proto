@@ -16,7 +16,10 @@
 // verdict is about: the rule it names (the match's rule, or the rule of the finding it names) and
 // the thing that rule's findings are about on this Mac. A verdict about a finding and one about a
 // match of the same rule and thing go to the same finding; its rule, as the store keeps it, is
-// `verdict.suspicious:<that rule>`. Open, it stays open as more come; marked expected, it stays so
+// `verdict.suspicious:<that rule>`. For an item added to what starts by itself the thing is the
+// item, and for an accepted sign-in over SSH the account and the address it came from; when the core
+// no longer keeps the match, which one it was is not known, and the finding is
+// about this Mac. Open, it stays open as more come; marked expected, it stays so
 // until the mark ends; marked seen, the next `suspicious` verdict raises its next occurrence. The
 // core never clears it: only the person closes it. The person may answer it and the core's
 // finding of the same rule and thing with one command that names both, `immunity finding <id>

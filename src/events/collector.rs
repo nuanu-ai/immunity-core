@@ -9,10 +9,10 @@ use super::{
     REFUSED, RUNNING, SILENT, SILENT_AFTER, SWITCH_PLIST, SWITCH_TEMPLATE, TIDY_PLIST,
     TIDY_TEMPLATE,
 };
-use crate::event_log::FILE_KINDS;
 use crate::event_log::files::{
     self, COLLECTOR_PLIST, ESLOGGER_SAID, PLIST, SCRIPTS_SAID, head_of, tail, whole_line_from,
 };
+use crate::event_log::{CONNECTION_AT, FILE_KINDS};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -536,11 +536,14 @@ pub struct Looked {
     pub written: Option<i64>,
     pub collects: bool,
     /// Whether the collector's record as it is now establishes that each kind in `FILE_KINDS`
-    /// is collected, and why not when it does not.
-    pub(crate) kinds: [Result<(), crate::event_log::files::NotCollected>; FILE_KINDS.len()],
+    /// that is eslogger's is collected, and why not when it does not.
+    pub(crate) kinds: [Result<(), crate::event_log::files::NotCollected>; CONNECTION_AT],
     /// Whether a whole line waits past where the store says its file was read: a file the store
     /// holds no place for, or holds one for another generation of, from its start.
     pub waiting: bool,
+    /// The latest file is of a run of the collector no line was read of: whether connections are
+    /// collected in it is not known, and what the run before it said of them is over.
+    pub new_run: bool,
     /// How many files in the log folder are not the collector's.
     pub foreign: u64,
 }
@@ -605,6 +608,7 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
         collects,
         kinds,
         waiting,
+        new_run: (opened.files.last()).is_some_and(|f| left.last_run != Some(f.key.run)),
         foreign: opened.foreign,
     })))
 }

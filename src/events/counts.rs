@@ -9,8 +9,8 @@ use super::{
     DAY, FAILED, FAILING, FileKinds, HOUR, KEEP, KEEP_MATCHES, KIND, KIND_FILES, NOT_INSTALLED,
     PAUSED, READER, REFUSED, RUNNING,
 };
-use crate::event_log::FILE_KINDS;
 use crate::event_log::files::NotCollected;
+use crate::event_log::{CONNECTION_AT, FILE_KINDS};
 use crate::store::{Cause, Gap, Reading};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -703,6 +703,8 @@ fn kind_name(kind: crate::sigma::Kind) -> &'static str {
     match kind {
         crate::sigma::Kind::Process => "program_start",
         crate::sigma::Kind::File => "file_event",
+        // No line of a connection keeps one of them.
+        crate::sigma::Kind::Connection => "connection",
     }
 }
 
@@ -809,6 +811,7 @@ pub(super) fn left(tx: &Connection) -> rusqlite::Result<Left> {
             file_seq[k] = s.map(|s| s as u64);
         }
     }
+    let connected = collected(tx)?[CONNECTION_AT].clone();
     let pending: Option<i64> = tx
         .query_row("SELECT pending FROM event_marks WHERE id = 1", [], |r| {
             r.get(0)
@@ -818,6 +821,7 @@ pub(super) fn left(tx: &Connection) -> rusqlite::Result<Left> {
         files,
         last_seq: row.as_ref().and_then(|r| r.0).map(|s| s as u64),
         file_seq,
+        connected,
         last_run: row.as_ref().and_then(|r| r.1).map(|r| r as u64),
         counted: row.and_then(|r| r.2),
         arrivals: arrivals(tx)?,
