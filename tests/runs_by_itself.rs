@@ -1661,9 +1661,8 @@ fn the_status_says_no_way_not_read_is_in_projects_only_when_every_known_project_
 }
 
 /// The cells of the page's table of ways a project runs code by itself, as file and projects.
-fn ways_here(e: &Estate) -> Vec<(String, String)> {
-    let page = e.this_mac_page();
-    let section = section(&page, "ways-code-runs");
+fn ways_here(page: &str) -> Vec<(String, String)> {
+    let section = section(page, "ways-code-runs");
     let cell = |c: &str| c[c.find('>').unwrap() + 1..c.find("</td>").unwrap()].to_string();
     let row = |r: &str| {
         let cells: Vec<String> = r.split("<td").skip(1).map(cell).collect();
@@ -1677,27 +1676,45 @@ fn the_page_counts_no_project_as_holding_none_of_a_way_when_not_every_project_wa
     let e = Estate::new("ways-page");
     package(&e.checkout("dev/shop"), "");
     e.run_in(&e.home().join("missing"));
-    let page = e.this_mac_page();
-    let ways = section(&page, "ways-code-runs");
-    assert!(
-        ways.contains("the checkout walk could not open its root folder"),
-        "{ways}"
-    );
-    assert!(ways_here(&e).iter().all(|(_, n)| n != "0"));
-    // The places of the home folder do not rest on projects.
-    let home = section(&page, "home-code-runs");
-    assert!(!home.contains("Not every project"), "{home}");
+    let incomplete = e.this_mac_page();
+    let coverage = e.coverage(PRESENT_KIND);
+    let why = coverage.strip_prefix("partial|").unwrap();
+    assert!(!why.is_empty());
+    assert!(section(&incomplete, "ways-code-runs").contains(why));
+    let partial = ways_here(&incomplete);
     e.full();
     let page = e.this_mac_page();
-    assert!(!page.contains("Not every project"), "{page}");
-    let here = ways_here(&e);
+    assert_eq!(e.coverage(PRESENT_KIND), "full|");
+    assert!(!page.contains(why));
+    // The places of the home folder do not rest on projects.
+    assert_eq!(
+        section(&incomplete, "home-code-runs"),
+        section(&page, "home-code-runs")
+    );
+    let here = ways_here(&page);
+    // A missing row must not pass as an unknown count.
+    let files = |rows: &[(String, String)]| {
+        let mut names: Vec<_> = rows.iter().map(|(file, _)| file.clone()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(files(&partial), files(&here));
+    for (file, count) in partial {
+        assert!(
+            !count.trim().is_empty()
+                && !count.trim_start().starts_with(|c: char| c.is_ascii_digit()),
+            "{file}: {count}"
+        );
+    }
     assert!(here.contains(&("package.json".to_string(), "1".to_string())));
     assert!(here.contains(&(".mcp.json".to_string(), "0".to_string())));
 }
 
 /// What the page's table says of one way in projects here.
 fn way_here(e: &Estate, file: &str) -> String {
-    let here = ways_here(e).into_iter().find(|(f, _)| f == file);
+    let here = ways_here(&e.this_mac_page())
+        .into_iter()
+        .find(|(f, _)| f == file);
     here.unwrap().1
 }
 
