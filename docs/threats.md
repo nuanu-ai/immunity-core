@@ -158,8 +158,8 @@ Only malicious packages and exploited vulnerabilities raise findings. Every othe
 | Rule | Technique | Severity | Confidence | When raised |
 |---|---|---|---|---|
 | `lockfiles.malicious-package` | T1195.001 | critical | high | A malicious record (`MAL-` id or CWE-506) names the package |
-| `lockfiles.malicious-name-removed` | T1195.001 | high | low | Every malicious record for the package names only npm's placeholder version `0.0.1-security` |
-| `lockfiles.exploited-vulnerability` | none | critical | medium | A matching record is linked to the CISA KEV catalogue |
+| `lockfiles.malicious-name-removed` | T1195.001 | high | low | Every malicious record for the npm package names only npm's placeholder version `0.0.1-security` |
+| `lockfiles.exploited-vulnerability` | none | critical | medium | A matching record, or another feed's copy of it under the same id, is linked to the CISA KEV catalogue |
 
 - `lockfiles.exploited-vulnerability` tracks state: it stays open while the dependency matches, and clears only when a check proves the state ended (checkout gone, ecosystem lockfiles read in full without the package, or package present with current data and no `unknown` answer).
 - When a check cannot decide (partial lockfile reading, stale or failed feed data, or an `unknown` answer), the finding and the user's answer stay as they were.
