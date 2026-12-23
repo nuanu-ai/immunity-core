@@ -5,7 +5,7 @@ Immunity Core is one Rust binary, `immunity`, with SQLite compiled in, and an op
 ## The parts
 
 - Readers each inspect one source (launch agents, shell profiles, lockfiles, installed software, SSH config, the event log) and write assertions and coverage rows.
-- The store is one SQLite database in write-ahead mode (`store.db`, `store.db-wal`, `store.db-shm`) under `~/Library/Application Support/ai.nuanu.immunity.core/` by default, beside raw inputs, feeds and HTML pages.
+- The store is one SQLite database in write-ahead mode (`store.db`, `store.db-wal`, `store.db-shm`) under `~/Library/Application Support/ai.nuanu.immunity.core/` by default, beside raw inputs, unfinished downloads and HTML pages.
 - Rules and matchers read the store and write findings back. Built-in rules are Rust code (plus optional Sigma files in `rules/immunity/`); published rules run in `sigma-rust` (SigmaHQ unchanged; Elastic detection and behaviour rules translated to Sigma); matchers compare facts against OSV, CISA KEV and indicators.
 - Commands read the store and return one contract message as protobuf (`--proto`), JSON (`--json`), or text rendered from that message alone. Only `immunity servers`, `immunity view` and `immunity watch` print other forms.
 
@@ -141,7 +141,7 @@ Unreadable items and protected-folder links follow the same three cases: losing 
 
 New linked git worktrees compare against existing checkouts of the same repository: matching unchanged files log `same_as_sibling` without raising a finding. Because `.git` files are forgeable text, the relation is verified both ways (worktree `.git` -> `<git>/worktrees/<name>`, `gitdir` back to the worktree, `commondir` to a known checkout's git folder), excluding clones, copies, symlinks and submodules.
 
-Readers copy changed raw inputs beside the store, stripping secrets such as SSH keys and keeping reduced Homebrew and feed summaries. Stores carry a format version in `meta`. On open, published older formats (from format 11) and registered pre-release drafts migrate in place inside one transaction under the run lock, committing only when foreign keys pass and the schema matches `store::schema` exactly. Unknown, newer or damaged stores are refused unchanged ([reference.md](reference.md#updating-and-removing)).
+Readers copy changed raw inputs beside the store, stripping secrets such as SSH keys and reducing Homebrew's output to a summary. OSV archives are not kept once read. Stores carry a format version in `meta`. On open, published older formats (from format 11) and registered pre-release drafts migrate in place inside one transaction under the run lock, committing only when foreign keys pass and the schema matches `store::schema` exactly. Unknown, newer or damaged stores are refused unchanged ([reference.md](reference.md#updating-and-removing)).
 
 ## The journal
 

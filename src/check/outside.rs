@@ -113,6 +113,7 @@ pub(super) fn read_feeds(run: &Run, args: &Args, got: Vec<osv::Got>) -> Result<(
             #[cfg(debug_assertions)]
             args.test_gate.as_ref(),
         )?;
+        osv::remove_kept(run.home, feed);
     }
     Ok(())
 }

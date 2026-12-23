@@ -22,7 +22,7 @@ use crate::tools::{Failed, Run, Stream, StreamFailed};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
@@ -135,7 +135,7 @@ pub fn not_compared(ecosystem: &str, matched: bool) -> String {
     }
 }
 
-/// The folder next to the store where each feed's archive is kept.
+/// The folder next to the store for the downloads and the lock files of checks.
 pub const FOLDER: &str = "feeds";
 /// The most bytes the unpacked records of one archive may take: 391 MB for npm in 2026.
 pub const STREAM_CAP: u64 = 1024 * 1024 * 1024;
@@ -148,19 +148,13 @@ const LISTING_CAP: u64 = 64 * 1024 * 1024;
 /// What curl or bsdtar may say on stderr before it is cut.
 const SAID_CAP: u64 = 64 * 1024;
 
-/// The archive of a feed's latest reading that read it, relative to the store's folder. Only
-/// the latest is kept: an exception to keeping every changed copy of raw input, since npm's
-/// would be about 80 GB a year. Beside it, what that reading read, one line per record with
-/// `id`, `modified` and the SHA-256 of its text (`kept_lines`), also the latest only, since
-/// npm's is 23 MB: both are overwritten by the next reading that changes them, so nothing
-/// grows by the day. History is in the public sources behind OSV, which keep theirs.
-pub fn kept(feed: &Feed) -> String {
-    format!("{FOLDER}/{}.zip", feed.source)
-}
-
-/// The lines of what the latest reading of a feed read, relative to the store's folder.
-pub fn kept_lines(feed: &Feed) -> String {
-    format!("{FOLDER}/{}.records.txt", feed.source)
+/// Removes what earlier builds kept of a feed's latest reading and nothing reads: its archive
+/// and the lines of its records, about 300 MB across the feeds. One that is not there or cannot
+/// be removed fails nothing.
+pub fn remove_kept(home: &Path, feed: &Feed) {
+    for kept in ["zip", "records.txt", "records.txt.part"] {
+        let _ = std::fs::remove_file(home.join(FOLDER).join(format!("{}.{kept}", feed.source)));
+    }
 }
 
 /// The archive of a reading that failed, kept until a reading succeeds, so that the reason can
@@ -183,7 +177,6 @@ pub struct Prepared {
     counts: Option<Counts>,
     writes: Vec<(Record, bool)>,
     gone: Vec<String>,
-    lines_part: Option<PathBuf>,
 }
 
 /// What asking for a feed brought.
@@ -574,14 +567,13 @@ fn put_reading(
 /// The latest reading of a feed that read it or found it unchanged.
 fn last_good(tx: &Transaction, source: &str) -> rusqlite::Result<Option<Reading>> {
     tx.query_row(
-        "SELECT sha256, raw_path, entries FROM feed_reading
+        "SELECT sha256, entries FROM feed_reading
          WHERE source = ?1 AND outcome != 'failed' ORDER BY id DESC LIMIT 1",
         [source],
         |r| {
             Ok(Reading {
                 sha256: r.get(0)?,
-                raw_path: r.get(1)?,
-                entries: r.get::<_, Option<i64>>(2)?.map(|n| n as usize),
+                entries: r.get::<_, Option<i64>>(1)?.map(|n| n as usize),
                 ..Reading::default()
             })
         },
@@ -623,7 +615,6 @@ pub fn held(conn: &Connection, source: &str) -> rusqlite::Result<(usize, usize, 
 pub fn prepare_all(
     feeds: &mut [Got],
     store_path: &Path,
-    home: &Path,
     budget: usize,
     #[cfg(debug_assertions)] gate: Option<&crate::gate::Gate>,
 ) -> Result<(), String> {
@@ -668,7 +659,7 @@ pub fn prepare_all(
             }
             gate.note_gather(feed.source);
         }
-        *prepared = prepare_one(feed, path, home, (id, sha.as_deref()), held, &mut remaining);
+        *prepared = prepare_one(feed, path, (id, sha.as_deref()), held, &mut remaining);
     }
     Ok(())
 }
@@ -676,7 +667,6 @@ pub fn prepare_all(
 fn prepare_one(
     feed: &Feed,
     archive: &Path,
-    home: &Path,
     last_good: (i64, Option<&str>),
     mut held: HashMap<String, Held>,
     budget: &mut usize,
@@ -690,11 +680,10 @@ fn prepare_one(
             counts: None,
             writes: Vec::new(),
             gone: Vec::new(),
-            lines_part: None,
         });
     }
     let (mut writes, mut gone, mut kept_bytes, limit) = (Vec::new(), Vec::new(), 0usize, *budget);
-    let (mut counts, buf, spans) = scan_archive(
+    let mut counts = scan_archive(
         feed,
         archive,
         (STREAM_CAP, RECORD_CAP),
@@ -719,7 +708,6 @@ fn prepare_one(
         counts.gone += 1;
     }
     drop(held);
-    let part = write_lines_part(home, feed, &buf, &spans).ok()?;
     *budget -= kept_bytes;
     Some(Prepared {
         last_good_id,
@@ -727,29 +715,7 @@ fn prepare_one(
         counts: Some(counts),
         writes,
         gone,
-        lines_part: Some(part),
     })
-}
-
-fn write_lines_part(
-    home: &Path,
-    feed: &Feed,
-    buf: &[u8],
-    spans: &[(usize, usize)],
-) -> std::io::Result<PathBuf> {
-    let part = home.join(kept_lines(feed)).with_extension("txt.part");
-    std::fs::File::create(&part)
-        .and_then(|file| {
-            let mut out = std::io::BufWriter::new(file);
-            for &(start, end) in spans {
-                out.write_all(&buf[start..end])?;
-            }
-            out.flush()
-        })
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&part);
-        })?;
-    Ok(part)
 }
 
 fn finish_read(
@@ -779,7 +745,6 @@ fn finish_read(
             outcome: "read",
             etag,
             sha256: Some(sha),
-            raw_path: Some(kept(feed)),
             entries: Some(counts.records),
             ..Reading::default()
         },
@@ -787,7 +752,7 @@ fn finish_read(
 }
 
 /// Records what was got for a feed, in the run's transaction. A reading that failed changes
-/// no advisory. An archive read whole is kept, with its lines (see `kept`).
+/// no advisory. A downloaded archive that was read whole is removed.
 pub fn record(
     tx: &Transaction,
     run_id: &str,
@@ -865,11 +830,8 @@ pub fn record(
                     mark.execute(params![at, run_id, feed.source, id])?;
                 }
             }
-            std::fs::rename(&path, home.join(kept(feed)))?;
+            let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_file(&failed_path);
-            if let Some(part) = prepared.lines_part.as_deref() {
-                std::fs::rename(part, home.join(kept_lines(feed)))?;
-            }
             finish_read(tx, run_id, at, feed, etag, prepared.sha256.clone(), &counts)?;
             return Ok(());
         }
@@ -924,18 +886,11 @@ pub fn record(
             })?;
             Ok(())
         }
-        Ok((counts, buf, spans)) => {
-            let keep = home.join(kept(feed));
-            if downloaded || reread {
-                std::fs::rename(&path, &keep)?;
-            } else {
-                std::fs::create_dir_all(home.join(FOLDER))?;
-                std::fs::copy(&path, &keep)?;
+        Ok(counts) => {
+            if downloaded {
+                let _ = std::fs::remove_file(&path);
             }
             let _ = std::fs::remove_file(&failed_path);
-            // What was read, one line per record, in place of the one before.
-            let part = write_lines_part(home, feed, &buf, &spans)?;
-            std::fs::rename(&part, home.join(kept_lines(feed)))?;
             finish_read(tx, run_id, at, feed, etag, sha, &counts)?;
             Ok(())
         }
@@ -998,10 +953,8 @@ impl From<String> for Stop {
 }
 
 /// Reads every record of an archive into the advisories, inside a savepoint of the run's
-/// transaction, so that a reading that fails halfway writes nothing. Returns what it changed
-/// and the lines of what it read; a reason when the feed failed.
-type Ingested = (Counts, Vec<u8>, Vec<(usize, usize)>);
-
+/// transaction, so that a reading that fails halfway writes nothing. Returns what it changed;
+/// a reason when the feed failed.
 fn ingest(
     tx: &Transaction,
     run_id: &str,
@@ -1010,7 +963,7 @@ fn ingest(
     archive: &Path,
     stream_cap: u64,
     record_cap: usize,
-) -> rusqlite::Result<Result<Ingested, String>> {
+) -> rusqlite::Result<Result<Counts, String>> {
     tx.execute_batch("SAVEPOINT advisories")?;
     let done = write_all(tx, run_id, at, feed, archive, stream_cap, record_cap);
     match done {
@@ -1061,28 +1014,17 @@ fn scan_archive(
     (stream_cap, record_cap): (u64, usize),
     held: &mut HashMap<String, Held>,
     mut on_write: impl FnMut(Record, bool, usize) -> Result<(), Stop>,
-) -> Result<Ingested, Stop> {
+) -> Result<Counts, Stop> {
     let mut counts = Counts {
         first: held.is_empty(),
         ..Counts::default()
     };
-    let mut buf = Vec::new();
-    let mut spans = Vec::with_capacity(held.len());
     let mut left_out = 0;
     counts.records = each_record(archive, stream_cap, record_cap, |text, mut record| {
         if feed.ecosystem == "Go" && only_go_itself(&mut record) {
             left_out += 1;
             return Ok(());
         }
-        let start = buf.len();
-        let _ = writeln!(
-            &mut buf,
-            "{}\t{}\t{}",
-            record.id,
-            record.modified,
-            sha256::hex(text)
-        );
-        spans.push((start, buf.len()));
         let before = held.get_mut(&record.id).map(|h| {
             h.seen = true;
             &*h
@@ -1115,8 +1057,7 @@ fn scan_archive(
         // The first reading is the baseline: nothing in it is news.
         counts.new = 0;
     }
-    spans.sort_unstable_by(|&(a0, a1), &(b0, b1)| buf[a0..a1].cmp(&buf[b0..b1]));
-    Ok((counts, buf, spans))
+    Ok(counts)
 }
 
 fn write_all(
@@ -1127,10 +1068,10 @@ fn write_all(
     archive: &Path,
     stream_cap: u64,
     record_cap: usize,
-) -> Result<Ingested, Stop> {
+) -> Result<Counts, Stop> {
     let mut held = load_held(tx, feed.source)?;
     let mut writer = Writer::new(tx)?;
-    let (mut counts, buf, spans) = scan_archive(
+    let mut counts = scan_archive(
         feed,
         archive,
         (stream_cap, record_cap),
@@ -1152,7 +1093,7 @@ fn write_all(
         gone.execute(params![at, run_id, feed.source, id])?;
         counts.gone += 1;
     }
-    Ok((counts, buf, spans))
+    Ok(counts)
 }
 
 /// The statements that write advisories, prepared once for a reading.
