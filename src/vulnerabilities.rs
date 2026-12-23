@@ -847,20 +847,11 @@ pub struct Record {
     kind: String,
 }
 
-/// A record that affects a component.
-#[derive(Debug, PartialEq)]
-pub struct AffectedBy {
-    pub advisory: String,
-    pub kind: String,
-    pub ecosystem: &'static str,
-    /// The component's versions it affects.
-    pub versions: Vec<String>,
-}
-
 /// What a run's matching found, for the findings.
 pub struct Matched {
-    /// Per component with an affected entry, by the id it is read under: its affecting records.
-    pub affected: BTreeMap<String, Vec<AffectedBy>>,
+    /// Per component with an affected entry, by the id it is read under: its affecting records
+    /// with their kind, and whether they affect only npm's placeholder (`only_placeholder`).
+    pub affected: BTreeMap<String, Vec<(String, String, bool)>>,
     /// The checkouts and ecosystems whose lockfiles this run read in full (`lockfiles_for`).
     read: HashSet<(String, &'static str)>,
     /// The components those lockfiles hold for which this run has an answer `unknown` or data
@@ -1094,7 +1085,7 @@ pub fn match_all_at(
     // component follows its own entries, whatever the package's answer: with one that cannot be
     // told it is untold, even when another is affected, so a finding of another rule about it
     // stands.
-    let mut affected: BTreeMap<String, Vec<AffectedBy>> = BTreeMap::new();
+    let mut affected: BTreeMap<String, Vec<(String, String, bool)>> = BTreeMap::new();
     for c in &computed {
         let entries = &packages[&(c.checkout.clone(), c.ecosystem, c.package.clone())];
         // `answer_one` gives the entries in their order.
@@ -1109,15 +1100,11 @@ pub fn match_all_at(
         }
         for (component, (versions, unknown)) in of {
             if !versions.is_empty() {
-                affected
-                    .entry(component.to_string())
-                    .or_default()
-                    .push(AffectedBy {
-                        advisory: c.advisory.clone(),
-                        kind: c.kind.clone(),
-                        ecosystem: c.ecosystem,
-                        versions,
-                    });
+                affected.entry(component.to_string()).or_default().push((
+                    c.advisory.clone(),
+                    c.kind.clone(),
+                    only_placeholder(c.ecosystem, versions.iter()),
+                ));
             }
             if unknown {
                 untold.insert(component.to_string());
@@ -1785,10 +1772,7 @@ pub fn ended(
 /// Whether these releases of a package are only npm's placeholder for a name it removed as
 /// malicious: the name is the finding, not code that runs. In any other ecosystem the same
 /// version is a release like another.
-pub fn only_placeholder<'a>(
-    ecosystem: &str,
-    mut releases: impl Iterator<Item = &'a String>,
-) -> bool {
+fn only_placeholder<'a>(ecosystem: &str, mut releases: impl Iterator<Item = &'a String>) -> bool {
     ecosystem == "npm" && releases.all(|v| v == "0.0.1-security")
 }
 
@@ -2936,12 +2920,7 @@ pub(crate) mod tests {
             held,
             [(
                 &about,
-                &vec![AffectedBy {
-                    advisory: LEFT_PAD.to_string(),
-                    kind: "vulnerability".to_string(),
-                    ecosystem: "npm",
-                    versions: vec!["1.2.0".to_string()],
-                }]
+                &vec![(LEFT_PAD.to_string(), "vulnerability".to_string(), false)]
             )]
         );
         // What it says of the package is found from the answer, kept under the plain name.

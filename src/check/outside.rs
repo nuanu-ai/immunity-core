@@ -132,16 +132,14 @@ pub(super) fn match_dependencies(run: &Run) -> Result<(), Box<dyn Error>> {
     let mut held: BTreeMap<&str, Vec<(String, Vec<i64>)>> = BTreeMap::new();
     let mut rules: Vec<(&String, &str)> = Vec::new();
     for (component, records) in &matched.affected {
-        let malicious: Vec<_> = records.iter().filter(|r| r.kind == "malicious").collect();
+        let malicious: Vec<_> = records.iter().filter(|r| r.1 == "malicious").collect();
         let rule = if !malicious.is_empty() {
-            let placeholder = (malicious.iter())
-                .all(|r| vulnerabilities::only_placeholder(r.ecosystem, r.versions.iter()));
-            if placeholder {
+            if malicious.iter().all(|r| r.2) {
                 findings::MALICIOUS_NAME_REMOVED
             } else {
                 findings::MALICIOUS_PACKAGE
             }
-        } else if records.iter().any(|r| linked.contains(&r.advisory)) {
+        } else if records.iter().any(|r| linked.contains(&r.0)) {
             findings::EXPLOITED_VULNERABILITY
         } else {
             continue;
