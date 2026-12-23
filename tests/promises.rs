@@ -11130,7 +11130,7 @@ fn status_json_at(store: &Path, root: &Path) -> serde_json::Value {
 /// The causes that hold on every Mac: the limits of this version, which no reading of this Mac
 /// raises (`covered::LIMITS`), and the places not checked on this macOS while none is checked on
 /// any version.
-const EVERY_MAC: [&str; 10] = [
+const EVERY_MAC: [&str; 11] = [
     "autorun-not-checked-on-this-macos",
     "persistence-not-read",
     "closed-files-not-read",

@@ -147,7 +147,7 @@ pub const RUN_IN_TURN_NOT_READ: Cause = Cause {
 
 /// Each sentence of `status::CANNOT_JUDGE`, told for a person, one for one: the builder who
 /// closes a gap deletes the sentence and its line here, and the item goes with them.
-pub const LIMITS: [(&str, &Cause); 9] = [
+pub const LIMITS: [(&str, &Cause); 10] = [
     (crate::status::PERSISTENCE_UNREAD, &PERSISTENCE_NOT_READ),
     (status::CLOSED_FILES_UNREAD, &CLOSED_FILES_NOT_READ),
     (status::RUN_IN_TURN_UNREAD, &RUN_IN_TURN_NOT_READ),
