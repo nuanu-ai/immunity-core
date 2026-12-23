@@ -980,20 +980,12 @@ fn a_check_whose_store_is_replaced_after_start_ends_as_moved_and_writes_nothing_
     std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     let run_command = |extra: &[&str]| {
-        let mut c = s.cmd(&[
-            "run",
-            "--dscl",
-            common::DSCL,
-            "--crontab",
-            common::CRONTAB,
-            "--security",
-            common::SECURITY,
-            "--machine-name",
-            "mac",
-        ]);
+        let mut c = common::check_asking(env!("CARGO_BIN_EXE_immunity"), &s.dir);
         c.args(extra)
             .arg("--curl")
             .arg(&curl)
+            .arg("--store")
+            .arg(s.store())
             .arg("--system-root")
             .arg(s.sys())
             .arg("--checkouts-root")
@@ -1004,9 +996,6 @@ fn a_check_whose_store_is_replaced_after_start_ends_as_moved_and_writes_nothing_
             "--osv-npm-input",
             "--osv-pypi-input",
             "--osv-go-input",
-            "--tailscale",
-            "--sessions-root",
-            "--servers-input",
         ] {
             c.arg(flag).arg(&absent);
         }

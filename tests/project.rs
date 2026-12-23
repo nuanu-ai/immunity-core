@@ -59,41 +59,9 @@ impl Home {
     /// `immunity run` for the machine `mac`, with every outside source pointed at nothing, and
     /// these arguments after.
     fn run(&self, extra: &[&str]) {
-        let no = |name: &str| self.0.join(name);
         self.put("brew.json", r#"{"formulae": [], "casks": []}"#);
-        let out = self
-            .immunity()
-            .args([
-                "run",
-                "--dscl",
-                common::DSCL,
-                "--crontab",
-                common::CRONTAB,
-                "--security",
-                common::SECURITY,
-                "--machine-name",
-                "mac",
-                "--store",
-            ])
-            .arg(self.store())
-            .arg("--brew-input")
-            .arg(no("brew.json"))
-            .arg("--servers-input")
-            .arg(no("no-sweep"))
-            .arg("--tailscale")
-            .arg(no("no-tailscale"))
-            .arg("--threats-input")
-            .arg(no("no-catalogue"))
-            .arg("--osv-crates-input")
-            .arg(no("osv-crates.zip"))
-            .arg("--osv-npm-input")
-            .arg(no("osv-npm.zip"))
-            .arg("--osv-pypi-input")
-            .arg(no("osv-pypi.zip"))
-            .arg("--osv-go-input")
-            .arg(no("osv-go.zip"))
-            .arg("--system-root")
-            .arg(no("no-system"))
+        let out = common::check(env!("CARGO_BIN_EXE_immunity"), &self.0)
+            .env("HOME", &*self.0)
             .args(extra)
             .output()
             .unwrap();

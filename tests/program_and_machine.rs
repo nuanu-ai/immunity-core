@@ -110,40 +110,9 @@ impl Estate {
 
     /// `immunity run` for the machine `mac` on this estate alone.
     fn run(&self) {
-        let at = |name: &str| self.0.join(name);
-        let out = self
-            .immunity()
-            .args([
-                "run",
-                "--dscl",
-                common::DSCL,
-                "--crontab",
-                common::CRONTAB,
-                "--security",
-                common::SECURITY,
-                "--machine-name",
-                "mac",
-                "--store",
-            ])
-            .arg(self.store())
-            .arg("--system-root")
-            .arg(at("system"))
-            .arg("--brew-input")
-            .arg(at("brew.json"))
+        let out = common::check(env!("CARGO_BIN_EXE_immunity"), &self.0)
             .arg("--servers-input")
-            .arg(at("servers"))
-            .arg("--tailscale")
-            .arg(at("no-tailscale"))
-            .arg("--threats-input")
-            .arg(at("no-catalogue"))
-            .arg("--osv-crates-input")
-            .arg(at("osv-crates.zip"))
-            .arg("--osv-npm-input")
-            .arg(at("osv-npm.zip"))
-            .arg("--osv-pypi-input")
-            .arg(at("osv-pypi.zip"))
-            .arg("--osv-go-input")
-            .arg(at("osv-go.zip"))
+            .arg(self.0.join("servers"))
             .output()
             .unwrap();
         assert!(

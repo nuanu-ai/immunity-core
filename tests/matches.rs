@@ -169,49 +169,18 @@ impl Dir {
     /// A full run that reads nothing real but the event level under the temporary root. The
     /// core's own reading reads the log, and the store is made.
     fn run(&self) {
-        let absent = self.0.join("absent");
         std::fs::write(self.0.join("brew.json"), r#"{"formulae": [], "casks": []}"#).unwrap();
         std::fs::create_dir_all(self.0.join("home")).unwrap();
         std::fs::create_dir_all(self.store().parent().unwrap()).unwrap();
-        let (brew, root, home) = (self.0.join("brew.json"), self.root(), self.0.join("home"));
-        let out = self
-            .command(
-                &[
-                    "run",
-                    "--dscl",
-                    common::DSCL,
-                    "--crontab",
-                    common::CRONTAB,
-                    "--security",
-                    common::SECURITY,
-                    "--machine-name",
-                    "mac",
-                    "--tailscale",
-                    "absent",
-                    "--threats-input",
-                    "absent",
-                    "--osv-crates-input",
-                    "absent",
-                    "--osv-npm-input",
-                    "absent",
-                    "--osv-pypi-input",
-                    "absent",
-                    "--osv-go-input",
-                    "absent",
-                ],
-                &[
-                    "--brew-input".as_ref(),
-                    brew.as_os_str(),
-                    "--system-root".as_ref(),
-                    root.as_os_str(),
-                    "--servers-input".as_ref(),
-                    absent.as_os_str(),
-                    "--checkouts-root".as_ref(),
-                    home.as_os_str(),
-                    "--sessions-root".as_ref(),
-                    self.0.join("sessions").as_os_str(),
-                ],
-            )
+        let out = common::check(env!("CARGO_BIN_EXE_immunity"), &self.0)
+            .arg("--store")
+            .arg(self.store())
+            .arg("--system-root")
+            .arg(self.root())
+            .arg("--checkouts-root")
+            .arg(self.0.join("home"))
+            .arg("--sessions-root")
+            .arg(self.0.join("sessions"))
             .output()
             .unwrap();
         assert!(

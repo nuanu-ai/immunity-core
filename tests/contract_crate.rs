@@ -30,7 +30,7 @@ impl Estate {
             "immunity-contract-crate-{tag}-{}-{nanos}",
             std::process::id()
         ));
-        for dir in ["home", "system", "empty"] {
+        for dir in ["home", "system"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         std::fs::write(root.join("brew.json"), r#"{"formulae": [], "casks": []}"#).unwrap();
@@ -65,35 +65,11 @@ impl Estate {
 
     /// A full run, with every outside source pointed at nothing.
     fn run(&self) {
-        let (empty, none) = (self.0.join("empty"), self.0.join("none"));
-        let (system, brew, home) = (self.system(), self.0.join("brew.json"), self.home());
-        let mut args = vec![
-            "run",
-            "--dscl",
-            common::DSCL,
-            "--crontab",
-            common::CRONTAB,
-            "--security",
-            common::SECURITY,
-            "--machine-name",
-            "mac",
-        ];
-        for (flag, value) in [
-            ("--system-root", &system),
-            ("--brew-input", &brew),
-            ("--osv-crates-input", &none),
-            ("--osv-npm-input", &none),
-            ("--osv-pypi-input", &none),
-            ("--osv-go-input", &none),
-            ("--tailscale", &none),
-            ("--threats-input", &none),
-            ("--checkouts-root", &home),
-            ("--sessions-root", &empty),
-            ("--servers-input", &empty),
-        ] {
-            args.extend([flag, value.to_str().unwrap()]);
-        }
-        let out = self.immunity(&args);
+        let out = common::check(env!("CARGO_BIN_EXE_immunity"), &self.0)
+            .arg("--checkouts-root")
+            .arg(self.home())
+            .output()
+            .unwrap();
         assert!(
             out.status.success(),
             "{}",

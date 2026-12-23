@@ -83,7 +83,7 @@ impl Mac {
     fn new(tag: &str) -> Mac {
         let mut scratch = common::Scratch::new(&format!("contract-client-{tag}"));
         scratch.0 = std::fs::canonicalize(&scratch.0).unwrap();
-        for dir in ["home", "system", "empty"] {
+        for dir in ["home", "system"] {
             std::fs::create_dir_all(scratch.join(dir)).unwrap();
         }
         std::fs::write(
@@ -157,35 +157,11 @@ impl Mac {
 
     /// A full run, with every outside source pointed at nothing.
     fn run(&self) {
-        let (empty, none, home) = (self.path("empty"), self.path("none"), self.path("home"));
-        let (system, brew) = (self.path("system"), self.path("brew.json"));
-        let mut args = vec![
-            "run",
-            "--dscl",
-            common::DSCL,
-            "--crontab",
-            common::CRONTAB,
-            "--security",
-            common::SECURITY,
-            "--machine-name",
-            "mac",
-        ];
-        for (flag, value) in [
-            ("--system-root", &system),
-            ("--brew-input", &brew),
-            ("--osv-crates-input", &none),
-            ("--osv-npm-input", &none),
-            ("--osv-pypi-input", &none),
-            ("--osv-go-input", &none),
-            ("--tailscale", &none),
-            ("--threats-input", &none),
-            ("--checkouts-root", &home),
-            ("--sessions-root", &empty),
-            ("--servers-input", &empty),
-        ] {
-            args.extend([flag, value.to_str().unwrap()]);
-        }
-        let out = self.immunity(&args);
+        let out = common::check(env!("CARGO_BIN_EXE_immunity"), &self.0)
+            .arg("--checkouts-root")
+            .arg(self.path("home"))
+            .output()
+            .unwrap();
         assert!(
             out.status.success(),
             "{}",

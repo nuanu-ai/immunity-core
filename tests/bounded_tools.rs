@@ -304,42 +304,14 @@ fn immunity_cmd(home: &Path) -> Command {
 /// Runs `immunity run` with invented home, store and inputs, `--curl /usr/bin/false`, and the
 /// given `--brew` and `--tailscale` stand-in paths, bounded by `TEST_WAIT`.
 fn run_with_tools(dir: &Scratch, brew: &Path, tailscale: &Path) -> Output {
-    let store = dir.join("store.db");
-    let mut cmd = immunity_cmd(&dir.0);
-    cmd.args([
-        "run",
-        "--dscl",
-        common::DSCL,
-        "--crontab",
-        common::CRONTAB,
-        "--security",
-        common::SECURITY,
-        "--machine-name",
-        "invented-mac",
-        "--store",
-    ])
-    .arg(&store)
-    .args(["--curl", "/usr/bin/false"])
-    .arg("--brew")
-    .arg(brew)
-    .arg("--tailscale")
-    .arg(tailscale)
-    .arg("--servers-input")
-    .arg(dir.join("no-servers"))
-    .arg("--checkouts-root")
-    .arg(dir.join("no-checkouts"))
-    .arg("--threats-input")
-    .arg(dir.join("no-threats"))
-    .arg("--osv-crates-input")
-    .arg(dir.join("no-crates.zip"))
-    .arg("--osv-npm-input")
-    .arg(dir.join("no-npm.zip"))
-    .arg("--osv-pypi-input")
-    .arg(dir.join("no-pypi.zip"))
-    .arg("--osv-go-input")
-    .arg(dir.join("no-go.zip"))
-    .arg("--system-root")
-    .arg(dir.join("no-system"));
+    let mut cmd = common::check_asking(env!("CARGO_BIN_EXE_immunity"), &dir.0);
+    cmd.env("HOME", &dir.0)
+        .args(["--machine-name", "invented-mac", "--brew"])
+        .arg(brew)
+        .arg("--tailscale")
+        .arg(tailscale)
+        .arg("--checkouts-root")
+        .arg(dir.join("no-checkouts"));
     let out = run_bounded(&mut cmd, TEST_WAIT);
     assert!(
         out.status.success(),

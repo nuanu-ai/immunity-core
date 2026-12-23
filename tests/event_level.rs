@@ -189,39 +189,19 @@ impl Dir {
     /// A full run that reads nothing real but the event level under the temporary root, with
     /// no threat catalogue given: the caller gives one or a curl that fetches it.
     fn check(&self) -> Command {
-        let absent = self.0.join("absent");
         std::fs::write(self.0.join("brew.json"), r#"{"formulae": [], "casks": []}"#).unwrap();
         std::fs::create_dir_all(self.0.join("home")).unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_immunity"));
-        cmd.env("HOME", self.0.join("home"))
-            .current_dir(&self.0)
-            .args([
-                "run",
-                "--dscl",
-                common::DSCL,
-                "--crontab",
-                common::CRONTAB,
-                "--security",
-                common::SECURITY,
-                "--machine-name",
-                "mac",
-                "--store",
-            ])
+        let mut cmd = common::check_asking(env!("CARGO_BIN_EXE_immunity"), &self.0);
+        cmd.arg("--store")
             .arg(self.store())
-            .arg("--brew-input")
-            .arg(self.0.join("brew.json"))
-            .args(["--tailscale", "absent"])
-            .args(["--osv-crates-input", "absent", "--osv-npm-input", "absent"])
-            .args(["--osv-pypi-input", "absent"])
-            .args(["--osv-go-input", "absent"])
             .arg("--system-root")
             .arg(self.root())
-            .arg("--servers-input")
-            .arg(&absent)
             .arg("--checkouts-root")
             .arg(self.0.join("home"))
-            .arg("--sessions-root")
-            .arg(&absent);
+            .arg("--brew-input")
+            .arg(self.0.join("brew.json"))
+            .args(["--osv-crates-input", "absent", "--osv-npm-input", "absent"])
+            .args(["--osv-pypi-input", "absent", "--osv-go-input", "absent"]);
         cmd
     }
 
