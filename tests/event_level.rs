@@ -772,11 +772,11 @@ fn the_collector_makes_the_connections_pipe_and_records_without_it_when_somethin
     let writer = std::thread::spawn(move || {
         let holds = |text: &str, mut waiting: Box<dyn FnMut()>| {
             let begun = std::time::Instant::now();
-            while !(files(&logged).iter()).any(|f| {
-                std::fs::read_to_string(logged.join(f))
-                    .unwrap()
-                    .contains(text)
-            }) {
+            // tidy.sh's lock is a folder here while it runs, and a file may be gone since the
+            // listing: neither is the line waited for.
+            while !(files(&logged).iter())
+                .any(|f| std::fs::read_to_string(logged.join(f)).is_ok_and(|t| t.contains(text)))
+            {
                 assert!(begun.elapsed() < Duration::from_secs(20), "{text}");
                 waiting();
                 std::thread::sleep(Duration::from_millis(5));
