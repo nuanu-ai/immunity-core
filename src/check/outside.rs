@@ -133,15 +133,9 @@ pub(super) fn match_dependencies(run: &Run) -> Result<(), Box<dyn Error>> {
     let mut held: BTreeMap<&str, Vec<(String, Vec<i64>)>> = BTreeMap::new();
     let mut rules: Vec<(&String, &str)> = Vec::new();
     for (component, records) in &matched.affected {
-        let malicious: Vec<&(String, String, Vec<String>)> =
-            records.iter().filter(|r| r.1 == "malicious").collect();
+        let malicious: Vec<_> = records.iter().filter(|r| r.1 == "malicious").collect();
         let rule = if !malicious.is_empty() {
-            // npm's placeholder for a name it removed as malicious: the name is the finding,
-            // not code that runs.
-            let placeholder = malicious
-                .iter()
-                .all(|r| r.2.iter().all(|v| v == "0.0.1-security"));
-            if placeholder {
+            if malicious.iter().all(|r| r.2) {
                 findings::MALICIOUS_NAME_REMOVED
             } else {
                 findings::MALICIOUS_PACKAGE
