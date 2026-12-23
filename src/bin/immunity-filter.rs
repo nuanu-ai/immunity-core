@@ -1613,6 +1613,7 @@ mod tests {
             &["--sensor", "401", "--behind", "30"],
             &["--sensor", "401", "--bound", "1024", "--bound"],
             &["--sensor", "401", "--bound", "1024", "--connections"],
+            &["--sensor", "401", "--bound", "1024", "--behind", "/a.fifo"],
             &[],
         ] {
             assert_eq!(args_of(&args(refused)), None, "{refused:?}");

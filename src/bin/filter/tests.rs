@@ -136,6 +136,18 @@ fn a_connection_is_written_after_the_starts_before_it_though_it_came_first() {
 }
 
 #[test]
+fn a_connection_at_a_whole_second_waits_for_every_start_of_that_time() {
+    let connections = begun();
+    let line = connection(1, "2026-10-04T00:00:10Z", "");
+    connections.take(connection_line(line.as_bytes()));
+    let mut out = Vec::new();
+    connections.pass(instant("2026-10-04T00:00:10.000000Z").unwrap(), &mut out);
+    assert!(out.is_empty());
+    connections.pass(instant("2026-10-04T00:00:10.000001Z").unwrap(), &mut out);
+    assert_eq!(out, (line + "\n").as_bytes());
+}
+
+#[test]
 fn a_connection_held_so_long_is_written_with_the_next_line_and_never_while_the_sensor_is_silent() {
     // A sensor far behind passes its time too late. A silent one leaves the log not written
     // to, which is what tells that nothing is recorded.
@@ -224,19 +236,18 @@ fn let_go(connections: &Connections) -> Vec<String> {
 const LOST: &str = r#"{"schema_version":1,"event":{"connections_lost":{}}}"#;
 
 #[test]
-fn a_writer_that_comes_and_goes_ten_thousand_times_holds_two_lines_and_the_latest_is_written() {
+fn a_writer_that_comes_and_goes_without_end_holds_two_lines_and_the_next_connection_is_taken() {
     let connections = begun();
-    for _ in 0..10_000 {
+    // So often that these lines, were each still counted, would pass the bound of memory.
+    for _ in 0..100_000 {
         connections.session(&b"not of the form\n"[..]).unwrap();
     }
     assert_eq!(connections.held(), 2);
     connections.attached(Some(7));
-    let got = let_go(&connections);
-    assert_eq!(got[0], LOST);
-    assert_eq!(
-        got[1..],
-        [r#"{"schema_version":1,"event":{"connections":{"at":7,"attached":true}}}"#]
-    );
+    let line = connection(1, TIME, "");
+    connections.take(connection_line(line.as_bytes()));
+    let there = r#"{"schema_version":1,"event":{"connections":{"at":7,"attached":true}}}"#;
+    assert_eq!(let_go(&connections), [LOST, there, &line]);
 }
 
 #[test]
@@ -273,6 +284,26 @@ fn a_connection_let_go_at_the_bound_of_memory_is_told_as_lost_though_it_was_the_
     assert_eq!(got.len(), held);
     assert_eq!(got[held - 2], LOST);
     assert!(got[held - 1].ends_with(&came(false)));
+}
+
+#[test]
+fn the_room_of_connections_written_is_taken_again_and_no_more_than_that() {
+    let connections = begun();
+    let name = format!(r#","remote_name":"{}""#, "a".repeat(3_800));
+    let many = |time, bytes: usize| {
+        let line = connection(1, time, &name) + "\n";
+        let lines = line.repeat(bytes / line.len());
+        connections.lines(lines.as_bytes()).unwrap();
+    };
+    many("2026-10-04T00:00:01Z", 8 << 20);
+    many("2026-10-04T00:00:05Z", 9 << 20);
+    let mut out = Vec::new();
+    connections.pass("2026-10-04T00:00:03", &mut out);
+    assert!(out.len() > 7 << 20, "{}", out.len());
+    many("2026-10-04T00:00:05Z", 17 << 20);
+    let bytes: usize = let_go(&connections).iter().map(String::len).sum();
+    let bound = 16 << 20;
+    assert!((bound..bound + 8192).contains(&bytes), "{bytes}");
 }
 
 #[test]

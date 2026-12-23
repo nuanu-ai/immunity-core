@@ -876,14 +876,13 @@ pub(crate) fn rehydrate_start(
 ) -> Result<usize, String> {
     let s = match event {
         Evidence::Start(s) => s,
-        // A connection's row names the start it joined.
-        Evidence::File(f) if f.connection.is_some() => {
+        // Of these only a connection's row names a start, the one it joined.
+        Evidence::File(f) => {
             let Some((at, parent)) = parent.and_then(|p| Some((p.at.as_ref()?, &p.program))) else {
                 return Ok(0);
             };
             return crate::parents::rejoin(root, f, at, parent.clone());
         }
-        Evidence::File(_) => return Ok(0),
     };
     let mut len = 0;
     if let Some(p) = parent {

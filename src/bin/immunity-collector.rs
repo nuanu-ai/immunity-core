@@ -759,6 +759,22 @@ mod tests {
     }
 
     #[test]
+    fn connections_are_taken_only_by_a_pipe_no_one_else_can_reach() {
+        let dir = common::Scratch::new("pipe");
+        let owner = dir.metadata().unwrap().uid();
+        let pipe = connections(&dir, owner).unwrap();
+        assert_eq!(connections(&dir, owner).unwrap(), pipe);
+        for others in [0o620, 0o602] {
+            fs::set_permissions(&pipe, Permissions::from_mode(others)).unwrap();
+            assert!(connections(&dir, owner).is_err(), "{others:o}");
+        }
+        fs::remove_file(&pipe).unwrap();
+        fs::write(&pipe, "").unwrap();
+        fs::set_permissions(&pipe, Permissions::from_mode(0o600)).unwrap();
+        assert!(connections(&dir, owner).is_err());
+    }
+
+    #[test]
     fn a_restart_in_the_same_second_skips_a_run_with_only_a_later_segment_left() {
         let dir = common::Scratch::new("restart");
         let at = 1_709_251_198;
