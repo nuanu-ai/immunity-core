@@ -10,6 +10,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 - A finding names the tool that reads its place and runs what it says, such as `Codex` for `~/.codex/config.toml`: `tool` in `immunity findings` and `immunity finding`, and in their text. It is absent for a place no tool is known to run code from, as a shell profile or a startup item. Contract 1.82.0.
 
+### Changed
+
+- A new entry in the administrators' group, a change of root's sign-in settings and an account hidden from the login window are urgent: `accounts.administrator`, `accounts.root` and `accounts.hidden` are of high severity and now medium confidence, where they were low. A finding takes its levels from the rule of the build that shows it, so an open finding of these three becomes urgent with the update.
+
 ### Fixed
 
 - A Homebrew keg or a global npm package whose files only changed owner or mode no longer raises `integrity.package-files`: a file counts as changed when what it holds changed, told by a checksum, or when it begins to run as its owner or group. The first check after the update reads every file of them once. Contract 1.82.1, comments alone.

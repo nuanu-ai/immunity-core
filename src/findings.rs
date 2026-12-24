@@ -547,10 +547,10 @@ fn hidden_account() -> Rule {
         kind: accounts::HIDDEN_NOW,
         // Hide Artifacts: Hidden Users.
         technique: Some("T1564.002"),
-        // As the sudo policy: some management tools hide the accounts they use, so how sure
-        // stays low.
+        // Some management tools hide the accounts they use, and a person's own Mac seldom has
+        // one: an account hidden there is rare enough to be told at once.
         severity: "high",
-        confidence: "low",
+        confidence: "medium",
         finds: "event",
         words: Words::fixed(
             "An account on this Mac is now hidden from the login window, so it is not shown where people sign in.",
@@ -568,8 +568,10 @@ fn new_administrator() -> Rule {
         kind: accounts::ADMINISTRATOR_NEW,
         // Valid Accounts: Local Accounts, here given the administrator's rights.
         technique: Some("T1078.003"),
+        // Told at once: on one person's Mac a new administrator almost never comes from
+        // ordinary work, and taking the rights away is one step.
         severity: "high",
-        confidence: "low",
+        confidence: "medium",
         finds: "event",
         words: Words::fixed(
             "An entry was added to the administrators' group of this Mac, which can change anything on it.",
@@ -587,8 +589,9 @@ fn root_sign_in() -> Rule {
         kind: accounts::ROOT_CHANGED,
         // Valid Accounts: Local Accounts, the one with full control.
         technique: Some("T1078.003"),
+        // Told at once, as a new administrator is: root is off until someone turns it on.
         severity: "high",
-        confidence: "low",
+        confidence: "medium",
         finds: "event",
         words: Words::fixed(
             "The settings that decide whether someone can sign in as root, the account with full control of this Mac, changed.",
