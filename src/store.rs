@@ -59,10 +59,11 @@ const PROGRESS_OPS: std::ffi::c_int = 1_000;
 fn connect(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
     let mut conn = Connection::open_with_flags(path, flags)?;
     // On macOS `fsync` hands the data to the drive and does not wait for it to be written, so
-    // a Mac that loses power can keep the file's pages of a copy of the log while the log is
-    // already cut: a store SQLite calls malformed. With this the syncs around such a copy ask
-    // the drive to write (`F_FULLFSYNC`), which is SQLite's own answer for macOS. A commit is
-    // still synced the ordinary way: what a power cut can then lose is the last commits, whole.
+    // after a power cut the file can be without the pages a checkpoint copied into it while
+    // the log is already cut: a store SQLite calls malformed. With this the syncs of a
+    // checkpoint ask the drive to write (`F_FULLFSYNC`), as macOS's own SQLite does by default.
+    // A commit is still synced the ordinary way: what a power cut can then lose is the last
+    // commits, whole.
     conn.pragma_update(None, "checkpoint_fullfsync", true)?;
     if crate::progress::here() {
         conn.progress_handler(
