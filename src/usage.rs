@@ -256,7 +256,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "history",
-        purpose: "what the tree of one process did",
+        purpose: "what the tree of one process did, or who created or renamed a path",
         forms: &[
             &[
                 "immunity history",
@@ -271,11 +271,19 @@ pub const COMMANDS: &[Command] = &[
                 "[--system-root <dir>]",
                 "[--json | --proto]",
             ],
+            &[
+                "immunity history",
+                "--path <path>",
+                "[--system-root <dir>]",
+                "[--json | --proto]",
+            ],
         ],
         about: "Reads the event log on disk without opening the store. Lists every recorded \
                 image of the process, its ancestors nearest first, and in log order every \
                 descendant start and file event of its tree within one unbroken collector \
-                segment, with any gaps inside what was read.",
+                segment, with any gaps inside what was read. With --path, an absolute path, \
+                with or without /private before /etc, /tmp and /var, lists the latest file \
+                events about it or beneath it, each with the process that did it.",
         note: "",
     },
     Command {
@@ -801,6 +809,7 @@ const VALUES: &[(&str, &str)] = &[
     ("--instance", "<word>"),
     ("--pid", "<n>"),
     ("--started", "<microseconds>"),
+    ("--path", "<path>"),
     ("--launchctl", "<path>"),
     ("--home", "<dir>"),
     ("--refused", "<outcome>"),
@@ -1120,6 +1129,7 @@ fn right_form(op: &str, args: &[String], said: &str) -> (String, Pasted) {
         "--instance",
         "--pid",
         "--started",
+        "--path",
         "--via",
         "--sample-every",
         "--events-every",
@@ -1696,7 +1706,7 @@ mod tests {
                     ("owner", "--reason") => vec!["example", "retired"],
                     ("owner", "--via") => vec!["example", "withdraw"],
                     ("verdict", f) if !matches!(f, "--json" | "--proto") => vec!["--json"],
-                    ("history", "--instance") => Vec::new(),
+                    ("history", "--instance" | "--path") => Vec::new(),
                     ("history", "--pid") => vec!["--started", "1791072001000000"],
                     ("history", "--started") => vec!["--pid", "42"],
                     ("history", _) => vec!["--instance", "p00000000000000000000000000000000"],

@@ -1273,3 +1273,266 @@ fn loss_just_before_the_line_that_reaches_the_limit_is_in_gaps() {
     assert_eq!(as_json(&h)["gaps"], json!(["program_starts_lost"]));
     assert_eq!(h.events.len(), 2);
 }
+
+fn args_path(root: &Path, path: &str) -> HistoryArgs {
+    HistoryArgs {
+        target: Target::Path(path.to_string()),
+        system_root: root.to_path_buf(),
+        form: answer::Form::Json,
+    }
+}
+
+fn listed_paths(h: &v1::History) -> Vec<String> {
+    event_tags(h).into_iter().map(|(_, path)| path).collect()
+}
+
+const HOOK: &str = "/Users/example/dev/tool/.git/hooks/pre-commit";
+
+#[test]
+fn who_created_changed_and_renamed_a_file_is_listed_with_its_actor_and_no_other_file_is() {
+    let log = Log::new("path-actors");
+    let changed = format!(
+        r#"{{"schema_version":1,"seq_num":1,"time":"{T3}","process":{{"executable":{{"path":"/usr/bin/xattr"}},"audit_token":{{"pid":502,"pidversion":302,"euid":501}},"start_time":"{T1}"}},"event":{{"deleteextattr":{{"target":"{HOOK}","extattr":"com.apple.quarantine"}}}}}}"#
+    );
+    log.write(
+        F1,
+        &[
+            exec(1, 500, 300, "/bin/sh").line(),
+            file_create(1, 500, Some(300), "/bin/sh", HOOK),
+            file_create(2, 500, Some(300), "/bin/sh", "/Users/example/other"),
+            file_rename(1, 501, 301, "/bin/mv", "/Users/example/new", HOOK),
+            changed,
+        ],
+    );
+    let h = read(&args_path(&log.root, HOOK), NOW).unwrap();
+    let j = as_json(&h);
+    let who: Vec<_> = (j["events"].as_array().unwrap().iter())
+        .map(|e| {
+            let e = &e["file_event"];
+            assert_eq!(e["path_text"], HOOK);
+            (e["action"].clone(), e["instigator"]["instance"].clone())
+        })
+        .collect();
+    let by = |pid, version| json!(instance(Some(RUN1), Some(pid), Some(version)).unwrap());
+    assert_eq!(
+        who,
+        [
+            (json!("create"), by(500, 300)),
+            (json!("rename"), by(501, 301)),
+            (json!("deleteextattr"), by(502, 302)),
+        ]
+    );
+    assert_eq!(j["gaps"], json!([]));
+    assert_eq!(j["cut"], Value::Null);
+    assert_eq!(j["empty_reason"], Value::Null);
+    assert_eq!((&j["process"], &j["ancestors"]), (&json!([]), &json!([])));
+}
+
+#[test]
+fn a_file_beneath_a_named_folder_is_listed_and_one_that_shares_only_letters_is_not() {
+    let log = Log::new("path-beneath");
+    log.write(
+        F1,
+        &[
+            file_create(1, 500, Some(300), "/bin/sh", "/a/b/c/d"),
+            file_create(2, 500, Some(300), "/bin/sh", "/a/bc"),
+            file_create(3, 500, Some(300), "/bin/sh", "/x/a/b"),
+        ],
+    );
+    for asked in ["/a/b", "/a/b/"] {
+        let h = read(&args_path(&log.root, asked), NOW).unwrap();
+        assert_eq!(listed_paths(&h), ["/a/b/c/d"], "{asked}");
+    }
+    let all = read(&args_path(&log.root, "/"), NOW).unwrap();
+    assert_eq!(all.events.len(), 3);
+}
+
+#[test]
+fn a_path_through_a_link_every_mac_has_finds_what_the_log_holds_under_private_and_back() {
+    let log = Log::new("path-private");
+    let create = |seq, path| file_create(seq, 500, Some(300), "/bin/sh", path);
+    log.write(
+        F1,
+        &[
+            create(1, "/private/etc/crontab"),
+            create(2, "/private/etcetera/crontab"),
+            create(3, "/var/at/tabs/example"),
+            file_rename(1, 501, 301, "/bin/mv", "/private/tmp/new", "/a/b"),
+            create(4, "/private/other/x"),
+        ],
+    );
+    let cases: [(&str, &[&str]); 9] = [
+        ("/etc/crontab", &["/private/etc/crontab"]),
+        ("/private/etc/crontab", &["/private/etc/crontab"]),
+        ("/etc", &["/private/etc/crontab"]),
+        ("/private/etc", &["/private/etc/crontab"]),
+        ("/private/var/at/tabs", &["/var/at/tabs/example"]),
+        ("/tmp/new", &["/a/b"]),
+        ("/etcetera", &[]),
+        ("/other", &[]),
+        (
+            "/private",
+            &[
+                "/private/etc/crontab",
+                "/private/etcetera/crontab",
+                "/a/b",
+                "/private/other/x",
+            ],
+        ),
+    ];
+    for (asked, listed) in cases {
+        let h = read(&args_path(&log.root, asked), NOW).unwrap();
+        assert_eq!(listed_paths(&h), listed, "{asked}");
+    }
+}
+
+#[test]
+fn a_rename_is_listed_by_its_source_and_by_its_destination() {
+    let log = Log::new("path-rename");
+    log.write(
+        F1,
+        &[file_rename(1, 501, 301, "/bin/mv", "/a/from", "/b/to")],
+    );
+    for asked in ["/a/from", "/b/to", "/a"] {
+        let h = read(&args_path(&log.root, asked), NOW).unwrap();
+        assert_eq!(listed_paths(&h), ["/b/to"], "{asked}");
+    }
+}
+
+#[test]
+fn a_path_the_log_does_not_hold_says_so_beside_what_may_have_been_missed() {
+    let log = Log::new("path-absent");
+    log.write(F1, &[file_create(1, 500, Some(300), "/bin/sh", "/a/b")]);
+    let j = as_json(&read(&args_path(&log.root, "/a/c"), NOW).unwrap());
+    assert_eq!(j["empty_reason"], "path_not_in_log");
+    assert_eq!((&j["events"], &j["gaps"]), (&json!([]), &json!([])));
+
+    std::fs::write(
+        log.root.join(files::COLLECTS),
+        r#"["/usr/bin/eslogger","exec"]"#,
+    )
+    .unwrap();
+    let j = as_json(&read(&args_path(&log.root, "/a/c"), NOW).unwrap());
+    assert_eq!(j["empty_reason"], "path_not_in_log");
+    assert_eq!(j["gaps"], json!(["file_events_not_collected"]));
+
+    // Time running out is no answer that the log holds nothing.
+    let args = args_path(&log.root, "/a/c");
+    let within = Some(Duration::ZERO);
+    let h = read_with(&args, NOW, 100, matches::BYTES, within).unwrap();
+    assert_eq!(as_json(&h)["empty_reason"], "not_read_in_time");
+}
+
+#[test]
+fn an_answer_about_a_path_cut_by_a_limit_keeps_the_latest_events_in_log_order() {
+    let log = Log::new("path-latest");
+    let create = |seq| {
+        let path = format!("/a/{seq}");
+        file_create(seq, 500, Some(300), "/bin/sh", &path)
+    };
+    log.write(F1, &[create(1), create(2)]);
+    log.write(F2, &[create(3), create(4), create(5)]);
+    log.write(F3, &[create(6)]);
+    let (args, line) = (args_path(&log.root, "/a"), create(1).len() + 1);
+    let cases = [
+        (
+            3,
+            matches::BYTES,
+            vec!["/a/4", "/a/5", "/a/6"],
+            json!("limit"),
+        ),
+        // The line that reaches the limit of bytes is still listed.
+        (100, line + 1, vec!["/a/5", "/a/6"], json!("limit")),
+        (100, 2 * line, vec!["/a/5", "/a/6"], json!("limit")),
+        (
+            4,
+            matches::BYTES,
+            vec!["/a/3", "/a/4", "/a/5", "/a/6"],
+            json!("limit"),
+        ),
+        (
+            6,
+            matches::BYTES,
+            vec!["/a/1", "/a/2", "/a/3", "/a/4", "/a/5", "/a/6"],
+            Value::Null,
+        ),
+    ];
+    for (limit, bytes, listed, cut) in cases {
+        let h = read_with(&args, NOW, limit, bytes, None).unwrap();
+        assert_eq!(listed_paths(&h), listed, "{limit} {bytes}");
+        assert_eq!(as_json(&h)["cut"], cut, "{limit} {bytes}");
+        assert_eq!(as_json(&h)["gaps"], json!([]));
+    }
+}
+
+#[test]
+fn losses_anywhere_in_the_log_read_are_in_the_gaps_of_an_answer_about_a_path() {
+    let create = |seq| file_create(seq, 500, Some(300), "/bin/sh", "/a/b");
+    let marker = || r#"{"unreadable":true}"#.to_string();
+    let gaps = |tag: &str, written: &[(&str, Vec<String>)]| {
+        let log = Log::new(tag);
+        for (name, lines) in written {
+            log.write(name, lines);
+        }
+        as_json(&read(&args_path(&log.root, "/a/b"), NOW).unwrap())["gaps"].clone()
+    };
+    let lost = json!(["file_events_lost"]);
+    assert_eq!(gaps("path-lost", &[(F1, vec![create(1), create(3)])]), lost);
+    let across = [(F1, vec![create(1)]), (F2, vec![create(3)])];
+    assert_eq!(gaps("path-lost-across", &across), lost);
+    // The marker stands for the event missing.
+    let marked = [(F1, vec![create(1), marker()]), (F2, vec![create(3)])];
+    assert_eq!(gaps("path-marked", &marked), json!(["lines_not_read"]));
+    let more = [(F1, vec![create(1), marker()]), (F2, vec![create(4)])];
+    assert_eq!(
+        gaps("path-marked-lost", &more),
+        json!(["file_events_lost", "lines_not_read"])
+    );
+    let restarted = json!(["collector_restarted"]);
+    let runs = [(F1, vec![create(7)]), (RUN2_F1, vec![create(9)])];
+    assert_eq!(gaps("path-runs", &runs), restarted);
+    let fell = [(F1, vec![create(7), create(1), create(2)])];
+    assert_eq!(gaps("path-fell", &fell), restarted);
+}
+
+#[test]
+fn an_answer_about_a_path_names_a_log_file_removed_only_after_the_first_one_read() {
+    let log = Log::new("path-removed");
+    let note = |name: &str| {
+        let notes = log.root.join(files::LOG).join(files::REMOVED);
+        std::fs::write(notes, format!("1791072000 {name} 100 cap\n")).unwrap();
+        as_json(&read(&args_path(&log.root, "/a/b"), NOW).unwrap())["gaps"].clone()
+    };
+    log.write(F2, &[file_create(1, 500, Some(300), "/bin/sh", "/a/b")]);
+    assert_eq!(note(F1), json!([]));
+    assert_eq!(note(F3), json!(["log_files_removed"]));
+}
+
+#[test]
+fn an_event_split_across_two_log_files_is_listed_once_for_its_path() {
+    let log = Log::new("path-split");
+    let line = file_create(1, 500, Some(300), "/bin/sh", "/a/b");
+    let next = file_create(2, 500, Some(300), "/bin/sh", "/a/c");
+    let (head, tail) = line.split_at(line.len() / 2);
+    log.write_raw(F1, head);
+    log.write_raw(F2, &format!("{tail}\n{next}\n"));
+    let h = read(&args_path(&log.root, "/a"), NOW).unwrap();
+    assert_eq!(listed_paths(&h), ["/a/b", "/a/c"]);
+    assert_eq!(as_json(&h)["gaps"], json!([]));
+}
+
+#[test]
+fn a_path_beside_a_process_or_not_absolute_is_a_misuse() {
+    let target = |words: &[&str]| {
+        let words = words.iter().map(|w| (*w).to_string());
+        parse(words, &mut answer::Options::default()).map(|a| a.target)
+    };
+    assert_eq!(
+        target(&["--path", "/a/b"]),
+        Ok(Target::Path("/a/b".to_string()))
+    );
+    assert!(target(&["--path", "/a/b", "--instance", "p0"]).is_err());
+    assert!(target(&["--path", "/a/b", "--pid", "4", "--started", "1"]).is_err());
+    assert!(target(&["--path", "a/b"]).is_err());
+    assert!(target(&["--path", "~/b"]).is_err());
+}

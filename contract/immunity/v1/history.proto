@@ -1,7 +1,7 @@
-// The process tree of one process: the answer to `immunity history`. Version 1 of the contract
-// between the core and a program that runs it. How a message is printed and read, and the
-// conventions for text, references, times and changes, are in `common.proto`; the events are in
-// `event.proto`, and `AncestorsCause` is in `findings.proto`.
+// The process tree of one process, or the file events about one path: the answer to `immunity
+// history`. Version 1 of the contract between the core and a program that runs it. How a message
+// is printed and read, and the conventions for text, references, times and changes, are in
+// `common.proto`; the events are in `event.proto`, and `AncestorsCause` is in `findings.proto`.
 //
 // `immunity history` reads the event log on disk without opening the store. Given one process (by
 // `Process.instance`, or by its pid and start time in microseconds), it returns every recorded
@@ -14,8 +14,18 @@
 // is in the tree, every `exec` in place of a member, and for each member that joined by its parent
 // the image its start names as instigator, so file events a forked child did before its first
 // `exec` are included); the second reads every line from the first image to where the first ended
-// and lists descendant starts and in-tree file events in log order. Records never cross a restart of the collector. Where something inside what was read is
-// known to be lost or could not be placed, `gaps` names why and no counts are given.
+// and lists descendant starts and in-tree file events in log order. Records never cross a restart
+// of the collector. Where something inside what was read is known to be lost or could not be
+// placed, `gaps` names why and no counts are given.
+//
+// Given a path (`--path`), it returns in `events` every recorded file event about that path or
+// about something beneath it, in log order, each with the process that did it; a rename counts by
+// either of its two paths. `process` and `ancestors` are empty: the tree of an event's process is
+// asked for by its `Process.instance`. The path is absolute and compared as text with what the log
+// holds, no case folded and no link followed but those every Mac has: `/etc`, `/tmp` and `/var`
+// stand for `/private/etc`, `/private/tmp` and `/private/var`, either way round. The whole log is
+// read, across restarts of the collector and newest file first, so an answer that is cut holds the
+// latest events.
 //
 // Values that will be added. A reader meets values of `HistoryGap`, `HistoryCut`, `HistoryEmpty`,
 // `AncestorsCause`, and those `event.proto` names, that it does not know: the core adds them
@@ -48,32 +58,36 @@ message History {
   int64 answered_at = 2;
   // The process asked about, with every image it had from its first recorded image up to the end
   // of this answer, in log order. Each entry is a `ProgramStart` as the log gives it, with
-  // secrets cut from arguments. Empty when `empty_reason` is set.
+  // secrets cut from arguments. Empty when `empty_reason` is set and for `--path`.
   repeated ProgramStart process = 3;
   // The process's ancestors, nearest first, each a `ProgramStart` with secrets cut from arguments
   // and `Process.instance` set so that an ancestor's own history can be asked for. Empty when none
-  // was found or when `empty_reason` is set; `ancestors_cause` tells those apart.
+  // was found or when `empty_reason` is set, which `ancestors_cause` tells apart, and for `--path`.
   repeated ProgramStart ancestors = 4;
   // Why `ancestors` ends where it ends, or why no chain is given. Present whenever the process
-  // was found; absent when `empty_reason` is set.
+  // was found; absent when `empty_reason` is set and for `--path`.
   optional AncestorsCause ancestors_cause = 5;
   // The events of the process's tree from its first recorded image, in the order of the log: each
   // either a descendant's `ProgramStart` or a `FileEvent`, or since 1.79.0 an
-  // `SshSignIn`, whose actor is in the tree.
+  // `SshSignIn`, whose actor is in the tree. For `--path`, the `FileEvent`s about the path or
+  // something beneath it.
   repeated Event events = 6;
   // Reasons something inside what was read — from the process's first recorded image to the last
-  // line the second pass read — is known to be lost or could not be placed. Empty when none holds
-  // (and when `empty_reason` is set); an empty list does not mean the answer is all the tree did.
+  // line the second pass read — is known to be lost or could not be placed. For `--path`, what
+  // was read is every log file from the earliest one read to its end. Empty when none holds, and
+  // when `empty_reason` is set to any value but `PATH_NOT_IN_LOG`, beside which it says what may
+  // have been missed; an empty list does not mean the answer is all the tree did.
   // Any value in this list — including `UNSPECIFIED` or a value the reader does not know — means
   // something inside what was read is known to be missing or unplaced.
   repeated HistoryGap gaps = 7;
-  // Why the answer stopped before the end of the collector's segment. Absent when the answer
-  // reached the end of the segment or when `empty_reason` is set. A reader who wants more of a
+  // Why the answer stopped before the end of the collector's segment, or for `--path` before the
+  // earliest log file: events earlier than those listed may be left out, and none later. Absent
+  // when the answer reached that end or when `empty_reason` is set. A reader who wants more of a
   // large tree asks for the history of one of the descendants listed, by its `Process.instance`.
   // One process whose own events pass the limit cannot be read past it.
   optional HistoryCut cut = 8;
-  // Why nothing is listed when the process could not be read from the event log. Absent when the
-  // process was found, even when `events` is empty.
+  // Why nothing is listed when the process, or an event about the path, could not be read from the
+  // event log. Absent when the process was found, even when `events` is empty.
   optional HistoryEmpty empty_reason = 9;
 }
 
@@ -86,7 +100,8 @@ enum HistoryGap {
   // recorded image and the last line the second pass read.
   HISTORY_GAP_PROGRAM_STARTS_LOST = 1;
   // A gap in the sequence numbers of file events (`seq_num`) of one kind between the process's
-  // first recorded image and the last line the second pass read.
+  // first recorded image and the last line the second pass read, or for `--path` anywhere in what
+  // was read.
   HISTORY_GAP_FILE_EVENTS_LOST = 2;
   // One or more lines could not be read: malformed JSON, a line longer than the reader keeps, a
   // filter marker, a trailing fragment at the end of a finished file, or a file event that the
@@ -98,7 +113,8 @@ enum HistoryGap {
   // known, so earlier images, children or file events of the process may be missing.
   HISTORY_GAP_LOG_BEGINS_AFTER_START = 4;
   // The reading stopped at a restart of the collector (a new filter run or a fall in sequence
-  // numbers of program starts or file events), past which nothing is joined.
+  // numbers of program starts or file events), past which nothing is joined. For `--path` the
+  // reading goes on across the restart, and what was done while nothing was recorded is missing.
   HISTORY_GAP_COLLECTOR_RESTARTED = 5;
   // Earlier images of this process before the first image returned are not known: its predecessor
   // image is absent from the segment and could have been an earlier `exec`.
@@ -116,8 +132,8 @@ enum HistoryGap {
   HISTORY_GAP_LOG_FILES_REMOVED = 9;
 }
 
-// Why an answer of `immunity history` stopped before the end of the collector's segment. A reader
-// who wants more of a large tree asks for the history of one of the descendants listed, by its
+// Why an answer of `immunity history` stopped before the end of what it reads. A reader who
+// wants more of a large tree asks for the history of one of the descendants listed, by its
 // `Process.instance`; one process whose own events pass the limit cannot be read past it. Values
 // are added within version 1; `UNSPECIFIED`, or a value the reader does not know, is read as cut
 // for a reason the reader cannot judge. Since 1.66.0.
@@ -135,9 +151,9 @@ enum HistoryCut {
   HISTORY_CUT_TIME_LIMIT = 2;
 }
 
-// Why `immunity history` could not read the process from the event log. Values are added within
-// version 1; `UNSPECIFIED`, or a value the reader does not know, is read as not read for a reason
-// the reader cannot judge. Since 1.66.0.
+// Why `immunity history` could not read the process, or an event about the path, from the event
+// log. Values are added within version 1; `UNSPECIFIED`, or a value the reader does not know, is
+// read as not read for a reason the reader cannot judge. Since 1.66.0.
 enum HistoryEmpty {
   HISTORY_EMPTY_UNSPECIFIED = 0;
   // The event level is not installed, or its log folder is not there.
@@ -151,8 +167,15 @@ enum HistoryEmpty {
   // images could not be linked, start times disagreed, a start time lacked six fractional digits,
   // or the process's pid version was missing), so nothing is listed.
   HISTORY_EMPTY_PROCESS_AMBIGUOUS = 4;
-  // The event log was not read to the process within the time limit (`10` seconds from the start
-  // of the command, checked between lines and between files while the log is read, not while it is
-  // opened and not inside a call to the file system).
+  // The event log was not read to the process, or for `--path` to an event about it, within the
+  // time limit (`10` seconds from the start of the command, checked between lines and between files
+  // while the log is read, not while it is opened and not inside a call to the file system).
   HISTORY_EMPTY_NOT_READ_IN_TIME = 5;
+  // The whole event log was read and holds no file event about the path given with `--path` or
+  // about anything beneath it. It does not mean that nobody wrote there: the log keeps about a day,
+  // the collector may not record file events on this Mac (`gaps` then holds
+  // `FILE_EVENTS_NOT_COLLECTED`), a write into a file that is already there and
+  // a deletion leave no line, and the log may name the file by another path, as when a
+  // folder in the one asked for is a link.
+  HISTORY_EMPTY_PATH_NOT_IN_LOG = 6;
 }
