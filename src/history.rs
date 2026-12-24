@@ -11,8 +11,9 @@
 //!    its start names as instigator. The starts are kept and joined once all are read, so the
 //!    tree is the same whatever the order of the lines.
 //! 3. Pass 2 reads every line from that image to where Pass 1 ended and lists descendant starts
-//!    and in-tree file events in log order, recording `gaps` over what Pass 2 read. It also says
-//!    whether one process is established, in the order of the log.
+//!    and in-tree file events and connections in log order, recording `gaps` over what Pass 2 read,
+//!    and whether a writer of connections was there. It also says whether one process is
+//!    established, in the order of the log.
 
 use crate::ancestors::{self, Cause, Locate, Query};
 use crate::contract::{v1, value_of};
@@ -26,7 +27,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use v1::{HistoryCut as Cut, HistoryEmpty as Empty, HistoryGap as Gap};
+use v1::{
+    HistoryCut as Cut, HistoryEmpty as Empty, HistoryGap as Gap, HistoryNotRecorded as NotRecorded,
+};
 
 mod by_path;
 
@@ -159,6 +162,13 @@ fn empty_answer(now: i64, reason: Empty) -> v1::History {
     }
 }
 
+/// What no collector records, so no answer holds it.
+const NEVER_RECORDED: [NotRecorded; 3] = [
+    NotRecorded::FileReads,
+    NotRecorded::FileWritesInPlace,
+    NotRecorded::FileDeletions,
+];
+
 fn program_start(start: ProcessStart, run: u64) -> v1::ProgramStart {
     match matches::event(&Evidence::Start(start), Some(run), &Default::default()).body {
         Some(v1::event::Body::ProgramStart(p)) => p,
@@ -266,19 +276,30 @@ fn read_deadlines(
         grow();
     }
     let first_at = files[located.file].key.at;
+    let writer = located.writer_there;
     tree.latest_target_version = first_ver;
+    let first = program_start(located.first_start, run);
+    let programs = (first.process.clone())
+        .map(|p| ((tree.target_pid, first_ver), p))
+        .into_iter()
+        .collect();
     let mut pass2 = Pass2 {
         run,
         limit,
         bytes_limit,
         tree,
-        images: vec![program_start(located.first_start, run)],
+        images: vec![first],
+        programs,
         events: Vec::new(),
         bytes_used: 0,
         last_exec_seq: located.seq,
         last_file_seq: [None; FILE_KINDS.len()],
         pending_markers: 0,
         gaps,
+        writer,
+        // Named unless the log shows a writer of connections there: with no line that tells, an
+        // answer without connections must not read as "it connected nowhere".
+        connections: (writer != Some(true)).then_some(NotRecorded::Connections),
     };
     // Pass 2 reads what Pass 1 read and no more: a line written since is left to a later answer.
     // Where it reaches Pass 1's end with no stop of its own, Pass 1's stop is the answer's.
@@ -330,6 +351,9 @@ fn read_deadlines(
         gaps: pass2.gaps.into_iter().map(|r| r as i32).collect(),
         cut: cut.map(|c| c as i32),
         empty_reason: None,
+        not_recorded: (NEVER_RECORDED.into_iter().chain(pass2.connections))
+            .map(|n| n as i32)
+            .collect(),
     })
 }
 
@@ -417,12 +441,19 @@ struct Pass2 {
     bytes_limit: usize,
     tree: Tree,
     images: Vec<v1::ProgramStart>,
+    /// The program of each start in the tree read so far: a connection's line names it by pid and
+    /// pid version alone.
+    programs: HashMap<(i64, i64), v1::Process>,
     events: Vec<v1::Event>,
     bytes_used: usize,
     last_exec_seq: u64,
     last_file_seq: [Option<u64>; FILE_KINDS.len()],
     pending_markers: u64,
     gaps: BTreeSet<Gap>,
+    /// Whether a writer of connections is there, `None` while no line told.
+    writer: Option<bool>,
+    /// What the answer says of connections not recorded in what was read so far.
+    connections: Option<NotRecorded>,
 }
 
 impl Pass2 {
@@ -438,9 +469,10 @@ impl Pass2 {
         match decode::line(bytes) {
             Err(why) => Break(Stop::Schema(why)),
             Ok(Line::Exec { seq, start, .. }) => self.step_exec(seq, *start, bytes.len() + 1),
-            // A connection is no answer about a process here, and its loss none either.
-            Ok(Line::File { kind, .. }) if kind == CONNECTION_AT => Continue(()),
             Ok(Line::File { kind, seq, event }) => {
+                if kind == CONNECTION_AT {
+                    self.writer_seen();
+                }
                 self.step_file(kind, seq, event.map(|b| *b), bytes.len() + 1)
             }
             Ok(line @ (Line::Marker | Line::Unreadable)) => {
@@ -448,9 +480,39 @@ impl Pass2 {
                 self.pending_markers += u64::from(matches!(line, Line::Marker));
                 Continue(())
             }
-            Ok(Line::Other | Line::Started { .. } | Line::Attached(_) | Line::ConnectionsLost) => {
+            Ok(Line::Attached(since)) => {
+                // What passed from when a writer went is not seen, also when another came at once.
+                if since.is_none() || self.writer == Some(true) {
+                    self.gaps.insert(Gap::ConnectionsLost);
+                }
+                if since.is_none() {
+                    self.connections = Some(NotRecorded::Connections);
+                }
+                self.writer = Some(since.is_some());
                 Continue(())
             }
+            Ok(Line::Started { seq }) => {
+                self.writer_seen();
+                // What passed while no writer ran was not seen, when one was read before.
+                if self.last_file_seq[CONNECTION_AT].replace(seq).is_some() {
+                    self.gaps.insert(Gap::ConnectionsLost);
+                }
+                Continue(())
+            }
+            Ok(Line::ConnectionsLost) => {
+                self.writer_seen();
+                self.gaps.insert(Gap::ConnectionsLost);
+                Continue(())
+            }
+            Ok(Line::Other) => Continue(()),
+        }
+    }
+
+    /// A line only a writer that is there gives. With none before it that told, the line by which
+    /// that writer came has left the log, and it was there from the first line read.
+    fn writer_seen(&mut self) {
+        if self.writer.replace(true).is_none() {
+            self.connections = None;
         }
     }
 
@@ -481,23 +543,22 @@ impl Pass2 {
         {
             self.gaps.insert(Gap::MembershipNotKnown);
         }
-        match class {
-            ExecClass::TargetImage => {
-                if let Some(v) = start.who.pid_version {
-                    self.tree.latest_target_version = v;
-                }
-                self.bytes_used += raw_len;
-                self.images.push(program_start(start, self.run));
+        let target = class == ExecClass::TargetImage;
+        if !target && !matches!(class, ExecClass::Descendant(_)) {
+            return Continue(());
+        }
+        let image = Some(start.pid).zip(start.who.pid_version);
+        let start = program_start(start, self.run);
+        self.programs.extend(image.zip(start.process.clone()));
+        self.bytes_used += raw_len;
+        if target {
+            if let Some((_, v)) = image {
+                self.tree.latest_target_version = v;
             }
-            ExecClass::Descendant(_) => {
-                self.bytes_used += raw_len;
-                self.events.push(matches::event(
-                    &Evidence::Start(start),
-                    Some(self.run),
-                    &Default::default(),
-                ));
-            }
-            _ => {}
+            self.images.push(start);
+        } else {
+            let body = Some(v1::event::Body::ProgramStart(start));
+            self.events.push(v1::Event { body });
         }
         Continue(())
     }
@@ -509,17 +570,25 @@ impl Pass2 {
         event: Option<FileEvent>,
         raw_len: usize,
     ) -> ControlFlow<Stop> {
+        // A writer of connections that began its numbering again is no restart of the collector.
         if let Some(s) = seq
+            && kind != CONNECTION_AT
             && self.last_file_seq[kind].is_some_and(|l| s <= l)
         {
             return Break(Stop::Restart);
         }
         // A loss before this line is inside what was read even when the limit stops at it.
         if let Some(s) = seq {
-            if let Some(prev) = self.last_file_seq[kind] {
-                self.note_gap(s - prev - 1, Gap::FileEventsLost);
+            match self.last_file_seq[kind].replace(s) {
+                // The filter's markers stand for lines of eslogger's, never for a connection.
+                Some(prev) if kind == CONNECTION_AT => {
+                    if prev.checked_add(1) != Some(s) {
+                        self.gaps.insert(Gap::ConnectionsLost);
+                    }
+                }
+                Some(prev) => self.note_gap(s - prev - 1, Gap::FileEventsLost),
+                None => {}
             }
-            self.last_file_seq[kind] = Some(s);
         }
         let in_tree = event
             .as_ref()
@@ -529,11 +598,15 @@ impl Pass2 {
         }
         match (event, in_tree) {
             (Some(f), Some(Some(true))) => {
-                self.events.push(matches::event(
-                    &Evidence::File(f),
-                    Some(self.run),
-                    &Default::default(),
-                ));
+                let program = key(&f.instigator).and_then(|k| self.programs.get(&k));
+                let mut event =
+                    matches::event(&Evidence::File(f), Some(self.run), &Default::default());
+                if let Some(v1::event::Body::Connection(c)) = &mut event.body
+                    && program.is_some()
+                {
+                    c.process = program.cloned();
+                }
+                self.events.push(event);
                 self.bytes_used += raw_len;
             }
             (Some(_), Some(None)) => {

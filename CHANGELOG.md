@@ -9,6 +9,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 ### Added
 
 - A finding names the tool that reads its place and runs what it says, such as `Codex` for `~/.codex/config.toml`: `tool` in `immunity findings` and `immunity finding`, and in their text. It is absent for a place no tool is known to run code from, as a shell profile or a startup item. Contract 1.82.0.
+- `immunity history` lists the connections of a process and its descendants among their other events, on a Mac where a program gives connections to the collector, and `gaps` has the new value `connections_lost`. The new `not_recorded` names what nothing recorded, so that an empty list does not read as nothing having happened: reads of files, writes into a file already there and deletions, also for `--path`, and connections where none were recorded or the log does not tell. Contract 1.84.0.
 
 ### Changed
 

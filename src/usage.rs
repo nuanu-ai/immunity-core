@@ -280,8 +280,9 @@ pub const COMMANDS: &[Command] = &[
         ],
         about: "Reads the event log on disk without opening the store. Lists every recorded \
                 image of the process, its ancestors nearest first, and in log order every \
-                descendant start and file event of its tree within one unbroken collector \
-                segment, with any gaps inside what was read. With --path, an absolute path, \
+                descendant start, file event and connection of its tree within one unbroken \
+                collector segment, with any gaps inside what was read and what nothing \
+                recorded. With --path, an absolute path, \
                 with or without /private before /etc, /tmp and /var, lists the latest file \
                 events about it or beneath it, each with the process that did it.",
         note: "",

@@ -14,7 +14,7 @@ use crate::secrets::Name;
 
 const LABEL: usize = 10;
 const BESIDE: usize = 24;
-const FORK_LIMIT_NOTE: &str = "A copy of a process made by fork that never starts a program has no line in the event log, and what it wrote is not listed.";
+const FORK_LIMIT_NOTE: &str = "A copy of a process made by fork that never starts a program has no line in the event log, and what it did is not listed.";
 
 fn head(s: &Screen, text: &str) -> String {
     format!("  {}", s.paint(BOLD, text))
@@ -90,6 +90,7 @@ fn gap_said(reason: i32) -> &'static str {
         Ok(G::FileEventsNotCollected) => {
             "the collector is not established to record every kind of file event"
         }
+        Ok(G::ConnectionsLost) => "connections were lost",
         Ok(G::LogFilesRemoved) => "log files were removed inside what was read",
         _ => "a gap for a reason this version does not know",
     }
@@ -101,6 +102,43 @@ fn gaps_lines(s: &Screen, m: &v1::History) -> Vec<String> {
     }
     let reasons: Vec<&str> = m.gaps.iter().map(|&r| gap_said(r)).collect();
     s.labelled(2, LABEL, "Gaps", &reasons.join("; "), YELLOW, None, 0)
+}
+
+/// What nothing recorded in what was read, in one line.
+fn not_recorded_lines(s: &Screen, m: &v1::History) -> Vec<String> {
+    use v1::HistoryNotRecorded as N;
+    if m.not_recorded.is_empty() {
+        return Vec::new();
+    }
+    let said = |&n: &i32| match N::try_from(n) {
+        Ok(N::FileReads) => "reads of files",
+        Ok(N::FileWritesInPlace) => "writes into a file already there",
+        Ok(N::FileDeletions) => "deletions",
+        Ok(N::Connections) => "connections, for all or a part of the time",
+        _ => "something this version does not know",
+    };
+    let said: Vec<&str> = m.not_recorded.iter().map(said).collect();
+    s.labelled(2, LABEL, "Unrecorded", &said.join("; "), PLAIN, None, 0)
+}
+
+/// A connection in one line: when, which way, the other side and the name it was asked for by.
+fn connection_line(s: &Screen, c: &v1::Connection, now: i64) -> Vec<String> {
+    use v1::ConnectionDirection as D;
+    let when = (c.happened_at).map_or("time not known".to_string(), |at| s.time(at, now));
+    let way = match D::try_from(c.direction) {
+        Ok(D::In) => "in from",
+        Ok(D::Out) => "out to",
+        _ => "with",
+    };
+    let address = Name::given(&c.remote_address_text).bare();
+    let mut said = match address.contains(':') {
+        true => format!("Connection {way} [{address}]:{}", c.remote_port),
+        false => format!("Connection {way} {address}:{}", c.remote_port),
+    };
+    if let Some(name) = &c.remote_name_text {
+        said += &format!(", {}", Name::given(name).bare());
+    }
+    s.parts_line(4, &[(&when, DIM), (" · ", PLAIN), (&said, PLAIN)])
 }
 
 fn process_image_lines(s: &Screen, img: &v1::ProgramStart, index: usize, now: i64) -> Vec<String> {
@@ -165,6 +203,7 @@ pub fn history(m: &v1::History, screen: &Screen) -> String {
     if let Some(empty) = m.empty_reason {
         out.extend(screen.headline(empty_said(empty), BOLD, None));
         out.extend(gaps_lines(screen, m));
+        out.extend(not_recorded_lines(screen, m));
         return screen::joined(&out);
     }
 
@@ -176,26 +215,26 @@ pub fn history(m: &v1::History, screen: &Screen) -> String {
         "Process history"
     };
     out.extend(screen.headline(title, BOLD, None));
-    let listed = |starts: bool| {
-        let n = (m.events.iter())
-            .filter(|e| matches!(e.body, Some(v1::event::Body::ProgramStart(_))) == starts)
-            .count();
-        grouped(n as u64)
-    };
-    if !by_path {
-        out.extend(field(
-            screen,
-            2,
-            "Listed",
-            &[(&format!("descendant starts: {}", listed(true)), PLAIN)],
-        ));
+    let (mut starts, mut connections, mut files) = (0, 0, 0);
+    for e in &m.events {
+        match e.body {
+            Some(v1::event::Body::ProgramStart(_)) => starts += 1,
+            Some(v1::event::Body::Connection(_)) => connections += 1,
+            _ => files += 1,
+        }
     }
-    out.extend(field(
-        screen,
-        2,
-        if by_path { "Listed" } else { "" },
-        &[(&format!("file events: {}", listed(false)), PLAIN)],
-    ));
+    let mut listed = vec![("file events", files)];
+    if !by_path {
+        listed.insert(0, ("descendant starts", starts));
+    }
+    if connections > 0 {
+        listed.push(("connections", connections));
+    }
+    for (i, (what, n)) in listed.into_iter().enumerate() {
+        let label = if i == 0 { "Listed" } else { "" };
+        let said = format!("{what}: {}", grouped(n));
+        out.extend(field(screen, 2, label, &[(&said, PLAIN)]));
+    }
 
     if !m.process.is_empty() {
         out.push(String::new());
@@ -216,6 +255,10 @@ pub fn history(m: &v1::History, screen: &Screen) -> String {
         out.push(head(screen, "Events"));
         for event in &m.events {
             out.push(String::new());
+            if let Some(v1::event::Body::Connection(c)) = &event.body {
+                out.extend(connection_line(screen, c, m.answered_at));
+                continue;
+            }
             let asked_by = if by_path { actor_of } else { instance_of };
             let mark = asked_by(event).map_or(String::new(), |w| format!(", instance {w}"));
             out.extend(event_lines(screen, &[event], m.answered_at, &mark));
@@ -232,6 +275,7 @@ pub fn history(m: &v1::History, screen: &Screen) -> String {
         out.extend(screen.labelled(2, LABEL, "Cut", &said, YELLOW, None, 0));
     }
     out.extend(gaps_lines(screen, m));
+    out.extend(not_recorded_lines(screen, m));
     if !by_path {
         out.extend(screen.labelled(2, LABEL, "Note", FORK_LIMIT_NOTE, PLAIN, None, 0));
     }

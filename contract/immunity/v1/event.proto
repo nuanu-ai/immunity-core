@@ -439,10 +439,12 @@ message Connection {
   // The process, from the program start with its pid and pid version. When no such start is in the
   // log, `executable_text` is empty and only `pid`, `pid_version` and `instance` are given.
   Process process = 9;
-  // The arguments of that start, as `ProgramStart.args_text` and `ProgramStart.cuts`.
+  // The arguments of that start, as `ProgramStart.args_text` and `ProgramStart.cuts`. Left out by
+  // `immunity history`, whose answer holds the start itself, with the same `Process.instance`.
   repeated string args_text = 10;
   repeated Cut cuts = 11;
-  // The program of that start's parent. Absent when not known. Whole.
+  // The program of that start's parent. Absent when not known, and from `immunity history` as the
+  // arguments are. Whole.
   optional string parent_executable_text = 12;
   // The address on this Mac, in the same form. Absent when the writer did not know it. Whole.
   optional string local_address_text = 13;

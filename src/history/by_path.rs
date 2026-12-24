@@ -5,7 +5,7 @@
 //! and the newest file first: when a stop cuts the answer, what is kept is the latest. Of a file
 //! the time ran out in, nothing is kept, as what was left unread of it is later than what was read.
 
-use super::{Cut, Empty, FORMAT, Gap, Snapshot, Stop, empty_answer, walk_segment};
+use super::{Cut, Empty, FORMAT, Gap, NEVER_RECORDED, Snapshot, Stop, empty_answer, walk_segment};
 use crate::contract::v1;
 use crate::event_log::decode::{self, Line};
 use crate::event_log::files::{self, LogFile};
@@ -267,6 +267,7 @@ pub(super) fn read(
         gaps: gaps.into_iter().map(|g| g as i32).collect(),
         cut: cut.map(|c| c as i32),
         empty_reason: (!found).then_some(Empty::PathNotInLog as i32),
+        not_recorded: NEVER_RECORDED.map(|n| n as i32).to_vec(),
         ..Default::default()
     })
 }

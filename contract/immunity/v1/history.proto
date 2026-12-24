@@ -6,7 +6,8 @@
 // `immunity history` reads the event log on disk without opening the store. Given one process (by
 // `Process.instance`, or by its pid and start time in microseconds), it returns every recorded
 // image of the process in log order, its ancestors nearest first, and in the log's order every
-// descendant's program start and every file event whose actor is in the tree.
+// descendant's program start, every file event whose actor is in the tree and, since 1.84.0, every
+// connection of a process in the tree.
 //
 // Two passes over the collector's segment from the process's first recorded image: the first reads
 // program starts only to the end of the segment and settles who is in the tree, whatever the order
@@ -14,7 +15,7 @@
 // is in the tree, every `exec` in place of a member, and for each member that joined by its parent
 // the image its start names as instigator, so file events a forked child did before its first
 // `exec` are included); the second reads every line from the first image to where the first ended
-// and lists descendant starts and in-tree file events in log order. Records never cross a restart
+// and lists descendant starts and in-tree file events and connections in log order. Records never cross a restart
 // of the collector. Where something inside what was read is known to be lost or could not be
 // placed, `gaps` names why and no counts are given.
 //
@@ -27,8 +28,8 @@
 // read, across restarts of the collector and newest file first, so an answer that is cut holds the
 // latest events.
 //
-// Values that will be added. A reader meets values of `HistoryGap`, `HistoryCut`, `HistoryEmpty`,
-// `AncestorsCause`, and those `event.proto` names, that it does not know: the core adds them
+// Values that will be added. A reader meets values of `HistoryGap`, `HistoryNotRecorded`,
+// `HistoryCut`, `HistoryEmpty`, `AncestorsCause`, and those `event.proto` names, that it does not know: the core adds them
 // within version 1. It treats one it does not know as something it cannot judge.
 
 syntax = "proto3";
@@ -42,8 +43,8 @@ import "immunity/v1/findings.proto";
 //
 // Limits that stand with every answer:
 // - An empty `gaps` list does not mean the answer is all the tree did: a copy of a process made by
-//   `fork` that never starts a program has no line in the log at all, and what it wrote is listed
-//   nowhere.
+//   `fork` that never starts a program has no line in the log at all, and what it wrote and where
+//   it connected is listed nowhere.
 // - One process whose own events pass the answer's limit (`1,000` events or `4 MiB`) cannot be
 //   read past it.
 //
@@ -69,7 +70,8 @@ message History {
   optional AncestorsCause ancestors_cause = 5;
   // The events of the process's tree from its first recorded image, in the order of the log: each
   // either a descendant's `ProgramStart` or a `FileEvent`, or since 1.79.0 an
-  // `SshSignIn`, whose actor is in the tree. For `--path`, the `FileEvent`s about the path or
+  // `SshSignIn`, whose actor is in the tree, or since 1.84.0 a `Connection` of a process in the
+  // tree. For `--path`, the `FileEvent`s about the path or
   // something beneath it.
   repeated Event events = 6;
   // Reasons something inside what was read — from the process's first recorded image to the last
@@ -89,6 +91,30 @@ message History {
   // Why nothing is listed when the process, or an event about the path, could not be read from the
   // event log. Absent when the process was found, even when `events` is empty.
   optional HistoryEmpty empty_reason = 9;
+  // The kinds of thing this answer could not hold because nothing recorded them in what was read:
+  // that none is listed does not mean that none happened. It is no gap, as nothing was there to
+  // lose. For `--path` it names no value about connections: a connection has no path and is never
+  // part of that answer. Empty when `empty_reason` is set to any value but `PATH_NOT_IN_LOG`, and
+  // from a core before 1.84.0, which says nothing of what was recorded. Since 1.84.0.
+  repeated HistoryNotRecorded not_recorded = 10;
+}
+
+// One kind of thing nothing recorded in what `immunity history` read. Values are added within
+// version 1; `UNSPECIFIED`, or a value the reader does not know, is read as a kind the reader
+// cannot name. Since 1.84.0.
+enum HistoryNotRecorded {
+  HISTORY_NOT_RECORDED_UNSPECIFIED = 0;
+  // Which files were opened or read. No collector records it.
+  HISTORY_NOT_RECORDED_FILE_READS = 1;
+  // Connections, for all or a part of what was read: the log does not show that a program which
+  // gives them to the collector was there through all of it. It was not there, or it went, or no
+  // line of the log tells. Those that were recorded are in `events`; an answer with this value
+  // and no connection does not say the tree connected nowhere.
+  HISTORY_NOT_RECORDED_CONNECTIONS = 2;
+  // Writes into a file that was already there. No collector records them.
+  HISTORY_NOT_RECORDED_FILE_WRITES_IN_PLACE = 3;
+  // Deletions of files. No collector records them.
+  HISTORY_NOT_RECORDED_FILE_DELETIONS = 4;
 }
 
 // One reason something inside what `immunity history` read is known to be lost or could not be
@@ -104,8 +130,8 @@ enum HistoryGap {
   // was read.
   HISTORY_GAP_FILE_EVENTS_LOST = 2;
   // One or more lines could not be read: malformed JSON, a line longer than the reader keeps, a
-  // filter marker, a trailing fragment at the end of a finished file, or a file event that the
-  // filter or core could not make out. One filter marker may stand for a program start or for a
+  // filter marker, a trailing fragment at the end of a finished file, or a file event or a
+  // connection that the filter or core could not make out. One filter marker may stand for a program start or for a
   // file event, so a jump in either numbering after a marker is told as this value alone, and
   // whether what was lost was a program start or a file event is not known.
   HISTORY_GAP_LINES_NOT_READ = 3;
@@ -130,6 +156,10 @@ enum HistoryGap {
   // One or more non-empty log files of this collector run were noted as removed inside the span
   // read.
   HISTORY_GAP_LOG_FILES_REMOVED = 9;
+  // Connections were lost between the process's first recorded image and the last line the second
+  // pass read: a gap in their numbering, a mark of the collector's that it let some go, or the
+  // program that gives them went or started again. Never for `--path`. Since 1.84.0.
+  HISTORY_GAP_CONNECTIONS_LOST = 10;
 }
 
 // Why an answer of `immunity history` stopped before the end of what it reads. A reader who
