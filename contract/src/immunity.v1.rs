@@ -7846,7 +7846,7 @@ pub enum HistoryEmpty {
     /// the collector may not record file events on this Mac (`gaps` then holds
     /// `FILE_EVENTS_NOT_COLLECTED`), a write into a file that is already there and
     /// a deletion leave no line, and the log may name the file by another path, as when a
-    /// folder in the one asked for is a link.
+    /// folder in the one asked for is a link. Since 1.83.0.
     #[serde(rename = "path_not_in_log")]
     PathNotInLog = 6,
 }

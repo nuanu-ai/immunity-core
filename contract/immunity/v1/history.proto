@@ -18,7 +18,7 @@
 // of the collector. Where something inside what was read is known to be lost or could not be
 // placed, `gaps` names why and no counts are given.
 //
-// Given a path (`--path`), it returns in `events` every recorded file event about that path or
+// Since 1.83.0, given a path (`--path`), it returns in `events` every recorded file event about that path or
 // about something beneath it, in log order, each with the process that did it; a rename counts by
 // either of its two paths. `process` and `ancestors` are empty: the tree of an event's process is
 // asked for by its `Process.instance`. The path is absolute and compared as text with what the log
@@ -176,6 +176,6 @@ enum HistoryEmpty {
   // the collector may not record file events on this Mac (`gaps` then holds
   // `FILE_EVENTS_NOT_COLLECTED`), a write into a file that is already there and
   // a deletion leave no line, and the log may name the file by another path, as when a
-  // folder in the one asked for is a link.
+  // folder in the one asked for is a link. Since 1.83.0.
   HISTORY_EMPTY_PATH_NOT_IN_LOG = 6;
 }
