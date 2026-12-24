@@ -1657,6 +1657,21 @@ mod tests {
     }
 
     #[test]
+    fn the_technique_the_page_draws_a_finding_under_is_the_one_the_finding_gives() {
+        let (_scratch, conn, now) = sample_store_with_kinds("technique");
+        let found = crate::findings::all(&conn, now).unwrap();
+        let prepared = super::Prepared::new(&conn, &found, now).unwrap();
+        let mut named = 0;
+        for f in found.iter().filter(|f| f.state == "open") {
+            let one = super::one(&conn, &f.id, &[], false, now).unwrap().unwrap();
+            assert_eq!(prepared.technique(&f.id), one.technique_text, "{}", f.rule);
+            named += usize::from(one.technique_text.is_some());
+        }
+        assert!(named > 0);
+        assert_eq!(prepared.technique("missing"), None);
+    }
+
+    #[test]
     fn naming_ids_never_changes_findings_and_fills_whole_in_list_order_with_references_intact() {
         let (_scratch, conn, now) = sample_store_with_kinds("whole-ids");
         let full = super::list_with(&conn, &[], false, now).unwrap().unwrap();
