@@ -20,15 +20,12 @@ pub(super) fn time(m: &Metadata) -> Time {
 
 /// A file's change time and what it holds, `m` being the walk's look at it. `path` passes no
 /// link but in its last part, which is not followed. Nothing is said of what it holds when it
-/// cannot be read, when it is neither a regular file nor a link, and when it was written during
-/// both of two readings: the time is then the later one, so the next reading reads it again.
+/// cannot be read, when it is neither a regular file nor a link (the reading of a link fails on
+/// it), and when it was written during both of two readings: the time is then the later one, so
+/// the next reading reads it again.
 pub(super) fn held(path: &Path, m: &Metadata) -> (Time, Option<Vec<u8>>) {
     let mut at = time(m);
-    let read = match m.file_type() {
-        t if t.is_file() => file,
-        t if t.is_symlink() => link,
-        _ => return (at, None),
-    };
+    let read = if m.is_file() { file } else { link };
     for _ in 0..2 {
         let Some((before, held, after)) = read(path) else {
             break;

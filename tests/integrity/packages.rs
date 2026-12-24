@@ -202,6 +202,33 @@ fn a_file_whose_change_time_did_not_move_is_not_read_again() {
 }
 
 #[test]
+fn a_keg_of_many_files_is_still_compared_with_the_list_kept_of_it() {
+    // 300 files with long names make a list of some 50,000 bytes, far under the most that is
+    // read. A list that is not read would have every file read again at every check.
+    let e = Estate::new("many");
+    for n in 0..300 {
+        put(
+            &e.keg().join(format!("lib/{n:03}{}", "a".repeat(80))),
+            "a\n",
+        );
+    }
+    put(&e.keg().join("bin/tool"), "a\n");
+    e.run();
+    let (time, held) = record(&e, "/bin/tool");
+    let invented = format!("file:{}", "0".repeat(64));
+    let list = std::fs::read_to_string(kept_list(&e)).unwrap();
+    assert!(list.len() > 40_000, "{}", list.len());
+    let planted = list.replace(
+        &format!("/bin/tool\0{time} {}", held.unwrap()),
+        &format!("/bin/tool\0{time} {invented}"),
+    );
+    std::fs::write(kept_list(&e), planted).unwrap();
+    put(&e.keg().join("bin/new"), "a\n");
+    e.run();
+    assert_eq!(record(&e, "/bin/tool"), (time, Some(invented)));
+}
+
+#[test]
 fn a_kept_list_older_than_the_digest_the_store_holds_never_hides_a_change() {
     // As when the list of a later reading could not be kept on a full disk: a file given back
     // what that older list says it held changed since the digest all the same.
