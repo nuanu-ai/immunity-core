@@ -1119,7 +1119,7 @@ pub fn rules() -> [Rule; 36] {
     ]
 }
 
-fn rule(id: &str) -> Option<Rule> {
+pub fn rule(id: &str) -> Option<Rule> {
     rules().into_iter().find(|r| r.id == id)
 }
 
@@ -1401,6 +1401,8 @@ pub struct Found {
     /// When the core's check found `checkout` gone (`store::gone_at`); `None` while the checkout
     /// is held or when `checkout` is `None`.
     pub project_gone_at: Option<i64>,
+    /// The tool that reads the place and runs what it says (`autorun::tool_of`).
+    pub tool: Option<&'static str>,
 }
 
 /// Whether a finding whose `expected` mark has ended is open again, over a row of `finding`: it
@@ -1489,11 +1491,15 @@ pub(crate) fn all_with(
                            WHERE b.finding = f.id AND j.entry = 'not_read'
                            ORDER BY j.seq DESC LIMIT 1)
                 END,
-                {}
+                {},
+                EXISTS (SELECT 1 FROM assertion a WHERE a.subject = f.about
+                          AND a.predicate = 'watched_as' AND a.kind = ?1)
+                OR EXISTS (SELECT 1 FROM finding_basis b JOIN journal j ON j.seq = b.journal
+                           WHERE b.finding = f.id AND j.kind = ?1)
          FROM finding f ORDER BY last_seen_at DESC, rule, about, id",
         again()
     ))?
-    .query_map([], |r| {
+    .query_map([crate::watched::HOOK_KIND], |r| {
         let (state, answered_at, until, last): (String, Option<i64>, Option<i64>, i64) =
             (r.get(3)?, r.get(9)?, r.get(11)?, r.get(7)?);
         let again = r.get::<_, Option<bool>>(17)?.unwrap_or(false);
@@ -1501,6 +1507,12 @@ pub(crate) fn all_with(
         let checkout = crate::unit::place_of(&about).and_then(|(machine, unit)| {
             crate::baseline::deepest_checkout(&checkouts, machine, unit)
                 .map(|rel| format!("checkout:{machine}/{rel}"))
+        });
+        let hook: bool = r.get(18)?;
+        let tool = crate::unit::place_of(&about).and_then(|(machine, unit)| {
+            autorun::tool_of(unit, hook, |rel| {
+                checkouts.contains(&format!("{machine}/{rel}"))
+            })
         });
         // Where it is installed, as the reader wrote it: under the home folder when it does
         // not start at the root.
@@ -1533,6 +1545,7 @@ pub(crate) fn all_with(
             unread_at: r.get(16)?,
             checkout,
             project_gone_at: None,
+            tool,
         })
     })?
     .map(|f| {
@@ -2060,6 +2073,7 @@ pub struct Item {
     pub last_seen_run: String,
     pub checkout: Option<String>,
     pub project_gone_at: Option<i64>,
+    pub tool: Option<&'static str>,
     pub words: Words,
     /// What the source says, such as why a machine could not be reached.
     pub value: Option<String>,
@@ -2481,6 +2495,7 @@ fn published_item(f: &Found, l: &'static crate::sigma::Loaded) -> Option<Item> {
         last_seen_run: f.last_seen.1.clone(),
         checkout: f.checkout.clone(),
         project_gone_at: f.project_gone_at,
+        tool: f.tool,
         words,
         // The rule's title with its authors: wherever the finding is shown, the page and the
         // app's card included, the authors travel with it, as the Detection Rule License asks.
@@ -2549,6 +2564,7 @@ fn verdict_item(f: &Found, subject: &str) -> Item {
         last_seen_run: f.last_seen.1.clone(),
         checkout: f.checkout.clone(),
         project_gone_at: f.project_gone_at,
+        tool: f.tool,
         words: crate::verdict::words(f.verdicts.as_ref()),
         value: Some(value),
         place: Some(f.place.clone()),
@@ -2594,6 +2610,7 @@ fn kept_item(f: &Found) -> Item {
         last_seen_run: f.last_seen.1.clone(),
         checkout: f.checkout.clone(),
         project_gone_at: f.project_gone_at,
+        tool: f.tool,
         words: KEPT_WORDS,
         value: f.became.clone(),
         place: Some(f.place.clone()),
@@ -2655,6 +2672,7 @@ pub fn item(f: &Found) -> Item {
         last_seen_run: f.last_seen.1.clone(),
         checkout: f.checkout.clone(),
         project_gone_at: f.project_gone_at,
+        tool: f.tool,
         words: if let Some(at) = f.unread_at {
             not_read_words(r.kind, at)
         } else if r.kind == indicators::MATCHED && f.sampled.is_some() {
@@ -2817,6 +2835,7 @@ mod tests {
             unread_at: None,
             checkout: None,
             project_gone_at: None,
+            tool: None,
         };
         let silent = super::item(&found(
             "elastic-behaviour:2ed9c6bf-025e-4edf-a9ec-1493d0bb4f81",
@@ -2865,6 +2884,7 @@ mod tests {
             unread_at: None,
             checkout: None,
             project_gone_at: None,
+            tool: None,
         };
         let mut items = vec![
             super::item(&found("a-high-unsure", "lockfiles.malicious-name-removed")),
@@ -2907,6 +2927,7 @@ mod tests {
             unread_at: None,
             checkout: None,
             project_gone_at: None,
+            tool: None,
         };
         // Both high: `indicator.match` is sure, `autorun.folder-open` less so.
         let listed = |ids: [&str; 4]| {
@@ -2964,6 +2985,7 @@ mod tests {
             unread_at: None,
             checkout: None,
             project_gone_at: None,
+            tool: None,
         };
         let item = |rule: &str, about: &str| super::item(&found(rule, about));
         let padding = "sigma:95361ce5-c891-4b0a-87ca-e24607884a96";
@@ -3017,6 +3039,7 @@ mod tests {
             unread_at: unread_only.then_some(86_400),
             checkout: None,
             project_gone_at: None,
+            tool: None,
         };
         let rule = "watched.authentication";
         let judged = format!("verdict.suspicious:{rule}");
@@ -3337,6 +3360,7 @@ mod tests {
             last_seen: (1, "run-1".into()),
             checkout: None,
             project_gone_at: None,
+            tool: None,
             answered_at: None,
             reason: None,
             until: None,
@@ -3522,6 +3546,7 @@ mod tests {
             last_seen_run: "run-1".into(),
             checkout: None,
             project_gone_at: None,
+            tool: None,
             words: super::Words {
                 title: "".into(),
                 short: "".into(),

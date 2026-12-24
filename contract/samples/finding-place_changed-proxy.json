@@ -87,6 +87,7 @@
   "technique_text": "T1557",
   "thing": null,
   "title": "A proxy for this Mac's web traffic was set in its network settings.",
+  "tool": null,
   "value_text": null,
   "verdicts": null,
   "where_text": "Ethernet: Web proxy (HTTP), proxy.example.com:8080"

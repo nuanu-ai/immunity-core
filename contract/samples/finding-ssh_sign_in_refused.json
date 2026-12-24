@@ -126,6 +126,7 @@
   "technique_text": "T1110",
   "thing": null,
   "title": "An attempt to sign in to this Mac over SSH was refused.",
+  "tool": null,
   "value_text": "Sign-in to This Mac over SSH Refused, by Immunity Core",
   "verdicts": null,
   "where_text": "mac"

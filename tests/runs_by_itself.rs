@@ -2365,6 +2365,68 @@ fn adding_a_codex_hook_after_an_empty_object_is_found_at_home_and_in_a_project()
     );
 }
 
+/// Each finding's place and the tool it names, the same listed and whole.
+fn tools(e: &Estate) -> Vec<(String, Option<String>)> {
+    let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
+    let answer = e.contract(&["findings", "--whole"]);
+    let of = |list: &str| -> Vec<_> {
+        (answer[list].as_array().unwrap().iter())
+            .map(|f| (text(&f["where_text"]).unwrap(), text(&f["tool"])))
+            .collect()
+    };
+    let (mut listed, whole) = (of("findings"), of("whole"));
+    assert_eq!(listed, whole);
+    listed.sort();
+    listed
+}
+
+#[test]
+fn a_finding_names_the_tool_that_runs_what_its_place_says_at_home_in_a_project_and_for_a_hook() {
+    let e = Estate::new("tool-named");
+    let tree = e.checkout("dev/shop");
+    put(
+        &tree.join(".git/config"),
+        "[core]\n hooksPath = tools/hooks\n",
+    );
+    put(&tree.join("tools/hooks/commit-msg"), "# hook\n");
+    e.run();
+    put(&e.home().join(".codex/config.toml"), CODEX_SERVER);
+    put(&tree.join(".mcp.json"), SERVER);
+    put(&tree.join("tools/hooks/pre-push"), "# hook\n");
+    e.run();
+    let named = |place: &str, tool: &str| (place.to_string(), Some(tool.to_string()));
+    assert_eq!(
+        tools(&e),
+        [
+            named("~/.codex/config.toml#/mcp_servers/notes", "Codex"),
+            named("~/dev/shop/.mcp.json#/mcpServers/helper", "Claude Code"),
+            named("~/dev/shop/tools/hooks/pre-push", "git"),
+        ]
+    );
+    // A hooks folder that can no longer be read is the hooks' place too.
+    mode(&tree.join("tools"), 0o000);
+    e.run();
+    mode(&tree.join("tools"), 0o755);
+    let now = tools(&e);
+    let unread = named("~/dev/shop/tools/hooks", "git");
+    assert!(now.contains(&unread), "{now:?}");
+}
+
+#[test]
+fn a_finding_whose_place_no_tool_is_known_to_run_code_from_names_none() {
+    let e = Estate::new("tool-none");
+    e.run();
+    launch_item(&e.agent("a"), &["/usr/local/bin/runner"]);
+    e.run();
+    assert_eq!(
+        tools(&e),
+        [(
+            "~/Library/LaunchAgents/org.example.a.plist".to_string(),
+            None
+        )]
+    );
+}
+
 #[test]
 fn inline_codex_hooks_plugins_and_environment_are_read_in_both_scopes_and_the_users_own_keys_only_at_home()
  {

@@ -141,6 +141,7 @@
   "technique_text": "T1547.015",
   "thing": null,
   "title": "An app or a background helper was set to start by itself on this Mac.",
+  "tool": null,
   "value_text": "App or Background Helper Set to Start by Itself, by Immunity Core",
   "verdicts": null,
   "where_text": "/Applications/Example Helper.app/Contents/Library/LaunchAgents/com.example.helper-agent.plist"

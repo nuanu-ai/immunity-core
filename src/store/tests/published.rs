@@ -350,13 +350,23 @@ pub(super) fn loaded(dump: &str, path: &Path) {
     assert_eq!(mode, "wal");
 }
 
+/// The findings of the store as the files beside the fixtures give them, written before
+/// `ListedFinding` had `tool`.
+fn listed_before_tool(conn: &Connection) -> crate::contract::v1::Findings {
+    let mut listed = crate::finding_answer::list(conn, FORMAT_11_LISTED_AT).unwrap();
+    for f in &mut listed.findings {
+        f.tool = None;
+    }
+    listed
+}
+
 #[test]
 fn migrating_format_11_preserves_every_finding_the_release_listed() {
     let dir = crate::common::Scratch::new("format-11");
     let path = dir.join("store.db");
     loaded(FORMAT_11, &path);
     let conn = open(&path).unwrap();
-    let mut listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
+    let mut listed = listed_before_tool(&conn);
     // Fields added to `ListedFinding` after 0.4.0 wrote the fixture beside it.
     for f in &mut listed.findings {
         f.project_text = None;
@@ -425,7 +435,7 @@ fn the_fixture_of_format_12_migrates_to_format_15_keeps_every_row_and_lists_its_
 
     assert_carried(&path, 12, &migrate::this(), FORMAT_12_ALLOWED);
     let conn = open(&path).unwrap();
-    let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
+    let listed = listed_before_tool(&conn);
     let mut beside: crate::contract::v1::Findings =
         serde_json::from_str(FORMAT_12_FINDINGS).unwrap();
     beside.journal_seq += 1;
@@ -566,7 +576,7 @@ fn the_fixture_of_format_12_draft_migrates_to_format_15_keeps_every_row_and_list
 
     let conn = open(&path).unwrap();
     assert_eq!(differs(expected(), &shape(&conn).unwrap()), None);
-    let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
+    let listed = listed_before_tool(&conn);
     let mut beside: crate::contract::v1::Findings =
         serde_json::from_str(FORMAT_12_FINDINGS).unwrap();
     beside.journal_seq += 1;
@@ -613,7 +623,7 @@ fn the_fixture_of_format_13_migrates_to_format_15_keeps_every_row_held_numbers_a
             ("rename".into(), None),
         ]
     );
-    let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
+    let listed = listed_before_tool(&conn);
     let mut beside: crate::contract::v1::Findings =
         serde_json::from_str(FORMAT_13_FINDINGS).unwrap();
     beside.journal_seq += 1;
@@ -633,7 +643,7 @@ fn the_fixture_of_format_14_migrates_to_format_15_keeps_every_row_and_lists_its_
         })
         .unwrap();
     assert_eq!(last_run, Some(20261007084500));
-    let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
+    let listed = listed_before_tool(&conn);
     let mut beside: crate::contract::v1::Findings =
         serde_json::from_str(FORMAT_14_FINDINGS).unwrap();
     beside.journal_seq += 1;
@@ -647,7 +657,7 @@ fn the_fixture_of_format_15_opens_with_no_change_and_lists_its_findings() {
     loaded(include_str!("../../../tests/stores/format-15.sql"), &path);
     assert_carried(&path, 15, &migrate::this(), &[]);
     let conn = open(&path).unwrap();
-    let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
+    let listed = listed_before_tool(&conn);
     let beside: crate::contract::v1::Findings = serde_json::from_str(include_str!(
         "../../../tests/stores/format-15.findings.json"
     ))

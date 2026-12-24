@@ -1348,9 +1348,10 @@ fn by_rule(all: &[findings::Item]) -> Vec<crate::contract::v1::RuleCount> {
     struct Group<'a> {
         first: &'a findings::Item,
         /// The short title the group is shown by: its findings' own, or, when they differ, the
-        /// rule's general one. Only the responder's findings carry two sets of words under
-        /// one rule (`verdict::words`), and a count of both must not say what holds for one.
-        short: &'a str,
+        /// rule's general one, since a count of both must not say what holds for one. They
+        /// differ under the responder's rule (`verdict::words`), and under any rule with a
+        /// finding of a place that could not be read (`findings::not_read_words`).
+        short: std::borrow::Cow<'a, str>,
         worst: Option<&'static str>,
         count: usize,
         urgent: usize,
@@ -1360,8 +1361,12 @@ fn by_rule(all: &[findings::Item]) -> Vec<crate::contract::v1::RuleCount> {
     for i in all {
         match groups.iter_mut().find(|g| g.first.rule == i.rule) {
             Some(g) => {
-                if i.words.short.as_ref() != g.short {
-                    g.short = verdict_short.as_ref();
+                if i.words.short != g.short {
+                    if i.rule == crate::verdict::RULE {
+                        g.short = verdict_short.clone();
+                    } else if let Some(r) = findings::rule(&i.rule) {
+                        g.short = r.words.short;
+                    }
                 }
                 if rank(i.severity) > rank(g.worst) {
                     g.worst = i.severity;
@@ -1371,7 +1376,7 @@ fn by_rule(all: &[findings::Item]) -> Vec<crate::contract::v1::RuleCount> {
             }
             None => groups.push(Group {
                 first: i,
-                short: i.words.short.as_ref(),
+                short: std::borrow::Cow::Borrowed(i.words.short.as_ref()),
                 worst: i.severity,
                 count: 1,
                 urgent: usize::from(i.urgent()),

@@ -137,7 +137,9 @@ pub fn candidates(kind: &str, name: &str, checkout: impl Fn(&str) -> bool) -> BT
             _ => {}
         }
     }
-    autorun::pattern_units(kind, name, &checkout, &mut candidates);
+    for p in (autorun::POINTS.iter()).filter(|p| p.read_here() && p.kind() == kind) {
+        autorun::pattern_units(p, name, &checkout, &mut candidates);
+    }
     candidates
 }
 
@@ -836,6 +838,9 @@ mod tests {
         let part = Unit::part(format!("{checkout}/.mcp.json"), "/mcpServers/a#/x");
         assert!(candidates(&kind, &part.to_string(), |p| p == checkout).is_empty());
         let part = Unit::part(format!("{checkout}/.mcp.json"), "/mcpServers/a#~1x");
+        // A row of another kind claims nothing of it.
+        let other = crate::watched::CRON_KIND;
+        assert!(candidates(other, &part.to_string(), |p| p == checkout).is_empty());
         assert_eq!(
             candidates(&kind, &part.to_string(), |p| p == checkout),
             BTreeSet::from([part])

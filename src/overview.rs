@@ -1893,6 +1893,7 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
 
 /// What tells a finding from its neighbours in a list, as a cell: the package and its releases
 /// in their project for a finding about a package, kept whole while the project's folder is cut;
+/// the tool and the place it reads for one whose place a tool runs code from, the tool kept whole;
 /// what it is about and where for one whose thing no name says; where it is for the others.
 fn telling(l: &v1::ListedFinding) -> Cell {
     if let Some(p) = &l.package_text {
@@ -1911,6 +1912,11 @@ fn telling(l: &v1::ListedFinding) -> Cell {
         };
         let keep = screen::columns(&escaped::shown(&package));
         return Cell::plain(format!("{package}{}", Name::given(folder).quoted())).keeping(keep);
+    }
+    if let Some(tool) = &l.tool {
+        let keep = screen::columns(tool) + 4;
+        let place = Name::given(&l.where_text).quoted();
+        return Cell::plain(format!("{tool} in {place}")).keeping(keep);
     }
     Cell::plain(match &l.thing {
         Some(t) => format!("{t} on {}", Name::given(&l.where_text).quoted()),

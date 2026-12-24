@@ -6,6 +6,14 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Added
+
+- A finding names the tool that reads its place and runs what it says, such as `Codex` for `~/.codex/config.toml`: `tool` in `immunity findings` and `immunity finding`, and in their text. It is absent for a place no tool is known to run code from, as a shell profile or a startup item. Contract 1.82.0.
+
+### Fixed
+
+- `immunity status` counts a rule's findings under that rule's own short title when one of them is of a place that could not be read. It said `Judged suspicious by the responder` for such a rule, though no verdict was given.
+
 ## 0.5.0 (2026-12-23)
 
 `main` at `b6d59d7`. Contract 1.81.0, store format 15.
