@@ -1,5 +1,4 @@
-//! A keg or a global npm package is compared by what its files hold, never by a change time alone,
-//! and a finding about a keg names its formula and version.
+//! A keg or a global npm package is compared by what its files hold, never by a change time alone.
 
 use super::*;
 
@@ -264,64 +263,4 @@ fn a_thing_with_more_than_one_live_digest_is_not_carried() {
     e.run();
     mode(&shut, 0o755);
     assert_eq!(of(&e.events(), KEG), [pair("changed", "has_digest")]);
-}
-
-/// Each finding's rule and `thing_text`, by rule and place, the same listed and whole.
-fn named(e: &Estate) -> Vec<(String, Option<String>)> {
-    let answer = e.contract(&["findings", "--whole"]);
-    let of = |list: &str| -> Vec<_> {
-        let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
-        let mut all: Vec<_> = (answer[list].as_array().unwrap().iter())
-            .map(|f| {
-                let rule = text(&f["finding"]["rule"]).unwrap();
-                (rule, text(&f["where_text"]), text(&f["thing_text"]))
-            })
-            .collect();
-        all.sort();
-        all.into_iter()
-            .map(|(rule, _, thing)| (rule, thing))
-            .collect()
-    };
-    let listed = of("findings");
-    assert_eq!(listed, of("whole"));
-    listed
-}
-
-#[test]
-fn a_finding_about_a_keg_names_its_formula_and_version_in_the_list_and_whole() {
-    let e = Estate::new("keg-named");
-    let other = e.system().join("usr/local/Cellar/other@2/2.4_1/bin/other");
-    for file in [&e.keg().join("bin/tool"), &other] {
-        put(file, "a\n");
-    }
-    e.run();
-    for file in [&e.keg().join("bin/tool"), &other] {
-        append(file, "steal\n");
-    }
-    e.run();
-    let keg = |thing: &str| {
-        (
-            "integrity.package-files".to_string(),
-            Some(thing.to_string()),
-        )
-    };
-    assert_eq!(named(&e), [keg("tool 1.0"), keg("other@2 2.4_1")]);
-}
-
-#[test]
-fn a_finding_about_a_global_npm_package_or_of_another_rule_has_no_thing_text() {
-    let e = Estate::new("not-a-keg");
-    package(&e.package(), "1.0.0");
-    bundle(&e.app(), "1.0");
-    e.run();
-    append(&e.package().join("lib/cli.js"), "steal();\n");
-    append(
-        &e.app().join("Contents/Resources/app/main.js"),
-        "steal();\n",
-    );
-    e.run();
-    let found = named(&e);
-    let rules: Vec<_> = found.iter().map(|(rule, _)| rule.as_str()).collect();
-    assert_eq!(rules, ["integrity.app-seal", "integrity.package-files"]);
-    assert!(found.iter().all(|(_, thing)| thing.is_none()), "{found:?}");
 }

@@ -140,7 +140,6 @@
   "store_id": "857425a9afcbf0e861ec6603efc83874",
   "technique_text": "T1547.015",
   "thing": null,
-  "thing_text": null,
   "title": "An app or a background helper was set to start by itself on this Mac.",
   "tool": null,
   "value_text": "App or Background Helper Set to Start by Itself, by Immunity Core",

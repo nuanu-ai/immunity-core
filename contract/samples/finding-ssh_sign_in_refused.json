@@ -125,7 +125,6 @@
   "store_id": "f8ee6989d4b3cd6fe428e9c685743bea",
   "technique_text": "T1110",
   "thing": null,
-  "thing_text": null,
   "title": "An attempt to sign in to this Mac over SSH was refused.",
   "tool": null,
   "value_text": "Sign-in to This Mac over SSH Refused, by Immunity Core",

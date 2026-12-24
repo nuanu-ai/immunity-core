@@ -14,7 +14,7 @@ use crate::events::{self, Evidence, FileEvent, ProcessStart};
 use crate::findings::{self, Found, Item};
 use crate::known::{self, Refused};
 use crate::secrets::Args;
-use crate::{integrity, matches, sigma, store, targets, verdict, vulnerabilities, watched};
+use crate::{matches, sigma, store, targets, verdict, vulnerabilities, watched};
 use rusqlite::{Connection, OptionalExtension};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -376,7 +376,6 @@ fn of_resolved<'a>(
             .map(|_| v1::NoLongerFound::ProjectGone as i32),
         no_longer_found_at: i.project_gone_at,
         tool: i.tool.map(str::to_string),
-        thing_text: thing_text(&i),
     })
 }
 
@@ -508,17 +507,6 @@ pub fn rule_title(rule: &str) -> Option<String> {
         .map(|m| whole(&m.title))
 }
 
-/// The formula and the version of the keg a finding of `integrity.package-files` is about, from
-/// its id; `None` for any other finding.
-fn thing_text(i: &Item) -> Option<String> {
-    if i.kind != integrity::FILES_CHANGED {
-        return None;
-    }
-    let (_, rel) = crate::unit::place_of(&i.about)?;
-    let (formula, version) = integrity::keg_of(rel)?;
-    Some(whole(&format!("{formula} {version}")))
-}
-
 pub fn listed(
     i: &Item,
     store_id: Option<&str>,
@@ -562,7 +550,6 @@ pub fn listed(
             .map(|_| v1::NoLongerFound::ProjectGone as i32),
         no_longer_found_at: i.project_gone_at,
         tool: i.tool.map(str::to_string),
-        thing_text: thing_text(i),
     }
 }
 

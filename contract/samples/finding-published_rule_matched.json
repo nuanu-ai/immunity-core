@@ -208,7 +208,6 @@
   "store_id": "0376983a01c0170402e064cc20277ef6",
   "technique_text": "T1027.001",
   "thing": null,
-  "thing_text": null,
   "title": "A program started on this Mac in a way that a published detection rule marks as high risk.",
   "tool": null,
   "value_text": "Binary Padding - MacOS, by Igor Fits, Mikhail Larin, oscd.community",
