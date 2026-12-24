@@ -2765,6 +2765,12 @@ pub struct ListedFinding {
     /// 1.49.0.
     #[prost(int64, optional, tag = "20")]
     pub no_longer_found_at: ::core::option::Option<i64>,
+    /// The tool that reads the finding's place and runs what it says, in the core's words, such as
+    /// `Codex`; one name may hold several, such as `VS Code, Cursor`. Absent when the place is none
+    /// the core knows a tool to run code from, as for a shell profile or a startup item. Since
+    /// 1.82.0.
+    #[prost(string, optional, tag = "21")]
+    pub tool: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// The answer to `immunity finding <id>`: one finding whole.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -2885,6 +2891,9 @@ pub struct Finding {
     /// 1.49.0.
     #[prost(int64, optional, tag = "30")]
     pub no_longer_found_at: ::core::option::Option<i64>,
+    /// As in `ListedFinding`. Since 1.82.0.
+    #[prost(string, optional, tag = "31")]
+    pub tool: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// An earlier occurrence of a finding, as it stands now. Since 1.34.0.
 #[derive(serde::Serialize, serde::Deserialize)]

@@ -1845,11 +1845,11 @@ fn anywhere(v: &Value, key: &str, holds: &str) -> bool {
     }
 }
 
-/// The units a row with a pattern, a folder or a selector could have read under `name`, the public
-/// name of a fact, for `baseline::candidates`. Every candidate is checked: a checkout path or a
-/// selected key can itself contain a literal hash.
+/// The units `point`, a row with a pattern, a folder or a selector, could have read under `name`,
+/// the public name of a fact, for `baseline::candidates` and `tool_of`. Every candidate is
+/// checked: a checkout path or a selected key can itself contain a literal hash.
 pub fn pattern_units(
-    kind: &str,
+    point: &Point,
     name: &str,
     checkout: impl Fn(&str) -> bool,
     out: &mut std::collections::BTreeSet<Unit>,
@@ -1863,7 +1863,7 @@ pub fn pattern_units(
                     .is_some_and(|rest| rest.ends_with(tail))
             })
     };
-    let file_matches = |point: &Point, pattern: &str, file: &str| {
+    let file_matches = |pattern: &str, file: &str| {
         let n = pattern.split('/').count();
         let mut segments = file.rsplitn(n + 1, '/');
         let mut patterns = pattern.rsplit('/');
@@ -1888,26 +1888,38 @@ pub fn pattern_units(
                 }
             })
     };
-    for point in POINTS.iter().filter(|p| p.read_here() && p.kind() == kind) {
-        for pattern in point.paths {
-            if file_matches(point, pattern, name)
-                || matches!(point.part, Folders(_))
-                    && file_matches(point, pattern, crate::baseline::parent(name))
-            {
-                out.insert(Unit::whole(name));
-            }
-            if let Select(_, selectors, _) = point.part {
-                for (i, _) in name.match_indices("#/") {
-                    let (file, pointer) = (&name[..i], &name[i + 1..]);
-                    if file_matches(point, pattern, file)
-                        && selectors.iter().any(|s| pointer_matches(s, pointer))
-                    {
-                        out.insert(Unit::part(file, pointer));
-                    }
+    for pattern in point.paths {
+        if file_matches(pattern, name)
+            || matches!(point.part, Folders(_))
+                && file_matches(pattern, crate::baseline::parent(name))
+        {
+            out.insert(Unit::whole(name));
+        }
+        if let Select(_, selectors, _) = point.part {
+            for (i, _) in name.match_indices("#/") {
+                let (file, pointer) = (&name[..i], &name[i + 1..]);
+                if file_matches(pattern, file)
+                    && selectors.iter().any(|s| pointer_matches(s, pointer))
+                {
+                    out.insert(Unit::part(file, pointer));
                 }
             }
         }
     }
+}
+
+/// The tool of the known way a place belongs to, by its public name: of the row that claims it, as
+/// `baseline::candidates` asks it. A Git hook can be anywhere, so its row claims it by its kind:
+/// `hook` is whether the store read the place as one.
+pub fn tool_of(name: &str, hook: bool, checkout: impl Fn(&str) -> bool) -> Option<&'static str> {
+    let claims = |p: &Point| {
+        let mut units = std::collections::BTreeSet::new();
+        if p.read_here() {
+            pattern_units(p, name, &checkout, &mut units);
+        }
+        !units.is_empty() || hook && p.place == Some(watched::HOOKS)
+    };
+    ways().find(|(p, _)| claims(p)).map(|(_, way)| way.tool)
 }
 
 /// Whether a task file holds a task set to run when the folder is opened.

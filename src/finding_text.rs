@@ -252,6 +252,9 @@ fn project_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
 /// says again what the short title said is not said twice.
 fn words_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
     let mut out = project_lines(s, f);
+    if let Some(tool) = &f.tool {
+        out.extend(field(s, 2, LABEL, "Tool", &[(tool, PLAIN)]));
+    }
     let same = unstopped(&f.title).eq_ignore_ascii_case(short_of(f));
     for (label, text) in [
         ("What it is", if same { "" } else { f.title.as_str() }),

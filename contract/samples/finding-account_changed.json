@@ -76,6 +76,7 @@
   "technique_text": "T1136.001",
   "thing": null,
   "title": "An account was added to this Mac.",
+  "tool": null,
   "value_text": null,
   "verdicts": null,
   "where_text": "example-new"

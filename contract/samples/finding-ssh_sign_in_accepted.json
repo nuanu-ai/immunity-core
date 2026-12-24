@@ -99,6 +99,7 @@
   "technique_text": "T1021.004",
   "thing": null,
   "title": "Someone signed in to this Mac over SSH.",
+  "tool": null,
   "value_text": "Sign-in to This Mac over SSH, by Immunity Core",
   "verdicts": null,
   "where_text": "example from 192.0.2.10"

@@ -137,7 +137,9 @@ pub fn candidates(kind: &str, name: &str, checkout: impl Fn(&str) -> bool) -> BT
             _ => {}
         }
     }
-    autorun::pattern_units(kind, name, &checkout, &mut candidates);
+    for p in (autorun::POINTS.iter()).filter(|p| p.read_here() && p.kind() == kind) {
+        autorun::pattern_units(p, name, &checkout, &mut candidates);
+    }
     candidates
 }
 

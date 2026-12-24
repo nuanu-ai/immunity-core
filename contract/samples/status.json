@@ -43,6 +43,7 @@
         "short_title": "Script running hidden in the background",
         "thing": null,
         "title": "A program that runs scripts has been running code it was handed when it started, on its own in the background, for at least a minute.",
+        "tool": null,
         "verdicts": null,
         "where_text": "/opt/tools/bin/node"
       }
@@ -1059,6 +1060,7 @@
           "short_title": "Judged suspicious by the responder",
           "thing": null,
           "title": "The responder judged something on this Mac suspicious.",
+          "tool": null,
           "verdicts": {
             "listed": [
               {
@@ -1172,6 +1174,7 @@
           "short_title": "Malicious package in a project",
           "thing": null,
           "title": "A project on this Mac depends on a package that is known to be malicious.",
+          "tool": null,
           "verdicts": null,
           "where_text": "~/dev/shop/package-lock.json#node_modules/ansi-regex"
         },
@@ -1217,6 +1220,7 @@
           "short_title": "Matches a sign of attack from your list",
           "thing": null,
           "title": "Something on this Mac matches a sign of a known attack from the list you gave.",
+          "tool": null,
           "verdicts": null,
           "where_text": "~/.zshrc"
         },
@@ -1309,6 +1313,7 @@
           "short_title": "Program files changed in place",
           "thing": null,
           "title": "Files of an installed command-line tool or package were changed in place, while its version stayed the same.",
+          "tool": null,
           "verdicts": {
             "listed": [],
             "suspicious": 1,
@@ -1386,6 +1391,7 @@
           "short_title": "Matches a sign of attack from your list",
           "thing": null,
           "title": "Something on this Mac matches a sign of a known attack from the list you gave.",
+          "tool": null,
           "verdicts": null,
           "where_text": "/opt/tools/bin/node"
         },
@@ -1586,6 +1592,7 @@
           "short_title": "Program start a published rule marks risky",
           "thing": null,
           "title": "A program started on this Mac in a way that a published detection rule marks as high risk.",
+          "tool": null,
           "verdicts": null,
           "where_text": "mac"
         },
@@ -1629,6 +1636,7 @@
           "short_title": "New account on this Mac",
           "thing": null,
           "title": "An account was added to this Mac.",
+          "tool": null,
           "verdicts": null,
           "where_text": "example-new"
         },
@@ -1683,6 +1691,7 @@
           "short_title": "Proxy set in the network settings",
           "thing": null,
           "title": "A proxy for this Mac's web traffic was set in its network settings.",
+          "tool": null,
           "verdicts": null,
           "where_text": "Ethernet: Web proxy (HTTP), proxy.example.com:8080"
         },
@@ -1731,6 +1740,7 @@
           "short_title": "File your terminal runs at start changed",
           "thing": null,
           "title": "A file your terminal runs every time it starts was added, changed or removed.",
+          "tool": null,
           "verdicts": null,
           "where_text": "~/.zshrc"
         },

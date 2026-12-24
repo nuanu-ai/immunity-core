@@ -204,6 +204,7 @@ fn grouped_count_counts_each_group_once_for_both_total_and_urgent_counts() {
             last_seen_run: "run-1".into(),
             checkout: checkout.map(str::to_string),
             project_gone_at: None,
+            tool: None,
             words: findings::rules()[0].words.clone(),
             value: None,
             place: None,
@@ -279,7 +280,7 @@ fn grouped_count_counts_each_group_once_for_both_total_and_urgent_counts() {
 }
 
 #[test]
-fn by_rule_falls_back_to_general_verdict_short_title_only_when_group_titles_differ() {
+fn by_rule_counts_a_rule_whose_findings_titles_differ_under_that_rules_own_general_title() {
     let make = |id: &str, rule: &str, words: findings::Words| findings::Item {
         id: id.into(),
         kind: crate::verdict::KIND,
@@ -295,6 +296,7 @@ fn by_rule_falls_back_to_general_verdict_short_title_only_when_group_titles_diff
         last_seen_run: "run-1".into(),
         checkout: None,
         project_gone_at: None,
+        tool: None,
         words,
         value: None,
         place: None,
@@ -323,6 +325,17 @@ fn by_rule_falls_back_to_general_verdict_short_title_only_when_group_titles_diff
     let counts = by_rule(&mixed);
     assert_eq!(counts.len(), 1);
     assert_eq!(counts[0].short_title, crate::verdict::WORDS.short.as_ref());
+
+    // A rule of the core's own with a finding of a place that could not be read is counted
+    // under its own short title, never under the responder's.
+    let own = &findings::rules()[0];
+    let unread = vec![
+        make("f1", own.id, own.words.clone()),
+        make("f2", own.id, findings::not_read_words(own.kind, 86_400)),
+    ];
+    let counts = by_rule(&unread);
+    assert_eq!(counts.len(), 1);
+    assert_eq!(counts[0].short_title, own.words.short.as_ref());
 }
 
 #[test]
