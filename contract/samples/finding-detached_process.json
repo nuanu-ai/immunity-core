@@ -115,6 +115,7 @@
   "format": 1,
   "group": null,
   "journal_seq": 47,
+  "judged_harmless": false,
   "kind": "interpreter running code from its command line, detached",
   "kind_title": "Script running in the background",
   "last_seen_at": 1795677858,
@@ -137,6 +138,7 @@
     }
   ],
   "short_title": "Script running hidden in the background",
+  "shown_tag": "1c929e4a39c074fecdcf7bd5ecd48a8a38194b82f22b18939cacafe94f0e513d",
   "store_id": "0376983a01c0170402e064cc20277ef6",
   "technique_text": "T1059",
   "thing": null,

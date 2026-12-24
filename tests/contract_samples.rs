@@ -340,8 +340,8 @@ fn committed(answers: &BTreeMap<String, Value>) {
     }
 }
 
-#[test]
-fn a_client_reads_real_answers_of_every_kind_of_evidence_with_values_of_real_size() {
+/// An invented Mac with a finding of every kind of evidence, and its status before the last check.
+fn every_kind() -> (Mac, Value) {
     let mac = Mac::new();
     // The first check: the baseline.
     let log = prepare(&mac);
@@ -478,8 +478,6 @@ esac
         &seq,
     ]);
 
-    // The answers: the status, and each finding whole, one of each kind of evidence.
-    let mut answers: BTreeMap<String, Value> = BTreeMap::new();
     let status = mac.json(&["status"]);
     // An app that registered a background helper of its own, as macOS gave it.
     let items = include_str!("../rules/immunity/launch_item_registered.fires.jsonl");
@@ -490,6 +488,40 @@ esac
     let refused = include_str!("../rules/immunity/ssh_sign_in_refused.fires.jsonl");
     mac.append(&log, refused);
     mac.run();
+    (mac, status)
+}
+
+#[test]
+fn a_check_that_finds_nothing_new_leaves_every_finding_of_every_kind_the_tag_it_had() {
+    let (mac, _) = every_kind();
+    let tags = || -> BTreeMap<String, Value> {
+        let whole = mac.json(&["findings", "--whole"])["whole"].clone();
+        (whole.as_array().unwrap().iter())
+            .map(|f| {
+                (
+                    format!("{} {}", kind(f), f["finding"]["id"]),
+                    f["shown_tag"].clone(),
+                )
+            })
+            .collect()
+    };
+    let before = tags();
+    for k in KINDS {
+        assert!(
+            before.keys().any(|of| of.starts_with(&format!("{k} "))),
+            "{k}"
+        );
+    }
+    common::next_second();
+    mac.run();
+    assert_eq!(tags(), before);
+}
+
+#[test]
+fn a_client_reads_real_answers_of_every_kind_of_evidence_with_values_of_real_size() {
+    let (mac, status) = every_kind();
+    // The answers: the status, and each finding whole, one of each kind of evidence.
+    let mut answers: BTreeMap<String, Value> = BTreeMap::new();
     for f in mac.json(&["findings", "--all"])["findings"]
         .as_array()
         .unwrap()
@@ -635,6 +667,7 @@ fn a_client_has_a_status_of_real_size_to_be_drawn_from() {
         "urgent_total": urgent,
         "grouped_total": 2,
         "urgent_grouped_total": urgent,
+        "judged_harmless_total": 0,
     });
     // Every kind of place Immunity Core watches, with a watcher running, in the core's words (the table
     // in `src/covered.rs` and the rows of `src/autorun.rs`), each found in the binary; counts of

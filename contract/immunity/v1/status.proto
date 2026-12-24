@@ -1068,6 +1068,11 @@ message NeedsALook {
   // How many of those are urgent, counted the same way over all urgent findings and not over
   // `items`. Absent in messages from cores before 1.47.0. Since 1.47.0.
   optional uint64 urgent_grouped_total = 6;
+  // How many of `total` the responder judged harmless as they are now
+  // (`ListedFinding.judged_harmless`), counted over all of them and not over `items`. They stay in
+  // `total`, in `items` and in the headline: this is the responder's word, not the core's, and
+  // none of them is urgent. 0 in messages from cores without this field. Since 1.85.0.
+  uint64 judged_harmless_total = 7;
 }
 
 // The findings of one rule that need a look, counted.

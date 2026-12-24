@@ -13828,6 +13828,29 @@ fn a_reading_of_the_accounts_that_failed_keeps_what_was_known_and_raises_and_ret
 }
 
 #[test]
+fn a_new_account_judged_harmless_is_so_no_longer_once_it_is_an_administrator() {
+    let w = Watch::new("accounts-judged");
+    accounts(&w, &PEOPLE, &ADMINS, &ROOT_CLOSED);
+    w.run();
+    let people = [PEOPLE[0], PEOPLE[1], OTHER];
+    accounts(&w, &people, &ADMINS, &ROOT_CLOSED);
+    w.run();
+    let id = &rows(
+        &w.store(),
+        "SELECT id FROM finding WHERE rule = 'accounts.new'",
+    )[0];
+    let (program, home, store) = (env!("CARGO_BIN_EXE_immunity"), w.home(), &w.store());
+    let judged = || common::finding(program, home, store, id)["judged_harmless"] == true;
+    assert_eq!(common::judge_harmless(program, home, store, id), "yes");
+    w.run();
+    assert!(judged());
+    // No entry of the journal joins the finding: only what is shown of the account changes.
+    accounts(&w, &people, &[ADMINS[0], ADMINS[1], OTHER.0], &ROOT_CLOSED);
+    w.run();
+    assert!(!judged());
+}
+
+#[test]
 fn the_first_whole_reading_of_the_accounts_is_the_baseline_even_after_one_that_failed_in_part() {
     // The store's first check read the list of accounts but not the administrators' group: a
     // reading that failed in part is no baseline, and the first whole one after it raises

@@ -291,7 +291,7 @@ pub(crate) fn grid<'a>(
 }
 
 /// The open findings of the answers, each with the technique `immunity finding <id>` names.
-fn open<'a>(a: &'a Answers) -> Result<Vec<Open<'a>>, Box<dyn Error>> {
+fn open<'a>(a: &'a Answers) -> Vec<Open<'a>> {
     let mut out = Vec::new();
     for l in &a.findings.findings {
         let Some(r) = l.finding.as_ref().filter(|r| is_open(r.state)) else {
@@ -303,10 +303,10 @@ fn open<'a>(a: &'a Answers) -> Result<Vec<Open<'a>>, Box<dyn Error>> {
             title: happened(l),
             place: l.where_text.as_str(),
             rule: r.rule.as_deref(),
-            technique: (a.finding)(&r.id)?.and_then(|f| f.technique_text),
+            technique: (a.technique)(&r.id),
         });
     }
-    Ok(out)
+    out
 }
 
 /// The section, from the status, the answer of `immunity rules` and the findings.
@@ -326,7 +326,7 @@ pub(crate) fn section(out: &mut String, r: &v1::Status, a: &Answers) -> Result<(
     };
     let rules = drawn(&a.rules, rules_now);
     let core = a.rules.catalogue.as_ref().map_or(&[][..], |c| &c.rules);
-    let open = open(a)?;
+    let open = open(a);
     let known = known(&rules, core, &open);
     let ctx = Context {
         sources: &a.rules.sources,

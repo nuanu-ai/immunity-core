@@ -137,6 +137,16 @@ message ListedFinding {
   // the core knows a tool to run code from, as for a shell profile or a startup item. Since
   // 1.82.0.
   optional string tool = 21;
+  // Whether the responder judged it harmless as it is now. True only when all of these hold: it is
+  // open and a finding of the core, not of `verdict.suspicious`; it is not urgent, and its
+  // severity is known; it has no later occurrence; it is not about a package the core cannot
+  // tell of now (`COUNTED_NOT_ESTABLISHED`); no `verdict.suspicious` finding of its rule about the same
+  // thing is open or marked expected; and the latest verdict that names it is
+  // `harmless`, was given with the tag the finding had then (`Verdict.shown_tag`), and that is
+  // its tag now (`Finding.shown_tag`). It is the responder's word, not the core's: verdicts are
+  // not signed, and the finding still needs a look until the person answers it. False in messages
+  // from cores without this field. Since 1.85.0.
+  bool judged_harmless = 23;
 }
 
 // The answer to `immunity finding <id>`: one finding whole.
@@ -225,6 +235,17 @@ message Finding {
   optional int64 no_longer_found_at = 30;
   // As in `ListedFinding`. Since 1.82.0.
   optional string tool = 31;
+  // As in `ListedFinding`. Since 1.85.0.
+  bool judged_harmless = 33;
+  // A tag of what this answer shows of the finding, as HTTP's `ETag` is of a page: a verdict gives
+  // it back (`Verdict.shown_tag`), so that the finding is judged harmless only as it was read.
+  // Opaque and the core's own: compare it for equality and nothing else. It stays over a check that
+  // finds nothing new, and over a new reading of the vulnerability data that says the same of the
+  // finding's package. It changes with anything else shown here of what the finding is or rests on,
+  // when the person answers the finding or takes an answer back, and when an `expected` answer
+  // ends; a verdict does not change it. Another version of the core may give another tag for the same
+  // finding. Absent in messages from cores before 1.85.0. Since 1.85.0.
+  optional string shown_tag = 34;
 }
 
 // An earlier occurrence of a finding, as it stands now. Since 1.34.0.

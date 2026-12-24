@@ -100,6 +100,7 @@
   "format": 1,
   "group": null,
   "journal_seq": 473,
+  "judged_harmless": false,
   "kind": "file event matched by a published rule",
   "kind_title": "Sign-in over SSH",
   "last_seen_at": 1797946143,
@@ -122,6 +123,7 @@
     }
   ],
   "short_title": "Sign-in to this Mac over SSH refused",
+  "shown_tag": "80cb1ca562e1ee72354b4255663ccee0c424895917f85758e0959ed88dbdce6a",
   "store_id": "f8ee6989d4b3cd6fe428e9c685743bea",
   "technique_text": "T1110",
   "thing": null,

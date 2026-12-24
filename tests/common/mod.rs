@@ -177,6 +177,55 @@ fn open(path: &Path) {
     }
 }
 
+/// The finding `id` as `immunity finding` gives it. `program` is `immunity`, as for `check`.
+pub fn finding(program: &str, home: &Path, store: &Path, id: &str) -> serde_json::Value {
+    let args = ["finding", id, "--json", "--system-root", NO_SYSTEM_ROOT];
+    answered(program, home, store, &args, "")
+}
+
+/// Sends a harmless verdict about the finding `id` as it is now: whether it counts, and why not.
+pub fn judge_harmless(program: &str, home: &Path, store: &Path, id: &str) -> String {
+    let read = finding(program, home, store, id);
+    let verdict = serde_json::json!({
+        "format": 1, "store_id": read["store_id"], "finding": { "id": id }, "kind": "harmless",
+        "reason_text": "invented: a tool of the person's did it", "case_text": "case-1",
+        "shown_tag": read["shown_tag"],
+    });
+    let args = ["verdict", "--json", "--system-root", NO_SYSTEM_ROOT];
+    let sent = answered(program, home, store, &args, &verdict.to_string());
+    sent["counted"].as_str().unwrap().to_string()
+}
+
+fn answered(
+    program: &str,
+    home: &Path,
+    store: &Path,
+    args: &[&str],
+    input: &str,
+) -> serde_json::Value {
+    use std::io::Write;
+    let mut child = std::process::Command::new(program)
+        .env("HOME", home)
+        .args(args)
+        .arg("--store")
+        .arg(store)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // A command that reads nothing may be gone already.
+    let _ = stdin.write_all(input.as_bytes());
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
 /// Whether `args` read one finding whole (`immunity finding <id>`, in any form): such a command
 /// reads the event log for a detached process's ancestors, and a test gives it a system root of
 /// its own so that it never reads this Mac's.

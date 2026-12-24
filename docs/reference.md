@@ -104,7 +104,7 @@ In text mode, errors print to standard error with nothing on standard output: `e
 
 ## The contract
 
-Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.84.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
+Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.85.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
 
 Every contract command answers with one message in one of three forms: binary protobuf (`--proto`), one line of Immunity Core's serde JSON (`--json`), or human text rendered from that message alone (neither flag). Programs should always pass `--proto` or `--json`; passing both fails with JSON `Failure`, and `immunity verdict` refuses calls without either.
 
@@ -134,6 +134,7 @@ Every field of `Status`, `Headline`, and `Condition` is documented in `contract/
 - `check_stage` and `last_run.stopped_in` read `feeds/check-<run id>.lock`; `stopped_in` is checked only after seeing that lock free and re-reading the store, and reflects the last noted stage (a check waiting for the store after downloads still shows `downloading`).
 - `watched.kinds[].fresh` includes runs narrowed with `--checkouts-root`; treat a kind as empty only when `coverage` is `full` and `fresh` is true.
 - A failed download of CISA KEV or OSV data raises no `not_covered` cause while prior data stays current (2 hours for crates.io and CISA KEV, 26 hours for npm, PyPI and Go); `threats` and `vulnerability_data` still report the failure.
+- `needs_a_look.judged_harmless_total` counts, within `total`, the findings with `judged_harmless`: open, not urgent, and judged `harmless` by the responder as they are now (the exact conditions are at `ListedFinding.judged_harmless` in `findings.proto`). No other count, nor the headline, goes down by it, and verdicts are not signed: a client that shows `total` less this number is showing the responder's word, and should say so.
 
 ### `immunity project`, `immunity program` and `immunity machine`
 
@@ -194,6 +195,7 @@ Every field and rule of `Verdict` and `VerdictRecorded` is documented in `contra
 
 - Pipe one `Verdict` on standard input with `--proto` or `--json`. Terminal stdin, inputs over 65,536 bytes, unknown or duplicate fields, setting both `match` and `finding`, and non-canonical protobuf encodings are refused.
 - Include `store_id` from the judged message and a unique unguessable `verdict_id` (such as a UUID) for safe retries (`already_recorded`).
+- In a verdict about a finding, include the `shown_tag` of the `immunity finding` answer it was judged from. `counted` in the answer says whether the finding is now `judged_harmless`, and if not, why. On `not_as_read`, read the finding again and send a new verdict with a new `verdict_id`. The tag is not compared when a verdict is repeated under its `verdict_id`.
 
 Refusal codes (nothing is recorded on refusal):
 
@@ -201,7 +203,7 @@ Refusal codes (nothing is recorded on refusal):
 |---|---|---|
 | `usage` | 2 | Missing `--json`/`--proto`, terminal stdin, or invalid arguments |
 | `too_large` | 2 | Input over 65,536 bytes |
-| `not_a_verdict` | 2 | Unreadable, unknown or duplicate field, invalid target, invalid kind, or bad levels |
+| `not_a_verdict` | 2 | Unreadable, unknown or duplicate field, invalid target, invalid kind, bad levels, or a `shown_tag` with a match |
 | `empty_reason`, `empty_case` | 2 | `reason_text` or `case_text` has no visible character |
 | `reason_too_long`, `case_too_long` | 2 | `reason_text` over 1,000 or `case_text` over 200 Unicode scalar values |
 | `verdict_id_not_a_token` | 2 | `verdict_id` is not 1 to 200 printable ASCII characters (`!` to `~`) without `\` |

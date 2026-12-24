@@ -54,6 +54,7 @@
   "format": 1,
   "group": null,
   "journal_seq": 47,
+  "judged_harmless": false,
   "kind": "lockfile dependency",
   "kind_title": "Package in a project",
   "last_seen_at": 1795677917,
@@ -88,6 +89,7 @@
     }
   ],
   "short_title": "Malicious package in a project",
+  "shown_tag": "d24b62f81e33c73f6ae9a27ecf255554c5161fe0140e25a4d991e4d574293393",
   "store_id": "0376983a01c0170402e064cc20277ef6",
   "technique_text": "T1195.001",
   "thing": null,

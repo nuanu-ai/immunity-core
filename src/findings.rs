@@ -18,6 +18,7 @@ use crate::{accounts, autorun, indicators, integrity, proxies, sha256, watched};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 // The tables are defined in `store/schema.rs` (`FINDINGS`).
 
@@ -1374,6 +1375,9 @@ pub struct Found {
     pub via: Option<String>,
     /// A later occurrence of the same rule about the same thing was raised.
     pub superseded: bool,
+    /// About a package a record cannot be told of now (`vulnerabilities::untold`), whatever the
+    /// finding shows or kept.
+    pub untold: bool,
     /// Its answer hides it now, see `in_force`.
     pub in_force: bool,
     /// Where the thing is, as a person recognises it: from its id, or from `installed_at`
@@ -1467,6 +1471,7 @@ pub(crate) fn all_with(
     let mut affecting: Option<Vec<crate::vulnerabilities::Affecting>> = None;
     let mut kept: Option<std::collections::BTreeMap<String, crate::vulnerabilities::Kept>> = None;
     let mut by_component: Option<crate::vulnerabilities::ByComponent> = None;
+    let mut untold: Option<HashSet<String>> = None;
     conn.prepare(&format!(
         "SELECT id, rule, about, state, change, first_seen_at, first_seen_run, last_seen_at,
                 last_seen_run, answered_at, reason, until_at,
@@ -1542,6 +1547,7 @@ pub(crate) fn all_with(
             thing: None,
             via: r.get(14)?,
             superseded: r.get(15)?,
+            untold: false,
             in_force: false,
             sampled: None,
             verdicts: None,
@@ -1595,6 +1601,13 @@ pub(crate) fn all_with(
                 let kept = kept.get_or_insert_with(|| {
                     crate::vulnerabilities::kept(conn).unwrap_or_default()
                 });
+                // One that cannot be read fails the answer: it is never read as none.
+                let packages = match untold.take() {
+                    Some(read) => read,
+                    None => crate::vulnerabilities::untold(conn)?,
+                };
+                f.untold = packages.contains(crate::lockfiles::split_name(&f.about).0);
+                untold = Some(packages);
                 let detail = match kept.get(&f.id) {
                     Some(k) => crate::vulnerabilities::finding_detail(&k.was, &f.about),
                     None => {
@@ -1703,15 +1716,18 @@ pub struct Basis {
     pub new_value: Option<String>,
 }
 
-pub fn basis(conn: &Connection, id: &str) -> rusqlite::Result<Vec<Basis>> {
-    conn.prepare(
+/// The journal entries each finding of `ids`, a JSON array, rests on, oldest first.
+pub fn basis(conn: &Connection, ids: &str) -> rusqlite::Result<HashMap<String, Vec<Basis>>> {
+    let mut out: HashMap<String, Vec<Basis>> = HashMap::new();
+    let mut stmt = conn.prepare(
         "SELECT j.seq, j.at, j.run_id, j.entry, j.reader, j.kind, j.predicate, j.subject,
-                j.old_value, j.new_value
+                j.old_value, j.new_value, b.finding
          FROM finding_basis b JOIN journal j ON j.seq = b.journal
-         WHERE b.finding = ?1 ORDER BY j.seq",
-    )?
-    .query_map([id], |r| {
-        Ok(Basis {
+         WHERE b.finding IN (SELECT value FROM json_each(?1)) ORDER BY j.seq",
+    )?;
+    let mut rows = stmt.query([ids])?;
+    while let Some(r) = rows.next()? {
+        out.entry(r.get(10)?).or_default().push(Basis {
             seq: r.get(0)?,
             at: r.get(1)?,
             run_id: r.get(2)?,
@@ -1722,9 +1738,9 @@ pub fn basis(conn: &Connection, id: &str) -> rusqlite::Result<Vec<Basis>> {
             subject: r.get(7)?,
             old_value: r.get(8)?,
             new_value: r.get(9)?,
-        })
-    })?
-    .collect()
+        });
+    }
+    Ok(out)
 }
 
 /// The owner's answer to a finding.
@@ -2241,7 +2257,7 @@ pub fn place(id: &str, this: Option<&This>) -> String {
 
 /// Whether `rule` names a rule of one of the shipped published sets (`<source>:<id>`), checked
 /// before loading every embedded rule file so built-in rules never pay that cost.
-fn is_published_rule(rule: &str) -> bool {
+pub fn is_published_rule(rule: &str) -> bool {
     rule.split_once(':')
         .is_some_and(|(source, _)| crate::sigma::SOURCES.iter().any(|s| s.name == source))
 }
@@ -2829,6 +2845,7 @@ mod tests {
             until: None,
             via: None,
             superseded: false,
+            untold: false,
             in_force: false,
             place: "invented".into(),
             became: None,
@@ -2878,6 +2895,7 @@ mod tests {
             until: None,
             via: None,
             superseded: false,
+            untold: false,
             in_force: false,
             place: "invented".into(),
             became: None,
@@ -2921,6 +2939,7 @@ mod tests {
             until: None,
             via: None,
             superseded: false,
+            untold: false,
             in_force: false,
             place: "invented".into(),
             became: None,
@@ -2976,6 +2995,7 @@ mod tests {
             until: None,
             via: None,
             superseded: false,
+            untold: false,
             in_force: false,
             place: "invented".into(),
             became: None,
@@ -3033,6 +3053,7 @@ mod tests {
             until: None,
             via: None,
             superseded: false,
+            untold: false,
             in_force: false,
             place: "invented".into(),
             became: None,
@@ -3063,6 +3084,7 @@ mod tests {
                     case: crate::secrets::Kept::Case.read("case-1"),
                     verdict_id: None,
                     event_gone: false,
+                    shown_tag: None,
                 }),
                 ..Default::default()
             }),
@@ -3076,6 +3098,7 @@ mod tests {
         let mut all = vec![
             super::Found {
                 superseded: true,
+                untold: false,
                 ..found("f1", rule, false)
             },
             found("f2", rule, true),
@@ -3087,6 +3110,7 @@ mod tests {
         let mut all = vec![
             super::Found {
                 superseded: true,
+                untold: false,
                 ..found("f1", rule, true)
             },
             found("f2", rule, false),
@@ -3376,6 +3400,7 @@ mod tests {
             unread_at: Some(42),
             verdicts: None,
             superseded: false,
+            untold: false,
         };
         for at in [42, 86_400, 42] {
             f.unread_at = Some(at);

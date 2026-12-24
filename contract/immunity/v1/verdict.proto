@@ -44,13 +44,20 @@
 //
 // A `harmless` verdict is a record: kept, shown beside what it is about, and nothing else.
 //
+// A verdict about a finding may carry `shown_tag`, the tag of the `Finding` it was judged from, as
+// an HTTP request carries an `ETag` back in `If-Match`. A `harmless` verdict makes the finding
+// judged harmless (`ListedFinding.judged_harmless`) only with the tag the finding has when the
+// verdict comes, and only while the finding keeps that tag. A verdict with another tag, or with
+// none, is recorded all the same and never counts, also when the finding is again what was read.
+// `VerdictRecorded.counted` says which it is and why.
+//
 // A verdict may carry `verdict_id`, an id the responder makes for it, as an idempotency key
 // works in payment and web APIs. A verdict whose id the store already holds, equal in everything
-// else (what it names, its kind, its reason as kept, its case and both levels), is answered with
-// the verdict recorded then and `already_recorded`, whatever the state of its finding and whether
-// or not the log still holds its line: nothing is written and nothing is raised. So a repeat sent
-// after the person answered the finding gets the earlier `recorded_at` and the finding as it
-// stands now, and raises nothing: a new decision needs a new id. The same id on a message that
+// else but its `shown_tag` (what it names, its kind, its reason as kept, its case and both
+// levels), is answered with the verdict recorded then and `already_recorded`, whatever the state of
+// its finding and whether or not the log still holds its line: nothing is written and nothing is
+// raised. So a repeat sent after the person answered the finding gets the earlier `recorded_at` and
+// the finding as it stands now, and raises nothing: a new decision needs a new id. The same id on a message that
 // differs in any of those is refused with `verdict_id_reused`, and nothing is recorded: a verdict
 // that is a real decision is sent again under a new id. The refusal's `detail_text` names the
 // fields that differ and the earlier verdict's kind and `recorded_at`, and nothing of the text of
@@ -87,8 +94,8 @@
 // given twice, or both `match` and `finding`. A binary verdict must be the encoding this build
 // gives the same message.
 //
-// Values that will be added. A reader meets values of `VerdictKind` it does not know: the core
-// adds them within version 1. It treats one it does not know as something it cannot judge.
+// Values that will be added. A reader meets values of `VerdictKind` and `Counted` it does not know:
+// the core adds them within version 1. It treats one it does not know as something it cannot judge.
 
 syntax = "proto3";
 
@@ -132,6 +139,11 @@ message Verdict {
   // `verdict_id_not_a_token`. It needs no escaping, so it is kept, shown and compared exactly as
   // sent. A key: one that holds a secret is refused with `holds_secret`. Since 1.17.0.
   optional string verdict_id = 10;
+  // For a verdict about a finding, the `shown_tag` of the `Finding` it was judged from. One
+  // about a match with it is refused with `not_a_verdict`. Optional, and never a reason to refuse a
+  // verdict about a finding, whatever it holds. In a recorded verdict it is there only when it was kept: the verdict is `harmless` and
+  // the finding had this tag when it came. Since 1.85.0.
+  optional string shown_tag = 11;
 }
 
 // A rule match, as `immunity matches` names it: the position of the event's line and the rule's
@@ -212,8 +224,45 @@ message VerdictRecorded {
   RecordedVerdict recorded = 4;
   // The same verdict was recorded before and nothing was recorded now: one with the same
   // `verdict_id`, equal in everything else, whatever became of its finding since; or, with no
-  // id, the same message, equal in what it names, its kind, its reason, its case and both
-  // levels, whose finding is still open or which is `harmless`. `recorded` is that verdict, with
-  // its own `recorded_at` and its finding as it stands now.
+  // id, the same message, equal in what it names, its kind, its reason, its case, both levels and
+  // the `shown_tag` kept, whose finding is still open or which is `harmless`. `recorded` is that
+  // verdict, with its own `recorded_at` and its finding as it stands now.
   bool already_recorded = 5;
+  // Whether the verdict in `recorded` makes the finding it names judged harmless
+  // (`ListedFinding.judged_harmless`), as the finding is now, and if not, why: one reason
+  // where several hold. Since 1.85.0.
+  Counted counted = 6;
+}
+
+// Whether a verdict makes its finding judged harmless, and why not. `UNSPECIFIED`, or a value the
+// reader does not know, is read as not. Since 1.85.0.
+enum Counted {
+  COUNTED_UNSPECIFIED = 0;
+  // It does: the finding is judged harmless now.
+  COUNTED_YES = 1;
+  // It is about a match, which is never judged harmless in this way.
+  COUNTED_NOT_A_FINDING = 2;
+  // The verdict is `suspicious`, or a `verdict.suspicious` finding of the finding's rule about the
+  // same thing is open or marked expected.
+  COUNTED_SUSPICIOUS_STANDS = 3;
+  // A later verdict names the finding, and only the latest counts.
+  COUNTED_LATER_VERDICT = 4;
+  // The finding is one of `verdict.suspicious`, the responder's own and not the core's.
+  COUNTED_NOT_OF_THE_CORE = 5;
+  // The finding is not open.
+  COUNTED_NOT_OPEN = 6;
+  // The finding has a later occurrence.
+  COUNTED_LATER_OCCURRENCE = 7;
+  // The finding's severity is not known, so it may be urgent.
+  COUNTED_SEVERITY_NOT_KNOWN = 8;
+  // The finding is urgent.
+  COUNTED_URGENT = 9;
+  // The verdict gave no `shown_tag`.
+  COUNTED_NO_TAG = 10;
+  // The finding is not what was read: its tag was another when the verdict came, or is now. Read
+  // it again and send a new verdict, under a new `verdict_id`.
+  COUNTED_NOT_AS_READ = 11;
+  // The finding is about a package of which the core cannot tell now whether a known vulnerability
+  // affects it, as when its release cannot be compared, whatever the finding still shows.
+  COUNTED_NOT_ESTABLISHED = 12;
 }

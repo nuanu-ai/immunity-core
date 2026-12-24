@@ -183,6 +183,7 @@
   "format": 1,
   "group": null,
   "journal_seq": 47,
+  "judged_harmless": false,
   "kind": "program start matched by a published rule",
   "kind_title": "Program start",
   "last_seen_at": 1795677917,
@@ -205,6 +206,7 @@
     }
   ],
   "short_title": "Program start a published rule marks risky",
+  "shown_tag": "d47a987a28f024865025e379ddae4a3a8250958ed7df123179bf1ffe6e46d7db",
   "store_id": "0376983a01c0170402e064cc20277ef6",
   "technique_text": "T1027.001",
   "thing": null,

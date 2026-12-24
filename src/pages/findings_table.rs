@@ -469,7 +469,19 @@ fn finding_row(
         false => String::new(),
     };
     let verdict = verdict_word(i.l).map_or(String::new(), |w| {
-        format!("<span class=\"fv\"><span class=\"src\">Responder: </span>{w}</span>")
+        // The verdict that says the word, as a record: when it was given.
+        let given = (wholes[0].as_ref())
+            .and_then(|f| f.verdicts.as_ref())
+            .and_then(|v| {
+                v.listed.iter().rev().find(|r| {
+                    let suspicious = |v: &v1::Verdict| v.kind() == v1::VerdictKind::Suspicious;
+                    r.verdict.as_ref().is_some_and(suspicious) == (w == "Suspicious")
+                })
+            })
+            .map_or(String::new(), |r| {
+                format!(", {}", view::when(r.recorded_at, now))
+            });
+        format!("<span class=\"fv\"><span class=\"src\">Responder: </span>{w}{given}</span>")
     });
     // The answer is the row's only while no finding in it is open, the responder's own
     // included: a row with an open finding is not answered, whatever its first one says.

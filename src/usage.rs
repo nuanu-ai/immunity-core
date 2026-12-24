@@ -298,7 +298,9 @@ pub const COMMANDS: &[Command] = &[
         ]],
         about: "Records the responder's verdict about a match or a finding: one Verdict \
                 message on standard input, binary with --proto or JSON with --json, answered in \
-                the same form. A verdict never closes or quiets a finding.",
+                the same form. A verdict never closes or quiets a finding. A harmless one with \
+                the shown_tag of the finding it was judged from makes the finding judged harmless \
+                until the finding changes.",
         note: "",
     },
     Command {

@@ -934,6 +934,7 @@
           "first_seen_at": 1795677917,
           "folder_text": null,
           "group": null,
+          "judged_harmless": false,
           "kind": "shell profile",
           "kind_title": "Shell startup file",
           "last_seen_at": 1795677917,
@@ -983,6 +984,7 @@
           "first_seen_at": 1795677917,
           "folder_text": null,
           "group": null,
+          "judged_harmless": false,
           "kind": "places read for the first time",
           "kind_title": "Read for the first time",
           "last_seen_at": 1795677917,
@@ -1004,6 +1006,7 @@
         "value_text": "~/.ssh/config (1)"
       }
     ],
+    "judged_harmless_total": 0,
     "total": 2,
     "urgent_grouped_total": 0,
     "urgent_total": 0

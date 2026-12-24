@@ -1825,6 +1825,17 @@ pub fn kept(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Kept>> {
     Ok(out)
 }
 
+/// The packages a record cannot be told of now, as when a release cannot be compared, each by its
+/// component's id under its plain name (`lockfiles::split_name`).
+pub fn untold(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
+    conn.prepare(
+        "SELECT DISTINCT 'component:' || checkout || '/' || ecosystem || '/' || package
+         FROM vulnerability_answer WHERE answer = 'unknown'",
+    )?
+    .query_map([], |r| r.get(0))?
+    .collect()
+}
+
 /// The totals of the answers the store holds. A record that affects several projects is one
 /// answer in each, so every number a person reads counts records, not answers.
 #[derive(Default)]

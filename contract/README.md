@@ -1,6 +1,6 @@
 # immunity-contract
 
-`immunity-contract` (version `1.84.0`, MIT licence) holds the Rust types for Immunity Core's contract, package `immunity.v1`: the messages contract commands print in binary protobuf and in Immunity Core's own JSON.
+`immunity-contract` (version `1.85.0`, MIT licence) holds the Rust types for Immunity Core's contract, package `immunity.v1`: the messages contract commands print in binary protobuf and in Immunity Core's own JSON.
 
 The protobuf schema in [`immunity/v1/`](immunity/v1/) is the source of truth. Every message, field, and enum value is documented in those `.proto` comments, and the generated Rust types in [`src/immunity.v1.rs`](src/immunity.v1.rs) carry the same comments. Because `src/immunity.v1.rs` is committed, builds need no `protoc`. [`samples/`](samples/) holds real answers made on an invented Mac (a status, a process history, and one finding for each kind of evidence, with one more for a proxy) to test client decoding; [`tests/contract_samples.rs`](../tests/contract_samples.rs) regenerates them and fails if they drift.
 
@@ -104,7 +104,7 @@ A program that investigates what the core detects runs four commands in a loop, 
 4. Send a verdict back with `immunity verdict --proto` (or `--json`).
    Write one `Verdict` to stdin and read `VerdictRecorded` from stdout. A verdict never modifies a finding the core raised: `suspicious` raises or adds to a `verdict.suspicious` finding with the verdict's levels (closed only by the person), and `harmless` is stored beside the match or finding.
 
-   Set an unguessable `verdict_id` (such as a UUID) on every decision. Retrying with the same `verdict_id` and identical fields returns the original record with `already_recorded == true` and writes nothing; reusing an id with different fields fails with `verdict_id_reused`. Secrets in `reason_text` are cut (`reason_cuts`), while secrets in key fields (`case_text`, `verdict_id`, `store_id`, or target identifiers) fail with `holds_secret`. See [`verdict.proto`](immunity/v1/verdict.proto) and [`immunity verdict`](../docs/reference.md#immunity-verdict).
+   Set an unguessable `verdict_id` (such as a UUID) on every decision. Retrying with the same `verdict_id` and identical fields returns the original record with `already_recorded == true` and writes nothing; reusing an id with different fields fails with `verdict_id_reused`. Secrets in `reason_text` are cut (`reason_cuts`), while secrets in key fields (`case_text`, `verdict_id`, `store_id`, or target identifiers) fail with `holds_secret`. In a verdict about a finding, pass the `shown_tag` of the `Finding` it was judged from: a `harmless` verdict sets `judged_harmless` only with it, and `VerdictRecorded.counted` says whether it did and why not. See [`verdict.proto`](immunity/v1/verdict.proto) and [`immunity verdict`](../docs/reference.md#immunity-verdict).
 
 When recording a person's answer (`immunity finding <id> seen|expected|reopen`), pass `--journal-seq <n>` from the `Finding`, `Findings`, or `Status` shown to the person (the smallest `journal_seq` if drawn from several answers). If anything joined the finding since that read, the call fails with `changed_since_read` and names the changed finding in `detail_text`; read again and show what is new. A new match of the finding's own rule refuses `seen` and `reopen`, not `expected`.
 
@@ -127,7 +127,7 @@ It exits without `--store` so it never writes to the default store. Arguments af
 
 ## Versions
 
-The crate version in [`Cargo.toml`](Cargo.toml) (`1.84.0`) follows the contract:
+The crate version in [`Cargo.toml`](Cargo.toml) (`1.85.0`) follows the contract:
 
 - Major version equals `format` (`1` for `immunity.v1`). Renaming, removing, or changing a field's meaning creates package `immunity.v2`, `format` `2`, and major version `2`.
 - Minor version rises on every additive schema change and whenever a field or enum value is retired to `reserved` by number and name.

@@ -236,6 +236,8 @@ fn run(a: &Args) -> Result<(), Error> {
         severity: Some(v1::Level::High as i32),
         confidence: Some(v1::Level::Medium as i32),
         verdict_id: Some(verdict_id),
+        // Only a verdict about a finding gives back the tag of what was read.
+        shown_tag: None,
     };
     // A retry after a timeout or a crash sends the same bytes: the core answers with what it
     // recorded the first time, `already_recorded` true, and records nothing.
