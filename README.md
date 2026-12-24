@@ -2,6 +2,10 @@
 
 **Immunity Core** is an open-source detection core for one Mac. It watches the Mac for signs of attack, keeps what it found and what it could not see, and answers when it is asked. It notifies no one by itself. You, your AI coding agent or another program ask it with a command, and an app or a layer that responds to a finding is built on those commands. It is for a person who builds software with AI agents on their own Mac and has no security team behind them.
 
+**Immunity Core is an alarm, not an antivirus.**
+
+It removes nothing, blocks nothing and repairs nothing, and it cannot tell whether this Mac was already compromised before its first check: what it finds then becomes the starting point. From there it tells you what changes, such as a new program that starts by itself, a new login key or a tool added to your coding agent, and what published data names as bad. What to do about it stays with you and your agent.
+
 Immunity Core is the detection core of [Artificial Immunity](https://immunity.bot), a project of [Nuanu AI Lab](https://nuanu.ai). This repository holds the core and its commands. A menu-bar app for a person is built outside it, on the same commands.
 
 Apple Silicon, macOS 15 or later · Rust · MIT licence · answers in JSON or protobuf for AI coding agents · no model inside, nothing about the Mac is sent anywhere
@@ -74,7 +78,8 @@ Then allow `/usr/bin/eslogger` in System Settings, Privacy & Security, Full Disk
 
 Every answer names what Immunity Core did not cover, and a missing reading is never taken as proof that nothing is there. `immunity status` lists what is not covered, one item per cause, and says who can act on each: `you`, or `nothing` for a limit of this version. The largest limits:
 
-- Immunity Core stops nothing. It reports, and never blocks, suspends or kills a program.
+- Immunity Core does not know whether this Mac was already compromised before its first check. What it finds then is taken as the starting point without a word, and findings are about what changes afterwards. The exceptions are what published data names whenever it is read: a malicious package or a vulnerability attackers use in a lockfile, and a sign of attack from a list you gave.
+- Immunity Core stops nothing and repairs nothing. It reports, and never blocks, suspends or kills a program, removes a file or undoes a change.
 - Without the collector no published rule watches, since Immunity Core cannot see the moment a program starts, its command line or which program created a file.
 - Vulnerabilities are matched only for dependencies in crates.io, npm, PyPI and Go lockfiles, not for installed apps, Homebrew, servers or other languages.
 
