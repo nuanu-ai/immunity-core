@@ -1185,12 +1185,12 @@ pub struct Verdict {
     /// sent. A key: one that holds a secret is refused with `holds_secret`. Since 1.17.0.
     #[prost(string, optional, tag = "10")]
     pub verdict_id: ::core::option::Option<::prost::alloc::string::String>,
-    /// For a verdict about a finding, the `journal_seq` of the answer the finding was read in
-    /// (`Finding`, `Findings` or `Status`; the smallest when it was read in several). A `harmless`
-    /// verdict counts in `ListedFinding.judged_harmless` only with it. Kept as sent, and it changes
-    /// nothing for a verdict about a match or a `suspicious` one.
-    #[prost(int64, optional, tag = "11")]
-    pub journal_seq: ::core::option::Option<i64>,
+    /// For a verdict about a finding, the `shown_tag` of the `Finding` it was judged from. One
+    /// about a match with it is refused with `not_a_verdict`. Optional, and never a reason to refuse a
+    /// verdict about a finding, whatever it holds. In a recorded verdict it is there only when it was kept: the verdict is `harmless` and
+    /// the finding had this tag when it came. Since 1.85.0.
+    #[prost(string, optional, tag = "11")]
+    pub shown_tag: ::core::option::Option<::prost::alloc::string::String>,
     /// What it is about: a match or a finding. Required.
     #[prost(oneof = "verdict::About", tags = "3, 4")]
     #[serde(flatten)]
@@ -1304,11 +1304,20 @@ pub struct VerdictRecorded {
     pub recorded: ::core::option::Option<RecordedVerdict>,
     /// The same verdict was recorded before and nothing was recorded now: one with the same
     /// `verdict_id`, equal in everything else, whatever became of its finding since; or, with no
-    /// id, the same message, equal in what it names, its kind, its reason, its case, both levels
-    /// and its `journal_seq`, whose finding is still open or which is `harmless`. `recorded` is that verdict, with
-    /// its own `recorded_at` and its finding as it stands now.
+    /// id, the same message, equal in what it names, its kind, its reason, its case, both levels and
+    /// the `shown_tag` kept, whose finding is still open or which is `harmless`. `recorded` is that
+    /// verdict, with its own `recorded_at` and its finding as it stands now.
     #[prost(bool, tag = "5")]
     pub already_recorded: bool,
+    /// Whether the verdict in `recorded` makes the finding it names judged harmless
+    /// (`ListedFinding.judged_harmless`), as the finding is now, and if not, why: one reason
+    /// where several hold. Since 1.85.0.
+    #[prost(enumeration = "Counted", tag = "6")]
+    #[serde(
+        serialize_with = "crate::enum_name::<Counted, _>",
+        deserialize_with = "crate::enum_from_name::<Counted, _>"
+    )]
+    pub counted: i32,
 }
 /// What the responder concluded about a match or a finding. `UNSPECIFIED`, or a value the
 /// reader does not know, is read as no verdict: the core refuses one, and a reader of a recorded
@@ -1344,6 +1353,96 @@ impl VerdictKind {
             "VERDICT_KIND_UNSPECIFIED" => Some(Self::Unspecified),
             "VERDICT_KIND_SUSPICIOUS" => Some(Self::Suspicious),
             "VERDICT_KIND_HARMLESS" => Some(Self::Harmless),
+            _ => None,
+        }
+    }
+}
+/// Whether a verdict makes its finding judged harmless, and why not. `UNSPECIFIED`, or a value the
+/// reader does not know, is read as not. Since 1.85.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum Counted {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// It does: the finding is judged harmless now.
+    #[serde(rename = "yes")]
+    Yes = 1,
+    /// It is about a match, which is never judged harmless in this way.
+    #[serde(rename = "not_a_finding")]
+    NotAFinding = 2,
+    /// The verdict is `suspicious`, or a `verdict.suspicious` finding of the finding's rule about the
+    /// same thing is open or marked expected.
+    #[serde(rename = "suspicious_stands")]
+    SuspiciousStands = 3,
+    /// A later verdict names the finding, and only the latest counts.
+    #[serde(rename = "later_verdict")]
+    LaterVerdict = 4,
+    /// The finding is one of `verdict.suspicious`, the responder's own and not the core's.
+    #[serde(rename = "not_of_the_core")]
+    NotOfTheCore = 5,
+    /// The finding is not open.
+    #[serde(rename = "not_open")]
+    NotOpen = 6,
+    /// The finding has a later occurrence.
+    #[serde(rename = "later_occurrence")]
+    LaterOccurrence = 7,
+    /// The finding's severity is not known, so it may be urgent.
+    #[serde(rename = "severity_not_known")]
+    SeverityNotKnown = 8,
+    /// The finding is urgent.
+    #[serde(rename = "urgent")]
+    Urgent = 9,
+    /// The verdict gave no `shown_tag`.
+    #[serde(rename = "no_tag")]
+    NoTag = 10,
+    /// The finding is not what was read: its tag was another when the verdict came, or is now. Read
+    /// it again and send a new verdict, under a new `verdict_id`.
+    #[serde(rename = "not_as_read")]
+    NotAsRead = 11,
+    /// The latest check could not tell whether the finding still holds, as when the package it says
+    /// is gone is back with a release that cannot be compared.
+    #[serde(rename = "not_established")]
+    NotEstablished = 12,
+}
+impl Counted {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "COUNTED_UNSPECIFIED",
+            Self::Yes => "COUNTED_YES",
+            Self::NotAFinding => "COUNTED_NOT_A_FINDING",
+            Self::SuspiciousStands => "COUNTED_SUSPICIOUS_STANDS",
+            Self::LaterVerdict => "COUNTED_LATER_VERDICT",
+            Self::NotOfTheCore => "COUNTED_NOT_OF_THE_CORE",
+            Self::NotOpen => "COUNTED_NOT_OPEN",
+            Self::LaterOccurrence => "COUNTED_LATER_OCCURRENCE",
+            Self::SeverityNotKnown => "COUNTED_SEVERITY_NOT_KNOWN",
+            Self::Urgent => "COUNTED_URGENT",
+            Self::NoTag => "COUNTED_NO_TAG",
+            Self::NotAsRead => "COUNTED_NOT_AS_READ",
+            Self::NotEstablished => "COUNTED_NOT_ESTABLISHED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "COUNTED_UNSPECIFIED" => Some(Self::Unspecified),
+            "COUNTED_YES" => Some(Self::Yes),
+            "COUNTED_NOT_A_FINDING" => Some(Self::NotAFinding),
+            "COUNTED_SUSPICIOUS_STANDS" => Some(Self::SuspiciousStands),
+            "COUNTED_LATER_VERDICT" => Some(Self::LaterVerdict),
+            "COUNTED_NOT_OF_THE_CORE" => Some(Self::NotOfTheCore),
+            "COUNTED_NOT_OPEN" => Some(Self::NotOpen),
+            "COUNTED_LATER_OCCURRENCE" => Some(Self::LaterOccurrence),
+            "COUNTED_SEVERITY_NOT_KNOWN" => Some(Self::SeverityNotKnown),
+            "COUNTED_URGENT" => Some(Self::Urgent),
+            "COUNTED_NO_TAG" => Some(Self::NoTag),
+            "COUNTED_NOT_AS_READ" => Some(Self::NotAsRead),
+            "COUNTED_NOT_ESTABLISHED" => Some(Self::NotEstablished),
             _ => None,
         }
     }
@@ -2781,15 +2880,14 @@ pub struct ListedFinding {
     pub tool: ::core::option::Option<::prost::alloc::string::String>,
     /// Whether the responder judged it harmless as it is now. True only when all of these hold: it is
     /// open and a finding of the core, not of `verdict.suspicious`; it is not urgent, and its
-    /// severity is known; the latest verdict that names it is `harmless` and carries `journal_seq`,
-    /// the read it was judged from, a number the store had reached when the verdict came; after that
-    /// number no journal entry it rests on and no match of its rule about the same thing joined it;
-    /// it has no later occurrence; and no `verdict.suspicious` finding of its rule about the same
-    /// thing is open or marked expected. A check that finds the same state again on the same data is
-    /// no change. It is the responder's word, not the core's: verdicts are not signed, and the
-    /// finding still needs a look until the person answers it. False when any of these cannot be
-    /// told, and in messages from cores without this field.
-    #[prost(bool, tag = "22")]
+    /// severity is known; it has no later occurrence; the latest check could tell whether it still
+    /// holds (`COUNTED_NOT_ESTABLISHED`); no `verdict.suspicious` finding of its rule about the same
+    /// thing is open or marked expected; and the latest verdict that names it is
+    /// `harmless`, was given with the tag the finding had then (`Verdict.shown_tag`), and that is
+    /// its tag now (`Finding.shown_tag`). It is the responder's word, not the core's: verdicts are
+    /// not signed, and the finding still needs a look until the person answers it. False in messages
+    /// from cores without this field. Since 1.85.0.
+    #[prost(bool, tag = "23")]
     pub judged_harmless: bool,
 }
 /// The answer to `immunity finding <id>`: one finding whole.
@@ -2914,9 +3012,18 @@ pub struct Finding {
     /// As in `ListedFinding`. Since 1.82.0.
     #[prost(string, optional, tag = "31")]
     pub tool: ::core::option::Option<::prost::alloc::string::String>,
-    /// As in `ListedFinding`.
-    #[prost(bool, tag = "32")]
+    /// As in `ListedFinding`. Since 1.85.0.
+    #[prost(bool, tag = "33")]
     pub judged_harmless: bool,
+    /// A tag of what this answer shows of the finding, as HTTP's `ETag` is of a page: a verdict gives
+    /// it back (`Verdict.shown_tag`), so that the finding is judged harmless only as it was read.
+    /// Opaque and the core's own: compare it for equality and nothing else. It stays over a check that
+    /// finds nothing new, and over time alone. It changes with anything else shown here of what the
+    /// finding is or rests on, and when the person answers the finding or takes an answer back; a
+    /// verdict does not change it. Another version of the core may give another tag for the same
+    /// finding. Absent in messages from cores before 1.85.0. Since 1.85.0.
+    #[prost(string, optional, tag = "34")]
+    pub shown_tag: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// An earlier occurrence of a finding, as it stands now. Since 1.34.0.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -6115,7 +6222,7 @@ pub struct NeedsALook {
     /// How many of `total` the responder judged harmless as they are now
     /// (`ListedFinding.judged_harmless`), counted over all of them and not over `items`. They stay in
     /// `total`, in `items` and in the headline: this is the responder's word, not the core's, and
-    /// none of them is urgent. 0 in messages from cores without this field.
+    /// none of them is urgent. 0 in messages from cores without this field. Since 1.85.0.
     #[prost(uint64, tag = "7")]
     pub judged_harmless_total: u64,
 }

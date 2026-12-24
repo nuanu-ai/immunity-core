@@ -1325,9 +1325,9 @@ fn a_verdict_about_one_rule_is_never_folded_into_another_rule_s_finding_about_th
     // The word is the responder's, and the cell says so wherever its column has no
     // header: on a phone and to a screen reader.
     assert!(
-        page.contains("<span class=\"fv\"><span class=\"src\">Responder: </span>Harmless</span>")
+        page.contains("<span class=\"fv\"><span class=\"src\">Responder: </span>Harmless, <time ")
             && page.contains(
-                "<span class=\"fv\"><span class=\"src\">Responder: </span>Suspicious</span>"
+                "<span class=\"fv\"><span class=\"src\">Responder: </span>Suspicious, <time "
             ),
         "{page}"
     );
@@ -2304,6 +2304,9 @@ fn what_this_build_does_not_read_is_refused_in_either_form_and_records_nothing()
     ] {
         mac.refused(&bad, "not_a_verdict", 2);
     }
+    let mut tagged_match = about_match(&store, "x", PADDING, "suspicious");
+    tagged_match["shown_tag"] = json!("a tag");
+    mac.refused(tagged_match.to_string().as_bytes(), "not_a_verdict", 2);
     for (field, code) in [("reason_text", "empty_reason"), ("case_text", "empty_case")] {
         for empty in ["", "  \n", "\u{200b}\u{2060}"] {
             mac.refused(&with(field, json!(empty)), code, 2);
@@ -2343,7 +2346,7 @@ fn what_this_build_does_not_read_is_refused_in_either_form_and_records_nothing()
         severity: None,
         confidence: None,
         verdict_id: None,
-        journal_seq: None,
+        shown_tag: None,
     }
     .encode_to_vec();
     let both = {
@@ -6697,27 +6700,33 @@ fn add_to_profile(mac: &Mac, line: &str) {
     mac.run();
 }
 
-/// The `journal_seq` of the finding as it is read now.
-fn read_at(mac: &Mac, id: &str) -> i64 {
-    mac.finding(id)["journal_seq"].as_i64().unwrap()
+/// The tag of the finding as it is read now.
+fn tag(mac: &Mac, id: &str) -> Value {
+    let tag = mac.finding(id)["shown_tag"].clone();
+    assert!(tag.is_string());
+    tag
 }
 
-/// Sends a harmless verdict about the finding, judged from the read `seq`: what was recorded.
-fn harmless_from(mac: &Mac, id: &str, seq: Option<i64>) -> Value {
-    let mut v = about_finding(&mac.store_id(), id, "harmless", "case-1");
-    v["journal_seq"] = json!(seq);
+/// Sends a harmless verdict about the finding, judged from the read `tag` names: whether it counts.
+fn harmless_from(mac: &Mac, id: &str, tag: Value) -> String {
+    // Each is a decision of its own, by its own id.
+    let own = format!("v-{}", mac.recorded().0);
+    let mut v = with_id(
+        about_finding(&mac.store_id(), id, "harmless", "case-1"),
+        &own,
+    );
+    v["shown_tag"] = tag;
     let sent = mac.send(&v);
     assert_eq!(sent["already_recorded"], false, "{sent:#}");
-    assert_eq!(sent["recorded"]["verdict"]["journal_seq"], json!(seq));
-    sent
+    sent["counted"].as_str().unwrap().to_string()
 }
 
-/// A harmless verdict about the finding as it is now.
-fn harmless(mac: &Mac, id: &str) {
-    harmless_from(mac, id, Some(read_at(mac, id)));
+/// A harmless verdict about the finding as it is now: whether it counts.
+fn harmless(mac: &Mac, id: &str) -> String {
+    harmless_from(mac, id, tag(mac, id))
 }
 
-/// Changes the store as another build would.
+/// Changes the store as another build, or a check, would.
 fn change(mac: &Mac, sql: &str) {
     let db = rusqlite::Connection::open(mac.store()).unwrap();
     assert!(db.execute(sql, []).unwrap() > 0, "{sql}");
@@ -6743,12 +6752,11 @@ fn a_finding_judged_harmless_is_counted_beside_what_needs_a_look_and_never_taken
     let (mac, id) = profile("judged");
     assert!(!judged(&mac, &id));
     let mut before = mac.status();
-    harmless(&mac, &id);
+    assert_eq!(harmless(&mac, &id), "yes");
     assert!(judged(&mac, &id));
     let mut after = mac.status();
     assert_eq!(after["headline"], "needs_a_look");
     assert_eq!(after["headline"], before["headline"]);
-    assert_eq!(after["needs_a_look"]["judged_harmless_total"], 1);
     assert!(mac.shown(&id).is_some());
     // Every other count and group is what it was.
     for s in [&mut before, &mut after] {
@@ -6760,52 +6768,9 @@ fn a_finding_judged_harmless_is_counted_beside_what_needs_a_look_and_never_taken
 }
 
 #[test]
-fn a_finding_that_changed_after_it_was_judged_harmless_waits_for_the_person_again() {
-    // Seen again.
-    let (mac, id) = profile("judged-again");
-    harmless(&mac, &id);
-    assert!(judged(&mac, &id));
-    add_to_profile(&mac, "alias b=ls");
-    assert_eq!(mac.latest("watched.shell-profile").unwrap(), id);
-    assert!(!judged(&mac, &id));
-    // Judged again as it is now, it is judged; its next occurrence is not, nor is the earlier
-    // one when its answer is taken back.
-    harmless(&mac, &id);
-    assert!(judged(&mac, &id));
-    given(&mac, &id, &["seen"]);
-    add_to_profile(&mac, "alias c=ls");
-    let next = mac.latest("watched.shell-profile").unwrap();
-    assert_ne!(next, id);
-    given(&mac, &id, &["reopen"]);
-    assert!(!judged(&mac, &next));
-    assert!(!judged(&mac, &id));
-}
-
-#[test]
-fn a_harmless_verdict_counts_only_for_the_finding_as_the_responder_read_it() {
-    // One that does not say what it read is kept and does not count.
-    let (mac, id) = profile("judged-read");
-    harmless_from(&mac, &id, None);
-    assert!(!judged(&mac, &id));
-    // The finding changed between the read and the verdict.
-    let old = read_at(&mac, &id);
-    add_to_profile(&mac, "alias b=ls");
-    harmless_from(&mac, &id, Some(old));
-    assert!(!judged(&mac, &id));
-    let now = read_at(&mac, &id);
-    harmless_from(&mac, &id, Some(now));
-    assert!(judged(&mac, &id));
-    // The latest verdict decides, and a number the store had not reached is no read of it: the
-    // next one is the verdict's own.
-    for from_nowhere in [read_at(&mac, &id) + 1, i64::MAX] {
-        harmless_from(&mac, &id, Some(from_nowhere));
-        assert!(!judged(&mac, &id), "{from_nowhere}");
-    }
-}
-
-#[test]
-fn a_match_that_joins_a_finding_after_the_read_is_a_change_since_it() {
-    // A repeated match adds no entry the finding rests on: high and low, not urgent.
+fn a_finding_judged_harmless_stays_so_over_a_quiet_check_and_not_when_a_match_or_a_change_joins_it()
+{
+    // A match a rule repeats adds no entry its finding rests on: high and low, not urgent.
     let mac = Mac::new("judged-match");
     let sign_in = |seq| {
         mac.append(&signed_in(seq, true, "anna", "192.0.2.7"));
@@ -6813,40 +6778,92 @@ fn a_match_that_joins_a_finding_after_the_read_is_a_change_since_it() {
     };
     sign_in(1);
     let id = mac.latest(SSH_ACCEPTED).unwrap();
-    let old = read_at(&mac, &id);
-    sign_in(2);
-    harmless_from(&mac, &id, Some(old));
-    assert!(!judged(&mac, &id));
-    harmless(&mac, &id);
-    assert!(judged(&mac, &id));
-    // A check that finds nothing new leaves it so.
+    assert_eq!(harmless(&mac, &id), "yes");
     mac.run();
     assert!(judged(&mac, &id));
-    sign_in(3);
+    sign_in(2);
     assert!(!judged(&mac, &id));
+
+    let (mac, id) = profile("judged-again");
+    assert_eq!(harmless(&mac, &id), "yes");
+    add_to_profile(&mac, "alias b=ls");
+    assert_eq!(mac.latest("watched.shell-profile").unwrap(), id);
+    assert!(!judged(&mac, &id));
+    // Its next occurrence is another finding, and the earlier one opened again is not judged.
+    given(&mac, &id, &["seen"]);
+    add_to_profile(&mac, "alias c=ls");
+    let next = mac.latest("watched.shell-profile").unwrap();
+    given(&mac, &id, &["reopen"]);
+    assert_eq!(harmless(&mac, &id), "later_occurrence");
+    assert!(!judged(&mac, &id));
+    assert!(!judged(&mac, &next));
 }
 
 #[test]
-fn the_read_a_verdict_was_judged_from_is_part_of_what_makes_two_verdicts_the_same() {
-    let (mac, id) = profile("judged-same");
-    let seq = read_at(&mac, &id);
+fn a_verdict_judged_from_another_read_or_from_none_is_recorded_and_never_counts() {
+    let (mac, id) = profile("judged-read");
+    let before = tag(&mac, &id);
+    assert_eq!(harmless_from(&mac, &id, Value::Null), "no_tag");
+    assert!(!judged(&mac, &id));
+    change(&mac, "UPDATE finding SET change = 'changed'");
     let mut v = with_id(
-        about_finding(&mac.store_id(), &id, "harmless", "case-1"),
-        "v-1",
+        about_finding(&mac.store_id(), &id, "harmless", "case-2"),
+        "v-another",
     );
-    v["journal_seq"] = json!(seq);
-    assert_eq!(mac.send(&v)["already_recorded"], false);
-    assert_eq!(mac.send(&v)["already_recorded"], true);
-    v["journal_seq"] = json!(seq + 1);
-    mac.refused(v.to_string().as_bytes(), "verdict_id_reused", 2);
-    v.as_object_mut().unwrap().remove("journal_seq");
-    mac.refused(v.to_string().as_bytes(), "verdict_id_reused", 2);
-    // With no id, the same message is recorded once, and one of another read is another.
-    harmless_from(&mac, &id, Some(seq));
-    let mut again = about_finding(&mac.store_id(), &id, "harmless", "case-1");
-    again["journal_seq"] = json!(seq);
-    assert_eq!(mac.send(&again)["already_recorded"], true);
-    harmless_from(&mac, &id, Some(seq + 1));
+    v["shown_tag"] = before.clone();
+    let sent = mac.send(&v);
+    assert_eq!(sent["counted"], "not_as_read");
+    assert_eq!(sent["recorded"]["verdict"]["shown_tag"], Value::Null);
+    // The finding is again what was read: the verdict was about something else when it came.
+    change(&mac, "UPDATE finding SET change = 'new'");
+    assert_eq!(tag(&mac, &id), before);
+    assert!(!judged(&mac, &id));
+    let again = mac.send(&v);
+    assert_eq!(again["already_recorded"], true);
+    assert_eq!(again["counted"], "not_as_read");
+    assert_eq!(harmless_from(&mac, &id, before), "yes");
+    assert_eq!(mac.send(&v)["counted"], "later_verdict");
+    assert!(judged(&mac, &id));
+}
+
+#[test]
+fn a_repeated_verdict_answers_how_it_stands_now_and_one_from_a_later_read_is_another() {
+    let (mac, id) = profile("judged-same");
+    let mut v = about_finding(&mac.store_id(), &id, "harmless", "case-1");
+    v["shown_tag"] = tag(&mac, &id);
+    let first = mac.send(&v);
+    assert_eq!(first["counted"], "yes");
+    assert_eq!(first["recorded"]["verdict"]["shown_tag"], v["shown_tag"]);
+    let again = mac.send(&v);
+    assert_eq!(again["already_recorded"], true);
+    assert_eq!(again["counted"], "yes");
+    add_to_profile(&mac, "alias b=ls");
+    v["shown_tag"] = tag(&mac, &id);
+    let later = mac.send(&v);
+    assert_eq!(later["already_recorded"], false);
+    assert_eq!(later["counted"], "yes");
+}
+
+#[test]
+fn a_finding_answered_and_opened_again_is_not_judged_harmless_whenever_the_verdict_came() {
+    for delayed in [false, true] {
+        let (mac, id) = profile("judged-reopened");
+        let read = tag(&mac, &id);
+        if !delayed {
+            assert_eq!(harmless_from(&mac, &id, read.clone()), "yes");
+        }
+        given(&mac, &id, &["seen"]);
+        assert!(!judged(&mac, &id));
+        given(&mac, &id, &["reopen"]);
+        if delayed {
+            assert_eq!(harmless_from(&mac, &id, read), "not_as_read");
+        }
+        assert!(!judged(&mac, &id), "{delayed}");
+        assert_eq!(harmless(&mac, &id), "yes");
+        given(&mac, &id, &["expected", "--reason", "invented"]);
+        assert_eq!(harmless(&mac, &id), "not_open");
+        assert!(!judged(&mac, &id));
+    }
 }
 
 #[test]
@@ -6856,13 +6873,12 @@ fn an_urgent_finding_or_one_whose_level_is_not_known_is_never_judged_harmless() 
     mac.run();
     let id = mac.latest(MALICIOUS).unwrap();
     assert_eq!(mac.shown(&id).unwrap()["urgent"], true);
-    harmless(&mac, &id);
+    assert_eq!(harmless(&mac, &id), "urgent");
     assert!(!judged(&mac, &id));
 
     let (mac, id) = profile("judged-kept");
-    harmless(&mac, &id);
-    assert!(judged(&mac, &id));
     change(&mac, "UPDATE finding SET rule = 'invented.left'");
+    assert_eq!(harmless(&mac, &id), "severity_not_known");
     assert!(!judged(&mac, &id));
 }
 
@@ -6872,37 +6888,43 @@ fn a_finding_is_not_judged_harmless_while_a_suspicious_verdict_is_later_or_its_f
     let store = mac.store_id();
     let suspicious = |case: &str| -> String {
         let sent = mac.send(&about_finding(&store, &id, "suspicious", case));
+        assert_eq!(sent["counted"], "suspicious_stands");
         let own = &sent["recorded"]["finding"]["id"];
         own.as_str().unwrap().to_string()
     };
-    harmless(&mac, &id);
-    assert!(judged(&mac, &id));
-    let own = suspicious("case-2");
+    assert_eq!(harmless(&mac, &id), "yes");
+    let first = suspicious("case-2");
     assert!(!judged(&mac, &id));
     // The latest verdict is suspicious, whatever the person said of the responder's finding.
-    given(&mac, &own, &["seen"]);
+    given(&mac, &first, &["seen"]);
     assert!(!judged(&mac, &id));
 
     // A harmless one after it does not outweigh the responder's finding while that stands, open
     // or expected; and the responder's finding is itself never judged harmless.
     let own = suspicious("case-3");
-    harmless(&mac, &id);
-    harmless(&mac, &own);
+    assert_eq!(harmless(&mac, &id), "suspicious_stands");
+    assert_eq!(harmless(&mac, &own), "not_of_the_core");
     assert!(!judged(&mac, &id));
     assert!(!judged(&mac, &own));
     given(&mac, &own, &["expected", "--reason", "invented"]);
     assert!(!judged(&mac, &id));
     given(&mac, &own, &["seen"]);
     assert!(judged(&mac, &id));
+    // An earlier occurrence of it opened again stands too.
+    given(&mac, &first, &["reopen"]);
+    assert!(!judged(&mac, &id));
 }
 
 #[test]
-fn a_finding_the_person_answered_is_not_counted_as_judged_harmless() {
-    let (mac, id) = profile("judged-answered");
-    harmless(&mac, &id);
-    assert!(judged(&mac, &id));
-    given(&mac, &id, &["expected", "--reason", "invented"]);
+fn a_verdict_recorded_by_a_core_before_the_tags_judges_nothing_harmless() {
+    let (mac, id) = profile("judged-before");
+    assert_eq!(harmless(&mac, &id), "yes");
+    // What such a core wrote in the journal held no tag.
+    common::rewrite_journal(
+        &mac.store(),
+        "UPDATE journal SET text = json_remove(text, '$.shown_tag') WHERE entry = 'verdict'",
+    );
     assert!(!judged(&mac, &id));
-    given(&mac, &id, &["seen"]);
-    assert!(!judged(&mac, &id));
+    let listed = &mac.finding(&id)["verdicts"]["listed"];
+    assert_eq!(listed[0]["verdict"]["kind"], "harmless");
 }

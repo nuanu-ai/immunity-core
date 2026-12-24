@@ -49,6 +49,7 @@
     }
   ],
   "short_title": "Judged suspicious by the responder",
+  "shown_tag": "38258257140da0e7593f6aa7676a2a13d99cfbbfcce30a0cf52d6ea49329e0f8",
   "store_id": "0376983a01c0170402e064cc20277ef6",
   "technique_text": null,
   "thing": null,
@@ -84,10 +85,10 @@
             "id": "f2bd0942750"
           },
           "format": 1,
-          "journal_seq": null,
           "kind": "suspicious",
           "reason_text": "invented: the package was published by an account taken over; it ran tool --password=\\cut{immunity:flag-value 18}",
           "severity": "critical",
+          "shown_tag": null,
           "store_id": "0376983a01c0170402e064cc20277ef6",
           "verdict_id": null
         }

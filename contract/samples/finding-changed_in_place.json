@@ -98,6 +98,7 @@
     }
   ],
   "short_title": "Program files changed in place",
+  "shown_tag": "1e8c3eec98a601dadae1f82838ffe8863f212bc57a163263d7acc49ea69d28d4",
   "store_id": "5c002fc26014f76902b7cd9af4ca59b2",
   "technique_text": "T1554",
   "thing": null,
@@ -133,10 +134,10 @@
             "id": "f2bd0942750"
           },
           "format": 1,
-          "journal_seq": null,
           "kind": "suspicious",
           "reason_text": "invented: the package was published by an account taken over; it ran tool --password=\\cut{immunity:flag-value 18}",
           "severity": "critical",
+          "shown_tag": null,
           "store_id": "5c002fc26014f76902b7cd9af4ca59b2",
           "verdict_id": null
         }

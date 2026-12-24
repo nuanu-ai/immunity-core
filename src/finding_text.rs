@@ -1454,10 +1454,7 @@ fn verdict_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
     if harmless && state_of(f) == v1::FindingState::Open {
         out.extend(s.para(
             4,
-            match f.judged_harmless {
-                true => "The responder judged this harmless, and nothing about it changed since it read it. A harmless verdict changes nothing here: this finding stays open until you answer it.",
-                false => "A harmless verdict changes nothing here: this finding stays open until you answer it.",
-            },
+            "A harmless verdict changes nothing here: this finding stays open until you answer it.",
             PLAIN,
         ));
     }

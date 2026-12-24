@@ -138,6 +138,7 @@
     }
   ],
   "short_title": "App or helper set to start by itself",
+  "shown_tag": "b4b58928a8d46d996ac1d1d52d5783b2a2724a49a922907ff2ec5dbab55c8939",
   "store_id": "857425a9afcbf0e861ec6603efc83874",
   "technique_text": "T1547.015",
   "thing": null,

@@ -170,7 +170,7 @@ fn a_verdict_on_a_match_that_raised_nothing_is_about_the_item_added_and_on_any_o
                 severity: Some(v1::Level::High as i32),
                 confidence: Some(v1::Level::Medium as i32),
                 verdict_id: None,
-                journal_seq: None,
+                shown_tag: None,
             };
             let taken = crate::verdict_command::taken(&args, &verdict.encode_to_vec(), rules).ok();
             let recorded = taken.unwrap().recorded.unwrap();

@@ -54,6 +54,7 @@
     }
   ],
   "short_title": "File your terminal runs at start changed",
+  "shown_tag": "bc04c71ad2884a748241b2f2417d8b51df072b5034c5c61c1282c2e56a5ed693",
   "store_id": "0376983a01c0170402e064cc20277ef6",
   "technique_text": "T1546.004",
   "thing": null,

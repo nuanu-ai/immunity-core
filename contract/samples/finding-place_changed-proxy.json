@@ -84,6 +84,7 @@
     }
   ],
   "short_title": "Proxy set in the network settings",
+  "shown_tag": "112f8e488551cd6dc77f5ed868d6d0a3fd78714a773aee2c0682ac73cba068b4",
   "store_id": "a174c98e86886b22339bcfd6d3598799",
   "technique_text": "T1557",
   "thing": null,

@@ -96,6 +96,7 @@
     }
   ],
   "short_title": "Signed in to this Mac over SSH",
+  "shown_tag": "e58253d88f3e3c29e1aa14ae8937c3666b97162e03aa4e8153d22f6c685960d5",
   "store_id": "f8ee6989d4b3cd6fe428e9c685743bea",
   "technique_text": "T1021.004",
   "thing": null,

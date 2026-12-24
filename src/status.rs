@@ -1200,11 +1200,12 @@ pub fn message(
     let found = &st.found;
     let items: Vec<findings::Item> = found.iter().map(findings::item).collect();
     let refs = crate::finding_answer::refs(&items);
-    let packages = crate::finding_answer::packages_with(conn, &st.affecting)?;
-    let by_id: HashMap<&str, &findings::Found> = found.iter().map(|f| (f.id.as_str(), f)).collect();
-    let catalogue_current = std::cell::Cell::new(None);
+    let prepared =
+        crate::finding_answer::Prepared::with_affecting(conn, found, Some(&st.affecting), now)?;
+    let packages = prepared.packages(conn)?;
     let store_id = out.store_id.clone();
     let all = &st.needs;
+    let judged = prepared.judged_harmless(conn, all)?;
     // The cut is taken per source, in the one order, urgent first: up to `NEEDS_SHOWN` of
     // the core's findings and up to as many of the responder's, so that neither source
     // can push the other's findings out of the list. Within a source the order puts urgent
@@ -1219,19 +1220,13 @@ pub fn message(
             kept.push(i);
         }
     }
-    let checkouts = crate::matches::checkouts(conn)?;
+    let ids = kept.iter().map(|i| i.id.as_str());
+    let rests = crate::finding_answer::Rests::of(conn, ids, &prepared.checkouts)?;
     let mut shown = Vec::new();
     for i in kept {
-        let f = by_id.get(i.id.as_str()).copied();
-        let evidence = match f {
-            Some(f) => {
-                let pkgs = f
-                    .rule
-                    .starts_with("lockfiles.")
-                    .then_some((&packages, &catalogue_current));
-                crate::finding_answer::evidence_with(conn, f, None, &checkouts, pkgs, now)?
-                    .map(|body| v1::Evidence { body: Some(body) })
-            }
+        let evidence = match prepared.found(&i.id) {
+            Some(f) => (crate::finding_answer::evidence_with(&prepared, conn, f, &rests)?)
+                .map(|body| v1::Evidence { body: Some(body) }),
             None => None,
         };
         shown.push(v1::LookFinding {
@@ -1239,7 +1234,8 @@ pub fn message(
                 i,
                 store_id.as_deref(),
                 &refs,
-                &packages,
+                packages,
+                &judged,
             )),
             meaning: i.words.meaning.to_string(),
             advice: i.words.advice.to_string(),
@@ -1256,7 +1252,7 @@ pub fn message(
         by_rule: by_rule(all),
         grouped_total: Some(n(grouped_count(all.iter()))),
         urgent_grouped_total: Some(n(grouped_count(all.iter().filter(|i| i.urgent())))),
-        judged_harmless_total: n(all.iter().filter(|i| i.judged_harmless()).count()),
+        judged_harmless_total: n(judged.len()),
     });
     let outside: Vec<&findings::Item> = st
         .answered
@@ -1268,7 +1264,9 @@ pub fn message(
         items: outside
             .iter()
             .take(NEEDS_SHOWN)
-            .map(|i| crate::finding_answer::listed(i, store_id.as_deref(), &refs, &packages))
+            .map(|i| {
+                crate::finding_answer::listed(i, store_id.as_deref(), &refs, packages, &judged)
+            })
             .collect(),
     });
     out.statements_outside_app = Some(crate::owner::outside_app(&st.standing, NEEDS_SHOWN));

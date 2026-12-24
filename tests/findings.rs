@@ -1797,6 +1797,29 @@ fn a_startup_program_changed_names_every_item_that_runs_it_and_its_signer_before
 }
 
 #[test]
+fn a_startup_program_judged_harmless_is_so_no_longer_once_another_item_runs_it() {
+    let e = Estate::new("tie-judged");
+    e.program("/usr/local/bin/runner");
+    e.launch_item(&e.agent("a").0, "/usr/local/bin/runner");
+    e.run();
+    e.put(
+        &e.system().join("usr/local/bin/runner"),
+        "#!/bin/sh\nexit 0\n",
+    );
+    e.run();
+    let id = e.id_at(TARGET, "/usr/local/bin/runner");
+    let program = env!("CARGO_BIN_EXE_immunity");
+    assert_eq!(
+        common::judge_harmless(program, &e.home(), &e.store(), &id),
+        "yes"
+    );
+    assert_eq!(e.finding(&id)["judged_harmless"], true);
+    e.launch_item(&e.agent("b").0, "/usr/local/bin/runner");
+    e.run();
+    assert_eq!(e.finding(&id)["judged_harmless"], false);
+}
+
+#[test]
 fn a_program_two_items_run_shows_on_each_item_s_finding_its_own_tie_only() {
     let e = Estate::new("tie-two");
     e.run();

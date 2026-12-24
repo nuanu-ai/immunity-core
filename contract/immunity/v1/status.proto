@@ -1071,7 +1071,7 @@ message NeedsALook {
   // How many of `total` the responder judged harmless as they are now
   // (`ListedFinding.judged_harmless`), counted over all of them and not over `items`. They stay in
   // `total`, in `items` and in the headline: this is the responder's word, not the core's, and
-  // none of them is urgent. 0 in messages from cores without this field.
+  // none of them is urgent. 0 in messages from cores without this field. Since 1.85.0.
   uint64 judged_harmless_total = 7;
 }
 

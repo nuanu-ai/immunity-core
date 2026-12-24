@@ -14,9 +14,11 @@ use crate::events::{self, Evidence, FileEvent, ProcessStart};
 use crate::findings::{self, Found, Item};
 use crate::known::{self, Refused};
 use crate::secrets::Args;
+use crate::sha256::Hasher;
 use crate::{matches, sigma, store, targets, verdict, vulnerabilities, watched};
+use prost::Message;
 use rusqlite::{Connection, OptionalExtension};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -89,83 +91,104 @@ fn list_of_with(
     preloaded_affecting: Option<&[vulnerabilities::Affecting]>,
     now: i64,
 ) -> rusqlite::Result<Result<v1::Findings, Refused>> {
-    let by_id: HashMap<&str, usize> = found
-        .iter()
-        .enumerate()
-        .map(|(n, f)| (f.id.as_str(), n))
-        .collect();
-    let lookup = |wanted: &str| by_id.get(wanted).map(|&n| &found[n]);
-    for id in ids {
-        if !by_id.contains_key(id.as_str()) {
-            return Ok(Err(unknown_finding(id)));
-        }
+    // Its `journal_seq` is read in the transaction of the findings, so it is of the state they
+    // show.
+    let prepared = Prepared::with_affecting(conn, found, preloaded_affecting, now)?;
+    if let Some(id) = ids.iter().find(|id| prepared.found(id).is_none()) {
+        return Ok(Err(unknown_finding(id)));
     }
     let mut items: Vec<Item> = found.iter().map(findings::item).collect();
     findings::order(&mut items);
-    let store_id = store::id(conn)?;
-    // Read in the same transaction as the findings, so it is of the state they show.
-    let journal_seq = findings::journal_seq(conn)?;
     let refs = refs(&items);
-    let packages = match preloaded_affecting {
-        Some(a) => packages_with(conn, a)?,
-        None => packages(conn)?,
-    };
+    let packages = prepared.packages(conn)?;
+    let judged = prepared.judged_harmless(conn, &items)?;
     let listed_findings = items
         .iter()
-        .map(|i| listed(i, Some(store_id.as_str()), &refs, &packages))
+        .map(|i| listed(i, Some(&prepared.store_id), &refs, packages, &judged))
         .collect();
-    let wanted: Option<HashSet<&str>> =
-        (!ids.is_empty()).then(|| ids.iter().map(String::as_str).collect());
-    let whole = if include_whole || wanted.is_some() {
-        let catalogue_current = Cell::new(None);
-        let checkouts = matches::checkouts(conn)?;
-        let mut built = Vec::new();
-        for item in &items {
-            if wanted
-                .as_ref()
-                .is_some_and(|w| !w.contains(item.id.as_str()))
-            {
-                continue;
-            }
-            let f = lookup(&item.id).expect("every listed item comes from found");
-            built.push(of_resolved(
-                conn,
-                f,
-                (store_id.clone(), journal_seq),
-                &checkouts,
-                &lookup,
-                Some((&packages, &catalogue_current)),
-                now,
-            )?);
-        }
-        built
-    } else {
-        Vec::new()
-    };
+    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let whole: Vec<&Found> = items
+        .iter()
+        .filter(|i| match ids {
+            [] => include_whole,
+            _ => wanted.contains(i.id.as_str()),
+        })
+        .filter_map(|i| prepared.found(&i.id))
+        .collect();
+    let rests = Rests::of(conn, whole.iter().map(|f| &*f.id), &prepared.checkouts)?;
+    let whole = whole
+        .into_iter()
+        .map(|f| prepared.whole(conn, f, &rests))
+        .collect::<rusqlite::Result<_>>()?;
     Ok(Ok(v1::Findings {
         format: FORMAT,
         answered_at: now,
         latest_run_at: store::latest_finished(conn)?.and_then(|r| r.finished_at),
         findings: listed_findings,
-        store_id: Some(store_id),
+        store_id: Some(prepared.store_id),
         answers_note: findings::ANSWERS_NOTE.to_string(),
-        journal_seq,
+        journal_seq: prepared.journal_seq,
         whole,
     }))
 }
 
-/// Pre-indexed state for building whole findings from one snapshot of `found` across a view
-/// pass, so `techniques` and `findings_table` share indexed lookups and preloaded package answers
-/// without retaining whole finding payloads in memory.
+/// What findings rest on in the tables that hold the rows of every finding, read at once for all
+/// the findings asked about: the tables of a rule's events have no index by finding, so a query
+/// for each would go through them whole each time.
+pub(crate) struct Rests {
+    basis: HashMap<String, Vec<findings::Basis>>,
+    events: HashMap<String, Vec<KeptEvent>>,
+    /// The journal's number of the person's latest answer or of taking it back.
+    answered: HashMap<String, i64>,
+}
+
+impl Rests {
+    pub(crate) fn of<'i>(
+        conn: &Connection,
+        ids: impl Iterator<Item = &'i str>,
+        checkouts: &matches::Checkouts,
+    ) -> rusqlite::Result<Rests> {
+        let ids = serde_json::json!(ids.collect::<Vec<_>>()).to_string();
+        Ok(Rests {
+            basis: findings::basis(conn, &ids)?,
+            events: rule_events(conn, &ids, checkouts)?,
+            // A mark that ended is noted `finding_reopened` too, by a check and with nothing taken
+            // back: it is no word of the person's.
+            answered: conn
+                .prepare(
+                    "SELECT subject, MAX(seq) FROM journal
+                     WHERE (entry IN ('finding_seen', 'finding_expected')
+                            OR entry = 'finding_reopened'
+                               AND json_extract(text, '$.taken_back') IS NOT NULL)
+                       AND subject IN (SELECT value FROM json_each(?1))
+                     GROUP BY subject",
+                )?
+                .query_map([ids], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?,
+        })
+    }
+
+    fn basis(&self, id: &str) -> &[findings::Basis] {
+        self.basis.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn events(&self, id: &str) -> &[KeptEvent] {
+        self.events.get(id).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// Pre-indexed state for building whole findings from one snapshot of `found`: every answer that
+/// shows a finding whole, or judges one harmless, goes through it, so they share indexed lookups
+/// and preloaded package answers without retaining whole finding payloads in memory.
 pub(crate) struct Prepared<'a> {
     found: &'a [Found],
     by_id: HashMap<&'a str, usize>,
     store_id: String,
     journal_seq: i64,
-    checkouts: matches::Checkouts,
+    pub(crate) checkouts: matches::Checkouts,
     now: i64,
     affecting: Option<&'a [vulnerabilities::Affecting]>,
-    packages: RefCell<Option<Packages>>,
+    packages: OnceCell<Packages>,
     catalogue_current: Cell<Option<bool>>,
 }
 
@@ -194,70 +217,90 @@ impl<'a> Prepared<'a> {
             checkouts: matches::checkouts(conn)?,
             now,
             affecting,
-            packages: RefCell::new(None),
+            packages: OnceCell::new(),
             catalogue_current: Cell::new(None),
         })
+    }
+
+    pub(crate) fn found(&self, id: &str) -> Option<&'a Found> {
+        self.by_id.get(id).map(|&n| &self.found[n])
+    }
+
+    /// The package answers, read when first asked for.
+    pub(crate) fn packages(&self, conn: &Connection) -> rusqlite::Result<&Packages> {
+        if let Some(read) = self.packages.get() {
+            return Ok(read);
+        }
+        let read = match self.affecting {
+            Some(a) => packages_with(conn, a)?,
+            None => packages(conn)?,
+        };
+        Ok(self.packages.get_or_init(|| read))
+    }
+
+    /// Whether the catalogue of exploited vulnerabilities is current, read when first asked for.
+    fn catalogue_current(&self, conn: &Connection) -> rusqlite::Result<bool> {
+        if let Some(read) = self.catalogue_current.get() {
+            return Ok(read);
+        }
+        let read = vulnerabilities::catalogue_current(conn, self.now)?;
+        self.catalogue_current.set(Some(read));
+        Ok(read)
     }
 
     /// One finding whole, as `one` gives it, out of `found`: the page of what needs a look shows
     /// each finding's evidence by this same path. `None` when `found` has no finding with this id.
     pub(crate) fn of(&self, conn: &Connection, id: &str) -> rusqlite::Result<Option<v1::Finding>> {
-        let Some(&idx) = self.by_id.get(id) else {
+        let Some(f) = self.found(id) else {
             return Ok(None);
         };
-        let f = &self.found[idx];
-        let lookup = |wanted: &str| self.by_id.get(wanted).map(|&n| &self.found[n]);
-        let built = if f.rule.starts_with("lockfiles.") {
-            let mut pkgs = self.packages.borrow_mut();
-            let p = match pkgs.as_ref() {
-                Some(cached) => cached,
-                None => {
-                    let built = match self.affecting {
-                        Some(a) => packages_with(conn, a)?,
-                        None => packages(conn)?,
-                    };
-                    pkgs.insert(built)
-                }
-            };
-            of_resolved(
-                conn,
-                f,
-                (self.store_id.clone(), self.journal_seq),
-                &self.checkouts,
-                &lookup,
-                Some((p, &self.catalogue_current)),
-                self.now,
-            )?
-        } else {
-            of_resolved(
-                conn,
-                f,
-                (self.store_id.clone(), self.journal_seq),
-                &self.checkouts,
-                &lookup,
-                None,
-                self.now,
-            )?
-        };
-        Ok(Some(built))
+        let rests = Rests::of(conn, std::iter::once(id), &self.checkouts)?;
+        self.whole(conn, f, &rests).map(Some)
+    }
+
+    /// Which of `items` the responder judged harmless as they are now
+    /// (`ListedFinding.judged_harmless`), by id. Only those a kept tag can still make so are
+    /// built, together and without their verdicts.
+    pub(crate) fn judged_harmless(
+        &self,
+        conn: &Connection,
+        items: &[Item],
+    ) -> rusqlite::Result<HashSet<String>> {
+        let candidates: Vec<&Found> = items
+            .iter()
+            .filter_map(|i| {
+                self.found(&i.id)
+                    .filter(|f| verdict::tag_to_meet(f, i).is_ok())
+            })
+            .collect();
+        let rests = Rests::of(conn, candidates.iter().map(|f| &*f.id), &self.checkouts)?;
+        let mut judged = HashSet::new();
+        for f in candidates {
+            if as_shown(self, conn, f, &rests)?.judged_harmless {
+                judged.insert(f.id.clone());
+            }
+        }
+        Ok(judged)
+    }
+
+    /// One finding whole, with its verdicts.
+    fn whole(&self, conn: &Connection, f: &Found, rests: &Rests) -> rusqlite::Result<v1::Finding> {
+        let raw_verdicts = verdict::of_finding(conn, &f.id, &f.rule)?;
+        let standing = f.verdicts.as_ref().and_then(|s| s.standing.as_ref());
+        let named = (raw_verdicts.2.iter()).filter_map(|v| v.finding.as_ref());
+        let refs = named
+            .chain(standing)
+            .filter_map(|id| Some((id.clone(), ref_of(self.found(id)?))))
+            .collect();
+        Ok(v1::Finding {
+            verdicts: verdict::verdicts(raw_verdicts, Some(&self.store_id), &refs, standing),
+            ..as_shown(self, conn, f, rests)?
+        })
     }
 }
 
 fn ref_of(f: &Found) -> v1::FindingRef {
     known::finding_ref(&findings::item(f))
-}
-
-fn refs_for<'a, 'b>(
-    lookup: &impl Fn(&str) -> Option<&'a Found>,
-    ids: impl IntoIterator<Item = &'b str>,
-) -> BTreeMap<String, v1::FindingRef> {
-    let mut out = BTreeMap::new();
-    for id in ids {
-        if let Some(f) = lookup(id) {
-            out.entry(f.id.clone()).or_insert_with(|| ref_of(f));
-        }
-    }
-    out
 }
 
 /// One finding whole; a refusal when the store has no finding with this id. After an answer
@@ -272,86 +315,54 @@ pub fn one(
     now: i64,
 ) -> rusqlite::Result<Result<v1::Finding, Refused>> {
     let found = findings::all(conn, now)?;
-    let by_id: HashMap<&str, usize> = found
-        .iter()
-        .enumerate()
-        .map(|(n, f)| (f.id.as_str(), n))
-        .collect();
-    let lookup = |wanted: &str| by_id.get(wanted).map(|&n| &found[n]);
-    let Some(f) = lookup(id) else {
+    let prepared = Prepared::with_affecting(conn, &found, None, now)?;
+    let Some(mut one) = prepared.of(conn, id)? else {
         return Ok(Err(unknown_finding(id)));
     };
-    let store_id = store::id(conn)?;
-    let journal_seq = findings::journal_seq(conn)?;
-    let mut one = of_resolved(
-        conn,
-        f,
-        (store_id, journal_seq),
-        &matches::checkouts(conn)?,
-        &lookup,
-        None,
-        now,
-    )?;
-    one.answered_together = with.iter().filter_map(|w| lookup(w).map(ref_of)).collect();
+    one.answered_together = (with.iter())
+        .filter_map(|w| prepared.found(w).map(ref_of))
+        .collect();
     one.answered_with = one.answered_together.first().cloned().filter(|_| pair);
     Ok(Ok(one))
 }
 
-fn of_resolved<'a>(
+/// One finding whole but for its verdicts, with its tag and whether that tag makes it judged
+/// harmless: the one body of every answer that shows a finding.
+fn as_shown(
+    p: &Prepared,
     conn: &Connection,
     f: &Found,
-    (store_id, journal_seq): (String, i64),
-    checkouts: &matches::Checkouts,
-    lookup: &impl Fn(&str) -> Option<&'a Found>,
-    pkgs: Option<(&Packages, &Cell<Option<bool>>)>,
-    now: i64,
+    rests: &Rests,
 ) -> rusqlite::Result<v1::Finding> {
     let i = findings::item(f);
-    let basis = findings::basis(conn, &f.id)?;
-    let ev = evidence_with(conn, f, Some(&basis), checkouts, pkgs, now)?
-        .map(|body| v1::Evidence { body: Some(body) });
-    let rests_on = basis
-        .into_iter()
+    let evidence =
+        (evidence_with(p, conn, f, rests)?).map(|body| v1::Evidence { body: Some(body) });
+    let rests_on = (rests.basis(&f.id).iter())
         .map(|b| v1::JournalEntry {
             seq: b.seq,
             recorded_at: b.at,
-            run_id: b.run_id,
-            entry: b.entry,
-            reader: b.reader,
-            kind: b.kind,
-            predicate: b.predicate,
+            run_id: b.run_id.clone(),
+            entry: b.entry.clone(),
+            reader: b.reader.clone(),
+            kind: b.kind.clone(),
+            predicate: b.predicate.clone(),
             subject_text: b.subject.as_deref().map(whole),
             old_value_text: b.old_value.as_deref().map(whole),
             new_value_text: b.new_value.as_deref().map(whole),
         })
         .collect();
-    let raw_verdicts = verdict::of_finding(conn, &f.id, &f.rule)?;
-    let standing = i.verdicts.as_ref().and_then(|s| s.standing.as_ref());
-    let verdict_refs = refs_for(
-        lookup,
-        raw_verdicts
-            .2
-            .iter()
-            .filter_map(|v| v.finding.as_deref())
-            .chain(standing.map(String::as_str)),
-    );
-    let verdicts = verdict::verdicts(
-        raw_verdicts,
-        Some(store_id.as_str()),
-        &verdict_refs,
-        standing,
-    );
-    Ok(v1::Finding {
+    let mut m = v1::Finding {
         format: FORMAT,
-        answered_at: now,
-        store_id: Some(store_id),
-        verdicts,
+        answered_at: p.now,
+        store_id: Some(p.store_id.clone()),
+        // Given by `whole`, and no part of the tag.
+        verdicts: None,
         // Named by `one` after an answer given with `--with`; a read names none.
         answered_with: None,
         answered_together: Vec::new(),
         group: findings::group_key(&i),
         folder_text: findings::group_folder(&i).as_deref().map(whole),
-        journal_seq,
+        journal_seq: p.journal_seq,
         finding: Some(known::finding_ref(&i)),
         kind: i.kind.to_string(),
         title: i.words.title.to_string(),
@@ -363,28 +374,33 @@ fn of_resolved<'a>(
         first_seen_at: f.first_seen.0,
         last_seen_at: f.last_seen.0,
         answer: i.answer.as_ref().map(answer),
-        evidence: ev,
+        evidence,
         rests_on,
         answers_note: findings::ANSWERS_NOTE.to_string(),
         thing: i.thing.clone(),
         kind_title: i.kind_title().to_string(),
         short_title: i.words.short.to_string(),
-        earlier: earlier(conn, lookup, f)?,
+        earlier: earlier(p, conn, f)?,
         project_text: i.checkout.as_deref().map(whole),
         no_longer_found: i
             .project_gone_at
             .map(|_| v1::NoLongerFound::ProjectGone as i32),
         no_longer_found_at: i.project_gone_at,
         tool: i.tool.map(str::to_string),
-        judged_harmless: i.judged_harmless(),
-    })
+        judged_harmless: false,
+        shown_tag: None,
+    };
+    let tag = tag(&m, rests.answered.get(&f.id).copied().unwrap_or_default());
+    m.judged_harmless = verdict::tag_to_meet(f, &i).is_ok_and(|kept| kept == tag);
+    m.shown_tag = Some(tag);
+    Ok(m)
 }
 
 /// The latest earlier occurrence of a finding, of its rule about its thing, as it stands now with
 /// its answer; `None` for a finding found for the first time.
-fn earlier<'a>(
+fn earlier(
+    p: &Prepared,
     conn: &Connection,
-    lookup: &impl Fn(&str) -> Option<&'a Found>,
     f: &Found,
 ) -> rusqlite::Result<Option<v1::EarlierOccurrence>> {
     let id: Option<String> = conn
@@ -399,13 +415,45 @@ fn earlier<'a>(
     let Some(id) = id else {
         return Ok(None);
     };
-    Ok(lookup(&id).map(|g| {
+    Ok(p.found(&id).map(|g| {
         let i = findings::item(g);
         v1::EarlierOccurrence {
             finding: Some(known::finding_ref(&i)),
             answer: i.answer.as_ref().map(answer),
         }
     }))
+}
+
+/// The tag of a finding shown as `m` (`Finding.shown_tag`): a hash of the whole message, as HTTP
+/// has a page's `ETag`, but for what belongs to one reading (when it was made, and what
+/// `immunity finding` adds after), to the store and not to this finding, or to its verdicts; for
+/// when it was last seen and what the person said of an earlier occurrence; and for what the clock
+/// alone changes. `answered` is the journal's number of the person's latest answer or of taking it
+/// back, so that a finding answered and opened again is not the one shown before.
+fn tag(m: &v1::Finding, answered: i64) -> String {
+    let mut m = v1::Finding {
+        answered_at: 0,
+        last_seen_at: 0,
+        journal_seq: answered,
+        ..m.clone()
+    };
+    if let Some(e) = &mut m.earlier {
+        e.answer = None;
+        if let Some(f) = &mut e.finding {
+            f.state = v1::FindingState::Unspecified as i32;
+        }
+    }
+    // Off the list of exploited vulnerabilities is said only while that list is current.
+    if let Some(v1::evidence::Body::VulnerablePackage(p)) =
+        m.evidence.as_mut().and_then(|e| e.body.as_mut())
+    {
+        for r in &mut p.records {
+            r.exploited = r.exploited.filter(|on_list| *on_list);
+        }
+    }
+    let mut hash = Hasher::new();
+    hash.update(&m.encode_to_vec());
+    hash.hex()
 }
 
 /// Every finding by id, as an answer names one.
@@ -513,6 +561,7 @@ pub fn listed(
     store_id: Option<&str>,
     refs: &BTreeMap<String, v1::FindingRef>,
     packages: &Packages,
+    judged_harmless: &HashSet<String>,
 ) -> v1::ListedFinding {
     let package = packages.of_finding(i);
     v1::ListedFinding {
@@ -551,7 +600,7 @@ pub fn listed(
             .map(|_| v1::NoLongerFound::ProjectGone as i32),
         no_longer_found_at: i.project_gone_at,
         tool: i.tool.map(str::to_string),
-        judged_harmless: i.judged_harmless(),
+        judged_harmless: judged_harmless.contains(&i.id),
     }
 }
 
@@ -572,25 +621,20 @@ fn answer(a: &findings::Answered) -> v1::Answer {
 }
 
 /// What a finding rests on, by the kind of its rule; `None` for a kind this build does not
-/// shape. Reuses already-read `basis` and preloaded `pkgs` when given.
+/// shape. `rests` holds what was read of `f`.
 pub(crate) fn evidence_with(
+    p: &Prepared,
     conn: &Connection,
     f: &Found,
-    basis: Option<&[findings::Basis]>,
-    checkouts: &matches::Checkouts,
-    pkgs: Option<(&Packages, &Cell<Option<bool>>)>,
-    now: i64,
+    rests: &Rests,
 ) -> rusqlite::Result<Option<v1::evidence::Body>> {
     use v1::evidence::Body;
     if let Some(l) = findings::published(&f.rule) {
-        return Ok(published(conn, &f.id, l, checkouts)?.map(Body::PublishedRuleMatched));
+        return Ok(published(conn, &f.id, l, rests.events(&f.id))?.map(Body::PublishedRuleMatched));
     }
     if let Some(subject) = f.rule.strip_prefix(verdict::PREFIX) {
         let events = match findings::published(subject).and_then(|l| l.kind) {
-            Some(_) => rule_events(conn, &f.id, checkouts)?
-                .into_iter()
-                .map(|k| k.2)
-                .collect(),
+            Some(_) => (rests.events(&f.id).iter()).map(|k| k.2.clone()).collect(),
             None => Vec::new(),
         };
         return Ok(Some(Body::VerdictGiven(v1::VerdictGiven {
@@ -607,14 +651,7 @@ pub(crate) fn evidence_with(
             true => ties(conn, &f.about, item),
             false => Ok(Vec::new()),
         };
-        let own;
-        let basis = match basis {
-            Some(b) => b,
-            None => {
-                own = findings::basis(conn, &f.id)?;
-                &own
-            }
-        };
+        let basis = rests.basis(&f.id);
         let read_as_before_at = read_as_before(basis);
         // A reading by attributes is neither of what `presence_only` tells apart.
         use crate::watched::Seen;
@@ -649,7 +686,7 @@ pub(crate) fn evidence_with(
                 let note = f.sampled.as_ref();
                 Body::IndicatorMatched(v1::IndicatorMatched {
                     indicators_text: became(),
-                    process: note.map(|n| process(n, checkouts)),
+                    process: note.map(|n| process(n, &p.checkouts)),
                     port: note.and_then(|n| u32::try_from(n["port"].as_u64()?).ok()),
                     // The core's own word, as `processes::sampled` wrote it.
                     transport: note.and_then(|n| n["transport"].as_str().map(str::to_string)),
@@ -657,33 +694,13 @@ pub(crate) fn evidence_with(
             }
             Some("processes") => Body::DetachedProcess(process(
                 f.sampled.as_ref().unwrap_or(&serde_json::Value::Null),
-                checkouts,
+                &p.checkouts,
             )),
-            Some("lockfiles") => {
-                let current_of = || match pkgs {
-                    Some((_, cached)) => match cached.get() {
-                        Some(c) => Ok(c),
-                        None => {
-                            let c = vulnerabilities::catalogue_current(conn, now)?;
-                            cached.set(Some(c));
-                            Ok(c)
-                        }
-                    },
-                    None => vulnerabilities::catalogue_current(conn, now),
-                };
-                Body::VulnerablePackage(match pkgs {
-                    Some((packages, _)) => packages.evidence_of(&f.id, &f.about, current_of)?,
-                    None => match vulnerabilities::kept(conn)?.remove(&f.id) {
-                        // What it was about when it was cleared or its package left, and why.
-                        Some(k) => v1::VulnerablePackage {
-                            no_longer_found: Some(value_of::<v1::NoLongerFound>(&k.why)),
-                            no_longer_found_at: Some(k.at),
-                            ..package_of(&k.was, &f.about, current_of)?
-                        },
-                        None => package(conn, &f.about, now)?,
-                    },
-                })
-            }
+            Some("lockfiles") => Body::VulnerablePackage(p.packages(conn)?.evidence_of(
+                &f.id,
+                &f.about,
+                || p.catalogue_current(conn),
+            )?),
             Some("accounts") => Body::AccountChanged(v1::AccountChanged {
                 entry_text: whole(crate::accounts::named(&f.about).unwrap_or(&f.about)),
                 lists: crate::accounts::lists(conn, &f.about)?,
@@ -874,13 +891,13 @@ pub fn published(
     conn: &Connection,
     finding: &str,
     l: &sigma::Loaded,
-    checkouts: &matches::Checkouts,
+    kept: &[KeptEvent],
 ) -> rusqlite::Result<Option<v1::PublishedRuleMatched>> {
     let (Some(meta), Some(_)) = (&l.meta, l.kind) else {
         return Ok(None);
     };
     let (mut events, mut occurrences) = (Vec::new(), Vec::new());
-    for kept in rule_events(conn, finding, checkouts)?.chunk_by(|a, b| a.0 == b.0) {
+    for kept in kept.chunk_by(|a, b| a.0 == b.0) {
         let (_, last, event) = kept.last().expect("a chunk is never empty");
         events.push(event.clone());
         let Some(last) = last else {
@@ -911,16 +928,19 @@ pub fn published(
     }))
 }
 
-/// The events a finding keeps, each with its occurrence (its row of the record for a sequence,
-/// its own row for one event) and its step, newest occurrence first and in step order, as
-/// `immunity matches` gives an event: the rows are made back into what the collector's reading
-/// made them from, whole but for a start's arguments, and printed by the same code. Both kinds
+/// An event a finding keeps, with its occurrence (its row of the record for a sequence, its own
+/// row for one event) and its step.
+type KeptEvent = (i64, Option<i64>, v1::Event);
+
+/// The events each finding of `ids`, a JSON array, keeps, newest occurrence first and in step
+/// order, as `immunity matches` gives an event: the rows are made back into what the collector's
+/// reading made them from, whole but for a start's arguments, and printed by the same code. Both kinds
 /// are read, since a sequence's steps may be of either.
 fn rule_events(
     conn: &Connection,
-    finding: &str,
+    ids: &str,
     checkouts: &matches::Checkouts,
-) -> rusqlite::Result<Vec<(i64, Option<i64>, v1::Event)>> {
+) -> rusqlite::Result<HashMap<String, Vec<KeptEvent>>> {
     // A row's arguments are read back cut, and cut again, so a set newer than the one that kept
     // them applies; the start made from the row holds none. Who the processes are is kept as
     // JSON, read back with the same derive that wrote it.
@@ -930,15 +950,16 @@ fn rule_events(
     ) -> rusqlite::Result<T> {
         Ok(serde_json::from_str(&r.get::<_, String>(i)?).unwrap_or_default())
     }
-    let mut read: Vec<(i64, Option<i64>, Evidence, Args)> = conn
+    type Read = (String, (i64, Option<i64>, Evidence, Args));
+    let mut read: Vec<Read> = conn
         .prepare(
             "SELECT timestamp, executable, args, parent_executable, working_directory, pid,
                     parent_pid, user_id, signing_id, team_id, platform_binary, who,
                     parent_found, parent_program, parent_cause, parent_args,
-                    responsible_program, IFNULL(occurrence, rowid), step
-             FROM rule_evidence WHERE finding = ?1",
+                    responsible_program, IFNULL(occurrence, rowid), step, finding
+             FROM rule_evidence WHERE finding IN (SELECT value FROM json_each(?1))",
         )?
-        .query_map([finding], |r| {
+        .query_map([ids], |r| {
             let args: String = r.get(2)?;
             let args: Vec<String> = serde_json::from_str(&args).unwrap_or_default();
             // The parent the rule judged the start by, its arguments kept cut; none for a
@@ -972,17 +993,18 @@ fn rule_events(
                 responsible_program: responsible.map(Into::into),
                 ..ProcessStart::default()
             });
-            Ok((r.get(17)?, r.get(18)?, start, Args::stored(&args)))
+            let kept = (r.get(17)?, r.get(18)?, start, Args::stored(&args));
+            Ok((r.get(19)?, kept))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let files = conn
         .prepare(
             "SELECT timestamp, action, path, source, executable, signing_id, team_id,
                     platform_binary, codesigning_flags, instigator, IFNULL(occurrence, rowid), step,
-                    attribute
-             FROM rule_file_evidence WHERE finding = ?1",
+                    attribute, finding
+             FROM rule_file_evidence WHERE finding IN (SELECT value FROM json_each(?1))",
         )?
-        .query_map([finding], |r| {
+        .query_map([ids], |r| {
             let action: String = r.get(1)?;
             let attribute: Option<String> = r.get(12)?;
             // The column holds what the kind of event adds (`rule_file_evidence`).
@@ -1022,15 +1044,18 @@ fn rule_events(
                 instigator: json(r, 9)?,
                 ..FileEvent::default()
             });
-            Ok((r.get(10)?, r.get(11)?, event, Args(Vec::new())))
+            let kept = (r.get(10)?, r.get(11)?, event, Args(Vec::new()));
+            Ok((r.get(13)?, kept))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     read.extend(files);
-    read.sort_by_key(|(occurrence, step, ..)| (std::cmp::Reverse(*occurrence), *step));
-    Ok(read
-        .iter()
-        .map(|(o, step, e, args)| (*o, *step, matches::event_cut(e, args, checkouts)))
-        .collect())
+    read.sort_by_key(|(_, (occurrence, step, ..))| (std::cmp::Reverse(*occurrence), *step));
+    let mut out: HashMap<String, Vec<KeptEvent>> = HashMap::new();
+    for (finding, (o, step, e, args)) in &read {
+        let event = matches::event_cut(e, args, checkouts);
+        (out.entry(finding.clone()).or_default()).push((*o, *step, event));
+    }
+    Ok(out)
 }
 
 /// The process the latest sample that raised or found again a finding saw, as the journal entry
@@ -1107,6 +1132,7 @@ pub fn with_ancestors(
 /// A package a project depends on, from the answers that stand now, as the report reads them
 /// (`vulnerabilities::finding_detail`): every record that affects it, and every release it
 /// affects with where it is declared.
+#[cfg(test)]
 pub fn package(
     conn: &Connection,
     about: &str,
@@ -1469,11 +1495,11 @@ mod tests {
         // `lockfiles.*` findings without retaining whole finding payloads.
         let prepared = super::Prepared::new(&conn, &found, now).unwrap();
         assert_eq!(prepared.of(&conn, "missing").unwrap(), None);
-        assert!(prepared.packages.borrow().is_none());
+        assert!(prepared.packages.get().is_none());
         assert_eq!(prepared.catalogue_current.get(), None);
         let first_cur = prepared.of(&conn, "f-cur").unwrap().unwrap();
         assert_eq!(first_cur, uncached[0].1);
-        assert!(prepared.packages.borrow().is_none());
+        assert!(prepared.packages.get().is_none());
         assert_eq!(prepared.catalogue_current.get(), None);
         // Empty package evidence loads `packages` without querying `catalogue_current`.
         let empty_pkg = prepared.of(&conn, "f-empty-pkg").unwrap().unwrap();
@@ -1483,7 +1509,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
         );
-        assert!(prepared.packages.borrow().is_some());
+        assert!(prepared.packages.get().is_some());
         assert_eq!(prepared.catalogue_current.get(), None);
         for (id, expected) in &uncached {
             let first = prepared.of(&conn, id).unwrap().unwrap();
@@ -1491,7 +1517,7 @@ mod tests {
             assert_eq!(&first, expected, "{id}");
             assert_eq!(&second, expected, "{id}");
         }
-        assert!(prepared.packages.borrow().is_some());
+        assert!(prepared.packages.get().is_some());
         assert!(prepared.catalogue_current.get().is_some());
         let _ = Via::Command;
     }
@@ -1576,6 +1602,25 @@ mod tests {
             let single = super::one(&conn, id, &[], false, now).unwrap().unwrap();
             assert_eq!(whole, &single, "{id}");
         }
+    }
+
+    #[test]
+    fn time_alone_never_changes_the_tag_of_a_finding() {
+        let (_scratch, conn, now) = sample_store_with_kinds("tag-over-time");
+        // The list of exploited vulnerabilities, read now and long out of date later.
+        conn.execute(
+            "INSERT INTO feed_reading (source, run_id, at, outcome) VALUES (?1, 'run-1', ?2, 'read')",
+            rusqlite::params![crate::threats::SOURCE, now],
+        )
+        .unwrap();
+        let tags = |at: i64| -> Vec<_> {
+            let whole = super::list_with(&conn, &[], true, at)
+                .unwrap()
+                .unwrap()
+                .whole;
+            whole.into_iter().map(|f| f.shown_tag.unwrap()).collect()
+        };
+        assert_eq!(tags(now), tags(now + 400 * 86_400));
     }
 
     #[test]
@@ -1668,7 +1713,10 @@ mod tests {
                   '{}', NULL, NULL, NULL);",
         )
         .unwrap();
-        let events = super::rule_events(&conn, "f0000000010", &Default::default()).unwrap();
+        let events = super::rule_events(&conn, r#"["f0000000010"]"#, &Default::default())
+            .unwrap()
+            .remove("f0000000010")
+            .unwrap();
         assert_eq!(events.len(), 2);
         let actions: Vec<(i32, Option<String>)> = events
             .into_iter()

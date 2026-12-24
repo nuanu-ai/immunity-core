@@ -752,7 +752,9 @@ pub(super) fn finding_of(
         .unwrap()?;
     let l = rules.by_name(name).unwrap();
     let checkouts = crate::matches::checkouts(conn).unwrap();
-    let given = crate::finding_answer::published(conn, &id, l, &checkouts).unwrap();
+    let one = std::iter::once(id.as_str());
+    let rests = crate::finding_answer::Rests::of(conn, one, &checkouts).unwrap();
+    let given = crate::finding_answer::published(conn, &id, l, rests.events(&id)).unwrap();
     Some((id, given.unwrap()))
 }
 

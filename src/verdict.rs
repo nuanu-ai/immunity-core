@@ -15,10 +15,10 @@
 
 use crate::contract::{v1, value_of};
 use crate::escaped::whole;
-use crate::findings::{CONFIDENCES, Found, SEVERITIES, Words};
+use crate::findings::{CONFIDENCES, Found, Item, SEVERITIES, Words};
 use crate::secrets::{Kept, Text, reason_cuts};
 use rusqlite::Connection;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 /// The version of the contract this build reads and prints.
 pub const FORMAT: u32 = 1;
@@ -97,13 +97,14 @@ pub struct Recorded {
     pub verdict_id: Option<String>,
     /// About a match whose line was no longer in the log: the event was not read again.
     pub event_gone: bool,
-    /// The `journal_seq` of the read it was judged from, as sent; kept in its journal entry.
-    pub journal_seq: Option<i64>,
+    /// The tag its finding had when it came, of a harmless one that gave it (`Finding.shown_tag`);
+    /// kept in its journal entry.
+    pub shown_tag: Option<String>,
 }
 
-/// A verdict's columns, and its `journal_seq` out of its journal entry; of `verdict` by its name.
+/// A verdict's columns, and its tag out of its journal entry; of `verdict` by its name.
 pub const COLUMNS: &str = "at, kind, named, position, rule, finding, raised, severity, confidence, reason, case_ref, verdict_id, event_gone,
-    (SELECT json_extract(j.text, '$.journal_seq') FROM journal j WHERE j.seq = verdict.journal)";
+    (SELECT json_extract(j.text, '$.shown_tag') FROM journal j WHERE j.seq = verdict.journal)";
 
 /// A verdict's row.
 pub fn row(r: &rusqlite::Row) -> rusqlite::Result<Recorded> {
@@ -126,7 +127,7 @@ pub fn row(r: &rusqlite::Row) -> rusqlite::Result<Recorded> {
         case: Kept::Case.read(&r.get::<_, String>(10)?),
         verdict_id: r.get(11)?,
         event_gone: r.get(12)?,
-        journal_seq: r.get(13)?,
+        shown_tag: r.get(13)?,
     })
 }
 
@@ -183,44 +184,40 @@ pub struct Summary {
     pub levels: Option<(usize, usize)>,
     pub opening: Option<Recorded>,
     pub standing: Option<String>,
-    /// For a finding of the core, the latest verdict that names it is `harmless` and is about it
-    /// as it is now (`harmless_stands`). `Item::judged_harmless` is what a reader is told.
-    pub harmless_stands: bool,
+    /// For a finding of the core, a `verdict.suspicious` finding of its rule and thing is open or
+    /// expected, whichever occurrence; `standing` is the latest one alone.
+    pub suspected: bool,
+    /// The tag kept with the latest verdict that names it: only a `harmless` one keeps any.
+    pub shown_tag: Option<String>,
 }
 
-/// The findings of the core judged harmless as they are now: the latest verdict naming them is
-/// `harmless` and says by its `journal_seq` which read it judged, a number the store had reached
-/// when the verdict came; nothing joined them after that read, by the order of the journal and
-/// never by times, as `findings::unchanged` tells it for an answer: no entry they rest on, no
-/// match of their rule about the same thing; they have no later occurrence; and no
-/// `verdict.suspicious` finding of their rule and thing is open or expected. A match sets the run
-/// that last saw its finding, so the latest match is looked for in that run alone. The latest
-/// verdict is looked up by `verdict_named` for each finding not closed, so the cost goes by those
-/// findings and not by the verdicts.
-fn harmless_stands(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
-    conn.prepare(
-        "WITH judged AS (
-             SELECT f.id, f.rule, f.about, f.occurrence, f.last_seen_run,
-                    json_extract(e.text, '$.journal_seq') AS read, e.seq AS came
-             FROM finding f
-             JOIN verdict v ON v.id = (SELECT MAX(l.id) FROM verdict l WHERE l.named = f.id)
-             JOIN journal e ON e.seq = v.journal
-             WHERE f.state IN ('open', 'expected') AND f.rule NOT LIKE ?1 || '%'
-               AND v.kind = 'harmless')
-         SELECT f.id FROM judged f
-         WHERE f.read < f.came
-           AND NOT EXISTS (SELECT 1 FROM finding_basis b
-                           WHERE b.finding = f.id AND b.journal > f.read)
-           AND NOT EXISTS (SELECT 1 FROM journal j
-                           WHERE j.run_id = f.last_seen_run AND j.entry = 'matched'
-                             AND j.kind = f.rule AND j.subject = f.about AND j.seq > f.read)
-           AND NOT EXISTS (SELECT 1 FROM finding g WHERE g.rule = f.rule
-                           AND g.about = f.about AND g.occurrence > f.occurrence)
-           AND NOT EXISTS (SELECT 1 FROM finding o WHERE o.rule = ?1 || f.rule
-                           AND o.about = f.about AND o.state IN ('open', 'expected'))",
-    )?
-    .query_map([PREFIX], |r| r.get(0))?
-    .collect()
+/// The tag kept with the latest verdict about the finding `f`, shown as `i`, when it is judged
+/// harmless once that is its tag now (`finding_answer`); else why no verdict makes it so.
+pub fn tag_to_meet<'a>(f: &'a Found, i: &Item) -> Result<&'a str, v1::Counted> {
+    use v1::Counted as C;
+    let said = f.verdicts.as_ref();
+    if i.subject.is_some() {
+        return Err(C::NotOfTheCore);
+    }
+    if f.state != "open" {
+        return Err(C::NotOpen);
+    }
+    if f.superseded {
+        return Err(C::LaterOccurrence);
+    }
+    if f.untold {
+        return Err(C::NotEstablished);
+    }
+    if i.severity.is_none() {
+        return Err(C::SeverityNotKnown);
+    }
+    if i.urgent() {
+        return Err(C::Urgent);
+    }
+    if said.is_some_and(|v| v.suspected) {
+        return Err(C::SuspiciousStands);
+    }
+    said.and_then(|v| v.shown_tag.as_deref()).ok_or(C::NoTag)
 }
 
 /// Gives each finding what it carries of the verdicts (`Summary`).
@@ -276,28 +273,40 @@ pub fn attach(conn: &Connection, found: &mut [Found]) -> rusqlite::Result<()> {
             s.opening = Some(v);
         }
     }
-    // The `verdict.suspicious` finding that stands for a rule and a thing: its latest occurrence,
-    // open or marked expected.
-    let standing: BTreeMap<(String, String), String> = conn
-        .prepare(
-            "SELECT substr(f.rule, length(?1) + 1), f.about, f.id FROM finding f
-             WHERE f.rule LIKE ?1 || '%' AND f.state IN ('open', 'expected')
-               AND NOT EXISTS (SELECT 1 FROM finding g WHERE g.rule = f.rule
-                               AND g.about = f.about AND g.occurrence > f.occurrence)",
-        )?
-        .query_map([PREFIX], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let harmless = harmless_stands(conn)?;
+    let mut stmt = conn.prepare(
+        "SELECT v.named, json_extract(j.text, '$.shown_tag')
+         FROM verdict v JOIN journal j ON j.seq = v.journal
+         WHERE v.id IN (SELECT MAX(id) FROM verdict WHERE named IS NOT NULL GROUP BY named)",
+    )?;
+    for r in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))? {
+        let (id, tag) = r?;
+        named.entry(id).or_default().shown_tag = tag;
+    }
+    // The `verdict.suspicious` findings open or marked expected for a rule and a thing, in the
+    // order of their occurrences: the one that stands is the latest occurrence of all.
+    let mut standing: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT substr(f.rule, length(?1) + 1), f.about,
+                CASE WHEN NOT EXISTS (SELECT 1 FROM finding g WHERE g.rule = f.rule
+                                      AND g.about = f.about AND g.occurrence > f.occurrence)
+                     THEN f.id END
+         FROM finding f WHERE f.rule LIKE ?1 || '%' AND f.state IN ('open', 'expected')
+         ORDER BY f.occurrence",
+    )?;
+    for r in stmt.query_map([PREFIX], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))? {
+        let (about, id) = r?;
+        standing.insert(about, id);
+    }
     for f in found.iter_mut() {
         f.verdicts = if f.rule.starts_with(PREFIX) {
             of_finding.remove(&f.id)
         } else {
-            let stands = standing.get(&(f.rule.clone(), f.about.clone())).cloned();
-            match (named.remove(&f.id), stands) {
+            let suspected = standing.get(&(f.rule.clone(), f.about.clone()));
+            match (named.remove(&f.id), suspected.cloned().flatten()) {
                 (None, None) => None,
                 (s, standing) => Some(Summary {
                     standing,
-                    harmless_stands: harmless.contains(&f.id),
+                    suspected: suspected.is_some(),
                     ..s.unwrap_or_default()
                 }),
             }
@@ -331,7 +340,7 @@ pub fn recorded(
             severity: r.severity.as_deref().map(value_of::<v1::Level>),
             confidence: r.confidence.as_deref().map(value_of::<v1::Level>),
             verdict_id: r.verdict_id.clone(),
-            journal_seq: r.journal_seq,
+            shown_tag: r.shown_tag.clone(),
         }),
         recorded_at: r.at,
         finding,

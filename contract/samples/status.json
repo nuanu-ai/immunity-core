@@ -1092,10 +1092,10 @@
                     "id": "fe296f7d195"
                   },
                   "format": 1,
-                  "journal_seq": null,
                   "kind": "suspicious",
                   "reason_text": "invented: the package was published by an account taken over; it ran tool --password=\\cut{immunity:flag-value 18}",
                   "severity": "critical",
+                  "shown_tag": null,
                   "store_id": "70399dd7083eab6cd0652ee29dcaeb27",
                   "verdict_id": null
                 }
