@@ -3,7 +3,7 @@
 //! `changes_input`, `kept_file`), the comparison of two lists (`compare`), and what a finding
 //! reads of it (`files_changed`), with who the event log says wrote the files (`written`).
 
-use super::{MAX_FILES, READER, stat};
+use super::{MAX_FILES, READER, Roots};
 use crate::contract::v1;
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeMap;
@@ -33,8 +33,9 @@ pub fn kept_file(folder: &Path, path: &str, input: &str) -> Option<PathBuf> {
 }
 
 /// The most a list kept before is read: a line for each of `MAX_FILES` files, of a path as long
-/// as macOS allows and its change time. A larger file is no list.
-pub const LIST_CAP: u64 = MAX_FILES as u64 * 1_100;
+/// as macOS allows and its change time in 1,100 bytes, and what it holds in 100 more: a word, 64
+/// digits, and a mode, owner and group. A larger file is no list.
+const LIST_CAP: u64 = MAX_FILES as u64 * 1_200;
 /// The most of what changed that is read, and the longest name passed on, in bytes.
 pub(super) const CHANGES_CAP: u64 = 64 << 10;
 const NAME_CAP: usize = 1_024;
@@ -121,47 +122,143 @@ fn folders_of(path: &[u8]) -> impl Iterator<Item = &[u8]> {
         .map(|i| &path[..i])
 }
 
-/// A list's records as path and change time; `None` when it is not a list `walk` makes. A path
-/// can hold a newline and never a NUL, and a change time holds neither, so each record ends at
-/// the first newline after its NUL.
-fn records(list: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
-    let mut out = Vec::new();
-    let mut rest = list;
-    while !rest.is_empty() {
-        let (path, after) = rest.split_at(rest.iter().position(|b| *b == 0)?);
-        let (time, after) = after[1..].split_at(after[1..].iter().position(|b| *b == b'\n')?);
-        out.push((path, time));
-        rest = &after[1..];
+/// One file of a list: its change time, and what it holds (`content::held`), `None` where the list does not say: for code under Application Support, for
+/// a file that could not be read, and in a list of a build that kept change times alone.
+pub(super) struct Record<'a> {
+    pub(super) time: &'a [u8],
+    pub(super) held: Option<&'a [u8]>,
+}
+
+impl Record<'_> {
+    /// Whether a file is the same in two lists: its change time did not move, or both say what
+    /// it holds and it is the same.
+    fn same(&self, other: &Record) -> bool {
+        self.time == other.time || self.held.is_some() && self.held == other.held
     }
-    Some(out)
+}
+
+/// A thing's list, read once: its bytes, its files by path from its folder, and its digest, which is the one it was kept
+/// under when that is not its own (`settle`), else over its paths and change times, as `digest`
+/// makes it of a tree.
+pub(super) struct List<'a> {
+    bytes: &'a [u8],
+    pub(super) files: BTreeMap<&'a [u8], Record<'a>>,
+    pub(super) digest: String,
+}
+
+impl List<'_> {
+    /// `None` when it is not a list `walk` makes. A path can hold a newline and never a NUL, and
+    /// what follows it holds neither, so each record ends at the first newline after its NUL; a
+    /// space parts the change time from what the file holds. Every path begins with `/`: a
+    /// record with none holds the digest.
+    pub(super) fn of(bytes: &[u8]) -> Option<List<'_>> {
+        let (mut files, mut under) = (BTreeMap::new(), None);
+        let mut own = crate::sha256::Hasher::new();
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let (path, after) = rest.split_at(rest.iter().position(|b| *b == 0)?);
+            let (says, after) = after[1..].split_at(after[1..].iter().position(|b| *b == b'\n')?);
+            let (time, held) = match says.iter().position(|b| *b == b' ') {
+                Some(at) => (&says[..at], Some(&says[at + 1..])),
+                None => (says, None),
+            };
+            if path.is_empty() {
+                under = Some(String::from_utf8_lossy(says).into_owned());
+            } else {
+                for part in [path, b"\0", time, b"\n"] {
+                    own.update(part);
+                }
+                files.insert(path, Record { time, held });
+            }
+            rest = &after[1..];
+        }
+        Some(List {
+            bytes,
+            files,
+            digest: under.unwrap_or_else(|| format!("stat:{}", own.hex())),
+        })
+    }
+}
+
+/// The list kept of a thing at the reading before, `None` when there is none.
+pub(super) fn kept_list(
+    conn: &Connection,
+    roots: &Roots,
+    subject: &str,
+) -> rusqlite::Result<Option<Vec<u8>>> {
+    let input = list_input(subject);
+    let path = crate::store::last_raw(conn, READER, &input)?;
+    Ok(path
+        .zip(roots.store.parent())
+        .and_then(|(path, folder)| kept_file(folder, &path, &input))
+        .and_then(|file| crate::open::read(&file, crate::open::Reach::Own, LIST_CAP).ok()))
+}
+
+/// What a reading makes of a thing's list.
+pub(super) struct Settled {
+    /// The thing's digest: the one the store holds while no file was added, removed or changed
+    /// since, else a new one.
+    pub(super) digest: String,
+    /// The list to keep, `None` when the one kept before is the same.
+    pub(super) list: Option<Vec<u8>>,
+    pub(super) changes: Option<Changes>,
+}
+
+/// Compares a thing's `list` with the one `before`. The digest is carried only when the store
+/// holds one of the thing and the list before is of it: a list that is not, as when a later one
+/// could not be kept, or one of several digests a partial reading left, could hide a change. A
+/// digest carried over moved change times is not the list's own, so the list is kept with it.
+pub(super) fn settle(
+    conn: &Connection,
+    subject: &str,
+    before: Option<&List>,
+    mut list: Vec<u8>,
+) -> rusqlite::Result<Settled> {
+    let live: Option<String> = conn
+        .query_row(
+            "SELECT MIN(object) FROM assertion WHERE layer = 'live' AND reader = ?1
+               AND subject = ?2 AND predicate = 'has_digest' HAVING COUNT(*) = 1",
+            [READER, subject],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let now = List::of(&list).expect("a list walk makes");
+    let changes = before.and_then(|b| compare(b, &now));
+    let own = now.digest;
+    let digest = live
+        .filter(|live| changes.is_none() && before.is_some_and(|b| b.digest == *live))
+        .unwrap_or_else(|| own.clone());
+    if digest != own {
+        list.extend_from_slice(format!("\0{digest}\n").as_bytes());
+    }
+    Ok(Settled {
+        digest,
+        list: before.is_none_or(|b| b.bytes != list).then_some(list),
+        changes,
+    })
 }
 
 /// What changed from one list of a thing to the next: a path in the new list only is added, in
-/// the old only removed, in both with another change time changed, and in both alike kept. A
+/// the old only removed, in both and not the same (`Record::same`) changed, and else kept. A
 /// folder below the thing's own changed whole one way when every file under it, in either list,
 /// changed that way, as
 /// `git status` tells an untracked folder and `diff -r` a folder only in one tree. `None` when
-/// either is not a list, or when no file is told: what cannot be said is never said as nothing.
-pub fn compare(before: &[u8], now: &[u8]) -> Option<Changes> {
+/// no file is told: what cannot be said is never said as nothing.
+fn compare(before: &List, now: &List) -> Option<Changes> {
     const KEPT: usize = 3;
-    let (old, new) = (records(before)?, records(now)?);
-    let (was, is): (BTreeMap<_, _>, BTreeMap<_, _>) =
-        (old.iter().copied().collect(), new.iter().copied().collect());
+    let (old, new) = (&before.files, &now.files);
     // Each file by its kind, 0 added, 1 removed, 2 changed and `KEPT`, and what each folder
     // holds of each kind.
     let mut files = Vec::new();
-    for (path, time) in &new {
-        files.push(match was.get(path) {
+    for (path, r) in new {
+        files.push(match old.get(path) {
             None => (*path, 0),
-            Some(t) if t != time => (*path, 2),
+            Some(b) if !r.same(b) => (*path, 2),
             Some(_) => (*path, KEPT),
         });
     }
-    files.extend(
-        old.iter()
-            .filter(|(p, _)| !is.contains_key(p))
-            .map(|(p, _)| (*p, 1)),
-    );
+    let gone = old.keys().filter(|p| !new.contains_key(*p));
+    files.extend(gone.map(|p| (*p, 1)));
     let touched = files
         .iter()
         .filter(|(_, kind)| *kind == 0 || *kind == 2)
@@ -209,8 +306,8 @@ pub fn compare(before: &[u8], now: &[u8]) -> Option<Changes> {
         out
     });
     let c = Changes {
-        from: stat(before),
-        to: stat(now),
+        from: before.digest.clone(),
+        to: now.digest.clone(),
         added,
         removed,
         changed,
@@ -306,9 +403,15 @@ pub(super) fn cut(name: &str) -> &str {
     &name[..end]
 }
 
+/// `compare` of two lists as they are kept.
+#[cfg(test)]
+pub(super) fn compared(before: &[u8], now: &[u8]) -> Option<Changes> {
+    compare(&List::of(before)?, &List::of(now)?)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Told, compare, kept_file};
+    use super::{Told, compared as compare, kept_file};
     use std::path::Path;
 
     #[test]
@@ -343,6 +446,19 @@ mod tests {
         let c = compare(list, b"/bin/tool\x001.6\n/lib/a\nb\x002.5\n").unwrap();
         assert_eq!(told(&c.changed), [("bin/tool", false, 1)]);
         assert_eq!((c.added.count, c.removed.count), (0, 0));
+    }
+
+    #[test]
+    fn a_file_is_the_same_by_its_change_time_or_by_what_both_lists_say_it_holds() {
+        let of = |says: &str| format!("/lib/a b\nc\0{says}\n").into_bytes();
+        let changed = |a: &str, b: &str| compare(&of(a), &of(b)).map(|c| c.changed.count);
+        assert_eq!(changed("1.5 file:aa", "1.6 file:aa"), None);
+        assert_eq!(changed("1.5", "1.5 file:aa"), None);
+        assert_eq!(changed("1.5 file:aa", "1.6 file:ab"), Some(1));
+        // Not known what it held, or what it holds: a moved change time is a change.
+        assert_eq!(changed("1.5", "1.6 file:aa"), Some(1));
+        assert_eq!(changed("1.5 file:aa", "1.6"), Some(1));
+        assert_eq!(changed("1.5", "1.6"), Some(1));
     }
 
     /// A list as `walk` makes it, of paths from the thing's folder and their change times.

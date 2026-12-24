@@ -3208,8 +3208,10 @@ pub struct Writer {
     pub application_team: ::core::option::Option<bool>,
 }
 /// The files of an installed thing that changed between two readings, by their paths from the
-/// thing's folder. A file counts as changed when its change time moved; its content is never read.
-/// The counts are exact. Since 1.25.0.
+/// thing's folder. A file of a package counts as changed when its change time moved, unless the
+/// checksums of its content at both readings are known and equal; one of code an app keeps outside
+/// itself, whose content is never read, whenever its change time moved. The counts are exact.
+/// Since 1.25.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -3220,7 +3222,7 @@ pub struct FilesChanged {
     /// Files in the older reading only.
     #[prost(uint64, tag = "2")]
     pub removed: u64,
-    /// Files in both whose change time differs.
+    /// Files in both that changed.
     #[prost(uint64, tag = "3")]
     pub changed: u64,
     /// What was added, removed and changed, told by structure, in path order: a folder every file

@@ -78,7 +78,7 @@ Runs `brew info --json=v2 --installed` with `HOMEBREW_NO_AUTO_UPDATE` and `HOMEB
 
 Reads app bundles in `/Applications` and `~/Applications` (and one folder down), Homebrew kegs and global npm packages under `/opt/homebrew` and `/usr/local`, and folders under `~/Library/Application Support` matching non-Apple-signed apps (case- and Unicode-folded) plus previously tracked folders even after their app moves or leaves.
 
-Verifies `has_seal` via Security.framework only when `has_digest` (SHA-256 over paths and change times, never content) changes. Keeps file lists for kegs, global npm packages, and Application Support code folders under `files/` (named by SHA-256 of entity ID) when changed and diffs under `changes/`. Skips and reports folders deeper than 16 levels or over 20,000 code files.
+Verifies `has_seal` via Security.framework only when `has_digest` (SHA-256 over paths and change times) changes. For kegs and global npm packages the kept list also holds the SHA-256 of each regular file's content or link's text, with mode, owner and group beside it when a set-user-ID or set-group-ID bit is on; `has_digest` stays as it was while no file was added, removed or changed by that. A file is read only when its change time moved or the list has no checksum of it, and never while the store is held. Keeps file lists for kegs, global npm packages, and Application Support code folders under `files/` (named by SHA-256 of entity ID) when changed and diffs under `changes/`. Skips and reports folders deeper than 16 levels or over 20,000 code files.
 
 Checks default installer paths (`src/managers.rs`, ignoring `PATH`) for unread package managers (MacPorts, Nix, pkgsrc, Fink, conda, nvm global npm) and names any found under `software of package managers this version does not read` without running them.
 
@@ -206,7 +206,7 @@ Entity types, predicates, basis strengths, coverage kinds, and `unread_how` word
 Non-obvious store terms that appear in `immunity status`, `immunity project`/`program`/`machine`, or findings:
 
 - `check`: entity `check:<machine>/<run id>` representing one full check, subject of `watched.first-read`.
-- `has_digest` holds `sha256:<64 hex>` of the tool's answer for a trust domain, of nothing when nothing is trusted. Installed software uses `stat:<64 hex>`, SHA-256 over file paths and change times (never content) for app bundles, kegs, global npm packages, and Application Support code folders.
+- `has_digest` holds `sha256:<64 hex>` of the tool's answer for a trust domain, of nothing when nothing is trusted. Installed software uses `stat:<64 hex>`, SHA-256 over file paths and change times, for app bundles, kegs, global npm packages, and Application Support code folders; for a keg or a global npm package, those of the reading that last found a file added, removed or changed.
 - `has_seal`: Security.framework verification verdict (`verifies` or `does not verify: <why>`).
 - `signed_by`: signer class (`apple`, `app store`, `developer id`, `other certificate`, each with `, team <id>` when present; `ad hoc, cdhash <hex>`; or `unsigned`), plus `, identifier <id>` for startup-item programs.
 - `has_content`: `sha256:<64 hex>` (whole file), `value sha256:<64 hex>` (selected JSON/plist key), `proxy <JSON>` (a proxy that is on, as the contract's `ProxySet`), `attributes: size <bytes>, mode <octal>, owner <uid>, group <gid>, modified <seconds>.<nanoseconds>` (a file closed to this account), `not a regular file: <what>`, `dangling link`, or `not there` (missing startup target).

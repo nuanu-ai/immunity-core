@@ -575,6 +575,7 @@ fn thing(subject: &str, shown: &str, facts: &[(&'static str, &str)]) -> Thing {
         facts: facts.iter().map(|(p, o)| (*p, o.to_string())).collect(),
         how: String::new(),
         list: None,
+        changes: None,
     }
 }
 
@@ -699,7 +700,7 @@ fn the_record_with_the_evidence_fits_its_cap_and_the_writers_left_out_are_counte
         changes.keep_written(w);
         serde_json::to_value(&*changes).unwrap()
     };
-    let mut full = crate::integrity::compare(&before, &now).unwrap();
+    let mut full = crate::integrity::compared(&before, &now).unwrap();
     let v = fill(&mut full, 100);
     let size = serde_json::to_vec(&full).unwrap().len() as u64;
     assert!(size <= crate::integrity::changes::CHANGES_CAP, "{size}");
@@ -723,7 +724,7 @@ fn the_record_with_the_evidence_fits_its_cap_and_the_writers_left_out_are_counte
     // The most files first are the ones kept.
     assert_eq!(v["written"]["writers"][0]["created"], 100);
     // A small change keeps every writer.
-    let mut small = crate::integrity::compare(b"/a\x001\n", b"/a\x002\n").unwrap();
+    let mut small = crate::integrity::compared(b"/a\x001\n", b"/a\x002\n").unwrap();
     let v = fill(&mut small, 3);
     assert_eq!(
         (

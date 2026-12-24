@@ -6,6 +6,8 @@
 //! and the home folder are temporary, so nothing real is read.
 
 mod common;
+#[path = "integrity/packages.rs"]
+mod packages;
 
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
@@ -737,24 +739,6 @@ fn what_macos_or_python_write_by_themselves_is_not_a_change_in_place() {
     let s = e.status();
     assert_eq!(s["seals_verified_this_run"], 1);
     assert_eq!(s["changed_while_version_stayed"], 0);
-}
-
-#[test]
-fn a_file_rewritten_and_given_back_its_old_modification_time_still_moves_the_digest() {
-    let e = Estate::new("mtime");
-    let file = e.keg().join("bin/tool");
-    put(&file, "aaaa");
-    e.run();
-    let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
-    std::fs::write(&file, "bbbb").unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(&file)
-        .unwrap()
-        .set_modified(modified)
-        .unwrap();
-    e.run();
-    assert_eq!(of(&e.events(), KEG), [pair("changed", "has_digest")]);
 }
 
 #[test]
@@ -1554,9 +1538,9 @@ fn without_a_list_from_the_reading_before_or_with_one_gone_or_damaged_nothing_is
         PathBuf::from(path)
     };
     assert_eq!(changes(), shown);
-    // A list kept before over its cap, 20,000 lines of 1,100 bytes, is no list: nothing is
+    // A list kept before over its cap, 20,000 lines of 1,200 bytes, is no list: nothing is
     // compared with it.
-    let over = format!("/{}\u{0}1.0\n", "a".repeat(22_000_001));
+    let over = format!("/{}\u{0}1.0\n", "a".repeat(24_000_001));
     std::fs::write(list(&e), over).unwrap();
     e.run();
     assert_eq!(changes(), shown);

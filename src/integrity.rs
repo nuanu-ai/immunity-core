@@ -18,13 +18,18 @@
 //! - **Global npm packages**, `<prefix>/lib/node_modules/<name>` under the same prefixes, where
 //!   Homebrew's node puts them. Each is a component of the ecosystem `npm`: version and digest.
 //!
-//! The digest is over every file's path and change time, never over content: content is never
-//! read or kept. The kernel sets the change time on every write, rename, link and change of
-//! mode, and a process cannot set it (setattrlist(2)), so a file written and given back its
-//! old modification time still moves the digest; size, inode and modification time add
-//! nothing to it. Folders themselves are left out, so that macOS adding an attribute to a
-//! bundle's folder is not a change; so are Python's `__pycache__` folders, which Python writes
-//! into kegs on its own.
+//! The digest is over every file's path and change time. The kernel sets the change time on every
+//! write, rename, link and change of mode or owner, and a process cannot set it
+//! (setattrlist(2)), so a file written and given back its old modification time still moves the
+//! digest; size, inode and modification time add nothing to it. Folders themselves are left out,
+//! so that macOS adding an attribute to a bundle's folder is not a change; so are Python's
+//! `__pycache__` folders, which Python writes into kegs on its own.
+//!
+//! A moved change time does not say that a file was written, so for a keg and a global package
+//! the list kept beside the store also holds what each file held, as a checksum (`content.rs`),
+//! and the digest the store holds is carried while every file's is the same (`changes::settle`).
+//! A file is read only when its change time moved or no checksum of it is kept, and its content
+//! is never kept. Bundles and code under Application Support are never read for their digest.
 //!
 //! The seal of a bundle is verified by the Security framework (`codesign.rs`), with nested
 //! code, every architecture and strict validation, which takes most of a minute for a
@@ -40,6 +45,7 @@ use crate::unit::Unit;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::fs::Metadata;
 use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -48,10 +54,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod changes;
+mod content;
 mod written;
-pub use changes::{
-    Changes, LIST_CAP, changes_input, compare, files_changed, kept_file, list_input,
-};
+#[cfg(test)]
+use changes::compared;
+pub use changes::{Changes, changes_input, files_changed, kept_file, list_input};
+use changes::{List, kept_list, settle};
 pub use written::{Ask, ask, since};
 
 pub const READER: &str = "integrity";
@@ -97,23 +105,27 @@ const MAX_FILES: usize = 20_000;
 
 /// What a reading's note says the reader cannot judge, kind by kind.
 const BUNDLES_CANNOT: &str = "not covered: extended attributes, which no seal covers; a bundle changed and signed again shows only as another signer at the same version; an application that updates itself in place shows as a change of its digest";
-const KEGS_CANNOT: &str = "compared by files' metadata between readings, since Homebrew keeps no record of a keg's files to verify against; __pycache__ folders are not compared";
+const KEGS_CANNOT: &str = "compared between readings by what files hold, since Homebrew keeps no record of a keg's files to verify against; a change of owner, mode or attributes alone is not told, unless a file runs as its owner or group; __pycache__ folders are not compared";
 const APP_SUPPORT_CANNOT: &str = "compared by the metadata of code files between readings, a symbolic link among them unless it leads nowhere or to a socket, a pipe or a device; only a folder named like an application read here that Apple did not sign is looked into, and one an earlier reading held for as long as it is there, so code kept under another name is not compared; caches, web storage, crash reports and logs are not compared";
-const NPM_CANNOT: &str = "compared by files' metadata between readings, since npm keeps no record of a global package's files to verify against; a global folder set in npm's configuration or by a version manager is not looked for, and a linked package is not read";
+const NPM_CANNOT: &str = "compared between readings by what files hold, since npm keeps no record of a global package's files to verify against; a change of owner, mode or attributes alone is not told, unless a file runs as its owner or group; a global folder set in npm's configuration or by a version manager is not looked for, and a linked package is not read";
 
 /// Where places are resolved: the home folder, and the root of the system, `/` unless a test
 /// gives another. `store` is the store this run writes, whose folder is the program's own.
+/// `contents` is whether files may be read for what they hold: not while the store is held to
+/// write, where a file whose change time moved counts as changed.
 pub struct Roots<'a> {
     pub home: &'a Path,
     pub system: &'a Path,
     pub store: &'a Path,
+    pub contents: bool,
 }
 
 /// One thing read: its entity, its path as ids name it, its folder as the reader walked it, its
 /// facts, and how its verdict was reached, for the raw copy. A thing whose only evidence is its
-/// digest keeps the list the digest is made over, so that a change can say which files moved
-/// (`compare`) and the event log who wrote them (`ask`); a bundle has none, its evidence being
-/// its seal and signer.
+/// digest keeps a list of its files, so that the next reading can say which changed and the event
+/// log who wrote them (`ask`): `list` is the one to keep, `None` when the one kept stands, and
+/// `changes` what changed since that one. A bundle has none, its evidence being its seal and
+/// signer.
 pub struct Thing {
     pub subject: String,
     pub shown: String,
@@ -121,6 +133,7 @@ pub struct Thing {
     pub facts: Vec<(&'static str, String)>,
     pub how: String,
     pub list: Option<Vec<u8>>,
+    pub changes: Option<Changes>,
 }
 
 /// One reading: a kind of thing on this machine.
@@ -197,15 +210,15 @@ impl Kind {
 }
 
 /// Reads every kind of thing. `conn` holds the last verdicts, carried forward for bundles that
-/// did not move; `machine` is this machine's id.
+/// did not move, the last digests and where the last lists are; `machine` is this machine's id.
 pub fn read(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Vec<Kind>> {
     let bundles = bundles(conn, roots, machine)?;
     let held = held_folders(conn, machine)?;
-    let app_support = app_support(roots, machine, &bundles, &held);
+    let app_support = app_support(conn, roots, machine, &bundles, &held)?;
     Ok(vec![
         bundles,
-        kegs(roots, machine),
-        npm(roots, machine),
+        kegs(conn, roots, machine)?,
+        npm(conn, roots, machine)?,
         app_support,
     ])
 }
@@ -267,7 +280,7 @@ fn walk_code(
             if *files > MAX_FILES {
                 return Ok(Walked::Capped(format!("more than {MAX_FILES} code files")));
             }
-            write_record(out, rel, bytes, m.ctime(), m.ctime_nsec())?;
+            write_record(out, rel, bytes, content::time(&m), None)?;
         }
         dir.pop();
     }
@@ -343,11 +356,12 @@ fn leads_to_code(link: &Path, homes: &[&Path]) -> bool {
 /// as for the first time, and compared from then on. Folders are matched by the key a Mac's
 /// volumes compare names by (`spelling::key`).
 fn app_support(
+    conn: &Connection,
     roots: &Roots,
     machine: &str,
     bundles: &Kind,
     held: &BTreeMap<String, Held>,
-) -> Kind {
+) -> rusqlite::Result<Kind> {
     let mut kind = Kind::new(APP_SUPPORT, APP_SUPPORT_CANNOT);
     // Each name of an application not signed by Apple, by its key, with its version.
     let mut names: BTreeMap<String, Option<String>> = BTreeMap::new();
@@ -372,13 +386,13 @@ fn app_support(
     }
     let base = roots.home.join(APP_SUPPORT_PLACE);
     if !reachable(&base, APP_SUPPORT_PLACE, roots, &mut kind) {
-        return kind;
+        return Ok(kind);
     }
     let entries = match list(&base) {
-        None => return kind,
+        None => return Ok(kind),
         Some(Err(e)) => {
             kind.refused(APP_SUPPORT_PLACE.to_string(), &e);
-            return kind;
+            return Ok(kind);
         }
         Some(Ok(entries)) => entries,
     };
@@ -449,14 +463,19 @@ fn app_support(
                 files += count;
                 let mut facts = vec![("located_on", machine.to_string())];
                 facts.extend(versions.into_iter().map(|v| ("has_version", v)));
-                facts.push(("has_digest", stat(&records)));
+                let subject = format!("file:{machine}/{shown}");
+                let kept = kept_list(conn, roots, &subject)?;
+                let before = kept.as_deref().and_then(List::of);
+                let settled = settle(conn, &subject, before.as_ref(), records)?;
+                facts.push(("has_digest", settled.digest));
                 kind.things.push(Thing {
-                    subject: format!("file:{machine}/{shown}"),
+                    subject,
                     shown,
                     folder: path,
                     facts,
                     how: format!("{count} code files"),
-                    list: Some(records),
+                    list: settled.list,
+                    changes: settled.changes,
                 });
             }
         }
@@ -467,7 +486,7 @@ fn app_support(
     if !kept.is_empty() {
         kind.notes.push(format!("{KEPT}{}", kept.join("; ")));
     }
-    kind
+    Ok(kind)
 }
 
 /// Why a folder an earlier reading held is not opened when something else is at its path now.
@@ -565,41 +584,83 @@ pub fn raw(kinds: &[Kind]) -> (String, Vec<Vec<usize>>) {
 /// The digest of a tree: every entry but folders, in order of path, by metadata alone.
 fn digest(root: &Path) -> std::io::Result<String> {
     let mut out = std::io::BufWriter::new(crate::sha256::Hasher::new());
-    walk(&mut root.to_path_buf(), &mut Vec::new(), &mut out)?;
+    walk(&mut root.to_path_buf(), &mut Vec::new(), &mut out, None)?;
     let hasher = out
         .into_inner()
         .map_err(std::io::IntoInnerError::into_error)?;
     Ok(format!("stat:{}", hasher.hex()))
 }
 
-/// The list a tree's digest is made over: for each entry but folders, in order of path, its path
-/// from the tree, a NUL, its change time and a newline.
-fn listing(root: &Path) -> std::io::Result<Vec<u8>> {
-    let mut records = Vec::new();
-    walk(&mut root.to_path_buf(), &mut Vec::new(), &mut records)?;
-    Ok(records)
+/// The list of a thing at the reading before, and whether files may be read now.
+struct Before<'a> {
+    list: Option<&'a List<'a>>,
+    contents: bool,
 }
 
-/// The digest of a list as `walk` or `walk_code` make it.
-fn stat(records: &[u8]) -> String {
-    format!("stat:{}", crate::sha256::hex(records))
+impl Before<'_> {
+    /// A file's change time and what it holds: as the reading before found it while its change
+    /// time stands, else read now.
+    fn held(&self, file: &Path, rel: &[u8], m: &Metadata) -> (content::Time, Option<Vec<u8>>) {
+        let at = content::time(m);
+        let time = format!("{}.{}", at.0, at.1);
+        let before =
+            (self.list.and_then(|l| l.files.get(rel))).filter(|r| r.time == time.as_bytes());
+        match before.and_then(|r| r.held) {
+            Some(held) => (at, Some(held.to_vec())),
+            None if self.contents => content::held(file, m),
+            None => (at, None),
+        }
+    }
 }
 
-/// Writes one entry's record: `<rel>/<name>\0<ctime>.<nsec>\n`, without heap allocation.
+/// The list of a keg's or a package's files: for each entry but folders, in order of path, its
+/// path from the tree, a NUL, its change time, what it holds after a space where that is known,
+/// and a newline. `before` is the list of the reading before.
+fn listing(root: &Path, roots: &Roots, before: Option<&List>) -> std::io::Result<Vec<u8>> {
+    // Made real once: a file is opened by a path that passes no link (`open::Reach::Place`).
+    let homes = crate::watched::homes(roots.home);
+    let mut root = match crate::guarded::real(root, &[&homes[0], &homes[1]]) {
+        crate::guarded::Real::At(root) => root,
+        crate::guarded::Real::Guarded(_) => return Err(ErrorKind::PermissionDenied.into()),
+        crate::guarded::Real::Failed(e) => return Err(e),
+    };
+    let before = Before {
+        list: before,
+        contents: roots.contents,
+    };
+    let mut list = Vec::new();
+    walk(&mut root, &mut Vec::new(), &mut list, Some(&before))?;
+    Ok(list)
+}
+
+/// Writes one entry's record: `<rel>/<name>\0<ctime>.<nsec>\n`, with a space and what the file
+/// holds before the newline when that is given, without heap allocation.
 fn write_record(
     out: &mut impl Write,
     rel: &[u8],
     name: &[u8],
-    ctime: i64,
-    nsec: i64,
+    (ctime, nsec): content::Time,
+    held: Option<&[u8]>,
 ) -> std::io::Result<()> {
     out.write_all(rel)?;
     out.write_all(b"/")?;
     out.write_all(name)?;
-    writeln!(out, "\0{ctime}.{nsec}")
+    write!(out, "\0{ctime}.{nsec}")?;
+    if let Some(held) = held {
+        out.write_all(b" ")?;
+        out.write_all(held)?;
+    }
+    out.write_all(b"\n")
 }
 
-fn walk(dir: &mut PathBuf, rel: &mut Vec<u8>, out: &mut impl Write) -> std::io::Result<()> {
+/// Writes the record of every entry under `dir` but folders, with what each file holds only when
+/// the files of the reading before are given.
+fn walk(
+    dir: &mut PathBuf,
+    rel: &mut Vec<u8>,
+    out: &mut impl Write,
+    before: Option<&Before>,
+) -> std::io::Result<()> {
     let mut names = std::fs::read_dir(&*dir)?
         .map(|e| e.map(|e| e.file_name()))
         .collect::<std::io::Result<Vec<OsString>>>()?;
@@ -613,11 +674,17 @@ fn walk(dir: &mut PathBuf, rel: &mut Vec<u8>, out: &mut impl Write) -> std::io::
             if !SKIPPED.iter().any(|s| name == *s) {
                 rel.push(b'/');
                 rel.extend_from_slice(name.as_bytes());
-                walk(dir, rel, out)?;
+                walk(dir, rel, out, before)?;
                 rel.truncate(base);
             }
+        } else if let Some(before) = before {
+            rel.push(b'/');
+            rel.extend_from_slice(name.as_bytes());
+            let (time, held) = before.held(dir, rel, &m);
+            rel.truncate(base);
+            write_record(out, rel, name.as_bytes(), time, held.as_deref())?;
         } else {
-            write_record(out, rel, name.as_bytes(), m.ctime(), m.ctime_nsec())?;
+            write_record(out, rel, name.as_bytes(), content::time(&m), None)?;
         }
         dir.pop();
     }
@@ -987,6 +1054,7 @@ fn bundles(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<
             facts,
             how,
             list: None,
+            changes: None,
         });
     }
     let mut note = format!("seal verified for {verified}");
@@ -1010,7 +1078,7 @@ fn prefixes(roots: &Roots, under: &str) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-fn kegs(roots: &Roots, machine: &str) -> Kind {
+fn kegs(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Kind> {
     let mut kind = Kind::new(KEGS, KEGS_CANNOT);
     for (cellar, shown) in prefixes(roots, CELLAR) {
         if !reachable(&cellar, &shown, roots, &mut kind) {
@@ -1046,24 +1114,33 @@ fn kegs(roots: &Roots, machine: &str) -> Kind {
                 if !real_folder(&keg) {
                     continue;
                 }
-                match listing(&keg) {
-                    Err(e) => kind.refused(shown, &e),
-                    Ok(list) => kind.things.push(Thing {
-                        subject: format!("file:{machine}/{shown}"),
-                        folder: keg,
-                        facts: vec![
-                            ("located_on", machine.to_string()),
-                            ("has_digest", stat(&list)),
-                        ],
-                        shown,
-                        how: String::new(),
-                        list: Some(list),
-                    }),
-                }
+                let subject = format!("file:{machine}/{shown}");
+                let kept = kept_list(conn, roots, &subject)?;
+                let before = kept.as_deref().and_then(List::of);
+                let list = match listing(&keg, roots, before.as_ref()) {
+                    Ok(list) => list,
+                    Err(e) => {
+                        kind.refused(shown, &e);
+                        continue;
+                    }
+                };
+                let settled = settle(conn, &subject, before.as_ref(), list)?;
+                kind.things.push(Thing {
+                    subject,
+                    folder: keg,
+                    facts: vec![
+                        ("located_on", machine.to_string()),
+                        ("has_digest", settled.digest),
+                    ],
+                    shown,
+                    how: String::new(),
+                    list: settled.list,
+                    changes: settled.changes,
+                });
             }
         }
     }
-    kind
+    Ok(kind)
 }
 
 /// The version a package's `package.json`, `file`, gives, if it gives one.
@@ -1073,7 +1150,7 @@ fn package_version(file: &Path) -> Option<String> {
     v.get("version")?.as_str().map(str::to_string)
 }
 
-fn npm(roots: &Roots, machine: &str) -> Kind {
+fn npm(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Kind> {
     let mut kind = Kind::new(NPM, NPM_CANNOT);
     let homes = crate::watched::homes(roots.home);
     let mut names = BTreeSet::new();
@@ -1116,17 +1193,23 @@ fn npm(roots: &Roots, machine: &str) -> Kind {
         }
         for (name, path) in packages {
             let here = format!("{shown}/{name}");
-            let list = match listing(&path) {
+            // Before it is listed: the list kept under this name is of the package recorded, so
+            // every file of this one would be read at every check.
+            if names.contains(&name) {
+                kind.not_recorded(here, Said::SameName, String::new());
+                continue;
+            }
+            let subject = format!("component:{machine}/npm/{name}");
+            let kept = kept_list(conn, roots, &subject)?;
+            let before = kept.as_deref().and_then(List::of);
+            let list = match listing(&path, roots, before.as_ref()) {
                 Ok(list) => list,
                 Err(e) => {
                     kind.refused(here, &e);
                     continue;
                 }
             };
-            if !names.insert(name.clone()) {
-                kind.not_recorded(here, Said::SameName, String::new());
-                continue;
-            }
+            names.insert(name);
             let mut facts = vec![
                 ("part_of", machine.to_string()),
                 ("installed_at", here.clone()),
@@ -1144,18 +1227,20 @@ fn npm(roots: &Roots, machine: &str) -> Kind {
                 }
                 crate::guarded::Real::Failed(_) => {}
             }
-            facts.push(("has_digest", stat(&list)));
+            let settled = settle(conn, &subject, before.as_ref(), list)?;
+            facts.push(("has_digest", settled.digest));
             kind.things.push(Thing {
-                subject: format!("component:{machine}/npm/{name}"),
+                subject,
                 shown: here,
                 folder: path,
                 facts,
                 how: String::new(),
-                list: Some(list),
+                list: settled.list,
+                changes: settled.changes,
             });
         }
     }
-    kind
+    Ok(kind)
 }
 
 /// One change in place: kind, subject, predicate and the new value.
@@ -1435,6 +1520,7 @@ mod tests {
             home: &home,
             system: &system,
             store: &store,
+            contents: true,
         };
         let kind = super::bundles(&conn, &roots, "machine:mac").unwrap();
         mode(&places, 0o755);
@@ -1484,6 +1570,7 @@ mod tests {
                 home: &home,
                 system: &system,
                 store: &store,
+                contents: true,
             };
             let kind = super::bundles(&conn, &roots, "machine:mac").unwrap();
             let read = kind.things.iter().map(|t| {
@@ -1670,7 +1757,7 @@ mod tests {
             (&b"/x"[..], &b"min"[..], i64::MIN, i64::MAX),
         ] {
             buf.clear();
-            super::write_record(&mut buf, rel, name, ctime, nsec).unwrap();
+            super::write_record(&mut buf, rel, name, (ctime, nsec), None).unwrap();
             let mut want = rel.to_vec();
             want.push(b'/');
             want.extend_from_slice(name);
@@ -1686,8 +1773,26 @@ mod tests {
         std::fs::write(dir.join("sub/deep/c.js"), "c").unwrap();
         std::fs::write(dir.join("sub/__pycache__/skip.pyc"), "x").unwrap();
         std::os::unix::fs::symlink("a.js", dir.join("sub/link")).unwrap();
-        let list = super::listing(&dir).unwrap();
-        assert_eq!(super::digest(&dir).unwrap(), super::stat(&list));
+        let roots = super::Roots {
+            home: &dir,
+            system: &dir,
+            store: &dir.join("store.db"),
+            contents: true,
+        };
+        let list = super::listing(&dir, &roots, None).unwrap();
+        assert_eq!(
+            super::digest(&dir).unwrap(),
+            super::List::of(&list).unwrap().digest
+        );
+        // While the store is held to write, no file is read for what it holds.
+        let held = super::Roots {
+            contents: false,
+            ..roots
+        };
+        let unread = super::listing(&dir, &held, None).unwrap();
+        let files = |list| super::List::of(list).unwrap().files;
+        assert!(files(&unread).values().all(|f| f.held.is_none()));
+        assert!(files(&list).values().all(|f| f.held.is_some()));
         assert!(
             list.windows(b"/root.txt\0".len())
                 .any(|w| w == b"/root.txt\0")

@@ -118,8 +118,8 @@ pub(super) fn gather(args: &Args) -> Result<Gathered, Box<dyn Error>> {
 }
 
 /// Reads installed software (`integrity::read`) over a short read-only connection, closed before
-/// returning, for what the store held before: each bundle's last digest and seal, and the folders
-/// of code it holds or held. The store is there: `run` writes the check's start before the
+/// returning, for what the store held before: each bundle's last digest and seal, the folders of
+/// code it holds or held, and the digest and list of each keg, package and folder of code. The store is there: `run` writes the check's start before the
 /// gather. A store that cannot be opened or read here gives `None`, and software is read under
 /// the lock as it was before it was gathered: reading it as holding nothing would verify every
 /// seal again and leave a folder of code it held unopened.
@@ -137,6 +137,7 @@ fn gather_software(args: &Args) -> Option<Software> {
         home: &args.home,
         system: &args.system_root,
         store: &args.store,
+        contents: true,
     };
     let kinds = integrity::read(&conn, &roots, &machine).ok()?;
     Some(Software { machine, kinds })
