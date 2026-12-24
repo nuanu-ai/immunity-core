@@ -12,6 +12,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
+- A Homebrew keg or a global npm package whose files only changed owner or mode no longer raises `integrity.package-files`: a file counts as changed when what it holds changed, told by a checksum, or when it begins to run as its owner or group. The first check after the update reads every file of them once. Contract 1.82.1, comments alone.
 - `immunity status` counts a rule's findings under that rule's own short title when one of them is of a place that could not be read. It said `Judged suspicious by the responder` for such a rule, though no verdict was given.
 
 ## 0.5.0 (2026-12-23)

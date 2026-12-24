@@ -515,8 +515,10 @@ message Writer {
 }
 
 // The files of an installed thing that changed between two readings, by their paths from the
-// thing's folder. A file counts as changed when its change time moved; its content is never read.
-// The counts are exact. Since 1.25.0.
+// thing's folder. A file of a package counts as changed when its change time moved, unless the
+// checksums of its content at both readings are known and equal; one of code an app keeps outside
+// itself, whose content is never read, whenever its change time moved. The counts are exact.
+// Since 1.25.0.
 message FilesChanged {
   // Lists of names, the first 20 of each kind, given by 1.25.0 alone.
   reserved 4 to 6;
@@ -525,7 +527,7 @@ message FilesChanged {
   uint64 added = 1;
   // Files in the older reading only.
   uint64 removed = 2;
-  // Files in both whose change time differs.
+  // Files in both that changed.
   uint64 changed = 3;
   // What was added, removed and changed, told by structure, in path order: a folder every file
   // under which, in either reading, changed in that way, at the outermost such folder, and every
