@@ -13902,6 +13902,25 @@ fn an_account_named_guest_while_the_guest_is_off_is_reported_when_it_comes_and_g
 }
 
 #[test]
+fn a_new_administrator_root_turned_on_and_an_account_hidden_are_told_urgently() {
+    // Each gives full control of the Mac or keeps a sign-in out of sight, and almost never comes
+    // from a person's own work: it is a notification, not a line in a list.
+    let w = Watch::new("accounts-urgent");
+    accounts(&w, &[PEOPLE[0], PEOPLE[1], OTHER], &ADMINS, &ROOT_CLOSED);
+    w.run();
+    let hidden: Account = (OTHER.0, OTHER.1, true);
+    let admins = ["root", "example-person", OTHER.0];
+    accounts(&w, &[PEOPLE[0], PEOPLE[1], hidden], &admins, &ROOT_OPEN);
+    w.run();
+    for rule in ["accounts.administrator", "accounts.root", "accounts.hidden"] {
+        assert_eq!(open_of(&w, rule).len(), 1, "{rule}");
+    }
+    let n = &status_json(&w.store())["needs_a_look"];
+    assert_eq!(n["total"], 3, "{n:#}");
+    assert_eq!(n["urgent_total"], 3, "{n:#}");
+}
+
+#[test]
 fn a_new_account_that_is_hidden_is_one_finding_and_one_shown_again_raises_nothing() {
     let w = Watch::new("accounts-hidden-new");
     let kept: Account = ("example-kept", "511", true);
