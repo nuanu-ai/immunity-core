@@ -838,6 +838,9 @@ mod tests {
         let part = Unit::part(format!("{checkout}/.mcp.json"), "/mcpServers/a#/x");
         assert!(candidates(&kind, &part.to_string(), |p| p == checkout).is_empty());
         let part = Unit::part(format!("{checkout}/.mcp.json"), "/mcpServers/a#~1x");
+        // A row of another kind claims nothing of it.
+        let other = crate::watched::CRON_KIND;
+        assert!(candidates(other, &part.to_string(), |p| p == checkout).is_empty());
         assert_eq!(
             candidates(&kind, &part.to_string(), |p| p == checkout),
             BTreeSet::from([part])
