@@ -1624,6 +1624,8 @@ fn the_same_message_is_recorded_once_while_its_finding_is_open_and_raises_the_ne
     let id = mac.latest(MALICIOUS).unwrap();
     let v = about_finding(&store, &id, "suspicious", "case-1");
     let first = mac.send(&v);
+    // The finding is urgent too: the verdict's own kind is the reason given.
+    assert_eq!(first["counted"], "suspicious_stands");
     let again = mac.send(&v);
     assert_eq!(again["already_recorded"], true);
     assert_eq!(again["recorded"], first["recorded"]);
