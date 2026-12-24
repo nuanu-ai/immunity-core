@@ -134,6 +134,7 @@ Every field of `Status`, `Headline`, and `Condition` is documented in `contract/
 - `check_stage` and `last_run.stopped_in` read `feeds/check-<run id>.lock`; `stopped_in` is checked only after seeing that lock free and re-reading the store, and reflects the last noted stage (a check waiting for the store after downloads still shows `downloading`).
 - `watched.kinds[].fresh` includes runs narrowed with `--checkouts-root`; treat a kind as empty only when `coverage` is `full` and `fresh` is true.
 - A failed download of CISA KEV or OSV data raises no `not_covered` cause while prior data stays current (2 hours for crates.io and CISA KEV, 26 hours for npm, PyPI and Go); `threats` and `vulnerability_data` still report the failure.
+- `needs_a_look.judged_harmless_total` counts, within `total`, the findings with `judged_harmless`: open, not urgent, and last judged `harmless` by the responder as they are now (the exact conditions are at `ListedFinding.judged_harmless` in `findings.proto`). No other count, nor the headline, goes down by it, and verdicts are not signed: a client that shows `total` less this number is showing the responder's word, and should say so.
 
 ### `immunity project`, `immunity program` and `immunity machine`
 
@@ -194,6 +195,7 @@ Every field and rule of `Verdict` and `VerdictRecorded` is documented in `contra
 
 - Pipe one `Verdict` on standard input with `--proto` or `--json`. Terminal stdin, inputs over 65,536 bytes, unknown or duplicate fields, setting both `match` and `finding`, and non-canonical protobuf encodings are refused.
 - Include `store_id` from the judged message and a unique unguessable `verdict_id` (such as a UUID) for safe retries (`already_recorded`).
+- In a verdict about a finding, include the `journal_seq` of the answer it was judged from. A `harmless` one sets `judged_harmless` only with it, and only while nothing joined the finding after that read: a change, a match of its rule, or for `lockfiles.*` a newer reading of the vulnerability data. Then read the finding again and send a new verdict with a new `verdict_id`.
 
 Refusal codes (nothing is recorded on refusal):
 

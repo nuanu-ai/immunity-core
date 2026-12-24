@@ -115,6 +115,7 @@
   "format": 1,
   "group": null,
   "journal_seq": 466,
+  "judged_harmless": false,
   "kind": "file event matched by a published rule",
   "kind_title": "Set to start by itself",
   "last_seen_at": 1797938539,

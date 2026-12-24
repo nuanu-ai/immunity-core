@@ -47,6 +47,7 @@
   "format": 1,
   "group": null,
   "journal_seq": 47,
+  "judged_harmless": false,
   "kind": "match of an indicator from the list",
   "kind_title": "Indicator match",
   "last_seen_at": 1795677788,

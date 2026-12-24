@@ -37,6 +37,7 @@
   "format": 1,
   "group": null,
   "journal_seq": 468,
+  "judged_harmless": false,
   "kind": "proxy setting",
   "kind_title": "Proxy",
   "last_seen_at": 1797946450,

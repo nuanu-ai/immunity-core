@@ -75,6 +75,7 @@
   "format": 1,
   "group": null,
   "journal_seq": 47,
+  "judged_harmless": false,
   "kind": "installed package changed in place",
   "kind_title": "Package changed in place",
   "last_seen_at": 1796014564,
@@ -132,6 +133,7 @@
             "id": "f2bd0942750"
           },
           "format": 1,
+          "journal_seq": null,
           "kind": "suspicious",
           "reason_text": "invented: the package was published by an account taken over; it ran tool --password=\\cut{immunity:flag-value 18}",
           "severity": "critical",

@@ -73,6 +73,7 @@
   "format": 1,
   "group": null,
   "journal_seq": 473,
+  "judged_harmless": false,
   "kind": "file event matched by a published rule",
   "kind_title": "Sign-in over SSH",
   "last_seen_at": 1797946143,

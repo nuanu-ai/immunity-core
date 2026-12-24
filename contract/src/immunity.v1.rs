@@ -1185,6 +1185,12 @@ pub struct Verdict {
     /// sent. A key: one that holds a secret is refused with `holds_secret`. Since 1.17.0.
     #[prost(string, optional, tag = "10")]
     pub verdict_id: ::core::option::Option<::prost::alloc::string::String>,
+    /// For a verdict about a finding, the `journal_seq` of the answer the finding was read in
+    /// (`Finding`, `Findings` or `Status`; the smallest when it was read in several). A `harmless`
+    /// verdict counts in `ListedFinding.judged_harmless` only with it. Kept as sent, and it changes
+    /// nothing for a verdict about a match or a `suspicious` one.
+    #[prost(int64, optional, tag = "11")]
+    pub journal_seq: ::core::option::Option<i64>,
     /// What it is about: a match or a finding. Required.
     #[prost(oneof = "verdict::About", tags = "3, 4")]
     #[serde(flatten)]
@@ -1298,8 +1304,8 @@ pub struct VerdictRecorded {
     pub recorded: ::core::option::Option<RecordedVerdict>,
     /// The same verdict was recorded before and nothing was recorded now: one with the same
     /// `verdict_id`, equal in everything else, whatever became of its finding since; or, with no
-    /// id, the same message, equal in what it names, its kind, its reason, its case and both
-    /// levels, whose finding is still open or which is `harmless`. `recorded` is that verdict, with
+    /// id, the same message, equal in what it names, its kind, its reason, its case, both levels
+    /// and its `journal_seq`, whose finding is still open or which is `harmless`. `recorded` is that verdict, with
     /// its own `recorded_at` and its finding as it stands now.
     #[prost(bool, tag = "5")]
     pub already_recorded: bool,
@@ -2773,6 +2779,18 @@ pub struct ListedFinding {
     /// 1.82.0.
     #[prost(string, optional, tag = "21")]
     pub tool: ::core::option::Option<::prost::alloc::string::String>,
+    /// Whether the responder judged it harmless as it is now. True only when all of these hold: it is
+    /// open and a finding of the core, not of `verdict.suspicious`; it is not urgent, and its
+    /// severity is known; the latest verdict that names it is `harmless` and carries `journal_seq`,
+    /// the read it was judged from, a number the store had reached when the verdict came; after that
+    /// number no journal entry it rests on and no match of its rule about the same thing joined it;
+    /// it has no later occurrence; and no `verdict.suspicious` finding of its rule about the same
+    /// thing is open or marked expected. A check that finds the same state again on the same data is
+    /// no change. It is the responder's word, not the core's: verdicts are not signed, and the
+    /// finding still needs a look until the person answers it. False when any of these cannot be
+    /// told, and in messages from cores without this field.
+    #[prost(bool, tag = "22")]
+    pub judged_harmless: bool,
 }
 /// The answer to `immunity finding <id>`: one finding whole.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -2896,6 +2914,9 @@ pub struct Finding {
     /// As in `ListedFinding`. Since 1.82.0.
     #[prost(string, optional, tag = "31")]
     pub tool: ::core::option::Option<::prost::alloc::string::String>,
+    /// As in `ListedFinding`.
+    #[prost(bool, tag = "32")]
+    pub judged_harmless: bool,
 }
 /// An earlier occurrence of a finding, as it stands now. Since 1.34.0.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -6091,6 +6112,12 @@ pub struct NeedsALook {
     /// `items`. Absent in messages from cores before 1.47.0. Since 1.47.0.
     #[prost(uint64, optional, tag = "6")]
     pub urgent_grouped_total: ::core::option::Option<u64>,
+    /// How many of `total` the responder judged harmless as they are now
+    /// (`ListedFinding.judged_harmless`), counted over all of them and not over `items`. They stay in
+    /// `total`, in `items` and in the headline: this is the responder's word, not the core's, and
+    /// none of them is urgent. 0 in messages from cores without this field.
+    #[prost(uint64, tag = "7")]
+    pub judged_harmless_total: u64,
 }
 /// The findings of one rule that need a look, counted.
 #[derive(serde::Serialize, serde::Deserialize)]

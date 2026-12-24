@@ -26,6 +26,7 @@
   "format": 1,
   "group": null,
   "journal_seq": 71,
+  "judged_harmless": false,
   "kind": "account added",
   "kind_title": "Account",
   "last_seen_at": 1797706327,

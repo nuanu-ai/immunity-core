@@ -1256,6 +1256,7 @@ pub fn message(
         by_rule: by_rule(all),
         grouped_total: Some(n(grouped_count(all.iter()))),
         urgent_grouped_total: Some(n(grouped_count(all.iter().filter(|i| i.urgent())))),
+        judged_harmless_total: n(all.iter().filter(|i| i.judged_harmless()).count()),
     });
     let outside: Vec<&findings::Item> = st
         .answered

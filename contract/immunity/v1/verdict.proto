@@ -44,9 +44,16 @@
 //
 // A `harmless` verdict is a record: kept, shown beside what it is about, and nothing else.
 //
+// A verdict about a finding may carry `journal_seq`, the one of the answer the responder read the
+// finding in, as a person's answer does. It says which state of the finding was judged, so that a
+// finding that changed between the read and the verdict is not counted as judged harmless
+// (`ListedFinding.judged_harmless`), and neither is one whose verdict does not say. A verdict is
+// never refused for it: whatever number it carries, it is recorded.
+//
 // A verdict may carry `verdict_id`, an id the responder makes for it, as an idempotency key
 // works in payment and web APIs. A verdict whose id the store already holds, equal in everything
-// else (what it names, its kind, its reason as kept, its case and both levels), is answered with
+// else (what it names, its kind, its reason as kept, its case, both levels and its
+// `journal_seq`), is answered with
 // the verdict recorded then and `already_recorded`, whatever the state of its finding and whether
 // or not the log still holds its line: nothing is written and nothing is raised. So a repeat sent
 // after the person answered the finding gets the earlier `recorded_at` and the finding as it
@@ -132,6 +139,11 @@ message Verdict {
   // `verdict_id_not_a_token`. It needs no escaping, so it is kept, shown and compared exactly as
   // sent. A key: one that holds a secret is refused with `holds_secret`. Since 1.17.0.
   optional string verdict_id = 10;
+  // For a verdict about a finding, the `journal_seq` of the answer the finding was read in
+  // (`Finding`, `Findings` or `Status`; the smallest when it was read in several). A `harmless`
+  // verdict counts in `ListedFinding.judged_harmless` only with it. Kept as sent, and it changes
+  // nothing for a verdict about a match or a `suspicious` one.
+  optional int64 journal_seq = 11;
 }
 
 // A rule match, as `immunity matches` names it: the position of the event's line and the rule's
@@ -212,8 +224,8 @@ message VerdictRecorded {
   RecordedVerdict recorded = 4;
   // The same verdict was recorded before and nothing was recorded now: one with the same
   // `verdict_id`, equal in everything else, whatever became of its finding since; or, with no
-  // id, the same message, equal in what it names, its kind, its reason, its case and both
-  // levels, whose finding is still open or which is `harmless`. `recorded` is that verdict, with
+  // id, the same message, equal in what it names, its kind, its reason, its case, both levels
+  // and its `journal_seq`, whose finding is still open or which is `harmless`. `recorded` is that verdict, with
   // its own `recorded_at` and its finding as it stands now.
   bool already_recorded = 5;
 }

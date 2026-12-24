@@ -154,6 +154,8 @@ struct Sent {
     confidence: Option<&'static str>,
     /// The responder's id for this verdict, a token (`token`), kept as sent.
     verdict_id: Option<String>,
+    /// The `journal_seq` of the read it was judged from, kept as sent and never refused.
+    journal_seq: Option<i64>,
 }
 
 impl Sent {
@@ -310,6 +312,7 @@ fn parsed(bytes: &[u8], json: bool) -> Result<Sent, Refusal> {
         severity,
         confidence,
         verdict_id: v.verdict_id,
+        journal_seq: v.journal_seq,
     })
 }
 
@@ -485,6 +488,7 @@ fn record(
                 "named": named, "position": position, "rule": rule,
                 "severity": sent.severity, "confidence": sent.confidence,
                 "verdict_id": verdict_id, "event_gone": event_gone,
+                "journal_seq": sent.journal_seq,
                 crate::secrets::VERDICT_ENTRY_TEXT[0]: reason,
                 crate::secrets::VERDICT_ENTRY_TEXT[1]: case,
             })
@@ -722,7 +726,7 @@ const UNREADABLE: &str =
 /// The verdict recorded before under the same id, when this one carries an id: the same verdict
 /// sent again, whose first answer is given whatever the state of its finding. An id names one
 /// verdict, so the same id on a message that differs in what it names, its kind, its reason as
-/// kept, its case or a level is refused, saying which of them differ, and the earlier verdict's
+/// kept, its case, a level or its `journal_seq` is refused, saying which of them differ, and the earlier verdict's
 /// kind and when it was recorded, in the core's own values: never what either message holds.
 fn by_id(conn: &Connection, s: &Sent) -> Result<Option<i64>, Refusal> {
     let Some(id) = s.verdict_id.as_deref() else {
@@ -733,7 +737,9 @@ fn by_id(conn: &Connection, s: &Sent) -> Result<Option<i64>, Refusal> {
     let row = conn
         .query_row(
             "SELECT id, named IS ?2 AND position IS ?3 AND rule IS ?4, kind = ?5, reason = ?6,
-                    case_ref = ?7, severity IS ?8, confidence IS ?9, kind, at
+                    case_ref = ?7, severity IS ?8, confidence IS ?9,
+                    (SELECT json_extract(j.text, '$.journal_seq') FROM journal j
+                     WHERE j.seq = verdict.journal) IS ?10, kind, at
              FROM verdict WHERE verdict_id = ?1",
             params![
                 id,
@@ -744,7 +750,8 @@ fn by_id(conn: &Connection, s: &Sent) -> Result<Option<i64>, Refusal> {
                 reason,
                 case,
                 s.severity,
-                s.confidence
+                s.confidence,
+                s.journal_seq
             ],
             |r| {
                 Ok((
@@ -756,9 +763,10 @@ fn by_id(conn: &Connection, s: &Sent) -> Result<Option<i64>, Refusal> {
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get(7)?,
                     ],
-                    r.get::<_, String>(7)?,
-                    r.get::<_, i64>(8)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, i64>(9)?,
                 ))
             },
         )
@@ -773,6 +781,7 @@ fn by_id(conn: &Connection, s: &Sent) -> Result<Option<i64>, Refusal> {
         "case_text",
         "severity",
         "confidence",
+        "journal_seq",
     ]
     .into_iter()
     .zip(equal)
@@ -805,6 +814,8 @@ fn same(tx: &Transaction, s: &Sent) -> rusqlite::Result<Option<i64>> {
          WHERE v.named IS ?1 AND v.position IS ?2 AND v.rule IS ?3 AND v.kind = ?4
            AND v.case_ref = ?5 AND v.reason = ?6 AND v.severity IS ?7 AND v.confidence IS ?8
            AND v.verdict_id IS NULL AND (v.finding IS NULL OR f.state = 'open')
+           AND (SELECT json_extract(j.text, '$.journal_seq') FROM journal j
+                WHERE j.seq = v.journal) IS ?9
          ORDER BY v.id LIMIT 1",
         params![
             named,
@@ -814,7 +825,8 @@ fn same(tx: &Transaction, s: &Sent) -> rusqlite::Result<Option<i64>> {
             case,
             reason,
             s.severity,
-            s.confidence
+            s.confidence,
+            s.journal_seq
         ],
         |r| r.get(0),
     )
@@ -928,6 +940,7 @@ mod tests {
             severity: None,
             confidence: None,
             verdict_id: Some("v-1".to_string()),
+            journal_seq: None,
         };
         let args = VerdictArgs {
             store: store_path.clone(),

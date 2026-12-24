@@ -2343,6 +2343,7 @@ fn what_this_build_does_not_read_is_refused_in_either_form_and_records_nothing()
         severity: None,
         confidence: None,
         verdict_id: None,
+        journal_seq: None,
     }
     .encode_to_vec();
     let both = {
@@ -6675,4 +6676,233 @@ fn a_suspicious_verdict_about_an_accepted_sign_in_is_about_that_account_and_addr
     let about = mac.send(&v)["recorded"]["finding"]["about_text"].clone();
     assert_eq!(about, "ssh_sign_in:machine:mac/example@192.0.2.10");
     assert_eq!(about, m["findings"][0]["about_text"]);
+}
+
+// ---- A finding the responder judged harmless, with nothing since. ----
+
+/// A Mac with one finding of the core that is not urgent: a line added to a shell profile after
+/// the first check. Its id.
+fn profile(tag: &str) -> (Mac, String) {
+    let mac = Mac::new(tag);
+    mac.run();
+    add_to_profile(&mac, "alias a=ls");
+    let id = mac.latest("watched.shell-profile").unwrap();
+    assert_eq!(mac.shown(&id).unwrap()["urgent"], false);
+    (mac, id)
+}
+
+/// Writes the shell profile anew, and the check that sees it.
+fn add_to_profile(mac: &Mac, line: &str) {
+    mac.put(&mac.home().join(".zshrc"), &format!("{line}\n"));
+    mac.run();
+}
+
+/// The `journal_seq` of the finding as it is read now.
+fn read_at(mac: &Mac, id: &str) -> i64 {
+    mac.finding(id)["journal_seq"].as_i64().unwrap()
+}
+
+/// Sends a harmless verdict about the finding, judged from the read `seq`: what was recorded.
+fn harmless_from(mac: &Mac, id: &str, seq: Option<i64>) -> Value {
+    let mut v = about_finding(&mac.store_id(), id, "harmless", "case-1");
+    v["journal_seq"] = json!(seq);
+    let sent = mac.send(&v);
+    assert_eq!(sent["already_recorded"], false, "{sent:#}");
+    assert_eq!(sent["recorded"]["verdict"]["journal_seq"], json!(seq));
+    sent
+}
+
+/// A harmless verdict about the finding as it is now.
+fn harmless(mac: &Mac, id: &str) {
+    harmless_from(mac, id, Some(read_at(mac, id)));
+}
+
+/// Changes the store as another build would.
+fn change(mac: &Mac, sql: &str) {
+    let db = rusqlite::Connection::open(mac.store()).unwrap();
+    assert!(db.execute(sql, []).unwrap() > 0, "{sql}");
+}
+
+/// Whether the finding is judged harmless: the same in the list and whole, and the status counts
+/// as many as the list holds.
+fn judged(mac: &Mac, id: &str) -> bool {
+    let list = mac.findings();
+    let list = list["findings"].as_array().unwrap();
+    let of = |f: &Value| f["judged_harmless"].as_bool().unwrap();
+    let listed = of(list.iter().find(|f| f["finding"]["id"] == id).unwrap());
+    assert_eq!(of(&mac.finding(id)), listed, "{id}");
+    assert_eq!(
+        mac.status()["needs_a_look"]["judged_harmless_total"],
+        list.iter().filter(|f| of(f)).count()
+    );
+    listed
+}
+
+#[test]
+fn a_finding_judged_harmless_is_counted_beside_what_needs_a_look_and_never_taken_out_of_it() {
+    let (mac, id) = profile("judged");
+    assert!(!judged(&mac, &id));
+    let mut before = mac.status();
+    harmless(&mac, &id);
+    assert!(judged(&mac, &id));
+    let mut after = mac.status();
+    assert_eq!(after["headline"], "needs_a_look");
+    assert_eq!(after["headline"], before["headline"]);
+    assert_eq!(after["needs_a_look"]["judged_harmless_total"], 1);
+    assert!(mac.shown(&id).is_some());
+    // Every other count and group is what it was.
+    for s in [&mut before, &mut after] {
+        let look = s["needs_a_look"].as_object_mut().unwrap();
+        look.remove("judged_harmless_total");
+        look.remove("items");
+    }
+    assert_eq!(after["needs_a_look"], before["needs_a_look"]);
+}
+
+#[test]
+fn a_finding_that_changed_after_it_was_judged_harmless_waits_for_the_person_again() {
+    // Seen again.
+    let (mac, id) = profile("judged-again");
+    harmless(&mac, &id);
+    assert!(judged(&mac, &id));
+    add_to_profile(&mac, "alias b=ls");
+    assert_eq!(mac.latest("watched.shell-profile").unwrap(), id);
+    assert!(!judged(&mac, &id));
+    // Judged again as it is now, it is judged; its next occurrence is not, nor is the earlier
+    // one when its answer is taken back.
+    harmless(&mac, &id);
+    assert!(judged(&mac, &id));
+    given(&mac, &id, &["seen"]);
+    add_to_profile(&mac, "alias c=ls");
+    let next = mac.latest("watched.shell-profile").unwrap();
+    assert_ne!(next, id);
+    given(&mac, &id, &["reopen"]);
+    assert!(!judged(&mac, &next));
+    assert!(!judged(&mac, &id));
+}
+
+#[test]
+fn a_harmless_verdict_counts_only_for_the_finding_as_the_responder_read_it() {
+    // One that does not say what it read is kept and does not count.
+    let (mac, id) = profile("judged-read");
+    harmless_from(&mac, &id, None);
+    assert!(!judged(&mac, &id));
+    // The finding changed between the read and the verdict.
+    let old = read_at(&mac, &id);
+    add_to_profile(&mac, "alias b=ls");
+    harmless_from(&mac, &id, Some(old));
+    assert!(!judged(&mac, &id));
+    let now = read_at(&mac, &id);
+    harmless_from(&mac, &id, Some(now));
+    assert!(judged(&mac, &id));
+    // The latest verdict decides, and a number the store had not reached is no read of it: the
+    // next one is the verdict's own.
+    for from_nowhere in [read_at(&mac, &id) + 1, i64::MAX] {
+        harmless_from(&mac, &id, Some(from_nowhere));
+        assert!(!judged(&mac, &id), "{from_nowhere}");
+    }
+}
+
+#[test]
+fn a_match_that_joins_a_finding_after_the_read_is_a_change_since_it() {
+    // A repeated match adds no entry the finding rests on: high and low, not urgent.
+    let mac = Mac::new("judged-match");
+    let sign_in = |seq| {
+        mac.append(&signed_in(seq, true, "anna", "192.0.2.7"));
+        mac.run();
+    };
+    sign_in(1);
+    let id = mac.latest(SSH_ACCEPTED).unwrap();
+    let old = read_at(&mac, &id);
+    sign_in(2);
+    harmless_from(&mac, &id, Some(old));
+    assert!(!judged(&mac, &id));
+    harmless(&mac, &id);
+    assert!(judged(&mac, &id));
+    // A check that finds nothing new leaves it so.
+    mac.run();
+    assert!(judged(&mac, &id));
+    sign_in(3);
+    assert!(!judged(&mac, &id));
+}
+
+#[test]
+fn the_read_a_verdict_was_judged_from_is_part_of_what_makes_two_verdicts_the_same() {
+    let (mac, id) = profile("judged-same");
+    let seq = read_at(&mac, &id);
+    let mut v = with_id(
+        about_finding(&mac.store_id(), &id, "harmless", "case-1"),
+        "v-1",
+    );
+    v["journal_seq"] = json!(seq);
+    assert_eq!(mac.send(&v)["already_recorded"], false);
+    assert_eq!(mac.send(&v)["already_recorded"], true);
+    v["journal_seq"] = json!(seq + 1);
+    mac.refused(v.to_string().as_bytes(), "verdict_id_reused", 2);
+    v.as_object_mut().unwrap().remove("journal_seq");
+    mac.refused(v.to_string().as_bytes(), "verdict_id_reused", 2);
+    // With no id, the same message is recorded once, and one of another read is another.
+    harmless_from(&mac, &id, Some(seq));
+    let mut again = about_finding(&mac.store_id(), &id, "harmless", "case-1");
+    again["journal_seq"] = json!(seq);
+    assert_eq!(mac.send(&again)["already_recorded"], true);
+    harmless_from(&mac, &id, Some(seq + 1));
+}
+
+#[test]
+fn an_urgent_finding_or_one_whose_level_is_not_known_is_never_judged_harmless() {
+    let mac = Mac::new("judged-urgent");
+    mac.package(true);
+    mac.run();
+    let id = mac.latest(MALICIOUS).unwrap();
+    assert_eq!(mac.shown(&id).unwrap()["urgent"], true);
+    harmless(&mac, &id);
+    assert!(!judged(&mac, &id));
+
+    let (mac, id) = profile("judged-kept");
+    harmless(&mac, &id);
+    assert!(judged(&mac, &id));
+    change(&mac, "UPDATE finding SET rule = 'invented.left'");
+    assert!(!judged(&mac, &id));
+}
+
+#[test]
+fn a_finding_is_not_judged_harmless_while_a_suspicious_verdict_is_later_or_its_finding_stands() {
+    let (mac, id) = profile("judged-suspicious");
+    let store = mac.store_id();
+    let suspicious = |case: &str| -> String {
+        let sent = mac.send(&about_finding(&store, &id, "suspicious", case));
+        let own = &sent["recorded"]["finding"]["id"];
+        own.as_str().unwrap().to_string()
+    };
+    harmless(&mac, &id);
+    assert!(judged(&mac, &id));
+    let own = suspicious("case-2");
+    assert!(!judged(&mac, &id));
+    // The latest verdict is suspicious, whatever the person said of the responder's finding.
+    given(&mac, &own, &["seen"]);
+    assert!(!judged(&mac, &id));
+
+    // A harmless one after it does not outweigh the responder's finding while that stands, open
+    // or expected; and the responder's finding is itself never judged harmless.
+    let own = suspicious("case-3");
+    harmless(&mac, &id);
+    harmless(&mac, &own);
+    assert!(!judged(&mac, &id));
+    assert!(!judged(&mac, &own));
+    given(&mac, &own, &["expected", "--reason", "invented"]);
+    assert!(!judged(&mac, &id));
+    given(&mac, &own, &["seen"]);
+    assert!(judged(&mac, &id));
+}
+
+#[test]
+fn a_finding_the_person_answered_is_not_counted_as_judged_harmless() {
+    let (mac, id) = profile("judged-answered");
+    harmless(&mac, &id);
+    assert!(judged(&mac, &id));
+    given(&mac, &id, &["expected", "--reason", "invented"]);
+    assert!(!judged(&mac, &id));
+    given(&mac, &id, &["seen"]);
+    assert!(!judged(&mac, &id));
 }

@@ -635,6 +635,7 @@ fn a_client_has_a_status_of_real_size_to_be_drawn_from() {
         "urgent_total": urgent,
         "grouped_total": 2,
         "urgent_grouped_total": urgent,
+        "judged_harmless_total": 0,
     });
     // Every kind of place Immunity Core watches, with a watcher running, in the core's words (the table
     // in `src/covered.rs` and the rows of `src/autorun.rs`), each found in the binary; counts of

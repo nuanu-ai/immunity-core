@@ -2125,6 +2125,19 @@ impl Item {
     pub fn urgent(&self) -> bool {
         self.severity.is_some_and(|s| urgent(s, self.confidence))
     }
+
+    /// Whether the responder judged it harmless as it is now (`judged_harmless` in the contract):
+    /// an open finding of the core that is not urgent, whose latest verdict is `harmless` with
+    /// nothing joined since the read it judged (`verdict::Summary::harmless_stands`).
+    /// Never when its severity is not known, as it may be any. It takes nothing out of what
+    /// needs a look.
+    pub fn judged_harmless(&self) -> bool {
+        self.state == "open"
+            && self.subject.is_none()
+            && self.severity.is_some()
+            && !self.urgent()
+            && self.verdicts.as_ref().is_some_and(|v| v.harmless_stands)
+    }
 }
 
 /// The answer a finding has.
@@ -3063,6 +3076,7 @@ mod tests {
                     case: crate::secrets::Kept::Case.read("case-1"),
                     verdict_id: None,
                     event_gone: false,
+                    journal_seq: None,
                 }),
                 ..Default::default()
             }),

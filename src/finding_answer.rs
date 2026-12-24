@@ -376,6 +376,7 @@ fn of_resolved<'a>(
             .map(|_| v1::NoLongerFound::ProjectGone as i32),
         no_longer_found_at: i.project_gone_at,
         tool: i.tool.map(str::to_string),
+        judged_harmless: i.judged_harmless(),
     })
 }
 
@@ -550,6 +551,7 @@ pub fn listed(
             .map(|_| v1::NoLongerFound::ProjectGone as i32),
         no_longer_found_at: i.project_gone_at,
         tool: i.tool.map(str::to_string),
+        judged_harmless: i.judged_harmless(),
     }
 }
 

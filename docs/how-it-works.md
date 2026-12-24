@@ -187,6 +187,8 @@ A verdict never mutates a core finding (state, occurrences, evidence, times, lev
 
 A `suspicious` verdict triggers `verdict.suspicious` for that rule and entity, creating or updating an event finding whose levels only rise and that only the person closes. A `harmless` verdict records an opinion beside its target without changing state.
 
+The status counts, beside what needs a look, the findings that are not urgent and were last judged `harmless` with nothing joined since the read the verdict names by its `journal_seq`, the same ground an answer stands on. It takes none of them out and the headline stays, because the responder is a model that may have read an attacker's files and its verdicts are not signed: what a person is shown from the two numbers is the client's choice.
+
 An optional `verdict_id` makes retries idempotent and refuses reuse on different content; without one, identical messages deduplicate while open (`contract/immunity/v1/verdict.proto`, [reference.md](reference.md#immunity-verdict)).
 
 ## Trust boundaries

@@ -183,6 +183,7 @@
   "format": 1,
   "group": null,
   "journal_seq": 47,
+  "judged_harmless": false,
   "kind": "program start matched by a published rule",
   "kind_title": "Program start",
   "last_seen_at": 1795677917,

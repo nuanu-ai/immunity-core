@@ -129,7 +129,20 @@ pub(crate) fn needing(n: &v1::NeedsALook) -> String {
         u => format!("{} urgent", grouped(u)),
     };
     let (needs, need) = ("thing needs a look", "things need a look");
-    format!("{}{beside}, {urgent}", count(shown_total, needs, need))
+    format!(
+        "{}{beside}, {urgent}{}",
+        count(shown_total, needs, need),
+        judged_harmless(n.judged_harmless_total)
+    )
+}
+
+/// How many of the findings that need a look the responder judged harmless, after their count;
+/// nothing when it judged none so.
+fn judged_harmless(n: u64) -> String {
+    match n {
+        0 => String::new(),
+        n => format!(", {} judged harmless by the responder", grouped(n)),
+    }
 }
 
 /// A machine as a person names it: an entity id's type and machine prefix left out.
@@ -814,10 +827,14 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
             ),
             u => format!(" · {} urgent", grouped(u)),
         };
+        let harmless = match n.judged_harmless_total {
+            0 => String::new(),
+            h => format!(" · {} judged harmless by the responder", grouped(h)),
+        };
         let style = if n.urgent_total > 0 { RED } else { YELLOW };
         (
             format!(
-                "● {}{beside}{urgent}",
+                "● {}{beside}{urgent}{harmless}",
                 count(shown_total, "thing needs a look", "things need a look")
             ),
             style.bold(),
@@ -1966,10 +1983,11 @@ pub fn findings(f: &v1::Findings, all: bool, named: bool, screen: &Screen) -> St
         .iter()
         .map(|(_, w, _, n)| format!("{} {w}", grouped(*n)))
         .collect();
+    let harmless_count = shown.iter().filter(|l| l.judged_harmless).count() as u64;
     let urgent_said = match urgent_count {
         0 => "none urgent".to_string(),
         u => format!("{} urgent", grouped(u)),
-    };
+    } + &judged_harmless(harmless_count);
     let mut answer = if all {
         match shown.len() {
             0 => "No findings".to_string(),
