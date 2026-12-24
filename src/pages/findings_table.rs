@@ -352,13 +352,16 @@ fn named(s: &str) -> String {
 
 /// The thing a finding is about, as HTML: in the program's words for a finding whose thing no
 /// name from the Mac says, the item of places read for the first time; else the package and its
-/// releases, the program or file a rule matched, else where it is, each a name that may break
-/// only after a separator (`Name::html_path`).
+/// releases, a keg's formula and version, the program or file a rule matched, else where it is,
+/// each a name that may break only after a separator (`Name::html_path`).
 fn thing_of(l: &v1::ListedFinding, f: Option<&v1::Finding>) -> String {
     if let Some(thing) = &l.thing {
         return esc(thing);
     }
     let name = |s: &str| Name::given(s).html_path();
+    if let Some(thing) = &l.thing_text {
+        return name(thing);
+    }
     use v1::evidence::Body;
     let events: &[v1::Event] = match f.and_then(|f| f.evidence.as_ref()?.body.as_ref()) {
         Some(Body::VulnerablePackage(p)) => {

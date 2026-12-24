@@ -98,6 +98,7 @@
   "store_id": "f8ee6989d4b3cd6fe428e9c685743bea",
   "technique_text": "T1021.004",
   "thing": null,
+  "thing_text": null,
   "title": "Someone signed in to this Mac over SSH.",
   "tool": null,
   "value_text": "Sign-in to This Mac over SSH, by Immunity Core",

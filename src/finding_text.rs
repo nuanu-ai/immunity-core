@@ -255,6 +255,10 @@ fn words_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
     if let Some(tool) = &f.tool {
         out.extend(field(s, 2, LABEL, "Tool", &[(tool, PLAIN)]));
     }
+    if let Some(thing) = &f.thing_text {
+        let thing = Name::given(thing).bare();
+        out.extend(field(s, 2, LABEL, "Package", &[(&thing, PLAIN)]));
+    }
     let same = unstopped(&f.title).eq_ignore_ascii_case(short_of(f));
     for (label, text) in [
         ("What it is", if same { "" } else { f.title.as_str() }),

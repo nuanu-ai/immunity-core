@@ -72,6 +72,7 @@
   "store_id": "0376983a01c0170402e064cc20277ef6",
   "technique_text": null,
   "thing": null,
+  "thing_text": null,
   "title": "Something on this Mac matches a sign of a known attack from the list you gave.",
   "tool": null,
   "value_text": "[ipv4-addr:value = '203.0.113.7']",

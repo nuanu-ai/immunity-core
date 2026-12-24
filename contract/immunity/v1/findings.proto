@@ -137,6 +137,12 @@ message ListedFinding {
   // the core knows a tool to run code from, as for a shell profile or a startup item. Since
   // 1.82.0.
   optional string tool = 21;
+  // What the finding is about as the Mac names it, for a finding whose place does not end in that
+  // name. For `integrity.package-files` about a Homebrew keg: the formula and the version, one
+  // space between, such as `ripgrep 14.1.0`, both taken from the keg's folder. Absent for every
+  // other finding: its thing is named by `where_text`, by `thing` or by its evidence. Since
+  // 1.83.0.
+  optional string thing_text = 22;
 }
 
 // The answer to `immunity finding <id>`: one finding whole.
@@ -225,6 +231,8 @@ message Finding {
   optional int64 no_longer_found_at = 30;
   // As in `ListedFinding`. Since 1.82.0.
   optional string tool = 31;
+  // As in `ListedFinding`. Since 1.83.0.
+  optional string thing_text = 32;
 }
 
 // An earlier occurrence of a finding, as it stands now. Since 1.34.0.

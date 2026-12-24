@@ -51,6 +51,7 @@
   "store_id": "0376983a01c0170402e064cc20277ef6",
   "technique_text": null,
   "thing": null,
+  "thing_text": null,
   "title": "The responder judged something on this Mac suspicious.",
   "tool": null,
   "value_text": "Files of an installed command-line tool or package were changed in place, while its version stayed the same.",

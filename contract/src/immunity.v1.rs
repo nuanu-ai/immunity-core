@@ -2771,6 +2771,13 @@ pub struct ListedFinding {
     /// 1.82.0.
     #[prost(string, optional, tag = "21")]
     pub tool: ::core::option::Option<::prost::alloc::string::String>,
+    /// What the finding is about as the Mac names it, for a finding whose place does not end in that
+    /// name. For `integrity.package-files` about a Homebrew keg: the formula and the version, one
+    /// space between, such as `ripgrep 14.1.0`, both taken from the keg's folder. Absent for every
+    /// other finding: its thing is named by `where_text`, by `thing` or by its evidence. Since
+    /// 1.83.0.
+    #[prost(string, optional, tag = "22")]
+    pub thing_text: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// The answer to `immunity finding <id>`: one finding whole.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -2894,6 +2901,9 @@ pub struct Finding {
     /// As in `ListedFinding`. Since 1.82.0.
     #[prost(string, optional, tag = "31")]
     pub tool: ::core::option::Option<::prost::alloc::string::String>,
+    /// As in `ListedFinding`. Since 1.83.0.
+    #[prost(string, optional, tag = "32")]
+    pub thing_text: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// An earlier occurrence of a finding, as it stands now. Since 1.34.0.
 #[derive(serde::Serialize, serde::Deserialize)]

@@ -100,6 +100,7 @@
   "store_id": "5c002fc26014f76902b7cd9af4ca59b2",
   "technique_text": "T1554",
   "thing": null,
+  "thing_text": "tool 1.0",
   "title": "Files of an installed command-line tool or package were changed in place, while its version stayed the same.",
   "tool": null,
   "value_text": null,

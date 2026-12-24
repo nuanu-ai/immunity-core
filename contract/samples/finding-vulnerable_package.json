@@ -91,6 +91,7 @@
   "store_id": "0376983a01c0170402e064cc20277ef6",
   "technique_text": "T1195.001",
   "thing": null,
+  "thing_text": null,
   "title": "A project on this Mac depends on a package that is known to be malicious.",
   "tool": null,
   "value_text": "ansi-regex 6.2.1; MAL-2025-46966 from OpenSSF malicious packages: Malicious code in ansi-regex (npm)",

@@ -86,6 +86,7 @@
   "store_id": "a174c98e86886b22339bcfd6d3598799",
   "technique_text": "T1557",
   "thing": null,
+  "thing_text": null,
   "title": "A proxy for this Mac's web traffic was set in its network settings.",
   "tool": null,
   "value_text": null,
