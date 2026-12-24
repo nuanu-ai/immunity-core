@@ -1795,9 +1795,6 @@ pub struct Kept {
     pub why: String,
     pub at: i64,
     pub was: Vec<Affecting>,
-    /// The latest check could not tell of the package again, as when it is back with a release
-    /// that cannot be compared: the finding is held as it was (`Matched::known`).
-    pub untold: bool,
 }
 
 /// Every finding about a package that the core cleared, or whose package left, by its id, with
@@ -1812,10 +1809,6 @@ pub fn kept(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Kept>> {
            AND (f.state = 'cleared' OR f.change = 'gone')
          ORDER BY j.seq",
     )?;
-    let mut unknown = conn.prepare(
-        "SELECT 1 FROM vulnerability_answer
-         WHERE checkout = ?1 AND ecosystem = ?2 AND package = ?3 AND answer = 'unknown'",
-    )?;
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     for row in rows {
         let (id, at, text): (String, i64, Option<String>) = row?;
@@ -1824,24 +1817,23 @@ pub fn kept(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Kept>> {
             .unwrap_or_default();
         if let Some(why) = v["why"].as_str() {
             let was = v["was"].as_array().into_iter().flatten();
-            let was: Vec<Affecting> = was.map(Affecting::of_kept).collect();
+            let was = was.map(Affecting::of_kept).collect();
             let why = why.to_string();
-            let untold = match was.first() {
-                Some(a) => unknown.exists([&a.checkout, &a.ecosystem, &a.package])?,
-                None => false,
-            };
-            out.insert(
-                id,
-                Kept {
-                    why,
-                    at,
-                    was,
-                    untold,
-                },
-            );
+            out.insert(id, Kept { why, at, was });
         }
     }
     Ok(out)
+}
+
+/// The packages a record cannot be told of now, as when a release cannot be compared, each by its
+/// component's id under its plain name (`lockfiles::split_name`).
+pub fn untold(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
+    conn.prepare(
+        "SELECT DISTINCT 'component:' || checkout || '/' || ecosystem || '/' || package
+         FROM vulnerability_answer WHERE answer = 'unknown'",
+    )?
+    .query_map([], |r| r.get(0))?
+    .collect()
 }
 
 /// The totals of the answers the store holds. A record that affects several projects is one

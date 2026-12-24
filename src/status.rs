@@ -1220,8 +1220,8 @@ pub fn message(
             kept.push(i);
         }
     }
-    let ids = kept.iter().map(|i| i.id.as_str());
-    let rests = crate::finding_answer::Rests::of(conn, ids, &prepared.checkouts)?;
+    let of = kept.iter().filter_map(|i| prepared.found(&i.id));
+    let rests = crate::finding_answer::Rests::of(conn, of, &prepared.checkouts)?;
     let mut shown = Vec::new();
     for i in kept {
         let evidence = match prepared.found(&i.id) {

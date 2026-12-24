@@ -115,7 +115,7 @@ fn list_of_with(
         })
         .filter_map(|i| prepared.found(&i.id))
         .collect();
-    let rests = Rests::of(conn, whole.iter().map(|f| &*f.id), &prepared.checkouts)?;
+    let rests = Rests::of(conn, whole.iter().copied(), &prepared.checkouts)?;
     let whole = whole
         .into_iter()
         .map(|f| prepared.whole(conn, f, &rests))
@@ -135,6 +135,7 @@ fn list_of_with(
 /// What findings rest on in the tables that hold the rows of every finding, read at once for all
 /// the findings asked about: the tables of a rule's events have no index by finding, so a query
 /// for each would go through them whole each time.
+#[derive(Default)]
 pub(crate) struct Rests {
     basis: HashMap<String, Vec<findings::Basis>>,
     events: HashMap<String, Vec<KeptEvent>>,
@@ -143,15 +144,30 @@ pub(crate) struct Rests {
 }
 
 impl Rests {
-    pub(crate) fn of<'i>(
+    pub(crate) fn of<'f>(
         conn: &Connection,
-        ids: impl Iterator<Item = &'i str>,
+        of: impl IntoIterator<Item = &'f Found>,
         checkouts: &matches::Checkouts,
     ) -> rusqlite::Result<Rests> {
-        let ids = serde_json::json!(ids.collect::<Vec<_>>()).to_string();
+        // Only a finding of a rule over events, or of a verdict about one, keeps any.
+        let (mut ids, mut with_events) = (Vec::new(), Vec::new());
+        for f in of {
+            let rule = f.rule.strip_prefix(verdict::PREFIX).unwrap_or(&f.rule);
+            if findings::is_published_rule(rule) {
+                with_events.push(&f.id);
+            }
+            ids.push(&f.id);
+        }
+        if ids.is_empty() {
+            return Ok(Rests::default());
+        }
+        let ids = serde_json::json!(ids).to_string();
         Ok(Rests {
             basis: findings::basis(conn, &ids)?,
-            events: rule_events(conn, &ids, checkouts)?,
+            events: match with_events.is_empty() {
+                true => HashMap::new(),
+                false => rule_events(conn, &serde_json::json!(with_events).to_string(), checkouts)?,
+            },
             // A mark that ended is noted `finding_reopened` too, by a check and with nothing taken
             // back: it is no word of the person's.
             answered: conn
@@ -254,8 +270,22 @@ impl<'a> Prepared<'a> {
         let Some(f) = self.found(id) else {
             return Ok(None);
         };
-        let rests = Rests::of(conn, std::iter::once(id), &self.checkouts)?;
+        let rests = Rests::of(conn, [f], &self.checkouts)?;
         self.whole(conn, f, &rests).map(Some)
+    }
+
+    /// The tag now of the finding `id` (`Finding.shown_tag`).
+    pub(crate) fn tag(&self, conn: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+        let Some(f) = self.found(id) else {
+            return Ok(None);
+        };
+        let rests = Rests::of(conn, [f], &self.checkouts)?;
+        Ok(as_shown(self, conn, f, &rests)?.shown_tag)
+    }
+
+    /// The technique `of` gives of the finding `id`, which needs nothing read.
+    pub(crate) fn technique(&self, id: &str) -> Option<String> {
+        findings::item(self.found(id)?).technique.map(whole)
     }
 
     /// Which of `items` the responder judged harmless as they are now
@@ -273,7 +303,7 @@ impl<'a> Prepared<'a> {
                     .filter(|f| verdict::tag_to_meet(f, i).is_ok())
             })
             .collect();
-        let rests = Rests::of(conn, candidates.iter().map(|f| &*f.id), &self.checkouts)?;
+        let rests = Rests::of(conn, candidates.iter().copied(), &self.checkouts)?;
         let mut judged = HashSet::new();
         for f in candidates {
             if as_shown(self, conn, f, &rests)?.judged_harmless {
@@ -427,9 +457,10 @@ fn earlier(
 /// The tag of a finding shown as `m` (`Finding.shown_tag`): a hash of the whole message, as HTTP
 /// has a page's `ETag`, but for what belongs to one reading (when it was made, and what
 /// `immunity finding` adds after), to the store and not to this finding, or to its verdicts; for
-/// when it was last seen and what the person said of an earlier occurrence; and for what the clock
-/// alone changes. `answered` is the journal's number of the person's latest answer or of taking it
-/// back, so that a finding answered and opened again is not the one shown before.
+/// when it was last seen and what the person said of an earlier occurrence; for what the clock
+/// alone changes; and for a new reading of the vulnerability data. `answered` is the journal's
+/// number of the person's latest answer or of taking it back, so that a finding answered and
+/// opened again is not the one shown before.
 fn tag(m: &v1::Finding, answered: i64) -> String {
     let mut m = v1::Finding {
         answered_at: 0,
@@ -443,6 +474,8 @@ fn tag(m: &v1::Finding, answered: i64) -> String {
             f.state = v1::FindingState::Unspecified as i32;
         }
     }
+    // That the data was read anew says nothing of the package; what it says now is the evidence.
+    m.rests_on.retain(|b| b.entry != "advisories_read");
     // Off the list of exploited vulnerabilities is said only while that list is current.
     if let Some(v1::evidence::Body::VulnerablePackage(p)) =
         m.evidence.as_mut().and_then(|e| e.body.as_mut())
@@ -1605,7 +1638,7 @@ mod tests {
     }
 
     #[test]
-    fn time_alone_never_changes_the_tag_of_a_finding() {
+    fn time_alone_never_changes_the_tag_of_a_finding_with_no_answer_that_ends() {
         let (_scratch, conn, now) = sample_store_with_kinds("tag-over-time");
         // The list of exploited vulnerabilities, read now and long out of date later.
         conn.execute(

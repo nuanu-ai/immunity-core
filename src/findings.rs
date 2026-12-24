@@ -18,7 +18,7 @@ use crate::{accounts, autorun, indicators, integrity, proxies, sha256, watched};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // The tables are defined in `store/schema.rs` (`FINDINGS`).
 
@@ -1375,7 +1375,8 @@ pub struct Found {
     pub via: Option<String>,
     /// A later occurrence of the same rule about the same thing was raised.
     pub superseded: bool,
-    /// The latest check could not tell whether it still holds (`vulnerabilities::Kept::untold`).
+    /// About a package a record cannot be told of now (`vulnerabilities::untold`), whatever the
+    /// finding shows or kept.
     pub untold: bool,
     /// Its answer hides it now, see `in_force`.
     pub in_force: bool,
@@ -1470,6 +1471,7 @@ pub(crate) fn all_with(
     let mut affecting: Option<Vec<crate::vulnerabilities::Affecting>> = None;
     let mut kept: Option<std::collections::BTreeMap<String, crate::vulnerabilities::Kept>> = None;
     let mut by_component: Option<crate::vulnerabilities::ByComponent> = None;
+    let mut untold: Option<HashSet<String>> = None;
     conn.prepare(&format!(
         "SELECT id, rule, about, state, change, first_seen_at, first_seen_run, last_seen_at,
                 last_seen_run, answered_at, reason, until_at,
@@ -1599,7 +1601,13 @@ pub(crate) fn all_with(
                 let kept = kept.get_or_insert_with(|| {
                     crate::vulnerabilities::kept(conn).unwrap_or_default()
                 });
-                f.untold = kept.get(&f.id).is_some_and(|k| k.untold);
+                // One that cannot be read fails the answer: it is never read as none.
+                let packages = match untold.take() {
+                    Some(read) => read,
+                    None => crate::vulnerabilities::untold(conn)?,
+                };
+                f.untold = packages.contains(crate::lockfiles::split_name(&f.about).0);
+                untold = Some(packages);
                 let detail = match kept.get(&f.id) {
                     Some(k) => crate::vulnerabilities::finding_detail(&k.was, &f.about),
                     None => {
@@ -2249,7 +2257,7 @@ pub fn place(id: &str, this: Option<&This>) -> String {
 
 /// Whether `rule` names a rule of one of the shipped published sets (`<source>:<id>`), checked
 /// before loading every embedded rule file so built-in rules never pay that cost.
-fn is_published_rule(rule: &str) -> bool {
+pub fn is_published_rule(rule: &str) -> bool {
     rule.split_once(':')
         .is_some_and(|(source, _)| crate::sigma::SOURCES.iter().any(|s| s.name == source))
 }

@@ -1400,8 +1400,8 @@ pub enum Counted {
     /// it again and send a new verdict, under a new `verdict_id`.
     #[serde(rename = "not_as_read")]
     NotAsRead = 11,
-    /// The latest check could not tell whether the finding still holds, as when the package it says
-    /// is gone is back with a release that cannot be compared.
+    /// The finding is about a package of which the core cannot tell now whether a known vulnerability
+    /// affects it, as when its release cannot be compared, whatever the finding still shows.
     #[serde(rename = "not_established")]
     NotEstablished = 12,
 }
@@ -2880,8 +2880,8 @@ pub struct ListedFinding {
     pub tool: ::core::option::Option<::prost::alloc::string::String>,
     /// Whether the responder judged it harmless as it is now. True only when all of these hold: it is
     /// open and a finding of the core, not of `verdict.suspicious`; it is not urgent, and its
-    /// severity is known; it has no later occurrence; the latest check could tell whether it still
-    /// holds (`COUNTED_NOT_ESTABLISHED`); no `verdict.suspicious` finding of its rule about the same
+    /// severity is known; it has no later occurrence; it is not about a package the core cannot
+    /// tell of now (`COUNTED_NOT_ESTABLISHED`); no `verdict.suspicious` finding of its rule about the same
     /// thing is open or marked expected; and the latest verdict that names it is
     /// `harmless`, was given with the tag the finding had then (`Verdict.shown_tag`), and that is
     /// its tag now (`Finding.shown_tag`). It is the responder's word, not the core's: verdicts are
@@ -3018,9 +3018,10 @@ pub struct Finding {
     /// A tag of what this answer shows of the finding, as HTTP's `ETag` is of a page: a verdict gives
     /// it back (`Verdict.shown_tag`), so that the finding is judged harmless only as it was read.
     /// Opaque and the core's own: compare it for equality and nothing else. It stays over a check that
-    /// finds nothing new, and over time alone. It changes with anything else shown here of what the
-    /// finding is or rests on, and when the person answers the finding or takes an answer back; a
-    /// verdict does not change it. Another version of the core may give another tag for the same
+    /// finds nothing new, and over a new reading of the vulnerability data that says the same of the
+    /// finding's package. It changes with anything else shown here of what the finding is or rests on,
+    /// when the person answers the finding or takes an answer back, and when an `expected` answer
+    /// ends; a verdict does not change it. Another version of the core may give another tag for the same
     /// finding. Absent in messages from cores before 1.85.0. Since 1.85.0.
     #[prost(string, optional, tag = "34")]
     pub shown_tag: ::core::option::Option<::prost::alloc::string::String>,

@@ -27,7 +27,7 @@ use crate::known;
 use crate::outcome::{self, Outcome};
 use crate::secrets::{Text, holds};
 use crate::sigma::Rules;
-use crate::verdict::{COLUMNS, FORMAT, Kind, PREFIX, attach, recorded, row, tag_to_meet};
+use crate::verdict::{COLUMNS, FORMAT, Kind, PREFIX, recorded, row, tag_to_meet};
 use crate::{answer, command_output, store};
 use prost::Message;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -443,7 +443,9 @@ pub(crate) fn taken(
     // another's, is not written to, and the log is read before the store is held. A store of a
     // published older format is migrated by that opening, as by any command's.
     let of = {
+        // One transaction, so what a repeat is answered with is of one state of the store.
         let read = store::open_read_only(&args.store)?;
+        let read = read.unchecked_transaction()?;
         this_store(&read, &sent)?;
         // A verdict sent again under its id gets its first answer before anything else can
         // refuse it: its line may have left the log since, or its finding been answered. Nothing
@@ -464,17 +466,6 @@ pub(crate) fn taken(
     store::write(&args.store, store::LOCK_WAIT, store::open, |tx| {
         record(tx, &sent, of, now, &run_id)
     })
-}
-
-/// The tag now of the finding `id` of `found`, every finding.
-fn tag_now(
-    conn: &Connection,
-    found: &[Found],
-    id: &str,
-    now: i64,
-) -> rusqlite::Result<Option<String>> {
-    let shown = Prepared::with_affecting(conn, found, None, now)?.of(conn, id)?;
-    Ok(shown.and_then(|f| f.shown_tag))
 }
 
 /// Records the verdict in `tx`, under the run lock, and gives what was recorded.
@@ -498,10 +489,10 @@ fn record(
     }
     // Read under the write lock: the tag has to be of the state the verdict is written against,
     // so nothing may change the finding in between. Only a `harmless` verdict counts by its tag.
-    let seen = match (&sent.about, sent.kind, &sent.shown_tag) {
+    let mut seen = match (&sent.about, sent.kind, &sent.shown_tag) {
         (About::Finding(id), Kind::Harmless, Some(_)) => {
             let found = findings::all(tx, now)?;
-            let tag = tag_now(tx, &found, id, now)?;
+            let tag = Prepared::with_affecting(tx, &found, None, now)?.tag(tx, id)?;
             Some((found, tag))
         }
         _ => None,
@@ -617,6 +608,12 @@ fn record(
             event_gone
         ],
     )?;
+    // What was read before now carries this verdict, the latest that names its finding.
+    if let Some((found, _)) = &mut seen
+        && let Some(f) = found.iter_mut().find(|f| Some(f.id.as_str()) == named)
+    {
+        f.verdicts.get_or_insert_default().shown_tag = kept_tag;
+    }
     answer(tx, tx.last_insert_rowid(), false, sent, seen, now)
 }
 
@@ -851,7 +848,7 @@ fn same(tx: &Transaction, s: &Sent, kept_tag: Option<&str>) -> rusqlite::Result<
 
 /// What was recorded, as the contract's answer: the verdict, its finding by reference, and whether
 /// it makes the finding it names judged harmless. `sent` is the message answered, and
-/// `seen` every finding and the tag of the one named, when read before the verdict was written.
+/// `seen` every finding and the tag of the one named, when read already.
 fn answer(
     conn: &Connection,
     id: i64,
@@ -867,10 +864,7 @@ fn answer(
         row,
     )?;
     let (found, tag) = match seen {
-        Some((mut found, tag)) => {
-            attach(conn, &mut found)?;
-            (found, tag)
-        }
+        Some(seen) => seen,
         None if r.finding.is_some() || r.named.is_some() => (findings::all(conn, now)?, None),
         None => (Vec::new(), None),
     };
@@ -890,7 +884,9 @@ fn answer(
                 Err(why) => why,
                 Ok(kept) => {
                     let tag = match tag {
-                        None => tag_now(conn, &found, &f.id, now)?,
+                        None => {
+                            Prepared::with_affecting(conn, &found, None, now)?.tag(conn, &f.id)?
+                        }
                         made => made,
                     };
                     match tag.as_deref() == Some(kept) {

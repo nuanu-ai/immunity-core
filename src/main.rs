@@ -2064,6 +2064,7 @@ fn write_view_with(
                 now,
             )?,
             finding: Box::new(|id| Ok(prepared.of(tx, id)?)),
+            technique: Box::new(|id| prepared.technique(id)),
             rules: rules_answer::rules_answer(level, result.store_id.clone(), true, now),
             statements: owner::statements_with(tx, now, Some(groups), Some(&state.standing))?,
             machine: Box::new(|id, files_anywhere| {

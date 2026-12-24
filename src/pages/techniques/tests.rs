@@ -322,12 +322,7 @@ fn with_findings<'a>(
             findings,
             ..Default::default()
         },
-        finding: Box::new(move |id| {
-            Ok(techniques.get(id).map(|t| v1::Finding {
-                technique_text: Some(t.clone()),
-                ..Default::default()
-            }))
-        }),
+        technique: Box::new(move |id| techniques.get(id).cloned()),
         rules: answers(Rules::shipped(), l).0,
         ..Answers::none()
     }
@@ -367,7 +362,7 @@ fn a_technique_an_open_finding_names_is_never_drawn_quieter_than_that_finding_s_
             ]),
             level,
         );
-        let open = open(&a).unwrap();
+        let open = open(&a);
         let r = crate::status::rules_now_of(Rules::shipped(), level);
         let d = drawn(&a.rules, &r);
         let core = a.rules.catalogue.as_ref().unwrap().rules.clone();
@@ -1337,13 +1332,8 @@ fn a_technique_with_open_findings_lists_each_with_its_link_and_takes_the_urgent_
             )],
             ..Default::default()
         },
-        finding: Box::new(|_| {
-            // Also names T1037 via `technique_text` to verify deduplication.
-            Ok(Some(v1::Finding {
-                technique_text: Some("T1037.002".to_string()),
-                ..Default::default()
-            }))
-        }),
+        // Also names T1037 via `technique_text` to verify deduplication.
+        technique: Box::new(|_| Some("T1037.002".to_string())),
         rules: answers(Rules::shipped(), Some(&l)).0,
         ..Answers::none()
     };

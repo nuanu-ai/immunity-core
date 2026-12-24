@@ -37,6 +37,9 @@ pub struct Answers<'a> {
     /// `immunity finding <id>` for a finding a page opens; `None` for an id the store does not
     /// hold.
     pub finding: Box<FindingOf<'a>>,
+    /// The `technique_text` of `immunity finding <id>` alone, for a page that names every open
+    /// finding and opens none.
+    pub technique: Box<TechniqueOf<'a>>,
     /// `immunity rules`, of the event level the status rests on.
     pub rules: crate::contract::v1::Rules,
     /// `immunity owner`: the statements that stand, and the machines beyond this Mac.
@@ -58,6 +61,9 @@ pub type MachineOf<'a> =
 pub type FindingOf<'a> =
     dyn Fn(&str) -> Result<Option<crate::contract::v1::Finding>, Box<dyn Error>> + 'a;
 
+/// The technique of a finding as the pages ask it, by its id.
+pub type TechniqueOf<'a> = dyn Fn(&str) -> Option<String> + 'a;
+
 #[cfg(test)]
 impl Answers<'_> {
     /// No finding, and the rules with no reading of the event level.
@@ -65,6 +71,7 @@ impl Answers<'_> {
         Answers {
             findings: Default::default(),
             finding: Box::new(|_| Ok(None)),
+            technique: Box::new(|_| None),
             rules: Default::default(),
             statements: Default::default(),
             machine: Box::new(|_, _| Ok(None)),

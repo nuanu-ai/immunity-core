@@ -262,7 +262,7 @@ enum Counted {
   // The finding is not what was read: its tag was another when the verdict came, or is now. Read
   // it again and send a new verdict, under a new `verdict_id`.
   COUNTED_NOT_AS_READ = 11;
-  // The latest check could not tell whether the finding still holds, as when the package it says
-  // is gone is back with a release that cannot be compared.
+  // The finding is about a package of which the core cannot tell now whether a known vulnerability
+  // affects it, as when its release cannot be compared, whatever the finding still shows.
   COUNTED_NOT_ESTABLISHED = 12;
 }
