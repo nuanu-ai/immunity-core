@@ -58,6 +58,13 @@ const PROGRESS_OPS: std::ffi::c_int = 1_000;
 /// handler never interrupts a statement. Every connection to a store's file is opened here.
 fn connect(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
     let mut conn = Connection::open_with_flags(path, flags)?;
+    // On macOS `fsync` hands the data to the drive and does not wait for it to be written, so
+    // after a power cut the file can be without the pages a checkpoint copied into it while
+    // the log is already cut: a store SQLite calls malformed. With this the syncs of a
+    // checkpoint ask the drive to write (`F_FULLFSYNC`), as macOS's own SQLite does by default.
+    // A commit is still synced the ordinary way: what a power cut can then lose is the last
+    // commits, whole.
+    conn.pragma_update(None, "checkpoint_fullfsync", true)?;
     if crate::progress::here() {
         conn.progress_handler(
             PROGRESS_OPS,
@@ -3837,6 +3844,9 @@ pub(crate) mod tests {
         let pragma = |c: &Connection, p: &str| c.query_row(p, [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(pragma(&w, "PRAGMA temp_store"), 2);
         assert_eq!(pragma(&w, "PRAGMA synchronous"), 2);
+        // And the copy of the log into the file waits for the drive, so a power cut leaves a
+        // store that opens.
+        assert_eq!(pragma(&w, "PRAGMA checkpoint_fullfsync"), 1);
         drop(w);
         let r = open_read_only(&path).unwrap();
         assert_eq!(pragma(&r, "PRAGMA cache_size"), -65536);

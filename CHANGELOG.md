@@ -19,6 +19,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
+- A Mac that loses power, or is forced off, just after a check keeps a store that opens. Before, the store could come up as one SQLite calls malformed, refused by every command with `sqlite_corrupt`: the file had not yet reached the drive when its log was cut. The store now waits for the drive at each checkpoint, as macOS's own SQLite does. What such a stop can still lose is the last writes, whole.
 - A Homebrew keg or a global npm package whose files only changed owner or mode no longer raises `integrity.package-files`: a file counts as changed when what it holds changed, told by a checksum, or when it begins to run as its owner or group. The first check after the update reads every file of them once. Contract 1.82.1, comments alone.
 - `immunity status` counts a rule's findings under that rule's own short title when one of them is of a place that could not be read. It said `Judged suspicious by the responder` for such a rule, though no verdict was given.
 
