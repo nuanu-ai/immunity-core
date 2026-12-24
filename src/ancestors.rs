@@ -232,6 +232,14 @@ impl Seg {
     }
 }
 
+/// A line by which a writer of connections is there from here on, or is not
+/// (`decode::writer_there`).
+struct Writer {
+    run: u64,
+    place: (usize, u64),
+    there: bool,
+}
+
 struct Pass<'a> {
     queries: &'a [Query<'a>],
     needles: Vec<Option<Vec<u8>>>,
@@ -239,6 +247,8 @@ struct Pass<'a> {
     seg: Seg,
     log_first_micros: Option<i64>,
     history: bool,
+    /// With `history`, each line of a run that changes whether a writer of connections is there.
+    writers: Vec<Writer>,
 }
 
 impl<'a> Pass<'a> {
@@ -257,6 +267,7 @@ impl<'a> Pass<'a> {
             seg: Seg::default(),
             log_first_micros: None,
             history,
+            writers: Vec::new(),
         }
     }
 
@@ -324,6 +335,13 @@ impl<'a> Pass<'a> {
     /// be read as one, so it ends the segment and leaves a target whose pid it names in doubt.
     fn line(&mut self, run: u64, k: usize, offset: u64, bytes: &[u8]) {
         if !decode::keyed(bytes) {
+            if self.history
+                && let Some(there) = decode::writer_there(bytes)
+                && (self.writers.last()).is_none_or(|w| (w.run, w.there) != (run, there))
+            {
+                let place = (k, offset);
+                self.writers.push(Writer { run, place, there });
+            }
             return;
         }
         match decode::line(bytes) {
@@ -378,13 +396,14 @@ impl<'a> Pass<'a> {
 
 /// One pass over the start lines of the log, run 0 left out: gathers matching start lines for
 /// `queries` and the records of each target's segment before its first fit. With `history`, also
-/// keeps each fit's start and the earliest times of the log and of the segment for `locate`.
-fn gather(
+/// keeps each fit's start, the earliest times of the log and of the segment, and the writers of
+/// connections for `locate`.
+fn gather<'a>(
     log: &[LogFile],
-    queries: &[Query<'_>],
+    queries: &'a [Query<'a>],
     deadline: Option<Instant>,
     history: bool,
-) -> Result<(Vec<Gathered>, Option<i64>), GatherErr> {
+) -> Result<Pass<'a>, GatherErr> {
     let mut pass = Pass::new(queries, history);
     let mut from = 0u64;
     for k in 0..log.len() {
@@ -394,7 +413,7 @@ fn gather(
         }
         from = pass.file(log, k, from, deadline)?;
     }
-    Ok((pass.gathered, pass.log_first_micros))
+    Ok(pass)
 }
 
 /// One pass over the start lines of the log, run 0 left out: for each target the lines that fit
@@ -408,11 +427,11 @@ fn find(
         .iter()
         .map(|&(pid, started)| Query::PidStarted { pid, started })
         .collect();
-    let (gathered, _) = gather(log, &queries, deadline, false).map_err(|e| match e {
+    let pass = gather(log, &queries, deadline, false).map_err(|e| match e {
         GatherErr::Time(_) => Cause::EventLogNotReadInTime,
         GatherErr::Failed(_) => Cause::EventLogUnreadable,
     })?;
-    Ok((targets.iter().zip(gathered))
+    Ok((targets.iter().zip(pass.gathered))
         .map(|(&(pid, _), g)| match g.doubt {
             Some(cause) => Found::Not(cause),
             None => match first_image(i64::from(pid), g) {
@@ -612,6 +631,9 @@ pub(crate) struct Located {
     pub ancestry: Ancestry,
     pub segment_first_micros: Option<i64>,
     pub earlier_images_not_known: bool,
+    /// Whether a writer of connections was there at this image, by the last line of its run before
+    /// it that tells; `None` when the log holds no such line.
+    pub writer_there: Option<bool>,
 }
 
 /// Result of locating one process for `immunity history`.
@@ -633,8 +655,14 @@ pub(crate) fn locate(
     query: Query<'_>,
     deadline: Option<Instant>,
 ) -> Locate {
-    let (mut gathered, log_first_micros) = match gather(log, &[query], deadline, true) {
-        Ok(res) => res,
+    let queries = [query];
+    let Pass {
+        mut gathered,
+        log_first_micros,
+        writers,
+        ..
+    } = match gather(log, &queries, deadline, true) {
+        Ok(pass) => pass,
         Err(GatherErr::Time(log_first_micros)) => {
             return Locate::NotFound {
                 cause: Cause::EventLogNotReadInTime,
@@ -644,7 +672,12 @@ pub(crate) fn locate(
         Err(GatherErr::Failed(why)) => return Locate::Failed(why),
     };
     match resolve_located(system_root, log, query, gathered.swap_remove(0), deadline) {
-        Ok(located) => Locate::Found(Box::new(located)),
+        Ok(mut located) => {
+            let first = (located.file, located.offset);
+            let before = |w: &&Writer| w.run == located.run && w.place < first;
+            located.writer_there = writers.iter().rev().find(before).map(|w| w.there);
+            Locate::Found(Box::new(located))
+        }
         Err(LocateErr::NotFound(cause)) => Locate::NotFound {
             cause,
             log_first_micros,
@@ -729,6 +762,7 @@ fn resolve_located(
         ancestry,
         segment_first_micros: seg_first,
         earlier_images_not_known: earlier_unknown,
+        writer_there: None,
     })
 }
 

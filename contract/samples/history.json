@@ -59,7 +59,7 @@
     }
   ],
   "ancestors_cause": "reached_launchd",
-  "answered_at": 1797593426,
+  "answered_at": 1798120978,
   "cut": null,
   "empty_reason": null,
   "events": [
@@ -156,10 +156,47 @@
         "source_checkout_id_text": null,
         "source_text": null
       }
+    },
+    {
+      "connection": {
+        "args_text": [],
+        "cuts": [],
+        "direction": "out",
+        "happened_at": 1791075601,
+        "happened_nanos": 123456000,
+        "local_address_text": "192.0.2.10",
+        "local_port": 50000,
+        "parent_executable_text": null,
+        "process": {
+          "codesigning_flags": 570522304,
+          "executable_text": "/usr/bin/curl",
+          "group_id": null,
+          "instance": "pe26f83af76fe98f6661ed00ba0cce8e6",
+          "pid": 4250,
+          "pid_version": 104,
+          "platform_binary": true,
+          "real_group_id": null,
+          "real_user_id": null,
+          "signing_id_text": "com.apple.curl",
+          "started_at": 1791075601,
+          "started_nanos": 123456000,
+          "team_id_text": null,
+          "user_id": 501
+        },
+        "protocol": 6,
+        "remote_address_text": "203.0.113.5",
+        "remote_name_text": "example.invalid",
+        "remote_port": 443
+      }
     }
   ],
   "format": 1,
   "gaps": [],
+  "not_recorded": [
+    "file_reads",
+    "file_writes_in_place",
+    "file_deletions"
+  ],
   "process": [
     {
       "args_text": [

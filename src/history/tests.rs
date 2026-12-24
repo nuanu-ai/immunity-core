@@ -636,29 +636,244 @@ fn file_event_sequence_fall_stops_joining_and_marks_collector_restarted() {
     assert_eq!(as_json(&h)["gaps"], json!(["collector_restarted"]));
 }
 
+/// A connection as the filter writes one, of the process `(pid, version)`.
+fn connection(seq: u64, pid: i64, version: i64, remote: &str) -> String {
+    format!(
+        r#"{{"schema_version":1,"seq_num":{seq},"time":"{T2}","event":{{"connection":{{"pid":{pid},"pid_version":{version},"direction":"out","protocol":6,"remote_address":"{remote}","remote_port":443,"remote_name":"www.example.com"}}}}}}"#
+    )
+}
+
+/// The filter's line that a writer of connections came, or went.
+fn attached(there: bool) -> String {
+    format!(
+        r#"{{"schema_version":1,"event":{{"connections":{{"at":1791072000,"attached":{there}}}}}}}"#
+    )
+}
+
+fn started(seq: u64) -> String {
+    format!(r#"{{"schema_version":1,"seq_num":{seq},"time":"{T2}","event":{{"started":{{}}}}}}"#)
+}
+
+fn connections_lost() -> String {
+    r#"{"schema_version":1,"event":{"connections_lost":{}}}"#.to_string()
+}
+
+/// A shell, and the process 400 at 200 it started, which the tests about connections ask of.
+fn shell() -> String {
+    exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line()
+}
+
+fn node() -> String {
+    exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line()
+}
+
 #[test]
-fn connections_and_their_losses_change_nothing_in_the_answer_about_a_process() {
+fn connections_of_a_process_and_its_descendant_are_listed_in_log_order_each_with_its_process() {
     let log = Log::new("connections");
-    let connection = |seq: u64| {
-        format!(
-            r#"{{"schema_version":1,"seq_num":{seq},"time":"{T1}","event":{{"connection":{{"pid":400,"pid_version":200,"direction":"out","protocol":6,"remote_address":"198.51.100.7","remote_port":443}}}}}}"#
-        )
-    };
     log.write(
         F1,
         &[
-            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
-            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
-            connection(5),
-            // Some were lost, then their writer began its numbering again.
-            connection(9),
-            connection(1),
+            attached(true),
+            shell(),
+            node(),
+            connection(1, 400, 200, "198.51.100.1"),
             file_create(1, 400, Some(200), "/opt/tools/bin/node", "/Users/example/a"),
+            exec(3, 500, 300, "/usr/bin/curl").by(400, 200).line(),
+            connection(2, 500, 300, "2001:db8::2"),
+            file_create(2, 500, Some(300), "/usr/bin/curl", "/Users/example/b"),
         ],
     );
     let h = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
-    assert_eq!(event_tags(&h), vec![("file", "/Users/example/a".into())]);
+    assert_eq!(
+        event_tags(&h),
+        [
+            ("connection", "198.51.100.1".into()),
+            ("file", "/Users/example/a".into()),
+            ("start", "/usr/bin/curl".into()),
+            ("connection", "2001:db8::2".into()),
+            ("file", "/Users/example/b".into()),
+        ]
+    );
+    let j = as_json(&h);
+    assert_eq!(j["gaps"], json!([]));
+    let (first, second) = (&j["events"][0]["connection"], &j["events"][3]["connection"]);
+    assert_eq!(first["process"], j["process"][0]["process"]);
+    assert_eq!(first["process"]["executable_text"], "/opt/tools/bin/node");
+    assert_eq!(
+        second["process"],
+        j["events"][2]["program_start"]["process"]
+    );
+    assert_eq!(second["direction"], "out");
+    assert_eq!(second["remote_port"], 443);
+    assert_eq!(second["remote_name_text"], "www.example.com");
+}
+
+#[test]
+fn a_connection_of_a_process_outside_the_tree_or_of_a_later_one_with_its_pid_is_not_listed() {
+    let log = Log::new("connections-outside");
+    log.write(
+        F1,
+        &[
+            attached(true),
+            shell(),
+            node(),
+            connection(1, 300, 100, "198.51.100.1"),
+            connection(2, 999, 50, "198.51.100.2"),
+            // The pid of the process again, after it ended.
+            exec(3, 400, 600, "/usr/bin/true").started(T3).line(),
+            connection(3, 400, 600, "198.51.100.3"),
+        ],
+    );
+    let h = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
+    assert_eq!(event_tags(&h), []);
     assert_eq!(as_json(&h)["gaps"], json!([]));
+}
+
+#[test]
+fn connections_lost_inside_what_was_read_are_a_gap_and_no_restart_of_the_collector() {
+    let of = |seq| connection(seq, 400, 200, "198.51.100.7");
+    let marker = || r#"{"unreadable":true}"#.to_string();
+    let lost = json!(["connections_lost"]);
+    let cases: [(&str, Vec<String>, Value); 10] = [
+        ("none", vec![started(4), of(5), of(6)], json!([])),
+        ("mark", vec![of(5), connections_lost(), of(6)], lost.clone()),
+        ("numbers", vec![of(5), of(7)], lost.clone()),
+        ("after-start", vec![started(4), of(6)], lost.clone()),
+        ("began-again", vec![of(5), started(0), of(1)], lost.clone()),
+        ("fell", vec![of(5), of(1)], lost.clone()),
+        ("repeated", vec![of(5), of(5)], lost.clone()),
+        ("went", vec![of(5), attached(false)], lost.clone()),
+        ("another", vec![of(5), attached(true)], lost),
+        // The marker stands for a line of the sensor's, never for a connection.
+        (
+            "marker",
+            vec![of(5), marker(), of(7)],
+            json!(["lines_not_read", "connections_lost"]),
+        ),
+    ];
+    for (tag, lines, gaps) in cases {
+        let log = Log::new(&format!("connections-{tag}"));
+        let made = file_create(1, 400, Some(200), "/opt/tools/bin/node", "/Users/example/a");
+        let lines = [vec![attached(true), shell(), node()], lines, vec![made]].concat();
+        log.write(F1, &lines);
+        let h = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
+        assert_eq!(as_json(&h)["gaps"], gaps, "{tag}");
+        // What stands after the loss is still listed.
+        assert_eq!(event_tags(&h).last().unwrap().0, "file", "{tag}");
+    }
+}
+
+#[test]
+fn connections_lost_before_the_process_or_in_another_run_are_no_gap_of_its_answer() {
+    let log = Log::new("connections-lost-before");
+    log.write(F1, &[attached(true), shell(), connections_lost(), node()]);
+    let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
+    assert_eq!(j["gaps"], json!([]));
+}
+
+#[test]
+fn an_answer_names_what_nothing_recorded_and_connections_only_as_the_log_tells() {
+    let always = ["file_reads", "file_writes_in_place", "file_deletions"];
+    let none = Some("connections");
+    let of = || connection(5, 400, 200, "198.51.100.7");
+    let plain = || vec![shell(), node()];
+    // The lines of the run, whether its first file was removed, and what is said of connections.
+    let cases: [(&str, Vec<String>, bool, Option<&str>); 11] = [
+        ("no-writer", plain(), false, none),
+        ("no-line", plain(), true, none),
+        ("before", vec![attached(true), shell(), node()], false, None),
+        (
+            "before-cut",
+            vec![attached(true), shell(), node()],
+            true,
+            None,
+        ),
+        (
+            "went-before",
+            vec![attached(false), shell(), node()],
+            true,
+            none,
+        ),
+        (
+            "came-later",
+            vec![shell(), node(), attached(true), of()],
+            false,
+            none,
+        ),
+        // Whether another was there before it, the log does not tell.
+        (
+            "came-later-cut",
+            vec![shell(), node(), attached(true), of()],
+            true,
+            none,
+        ),
+        (
+            "went",
+            vec![attached(true), shell(), node(), of(), attached(false)],
+            false,
+            none,
+        ),
+        // The line that a writer came has left the log.
+        ("only-connection", vec![shell(), node(), of()], true, None),
+        ("only-earlier", vec![of(), shell(), node()], true, None),
+        (
+            "only-mark",
+            vec![shell(), node(), connections_lost()],
+            true,
+            None,
+        ),
+    ];
+    for (tag, lines, cut, connections) in cases {
+        let log = Log::new(&format!("not-recorded-{tag}"));
+        log.write(F2, &lines);
+        if cut {
+            let notes = log.root.join(files::LOG).join(files::REMOVED);
+            std::fs::write(notes, format!("1791072000 {F1} 100 age\n")).unwrap();
+        }
+        let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
+        let said: Vec<_> = always.into_iter().chain(connections).collect();
+        assert_eq!(j["not_recorded"], json!(said), "{tag}");
+    }
+}
+
+#[test]
+fn a_writer_of_connections_in_another_run_says_nothing_of_this_one() {
+    let log = Log::new("not-recorded-runs");
+    log.write(F1, &[attached(true), shell()]);
+    log.write(RUN2_F1, &[shell(), node()]);
+    let run2 = 20_261_004_040_000;
+    let j = as_json(&read(&args_instance(&log.root, run2, 400, 200), NOW).unwrap());
+    assert!((j["not_recorded"].as_array().unwrap()).contains(&json!("connections")));
+}
+
+#[test]
+fn an_answer_about_a_path_names_reads_as_not_recorded_also_when_it_lists_nothing() {
+    let log = Log::new("path-not-recorded");
+    log.write(F1, &[file_create(1, 500, Some(300), "/bin/sh", "/a/b")]);
+    for asked in ["/a/b", "/a/c"] {
+        let j = as_json(&read(&args_path(&log.root, asked), NOW).unwrap());
+        let said = json!(["file_reads", "file_writes_in_place", "file_deletions"]);
+        assert_eq!(j["not_recorded"], said, "{asked}");
+    }
+}
+
+#[test]
+fn the_limits_of_events_and_of_bytes_cut_connections_as_they_cut_file_events() {
+    let log = Log::new("connections-limit");
+    let of = |seq| connection(seq, 400, 200, "198.51.100.7");
+    log.write(F1, &[attached(true), shell(), node(), of(1), of(2), of(3)]);
+    let args = args_instance(&log.root, RUN1, 400, 200);
+    let line = of(1).len() + 1;
+    for (limit, bytes, listed, cut) in [
+        (2, matches::BYTES, 2, json!("limit")),
+        (100, line + 1, 2, json!("limit")),
+        (100, line, 1, json!("limit")),
+        (3, matches::BYTES, 3, Value::Null),
+    ] {
+        let h = read_with(&args, NOW, limit, bytes, None).unwrap();
+        assert_eq!(h.events.len(), listed, "{limit} {bytes}");
+        assert_eq!(as_json(&h)["cut"], cut, "{limit} {bytes}");
+    }
 }
 
 #[test]

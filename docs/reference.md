@@ -35,7 +35,7 @@ Run `immunity --help` for the grouped summary and `immunity help <command>` (or 
 | `immunity owner` | List machine statements and known remote machines | None |
 | `immunity owner <name> retired\|not-mine\|withdraw` | Set a machine aside or withdraw a statement | Updates store; updates `sweep/sweep.sh` |
 | `immunity matches` | Queue of published rule matches with their events | None |
-| `immunity history` | Ancestors, descendant starts, and file events for one process, or the file events about one path | None |
+| `immunity history` | Ancestors, descendant starts, file events and connections for one process, or the file events about one path | None |
 | `immunity verdict` | Record a `Verdict` read from standard input | Updates store |
 | `immunity watch` | Watch live and print one JSON line per event | Creates/updates store and lock |
 | `immunity on` | Register and start `ai.nuanu.immunity.core.watch`; resume recording if `immunity off` stopped it | Writes plist and copy if needed; asks recording switch |
@@ -104,7 +104,7 @@ In text mode, errors print to standard error with nothing on standard output: `e
 
 ## The contract
 
-Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.83.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
+Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.84.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
 
 Every contract command answers with one message in one of three forms: binary protobuf (`--proto`), one line of Immunity Core's serde JSON (`--json`), or human text rendered from that message alone (neither flag). Programs should always pass `--proto` or `--json`; passing both fails with JSON `Failure`, and `immunity verdict` refuses calls without either.
 
@@ -178,13 +178,14 @@ Every field of `Matches`, `Evaluated`, `Collector`, and `Unevaluated` is documen
 
 ### `immunity history`
 
-Every field of `History`, `HistoryGap`, `HistoryCut`, and `HistoryEmpty` is documented in `contract/immunity/v1/history.proto`, and event fields in `contract/immunity/v1/event.proto`. Cross-field rules:
+Every field of `History`, `HistoryGap`, `HistoryNotRecorded`, `HistoryCut`, and `HistoryEmpty` is documented in `contract/immunity/v1/history.proto`, and event fields in `contract/immunity/v1/event.proto`. Cross-field rules:
 
 - Name the process by `--instance <word>` (`Process.instance` from an event) or by `--pid <n> --started <microseconds>` (`DetachedProcess.pid` and `DetachedProcess.start_micros` of `immunity finding <id>`). Never opens the store and refuses `--store`.
-- For a finding that names a path and no process, `--path <path>` lists the file events about that path or beneath it, each with the process that did it, whose tree `--instance` then gives. A write into a file already there and a deletion are not in the log. The path is absolute and compared as text with the log's, with `/etc`, `/tmp` and `/var` taken as the same as `/private/etc`, `/private/tmp` and `/private/var`; other links are not followed, and `~` is not expanded. It reads the whole log across collector restarts, newest file first, so a cut answer keeps the latest events. The rules below about passes, segments and descendants are for a process.
-- Two passes over the collector's segment from the process's first recorded image: the first reads program starts only to settle tree membership (including the pre-`exec` instigator of each member joined by its parent); the second reads every line to where the first ended and lists descendant starts and in-tree file events in log order.
+- For a finding that names a path and no process, `--path <path>` lists the file events about that path or beneath it, each with the process that did it, whose tree `--instance` then gives. The path is absolute and compared as text with the log's, with `/etc`, `/tmp` and `/var` taken as the same as `/private/etc`, `/private/tmp` and `/private/var`; other links are not followed, and `~` is not expanded. It reads the whole log across collector restarts, newest file first, so a cut answer keeps the latest events. The rules below about passes, segments and descendants are for a process.
+- Two passes over the collector's segment from the process's first recorded image: the first reads program starts only to settle tree membership (including the pre-`exec` instigator of each member joined by its parent); the second reads every line to where the first ended and lists descendant starts, in-tree file events and [connections](event-level.md#connections) in log order.
 - Stops at the end of the segment, at 1,000 events, at 4 MiB of raw log lines (checked before the next event or later image, matching `immunity matches`), or at 10 seconds from the start (checked between lines and files while the log is read), setting `cut` (`limit` or `time_limit`). To read further into a large tree, ask for the history of a listed descendant by its `Process.instance`.
 - Records never cross a collector restart (`collector_restarted`). `gaps` names reasons something inside what the second pass read is known to be lost or could not be placed; an empty list does not mean the answer is all the tree did (a `fork` that never calls `exec` has no line in the log).
+- `not_recorded` names the kinds nothing recorded in what was read, so that an empty list does not read as nothing having happened: reads of files, writes into a file already there and deletions, always; and, for a process, connections, or that the log does not tell whether they were recorded.
 - Exits 0 with `empty_reason` (`no_event_log`, `log_begins_after`, `process_not_in_log`, `process_ambiguous`, `not_read_in_time`, or for `--path` `path_not_in_log`) when the process or an event about the path could not be read, 2 (`usage`) on bad flags, and 1 (`log_unreadable`) if the log cannot be read.
 
 ### `immunity verdict`

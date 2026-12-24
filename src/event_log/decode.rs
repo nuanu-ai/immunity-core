@@ -136,6 +136,13 @@ pub(crate) fn of_connections(kind: &[u8]) -> bool {
     )
 }
 
+/// Whether a line of the connections' pipe tells that a writer is on it, or that it went; `None` for
+/// any other line. The filter writes the kind of such a line near its start (`KEY_WITHIN`).
+pub(crate) fn writer_there(bytes: &[u8]) -> Option<bool> {
+    let kind = kind_of(&bytes[..bytes.len().min(KEY_WITHIN)]).filter(|k| of_connections(k))?;
+    Some(kind != b"connections" || matches!(line(bytes), Ok(Line::Attached(Some(_)))))
+}
+
 /// Reads one line of the connections' pipe, as the filter writes it.
 fn connection_line(bytes: &[u8]) -> Line {
     #[derive(serde::Deserialize)]

@@ -756,12 +756,14 @@ pub struct Connection {
     /// log, `executable_text` is empty and only `pid`, `pid_version` and `instance` are given.
     #[prost(message, optional, tag = "9")]
     pub process: ::core::option::Option<Process>,
-    /// The arguments of that start, as `ProgramStart.args_text` and `ProgramStart.cuts`.
+    /// The arguments of that start, as `ProgramStart.args_text` and `ProgramStart.cuts`. Left out by
+    /// `immunity history`, whose answer holds the start itself, with the same `Process.instance`.
     #[prost(string, repeated, tag = "10")]
     pub args_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(message, repeated, tag = "11")]
     pub cuts: ::prost::alloc::vec::Vec<Cut>,
-    /// The program of that start's parent. Absent when not known. Whole.
+    /// The program of that start's parent. Absent when not known, and from `immunity history` as the
+    /// arguments are. Whole.
     #[prost(string, optional, tag = "12")]
     pub parent_executable_text: ::core::option::Option<::prost::alloc::string::String>,
     /// The address on this Mac, in the same form. Absent when the writer did not know it. Whole.
@@ -7593,8 +7595,8 @@ impl Recording {
 ///
 /// Limits that stand with every answer:
 /// - An empty `gaps` list does not mean the answer is all the tree did: a copy of a process made by
-///    `fork` that never starts a program has no line in the log at all, and what it wrote is listed
-///    nowhere.
+///    `fork` that never starts a program has no line in the log at all, and what it wrote and where
+///    it connected is listed nowhere.
 /// - One process whose own events pass the answer's limit (`1,000` events or `4 MiB`) cannot be
 ///    read past it.
 ///
@@ -7630,7 +7632,8 @@ pub struct History {
     pub ancestors_cause: ::core::option::Option<i32>,
     /// The events of the process's tree from its first recorded image, in the order of the log: each
     /// either a descendant's `ProgramStart` or a `FileEvent`, or since 1.79.0 an
-    /// `SshSignIn`, whose actor is in the tree. For `--path`, the `FileEvent`s about the path or
+    /// `SshSignIn`, whose actor is in the tree, or since 1.84.0 a `Connection` of a process in the
+    /// tree. For `--path`, the `FileEvent`s about the path or
     /// something beneath it.
     #[prost(message, repeated, tag = "6")]
     pub events: ::prost::alloc::vec::Vec<Event>,
@@ -7666,6 +7669,68 @@ pub struct History {
         deserialize_with = "crate::optional_enum_from_name::<HistoryEmpty, _>"
     )]
     pub empty_reason: ::core::option::Option<i32>,
+    /// The kinds of thing this answer could not hold because nothing recorded them in what was read:
+    /// that none is listed does not mean that none happened. It is no gap, as nothing was there to
+    /// lose. For `--path` it names no value about connections: a connection has no path and is never
+    /// part of that answer. Empty when `empty_reason` is set to any value but `PATH_NOT_IN_LOG`, and
+    /// from a core before 1.84.0, which says nothing of what was recorded. Since 1.84.0.
+    #[prost(enumeration = "HistoryNotRecorded", repeated, tag = "10")]
+    #[serde(
+        serialize_with = "crate::repeated_enum_name::<HistoryNotRecorded, _>",
+        deserialize_with = "crate::repeated_enum_from_name::<HistoryNotRecorded, _>"
+    )]
+    pub not_recorded: ::prost::alloc::vec::Vec<i32>,
+}
+/// One kind of thing nothing recorded in what `immunity history` read. Values are added within
+/// version 1; `UNSPECIFIED`, or a value the reader does not know, is read as a kind the reader
+/// cannot name. Since 1.84.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum HistoryNotRecorded {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// Which files were opened or read. No collector records it.
+    #[serde(rename = "file_reads")]
+    FileReads = 1,
+    /// Connections, for all or a part of what was read: the log does not show that a program which
+    /// gives them to the collector was there through all of it. It was not there, or it went, or no
+    /// line of the log tells. Those that were recorded are in `events`; an answer with this value
+    /// and no connection does not say the tree connected nowhere.
+    #[serde(rename = "connections")]
+    Connections = 2,
+    /// Writes into a file that was already there. No collector records them.
+    #[serde(rename = "file_writes_in_place")]
+    FileWritesInPlace = 3,
+    /// Deletions of files. No collector records them.
+    #[serde(rename = "file_deletions")]
+    FileDeletions = 4,
+}
+impl HistoryNotRecorded {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "HISTORY_NOT_RECORDED_UNSPECIFIED",
+            Self::FileReads => "HISTORY_NOT_RECORDED_FILE_READS",
+            Self::Connections => "HISTORY_NOT_RECORDED_CONNECTIONS",
+            Self::FileWritesInPlace => "HISTORY_NOT_RECORDED_FILE_WRITES_IN_PLACE",
+            Self::FileDeletions => "HISTORY_NOT_RECORDED_FILE_DELETIONS",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "HISTORY_NOT_RECORDED_UNSPECIFIED" => Some(Self::Unspecified),
+            "HISTORY_NOT_RECORDED_FILE_READS" => Some(Self::FileReads),
+            "HISTORY_NOT_RECORDED_CONNECTIONS" => Some(Self::Connections),
+            "HISTORY_NOT_RECORDED_FILE_WRITES_IN_PLACE" => Some(Self::FileWritesInPlace),
+            "HISTORY_NOT_RECORDED_FILE_DELETIONS" => Some(Self::FileDeletions),
+            _ => None,
+        }
+    }
 }
 /// One reason something inside what `immunity history` read is known to be lost or could not be
 /// placed. Values are added within version 1; `UNSPECIFIED`, or a value the reader does not know,
@@ -7686,8 +7751,8 @@ pub enum HistoryGap {
     #[serde(rename = "file_events_lost")]
     FileEventsLost = 2,
     /// One or more lines could not be read: malformed JSON, a line longer than the reader keeps, a
-    /// filter marker, a trailing fragment at the end of a finished file, or a file event that the
-    /// filter or core could not make out. One filter marker may stand for a program start or for a
+    /// filter marker, a trailing fragment at the end of a finished file, or a file event or a
+    /// connection that the filter or core could not make out. One filter marker may stand for a program start or for a
     /// file event, so a jump in either numbering after a marker is told as this value alone, and
     /// whether what was lost was a program start or a file event is not known.
     #[serde(rename = "lines_not_read")]
@@ -7719,6 +7784,11 @@ pub enum HistoryGap {
     /// read.
     #[serde(rename = "log_files_removed")]
     LogFilesRemoved = 9,
+    /// Connections were lost between the process's first recorded image and the last line the second
+    /// pass read: a gap in their numbering, a mark of the collector's that it let some go, or the
+    /// program that gives them went or started again. Never for `--path`. Since 1.84.0.
+    #[serde(rename = "connections_lost")]
+    ConnectionsLost = 10,
 }
 impl HistoryGap {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -7737,6 +7807,7 @@ impl HistoryGap {
             Self::MembershipNotKnown => "HISTORY_GAP_MEMBERSHIP_NOT_KNOWN",
             Self::FileEventsNotCollected => "HISTORY_GAP_FILE_EVENTS_NOT_COLLECTED",
             Self::LogFilesRemoved => "HISTORY_GAP_LOG_FILES_REMOVED",
+            Self::ConnectionsLost => "HISTORY_GAP_CONNECTIONS_LOST",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -7752,6 +7823,7 @@ impl HistoryGap {
             "HISTORY_GAP_MEMBERSHIP_NOT_KNOWN" => Some(Self::MembershipNotKnown),
             "HISTORY_GAP_FILE_EVENTS_NOT_COLLECTED" => Some(Self::FileEventsNotCollected),
             "HISTORY_GAP_LOG_FILES_REMOVED" => Some(Self::LogFilesRemoved),
+            "HISTORY_GAP_CONNECTIONS_LOST" => Some(Self::ConnectionsLost),
             _ => None,
         }
     }

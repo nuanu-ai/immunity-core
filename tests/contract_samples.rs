@@ -757,6 +757,8 @@ fn a_client_reads_a_process_history_sample_with_values_of_real_size() {
         &history_log,
         &format!(
             concat!(
+                r#"{{"schema_version":1,"event":{{"connections":{{"at":1791075600,"attached":true}}}}}}"#,
+                "\n",
                 r#"{{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":1,"time":"{t}","process":{{"executable":{{"path":"/Applications/Tool.app/Contents/MacOS/Tool"}},"audit_token":{{"pid":400,"pidversion":99,"euid":501}},"start_time":"{t}"}},"event":{{"exec":{{"args":["-zsh","-c","node"],"cwd":{{"path":"/Users/example/dev/tool"}},"script":null,"target":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":400,"euid":501,"pidversion":100}},"start_time":"{t}","parent_audit_token":{{"pid":1,"pidversion":1}},"responsible_audit_token":null,"ppid":1,"signing_id":"com.apple.zsh","team_id":null,"is_platform_binary":true,"codesigning_flags":570522304}}}}}}}}"#,
                 "\n",
                 r#"{{"schema_version":1,"version":10,"seq_num":2,"global_seq_num":2,"time":"{t}","process":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":4242,"pidversion":101,"euid":501}},"start_time":"{t}"}},"event":{{"exec":{{"args":["node","-e","console.log(1)"],"cwd":{{"path":"/Users/example/dev/tool"}},"script":null,"target":{{"executable":{{"path":"/opt/tools/bin/node"}},"audit_token":{{"pid":4242,"euid":501,"pidversion":102}},"start_time":"{t}","parent_audit_token":{{"pid":400,"pidversion":100}},"responsible_audit_token":null,"ppid":400,"signing_id":"com.example.node","team_id":null,"is_platform_binary":false,"codesigning_flags":570522304}}}}}}}}"#,
@@ -764,6 +766,8 @@ fn a_client_reads_a_process_history_sample_with_values_of_real_size() {
                 r#"{{"schema_version":1,"version":10,"seq_num":3,"global_seq_num":3,"time":"{t}","process":{{"executable":{{"path":"/opt/tools/bin/node"}},"audit_token":{{"pid":4250,"pidversion":103,"euid":501}},"start_time":"{t}"}},"event":{{"exec":{{"args":["curl","https://example.invalid/x","--password={pw}"],"cwd":{{"path":"/Users/example/dev/tool"}},"script":null,"target":{{"executable":{{"path":"/usr/bin/curl"}},"audit_token":{{"pid":4250,"euid":501,"pidversion":104}},"start_time":"{t}","parent_audit_token":{{"pid":4242,"pidversion":102}},"responsible_audit_token":null,"ppid":4242,"signing_id":"com.apple.curl","team_id":null,"is_platform_binary":true,"codesigning_flags":570522304}}}}}}}}"#,
                 "\n",
                 r#"{{"schema_version":1,"seq_num":1,"time":"{t}","process":{{"executable":{{"path":"/usr/bin/curl"}},"audit_token":{{"pid":4250,"pidversion":104,"euid":501}},"start_time":"{t}"}},"event":{{"create":{{"destination":"/Users/example/dev/tool/out.tmp"}}}}}}"#,
+                "\n",
+                r#"{{"schema_version":1,"seq_num":1,"time":"{t}","event":{{"connection":{{"pid":4250,"pid_version":104,"direction":"out","protocol":6,"remote_address":"203.0.113.5","remote_port":443,"local_address":"192.0.2.10","local_port":50000,"remote_name":"example.invalid"}}}}}}"#,
                 "\n"
             ),
             t = start_iso,
