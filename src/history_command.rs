@@ -1,6 +1,6 @@
 //! `immunity history` as a command of the contract: reads a process's ancestors, descendant
-//! starts, and file events through `history::read` and prints `History` or `Failure` in the form
-//! asked.
+//! starts, and file events, or the file events about a path, through `history::read` and prints
+//! `History` or `Failure` in the form asked.
 
 use crate::command_output;
 use crate::history::{self, HistoryArgs};
@@ -18,8 +18,11 @@ pub fn history_cmd(args: &HistoryArgs) -> ExitCode {
             args.form,
             outcome::error(
                 "log_unreadable",
-                "the event log could not be read, so no process history was read",
-                "immunity history --instance <word> --json",
+                "the event log could not be read, so no history was read",
+                match args.target {
+                    history::Target::Path(_) => "immunity history --path <path> --json",
+                    _ => "immunity history --instance <word> --json",
+                },
                 &why,
             ),
             1,

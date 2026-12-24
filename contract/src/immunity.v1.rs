@@ -7612,16 +7612,16 @@ pub struct History {
     pub answered_at: i64,
     /// The process asked about, with every image it had from its first recorded image up to the end
     /// of this answer, in log order. Each entry is a `ProgramStart` as the log gives it, with
-    /// secrets cut from arguments. Empty when `empty_reason` is set.
+    /// secrets cut from arguments. Empty when `empty_reason` is set and for `--path`.
     #[prost(message, repeated, tag = "3")]
     pub process: ::prost::alloc::vec::Vec<ProgramStart>,
     /// The process's ancestors, nearest first, each a `ProgramStart` with secrets cut from arguments
     /// and `Process.instance` set so that an ancestor's own history can be asked for. Empty when none
-    /// was found or when `empty_reason` is set; `ancestors_cause` tells those apart.
+    /// was found or when `empty_reason` is set, which `ancestors_cause` tells apart, and for `--path`.
     #[prost(message, repeated, tag = "4")]
     pub ancestors: ::prost::alloc::vec::Vec<ProgramStart>,
     /// Why `ancestors` ends where it ends, or why no chain is given. Present whenever the process
-    /// was found; absent when `empty_reason` is set.
+    /// was found; absent when `empty_reason` is set and for `--path`.
     #[prost(enumeration = "AncestorsCause", optional, tag = "5")]
     #[serde(
         serialize_with = "crate::optional_enum_name::<AncestorsCause, _>",
@@ -7630,12 +7630,15 @@ pub struct History {
     pub ancestors_cause: ::core::option::Option<i32>,
     /// The events of the process's tree from its first recorded image, in the order of the log: each
     /// either a descendant's `ProgramStart` or a `FileEvent`, or since 1.79.0 an
-    /// `SshSignIn`, whose actor is in the tree.
+    /// `SshSignIn`, whose actor is in the tree. For `--path`, the `FileEvent`s about the path or
+    /// something beneath it.
     #[prost(message, repeated, tag = "6")]
     pub events: ::prost::alloc::vec::Vec<Event>,
     /// Reasons something inside what was read — from the process's first recorded image to the last
-    /// line the second pass read — is known to be lost or could not be placed. Empty when none holds
-    /// (and when `empty_reason` is set); an empty list does not mean the answer is all the tree did.
+    /// line the second pass read — is known to be lost or could not be placed. For `--path`, what
+    /// was read is every log file from the earliest one read to its end. Empty when none holds, and
+    /// when `empty_reason` is set to any value but `PATH_NOT_IN_LOG`, beside which it says what may
+    /// have been missed; an empty list does not mean the answer is all the tree did.
     /// Any value in this list — including `UNSPECIFIED` or a value the reader does not know — means
     /// something inside what was read is known to be missing or unplaced.
     #[prost(enumeration = "HistoryGap", repeated, tag = "7")]
@@ -7644,8 +7647,9 @@ pub struct History {
         deserialize_with = "crate::repeated_enum_from_name::<HistoryGap, _>"
     )]
     pub gaps: ::prost::alloc::vec::Vec<i32>,
-    /// Why the answer stopped before the end of the collector's segment. Absent when the answer
-    /// reached the end of the segment or when `empty_reason` is set. A reader who wants more of a
+    /// Why the answer stopped before the end of the collector's segment, or for `--path` before the
+    /// earliest log file: events earlier than those listed may be left out, and none later. Absent
+    /// when the answer reached that end or when `empty_reason` is set. A reader who wants more of a
     /// large tree asks for the history of one of the descendants listed, by its `Process.instance`.
     /// One process whose own events pass the limit cannot be read past it.
     #[prost(enumeration = "HistoryCut", optional, tag = "8")]
@@ -7654,8 +7658,8 @@ pub struct History {
         deserialize_with = "crate::optional_enum_from_name::<HistoryCut, _>"
     )]
     pub cut: ::core::option::Option<i32>,
-    /// Why nothing is listed when the process could not be read from the event log. Absent when the
-    /// process was found, even when `events` is empty.
+    /// Why nothing is listed when the process, or an event about the path, could not be read from the
+    /// event log. Absent when the process was found, even when `events` is empty.
     #[prost(enumeration = "HistoryEmpty", optional, tag = "9")]
     #[serde(
         serialize_with = "crate::optional_enum_name::<HistoryEmpty, _>",
@@ -7677,7 +7681,8 @@ pub enum HistoryGap {
     #[serde(rename = "program_starts_lost")]
     ProgramStartsLost = 1,
     /// A gap in the sequence numbers of file events (`seq_num`) of one kind between the process's
-    /// first recorded image and the last line the second pass read.
+    /// first recorded image and the last line the second pass read, or for `--path` anywhere in what
+    /// was read.
     #[serde(rename = "file_events_lost")]
     FileEventsLost = 2,
     /// One or more lines could not be read: malformed JSON, a line longer than the reader keeps, a
@@ -7692,7 +7697,8 @@ pub enum HistoryGap {
     #[serde(rename = "log_begins_after_start")]
     LogBeginsAfterStart = 4,
     /// The reading stopped at a restart of the collector (a new filter run or a fall in sequence
-    /// numbers of program starts or file events), past which nothing is joined.
+    /// numbers of program starts or file events), past which nothing is joined. For `--path` the
+    /// reading goes on across the restart, and what was done while nothing was recorded is missing.
     #[serde(rename = "collector_restarted")]
     CollectorRestarted = 5,
     /// Earlier images of this process before the first image returned are not known: its predecessor
@@ -7750,8 +7756,8 @@ impl HistoryGap {
         }
     }
 }
-/// Why an answer of `immunity history` stopped before the end of the collector's segment. A reader
-/// who wants more of a large tree asks for the history of one of the descendants listed, by its
+/// Why an answer of `immunity history` stopped before the end of what it reads. A reader who
+/// wants more of a large tree asks for the history of one of the descendants listed, by its
 /// `Process.instance`; one process whose own events pass the limit cannot be read past it. Values
 /// are added within version 1; `UNSPECIFIED`, or a value the reader does not know, is read as cut
 /// for a reason the reader cannot judge. Since 1.66.0.
@@ -7796,9 +7802,9 @@ impl HistoryCut {
         }
     }
 }
-/// Why `immunity history` could not read the process from the event log. Values are added within
-/// version 1; `UNSPECIFIED`, or a value the reader does not know, is read as not read for a reason
-/// the reader cannot judge. Since 1.66.0.
+/// Why `immunity history` could not read the process, or an event about the path, from the event
+/// log. Values are added within version 1; `UNSPECIFIED`, or a value the reader does not know, is
+/// read as not read for a reason the reader cannot judge. Since 1.66.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
@@ -7820,11 +7826,19 @@ pub enum HistoryEmpty {
     /// or the process's pid version was missing), so nothing is listed.
     #[serde(rename = "process_ambiguous")]
     ProcessAmbiguous = 4,
-    /// The event log was not read to the process within the time limit (`10` seconds from the start
-    /// of the command, checked between lines and between files while the log is read, not while it is
-    /// opened and not inside a call to the file system).
+    /// The event log was not read to the process, or for `--path` to an event about it, within the
+    /// time limit (`10` seconds from the start of the command, checked between lines and between files
+    /// while the log is read, not while it is opened and not inside a call to the file system).
     #[serde(rename = "not_read_in_time")]
     NotReadInTime = 5,
+    /// The whole event log was read and holds no file event about the path given with `--path` or
+    /// about anything beneath it. It does not mean that nobody wrote there: the log keeps about a day,
+    /// the collector may not record file events on this Mac (`gaps` then holds
+    /// `FILE_EVENTS_NOT_COLLECTED`), a write into a file that is already there and
+    /// a deletion leave no line, and the log may name the file by another path, as when a
+    /// folder in the one asked for is a link. Since 1.83.0.
+    #[serde(rename = "path_not_in_log")]
+    PathNotInLog = 6,
 }
 impl HistoryEmpty {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -7839,6 +7853,7 @@ impl HistoryEmpty {
             Self::ProcessNotInLog => "HISTORY_EMPTY_PROCESS_NOT_IN_LOG",
             Self::ProcessAmbiguous => "HISTORY_EMPTY_PROCESS_AMBIGUOUS",
             Self::NotReadInTime => "HISTORY_EMPTY_NOT_READ_IN_TIME",
+            Self::PathNotInLog => "HISTORY_EMPTY_PATH_NOT_IN_LOG",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -7850,6 +7865,7 @@ impl HistoryEmpty {
             "HISTORY_EMPTY_PROCESS_NOT_IN_LOG" => Some(Self::ProcessNotInLog),
             "HISTORY_EMPTY_PROCESS_AMBIGUOUS" => Some(Self::ProcessAmbiguous),
             "HISTORY_EMPTY_NOT_READ_IN_TIME" => Some(Self::NotReadInTime),
+            "HISTORY_EMPTY_PATH_NOT_IN_LOG" => Some(Self::PathNotInLog),
             _ => None,
         }
     }

@@ -1,8 +1,8 @@
-//! `immunity history`: what the tree of one process did, read from the event log on disk without
-//! opening the store, printed as the contract's `History` message
-//! (`contract/immunity/v1/history.proto`).
+//! `immunity history`: what the tree of one process did, or who created or renamed a path (`by_path`),
+//! read from the event log on disk without opening the store, printed as the
+//! contract's `History` message (`contract/immunity/v1/history.proto`).
 //!
-//! Over one opened snapshot of the log folder, all on `files::walk_file`:
+//! For a process, over one opened snapshot of the log folder, all on `files::walk_file`:
 //! 1. `ancestors::locate` finds the process's earliest recorded image in one unbroken segment and
 //!    walks its ancestors up from there.
 //! 2. Pass 1 reads program starts only to the end of the segment and settles tree membership:
@@ -28,13 +28,20 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use v1::{HistoryCut as Cut, HistoryEmpty as Empty, HistoryGap as Gap};
 
+mod by_path;
+
 const FORMAT: u32 = 1;
 
-/// How the caller names the process to inspect.
+/// How the caller names what is asked: a process, or a path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Instance(String),
-    PidStarted { pid: i32, started: i64 },
+    PidStarted {
+        pid: i32,
+        started: i64,
+    },
+    /// An absolute path, compared as text with what the log holds (`by_path`).
+    Path(String),
 }
 
 /// `immunity history`.
@@ -62,7 +69,8 @@ pub fn parse(
     it: impl Iterator<Item = String>,
     options: &mut answer::Options,
 ) -> Result<HistoryArgs, String> {
-    let (mut instance, mut pid, mut started, mut root) = (None, None, None, None);
+    let (mut instance, mut pid, mut started) = (None, None, None);
+    let (mut path, mut root) = (None::<String>, None);
     options.read(it, |arg, it| {
         match arg.as_str() {
             // A word that is no instance, or a pid no start has, is not in the log.
@@ -81,6 +89,7 @@ pub fn parse(
                 )?;
                 once(&mut started, us, "--started")?;
             }
+            "--path" => once(&mut path, answer::value(it, &arg)?, "--path")?,
             "--system-root" => root = Some(answer::value(it, &arg)?.into()),
             _ => return Err(format!("unexpected argument: {arg}")),
         }
@@ -90,13 +99,18 @@ pub fn parse(
         Err("immunity history takes no --store: it reads the event log and never opens the store")?;
     }
     let target = match (instance, pid, started) {
+        (None, None, None) if path.is_some() => {
+            let absolute = path.filter(|p| p.starts_with('/'));
+            Target::Path(absolute.ok_or("--path takes an absolute path")?)
+        }
+        _ if path.is_some() => Err("give --path without --instance, --pid or --started")?,
         (Some(w), None, None) => Target::Instance(w),
         (None, Some(pid), Some(started)) => Target::PidStarted { pid, started },
         (Some(_), ..) => Err("give either --instance or --pid with --started, not both")?,
         (None, Some(_), None) | (None, None, Some(_)) => Err("--pid and --started go together")?,
-        (None, None, None) => {
-            Err("immunity history needs --instance <word> or --pid <n> --started <microseconds>")?
-        }
+        (None, None, None) => Err(
+            "immunity history needs --instance <word>, --pid <n> --started <microseconds> or --path <path>",
+        )?,
     };
     Ok(HistoryArgs {
         target,
@@ -167,7 +181,7 @@ fn read_deadlines(
     (limit, bytes_limit): (usize, usize),
     (setup_deadline, pass2_deadline): (Option<Instant>, Option<Instant>),
 ) -> Result<v1::History, String> {
-    let (files, removed, collects_files) = match open_log(&args.system_root)? {
+    let snapshot = match open_log(&args.system_root)? {
         Ok(snap) => snap,
         Err(reason) => return Ok(empty_answer(now, reason)),
     };
@@ -177,7 +191,12 @@ fn read_deadlines(
             pid: *pid,
             started: *started,
         },
+        Target::Path(path) => {
+            let limits = (limit, bytes_limit);
+            return by_path::read(path, &snapshot, now, limits, pass2_deadline);
+        }
     };
+    let (files, removed, collects_files) = snapshot;
     let located = match ancestors::locate(&args.system_root, &files, query, setup_deadline) {
         Locate::Failed(why) => return Err(why),
         Locate::NotFound {
@@ -201,7 +220,7 @@ fn read_deadlines(
     let run = located.run;
     let started = match args.target {
         Target::PidStarted { started, .. } => Some(started),
-        Target::Instance(_) => started_of(&located.first_start),
+        _ => started_of(&located.first_start),
     };
     let mut gaps = BTreeSet::new();
     if !collects_files {
@@ -218,7 +237,7 @@ fn read_deadlines(
         gaps.insert(Gap::LogBeginsAfterStart);
     }
     let mut tree = Tree::new(located.first_start.pid, started, first_ver);
-    let start_at = (located.file, located.offset);
+    let start_at = (located.file, Some(located.offset));
     let mut pass1_seq = located.seq;
     // The program starts of the extent, joined by `Tree::settle` once all are read.
     let mut starts = Vec::new();
@@ -326,21 +345,21 @@ enum Stop {
 /// file a later walk stops at, `None` when it read the file to its end as it is over.
 type Extent = (usize, Option<u64>);
 
-/// Walks one collector run forward from `(first_file, first_offset)`, calling `on_line` for each
-/// line after that start (`None` for an overlong line or an unfinished trailing fragment at the
+/// Walks one collector run forward in `first_file` after the line at `after`, or from the file's
+/// start when it is `None`, calling `on_line` for each line (`None` for an overlong line or an unfinished trailing fragment at the
 /// end of a finished file), and no further than `upto` when given. Returns any stop reason, the
 /// `key.at` bound reached (`u64::MAX` when every file of `run` after `first_file` was passed),
 /// and where the walk ended. A walk stopped by `on_line` ends before the line that stopped it.
 fn walk_segment(
     log: &[LogFile],
     run: u64,
-    (first_file, first_offset): (usize, u64),
+    (first_file, after): (usize, Option<u64>),
     upto: Option<Extent>,
     deadline: Option<Instant>,
     mut on_line: impl FnMut(Option<&[u8]>) -> ControlFlow<Stop>,
 ) -> Result<(Option<Stop>, u64, Extent), String> {
-    let (mut from, mut last_at) = (first_offset, log[first_file].key.at);
-    let mut end = (first_file, Some(first_offset));
+    let (mut from, mut last_at) = (after.unwrap_or(0), log[first_file].key.at);
+    let mut end = (first_file, Some(from));
     for k in first_file..log.len() {
         if log[k].key.run != run {
             return Ok((Some(Stop::Restart), u64::MAX, end));
@@ -357,7 +376,7 @@ fn walk_segment(
             if ancestors::late(deadline) {
                 return Break(Stop::Time);
             }
-            if k == first_file && offset == first_offset {
+            if k == first_file && Some(offset) == after {
                 return Continue(());
             }
             on_line(line)

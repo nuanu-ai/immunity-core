@@ -134,11 +134,11 @@ pub use collector::Looked;
 pub use collector::{Source, TidyJob, collector_job, own_collector_daemon, source_now, tidy_job};
 pub use counts::{Counted, FileTally, TOTALS, Tally, basis, counted_between, totals};
 pub(crate) use evaluate::{Walk, scan};
-pub(crate) use fields::user_name;
 pub use fields::{
     CONNECTION_ECS_FIELDS, ECS_FIELDS, ECS_KEPT, FILE_ECS_FIELDS, FILE_SIGMA_FIELDS, FileTake,
     SIGMA_FIELDS, SIGMA_KEPT, Signature, Take,
 };
+pub(crate) use fields::{LINKED, user_name};
 #[cfg(test)]
 pub use level::{Files, HOURS, KindCollected, MINUTES};
 pub use level::{

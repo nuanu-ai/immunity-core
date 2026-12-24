@@ -13,6 +13,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 ### Changed
 
 - A new entry in the administrators' group, a change of root's sign-in settings and an account hidden from the login window are urgent: `accounts.administrator`, `accounts.root` and `accounts.hidden` are of high severity and now medium confidence, where they were low. A finding takes its levels from the rule of the build that shows it, so an open finding of these three becomes urgent with the update.
+- `immunity history --path <path>` lists who created or renamed a file, or anything beneath a folder: the file events of the event log about that path (a write into a file already there is not recorded), each with the process that did it, whose tree `--instance` then gives. When the answer is cut it holds the latest events. `History.empty_reason` has the new value `path_not_in_log`.
 
 ### Fixed
 

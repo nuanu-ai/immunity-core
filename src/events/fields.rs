@@ -415,7 +415,7 @@ pub(crate) fn user_name(uid: i64) -> Option<String> {
 /// The folders at the top of every Mac that are links into `/private`. Endpoint Security
 /// gives the path it resolved, `/private/tmp/x`, while a rule's author writes `/tmp/x`, as a
 /// person and a shell do.
-const LINKED: [&str; 3] = ["/private/etc/", "/private/tmp/", "/private/var/"];
+pub(crate) const LINKED: [&str; 3] = ["/private/etc/", "/private/tmp/", "/private/var/"];
 
 impl FileEvent {
     /// The names a rule may know the file by: its path as Endpoint Security gives it, and,
