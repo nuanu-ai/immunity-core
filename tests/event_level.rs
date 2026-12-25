@@ -5184,6 +5184,9 @@ fn the_watcher_says_new_starts_and_a_new_state_in_numbers_and_fixed_words_and_no
     let dir = Dir::new("watcher-says");
     dir.install();
     dir.run();
+    // Its samples are of no program, never of the Mac the test runs on.
+    let input = dir.0.join("sample.json");
+    std::fs::write(&input, r#"{"at": 1791000000, "processes": []}"#).unwrap();
     let mut watcher = Command::new(env!("CARGO_BIN_EXE_immunity"))
         .env("HOME", dir.0.join("home"))
         .args([
@@ -5197,6 +5200,8 @@ fn the_watcher_says_new_starts_and_a_new_state_in_numbers_and_fixed_words_and_no
         .arg(dir.store())
         .arg("--system-root")
         .arg(dir.root())
+        .arg("--sample-input")
+        .arg(&input)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();

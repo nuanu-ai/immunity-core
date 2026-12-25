@@ -1737,6 +1737,17 @@ fn an_event_split_across_two_log_files_is_listed_once_for_its_path() {
 }
 
 #[test]
+fn a_path_as_the_core_prints_it_asks_for_the_same_file() {
+    // A backslash, a direction control and a name that holds the printed form of one.
+    for raw in ["/a/b\\c", "/a/b\u{202e}c", "/a/b\\u{202e}c", "/a/b"] {
+        let printed = crate::escaped::whole(raw);
+        let words = ["--path".to_string(), printed].into_iter();
+        let asked = parse(words, &mut answer::Options::default()).unwrap();
+        assert_eq!(asked.target, Target::Path(raw.to_string()));
+    }
+}
+
+#[test]
 fn a_path_beside_a_process_or_not_absolute_is_a_misuse() {
     let target = |words: &[&str]| {
         let words = words.iter().map(|w| (*w).to_string());

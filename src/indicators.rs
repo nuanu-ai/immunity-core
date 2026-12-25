@@ -36,6 +36,8 @@ pub const LIST: &str = "indicators.json";
 pub const LIST_KIND: &str = "indicator list given as a file";
 pub const MATCH_KIND: &str = "indicators matched against watched files and texts read in checkouts";
 pub const UNMATCHED_KIND: &str = "indicators against what this build does not match them with";
+/// The note of the readings that end the matching when the list is gone.
+pub const NO_LIST: &str = "no list of indicators is there";
 /// The rule's kind: what a run saw.
 pub const MATCHED: &str = "match of an indicator from the list";
 /// Why a match in a text not read is set aside, not removed: no project this run looked into

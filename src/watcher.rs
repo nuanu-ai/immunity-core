@@ -881,7 +881,7 @@ mod tests {
 
     #[test]
     fn a_wait_for_a_running_check_withdraws_live_coverage_without_asking_to_restart_it() {
-        use crate::headline::{headed, reason, recovery, tests::calm};
+        use crate::headline::{headed, reason, tests::calm};
         let (dir, lock, conn) = watcher_of("watch-wait-advice");
         put_lock(&lock, "17\nheartbeat\nwaiting 18");
         let seen = Lock::read(&dir);
@@ -897,10 +897,7 @@ mod tests {
                 .iter()
                 .find(|c| c.reason == reason::WATCHER_FAILED)
                 .unwrap();
-            assert_eq!(
-                failure.recovery.as_deref(),
-                (!running).then_some(recovery::TURN_ON)
-            );
+            assert_eq!(failure.recovery.as_deref(), (!running).then_some("turn_on"));
         }
     }
 

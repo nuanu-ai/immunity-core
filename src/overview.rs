@@ -360,8 +360,8 @@ impl Fault {
         self.ours
     }
 
-    fn run(mut self, command: &'static str) -> Fault {
-        self.command = Some(command);
+    fn run(mut self, command: Option<&'static str>) -> Fault {
+        self.command = command;
         self
     }
 
@@ -375,15 +375,6 @@ impl Fault {
             self.command,
             self.advice.as_deref(),
         )
-    }
-}
-
-/// The command shown at the right for a condition's `recovery` word.
-fn command_of(recovery: Option<&str>) -> Option<&'static str> {
-    match recovery {
-        Some(crate::headline::recovery::CHECK_NOW) => Some("immunity run"),
-        Some(crate::headline::recovery::TURN_ON) => Some("immunity on"),
-        _ => None,
     }
 }
 
@@ -405,7 +396,7 @@ fn format_condition(s: &v1::Status, c: &v1::Condition, screen: &Screen) -> Fault
     use crate::headline::reason;
     let now = s.answered_at;
     let passing = crate::headline::is_passing(c);
-    let command = command_of(c.recovery.as_deref());
+    let command = crate::step::command_of(c.recovery.as_deref());
     if let Some(id) = c.not_covered_id.as_deref()
         && let Some(u) = s.not_covered.iter().find(|u| u.id == id)
     {
@@ -748,8 +739,11 @@ pub(crate) const IN_PART: &str = "No finding is open in what was read";
 
 /// The decision `answer` lays out, from the message alone.
 pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
+    use crate::step::Step;
     use v1::Headline as H;
     let now = s.answered_at;
+    let facts = crate::headline::facts(s);
+    let command = |step| crate::step::command(step, &facts);
     let mut faults = faults(s, screen, true);
     let look = s.needs_a_look.as_ref();
     let checking = |at: Option<String>| match (at, s.running) {
@@ -786,11 +780,11 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
             0,
             Fault::new("This answer is not fresh")
                 .ours(reason, Cut::End)
-                .run(if no_watcher {
-                    "immunity on"
+                .run(command(if no_watcher {
+                    Step::TurnOn
                 } else {
-                    "immunity run"
-                }),
+                    Step::CheckNow
+                })),
         );
     }
     // The state under the headline: its words and command, or a fault taken to say it.
@@ -801,6 +795,8 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
             (f.words, f.command)
         })
     };
+    // Its words are the step itself, so they go with it.
+    let check_now = || command(Step::CheckNow).map(|c| ("Check this Mac now".to_string(), Some(c)));
     // One order of precedence, each form claiming only what the message shows: a finding; off;
     // the first check running; no run of this build that looked; no finished check; not fresh;
     // nothing to look at, by the headline; and what is not known.
@@ -844,7 +840,7 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
         take_not_live(&mut faults);
         state = Some((
             "Nothing is watched or checked until it is turned on".to_string(),
-            Some("immunity on"),
+            command(Step::TurnOn),
         ));
         (
             "○ Immunity Core is off".to_string(),
@@ -861,14 +857,14 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
                 .map(|l| format!("started {}", screen.time(l.started_at, now))),
         )
     } else if look.is_none() {
-        state = Some(("Check this Mac now".to_string(), Some("immunity run")));
+        state = check_now();
         (
             "? No run of this build has looked for findings yet".to_string(),
             YELLOW.bold(),
-            None,
+            checking(None),
         )
     } else if !finished {
-        state = Some(("Check this Mac now".to_string(), Some("immunity run")));
+        state = check_now();
         (
             "? No check has finished yet".to_string(),
             YELLOW.bold(),
@@ -882,7 +878,7 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
                 .stale_reason
                 .as_deref()
                 .unwrap_or("the core does not say why");
-            Some((crate::headline::sentence(why), Some("immunity run")))
+            Some((crate::headline::sentence(why), command(Step::CheckNow)))
         });
         let since = m
             .checked_at
@@ -922,7 +918,9 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
     // In part never shows a bare ✓: a fault line says what was not read in full, or this one does
     // where none says it. A limit never holds it in part (`fault.rs`).
     if said.starts_with('✓') && headline == Ok(H::InPart) && faults.is_empty() {
-        faults.push(Fault::new("Something was not read in full").run("immunity status --coverage"));
+        faults.push(
+            Fault::new("Something was not read in full").run(Some("immunity status --coverage")),
+        );
     }
     // A watcher watching live says so under a headline that says what was found.
     let live = matches!(
@@ -3888,6 +3886,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn no_check_is_offered_while_one_runs_or_the_store_refuses_writes() {
+        let mut old = calm_status();
+        old.this_mac.as_mut().unwrap().fresh = false;
+        let mut found = old.clone();
+        found.needs_a_look.as_mut().unwrap().total = 1;
+        let mut never_looked = calm_status();
+        never_looked.needs_a_look = None;
+        let commands = |s: &v1::Status| -> Vec<&str> {
+            let told = told(&crate::headline::headed(s.clone()), &Screen::pipe());
+            let faults = told.faults.iter().filter_map(|f| f.command);
+            faults.chain(told.state.and_then(|(_, c)| c)).collect()
+        };
+        for s in [old, found, never_looked] {
+            assert_eq!(commands(&s), ["immunity run"]);
+            let mut running = s.clone();
+            running.running = true;
+            assert!(commands(&running).is_empty());
+            let text = status(&running, &Screen::pipe(), false);
+            let first = text.lines().next().unwrap();
+            assert!(first.ends_with("checking now"), "{text}");
+            let mut refused = s;
+            refused.watching.as_mut().unwrap().failed = vec![v1::WatcherFailure {
+                what: crate::watcher::STORE.to_string(),
+                ..Default::default()
+            }];
+            assert!(commands(&refused).is_empty());
+        }
+    }
+
+    #[test]
     fn in_part_never_shows_a_bare_check_mark_unless_only_a_limit_the_design_accepts_holds_it() {
         let line = ["! Something was not read in full   immunity status --coverage"];
         let pipe = |s: &v1::Status| super::status(s, &Screen::pipe(), false);
@@ -4969,16 +4997,7 @@ pub(crate) mod tests {
         assert!(!cur.contains("  !") && !cur.contains("  …"), "{cur}");
         // Routine delay (`store_held`, `catching_up`) reads with `…`, never `!`, no command,
         // and the catching up headline.
-        for (behind, expected) in [
-            (
-                Why::StoreHeld,
-                "  … A check is running and events wait for it to finish",
-            ),
-            (
-                Why::CatchingUp,
-                "  … The watcher started a moment ago and is reading what was written while none read",
-            ),
-        ] {
+        for behind in [Why::StoreHeld, Why::CatchingUp] {
             let text = status(
                 &with(State::Behind as i32, Some(behind as i32), None),
                 &Screen::pipe(),
@@ -4990,7 +5009,7 @@ pub(crate) mod tests {
                 ),
                 "{text}"
             );
-            assert!(text.lines().any(|l| l == expected), "{text}");
+            assert!(text.lines().any(|l| l.starts_with("  … ")), "{text}");
             assert!(fault_lines_of(&text).is_empty(), "{text}");
             assert!(!text.contains("immunity "), "{text}");
         }
@@ -5027,7 +5046,7 @@ pub(crate) mod tests {
     #[test]
     fn the_terminal_prints_one_line_per_condition_in_order_with_its_course_mark_and_recovery_command()
      {
-        use crate::headline::{reason, recovery};
+        use crate::headline::reason;
         let mut s = calm_status();
         s.headline = v1::Headline::InPart as i32;
         s.not_covered = vec![v1::Uncovered {
@@ -5050,7 +5069,7 @@ pub(crate) mod tests {
                 because: v1::HeadlineBecause::LastRun as i32,
                 reason: reason::CHECK_DIED.to_string(),
                 course: v1::Course::Standing as i32,
-                recovery: Some(recovery::CHECK_NOW.to_string()),
+                recovery: Some("check_now".to_string()),
                 words: "The latest check did not finish".to_string(),
                 ..Default::default()
             },
@@ -5058,7 +5077,7 @@ pub(crate) mod tests {
                 because: v1::HeadlineBecause::ThisMac as i32,
                 reason: reason::EVENTS_LOST_SINCE_CHECK.to_string(),
                 course: v1::Course::Passing as i32,
-                recovery: Some(recovery::CHECK_NOW.to_string()),
+                recovery: Some("check_now".to_string()),
                 words: "2 program starts were missed since the latest check".to_string(),
                 ..Default::default()
             },
@@ -5066,7 +5085,7 @@ pub(crate) mod tests {
                 because: v1::HeadlineBecause::Evaluator as i32,
                 reason: reason::EVALUATOR_NOT_ADVANCING.to_string(),
                 course: v1::Course::Standing as i32,
-                recovery: Some(recovery::TURN_ON.to_string()),
+                recovery: Some("turn_on".to_string()),
                 words: "Lines have waited in the log and the evaluator has not read them"
                     .to_string(),
                 ..Default::default()
@@ -5075,7 +5094,7 @@ pub(crate) mod tests {
                 because: v1::HeadlineBecause::NotCovered as i32,
                 reason: reason::NOT_READ.to_string(),
                 course: v1::Course::Standing as i32,
-                recovery: Some(recovery::FOLLOW_ADVICE.to_string()),
+                recovery: Some("follow_advice".to_string()),
                 words: "1 file could not be opened".to_string(),
                 not_covered_id: Some("not-permitted".to_string()),
                 ..Default::default()

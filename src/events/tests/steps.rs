@@ -1556,7 +1556,7 @@ fn a_matching_line_appended_before_stop_is_read_while_stopped_and_evaluator_is_n
     write_at(&root, &named(0), &(high(2) + &high(3)), NOW - 10);
     pause(&root);
 
-    // Before reading while stopped: not current (`NotAdvancing`), unread matches not yet recorded.
+    // Before reading while stopped: not current (`CatchingUp`), unread matches not yet recorded.
     let waiting = ask(NOW);
     assert_eq!(
         waiting.collector.as_ref().unwrap().state,
@@ -1564,7 +1564,7 @@ fn a_matching_line_appended_before_stop_is_read_while_stopped_and_evaluator_is_n
     );
     assert_eq!(
         eval_state(&waiting),
-        (v1::EvaluatorState::Behind, v1::BehindReason::NotAdvancing)
+        (v1::EvaluatorState::Behind, v1::BehindReason::CatchingUp)
     );
     assert_eq!(waiting.matches.len(), before_len);
 
