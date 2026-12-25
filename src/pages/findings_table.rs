@@ -1019,6 +1019,9 @@ fn evidence(
         }
         Some(Body::DetachedProcess(p)) => process_facts(p, facts, now),
         Some(Body::VulnerablePackage(p)) => {
+            for new in crate::finding_text::new_since_answer(f, p) {
+                facts.push(("New since you answered", named(new)));
+            }
             if let Some(why) = p.no_longer_found {
                 let said = crate::finding_text::no_longer_found_said(why);
                 let as_then = crate::finding_text::as_then(p);

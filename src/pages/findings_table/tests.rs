@@ -457,6 +457,18 @@ fn a_record_gives_each_release_its_own_first_fix_and_the_fixes_it_names_only_whe
 }
 
 #[test]
+fn what_is_new_since_an_answer_is_the_first_fact_of_a_package() {
+    let body = v1::evidence::Body::VulnerablePackage(v1::VulnerablePackage {
+        package_text: Some("lantern".to_string()),
+        new_since_answer_text: s(&["CVE-2099-0002"]),
+        ..Default::default()
+    });
+    let facts = facts_of(&with_evidence(body, Vec::new()));
+    let at = |name: &str| facts.iter().position(|(_, v)| *v == named(name)).unwrap();
+    assert!(at("CVE-2099-0002") < at("lantern"), "{facts:?}");
+}
+
+#[test]
 fn a_lower_release_the_record_names_is_never_shown_as_the_fix_of_a_higher_one() {
     // The record names 6.0.7 and 7.1.0; the project declares 7.0.6, whose first fix is 7.1.0.
     let body = v1::evidence::Body::VulnerablePackage(v1::VulnerablePackage {
