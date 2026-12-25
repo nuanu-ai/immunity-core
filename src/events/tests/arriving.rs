@@ -185,9 +185,9 @@ fn a_parent_s_arguments_are_read_only_for_a_rule_that_reads_them_or_a_finding_s_
     write_at(&dir, f1, &high, now - 2);
     r.relist(now, u64::MAX, |_, _| {});
     assert!(matches!(r.found, Found::Read), "{:?}", r.found);
-    let ev = r.batch.matched.rules[&("95361ce5-c891-4b0a-87ca-e24607884a96", None)]
-        .first
-        .as_ref()
+    let ev = (r.batch.matched.rules.iter())
+        .find(|((id, _), _)| *id == "95361ce5-c891-4b0a-87ca-e24607884a96")
+        .and_then(|(_, hits)| hits.first.as_ref())
         .unwrap();
     let Evidence::Start(s) = &ev.event else {
         panic!("expected start evidence");

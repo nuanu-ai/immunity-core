@@ -104,7 +104,7 @@ In text mode, errors print to standard error with nothing on standard output: `e
 
 ## The contract
 
-Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.85.1`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
+Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.85.2`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
 
 Every contract command answers with one message in one of three forms: binary protobuf (`--proto`), one line of Immunity Core's serde JSON (`--json`), or human text rendered from that message alone (neither flag). Programs should always pass `--proto` or `--json`; passing both fails with JSON `Failure`, and `immunity verdict` refuses calls without either.
 
@@ -161,6 +161,7 @@ Refusal codes for finding answers (nothing is recorded on refusal; `detail_text`
 | `not_one_group` | 2 | `expected` with several `--with` mixing pairs, ungrouped findings, or groups |
 | `unknown_finding` | 2 | Named ID absent from store |
 | `finding_closed` | 2 | `seen` or `expected` on a finding neither `open` nor `expected` |
+| `thing_not_known` | 2 | `expected` on a published rule's finding whose program or folder is not known |
 | `finding_not_answered` | 2 | `reopen` on an unanswered finding |
 | `changed_since_read` | 2 | Named finding or linked `verdict.suspicious` finding changed after `--journal-seq` (a match of the finding's own rule does not refuse `expected`) |
 | `journal_seq_ahead` | 2 | `--journal-seq` exceeds the store's latest journal sequence |
@@ -174,7 +175,7 @@ Every field of `Matches`, `Evaluated`, `Collector`, and `Unevaluated` is documen
 - Pass `continue_after` back whole as `--after`; tokens from another store, ahead of the store, or from an incompatible format fail with exit 2 (restart without `--after`).
 - Each call stops at `--limit` matches (default 1,000) or 4 MiB of matched log lines, whichever comes first; keep polling while `more` is true.
 - An empty page is quiet only when every quiet condition in `matches.proto` holds; without a watcher, `evaluated.state` is `behind` (`no_watcher`) and never quiet.
-- Group matches under one parent by `(rule.name, parent.instance)`, keeping rows without `parent.instance` separate.
+- To fold many matches: every match of one event has the same `position`, so rows of one `position` are one event. Group program starts by `rule.name`, `responsible_program_text` and `working_directory_checkout_id_text`, or `working_directory_text` where there is no checkout; a field that is absent is a group of its own. In a group keep each distinct `args_text` once, with its count and its first and last `happened_at`, and cut long text only in what you show. Never fold a match with `raised: finding`, or a row of `not_judged`.
 - Exits 0 with `collector.state == not_installed` when no collector is installed, or `paused` when it was stopped with `uninstall --keep-log`, 3 (`store_unreadable`) without a store, and 1 (`log_unreadable`) if the log cannot be read.
 
 ### `immunity history`
@@ -182,7 +183,7 @@ Every field of `Matches`, `Evaluated`, `Collector`, and `Unevaluated` is documen
 Every field of `History`, `HistoryGap`, `HistoryNotRecorded`, `HistoryCut`, and `HistoryEmpty` is documented in `contract/immunity/v1/history.proto`, and event fields in `contract/immunity/v1/event.proto`. Cross-field rules:
 
 - Name the process by `--instance <word>` (`Process.instance` from an event) or by `--pid <n> --started <microseconds>` (`DetachedProcess.pid` and `DetachedProcess.start_micros` of `immunity finding <id>`). Never opens the store and refuses `--store`.
-- For a finding that names a path and no process, `--path <path>` lists the file events about that path or beneath it, each with the process that did it, whose tree `--instance` then gives. The path is absolute and compared as text with the log's, with `/etc`, `/tmp` and `/var` taken as the same as `/private/etc`, `/private/tmp` and `/private/var`; other links are not followed, and `~` is not expanded. It reads the whole log across collector restarts, newest file first, so a cut answer keeps the latest events. The rules below about passes, segments and descendants are for a process.
+- For a finding that names a path and no process, `--path <path>` lists the file events about that path or beneath it, each with the process that did it, whose tree `--instance` then gives. The path is absolute and compared as text with the log's, with `/etc`, `/tmp` and `/var` taken as the same as `/private/etc`, `/private/tmp` and `/private/var`; other links are not followed, and `~` is not expanded. A path is taken as the core prints it, with a backslash or a hidden character written `\u{…}`. It reads the whole log across collector restarts, newest file first, so a cut answer keeps the latest events. The rules below about passes, segments and descendants are for a process.
 - Two passes over the collector's segment from the process's first recorded image: the first reads program starts only to settle tree membership (including the pre-`exec` instigator of each member joined by its parent); the second reads every line to where the first ended and lists descendant starts, in-tree file events and [connections](event-level.md#connections) in log order.
 - Stops at the end of the segment, at 1,000 events, at 4 MiB of raw log lines (checked before the next event or later image, matching `immunity matches`), or at 10 seconds from the start (checked between lines and files while the log is read), setting `cut` (`limit` or `time_limit`). To read further into a large tree, ask for the history of a listed descendant by its `Process.instance`.
 - Records never cross a collector restart (`collector_restarted`). `gaps` names reasons something inside what the second pass read is known to be lost or could not be placed; an empty list does not mean the answer is all the tree did (a `fork` that never calls `exec` has no line in the log).

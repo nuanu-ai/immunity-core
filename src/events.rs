@@ -60,8 +60,8 @@
 //! samples do.
 //!
 //! Every match of every rule evaluated is counted per rule, by the hour of the reading, for a
-//! week. A match of a rule marked high or critical is also a finding: one per rule on this Mac, not one per
-//! start, as SIEMs group alerts by rule. A start is matched where it is read, inside the
+//! week. A match of a rule marked high or critical is also a finding: one per rule, and for
+//! program starts per responsible program and project, not one per start, as SIEMs group alerts by a rule and fields of the event. A start is matched where it is read, inside the
 //! reading's transaction, so a reading that fails or is rolled back has matched nothing and a
 //! start read again after it is matched once.
 //!
@@ -149,9 +149,9 @@ pub(crate) use reader::replay_rows;
 pub use reader::{Outcome, Reader, Replay, read, replay};
 pub(crate) use records::line_hash;
 pub use records::{
-    AtLine, CONNECTION_NOT_KNOWN, EFFECTIVE_PARENT_NOT_KNOWN, Evidence, Generation, Kept, LineAt,
-    PARENT_NOT_KNOWN, SIGNER_NOT_KNOWN, at_line, evaluated_at, evaluator, generation, keep, marks,
-    not_judged_after, raised_first, recorded, recorded_after, steps_of,
+    AtLine, CONNECTION_NOT_KNOWN, EFFECTIVE_PARENT_NOT_KNOWN, Evidence, Generation, LineAt,
+    PARENT_NOT_KNOWN, SIGNER_NOT_KNOWN, Thing, at_line, evaluated_at, evaluator, generation, group,
+    in_home, keep, marks, not_judged_after, raised_first, recorded, recorded_after, steps_of,
 };
 
 /// The reader's name in coverage.
