@@ -324,7 +324,12 @@ impl Reader {
     /// Whether what was read since the last write is owed to the store, or a look failed and that
     /// is to be said. A look that found no collector is owed only for the files it let go.
     pub fn owed(&self) -> bool {
-        self.batch.owed() || matches!(self.found, Found::Failed(..))
+        self.batch.owed() || self.failed()
+    }
+
+    /// Whether the latest look or read failed and is not written yet.
+    pub fn failed(&self) -> bool {
+        matches!(self.found, Found::Failed(..))
     }
 
     /// The matches read since the last write, leaving out rows a rule could not judge.

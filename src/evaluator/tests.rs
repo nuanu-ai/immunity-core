@@ -1225,3 +1225,58 @@ fn an_evaluator_holding_back_its_first_pass_writes_no_part_of_it_at_a_stop() {
     assert_eq!(files, 0);
     drop(dir);
 }
+
+#[test]
+fn a_failed_reading_stands_only_until_the_log_is_read_again_not_until_the_next_conclusion() {
+    use std::os::unix::fs::PermissionsExt;
+    // The installer takes the reader's access to the log away for a moment. Conclusions are ten
+    // minutes apart here, so only the reading itself can lift the failure in time.
+    let (_dir, root, store) = scene("reads-again");
+    append(&root, HIGH);
+    let (tx, rx) = mpsc::channel();
+    let every = Duration::from_secs(600);
+    let tell = move |said| tx.send(said).is_ok();
+    let id = store_id_of(&store);
+    let mut e = Evaluator::start(store.clone(), id, root.clone(), every, tell).unwrap();
+    let marked = |failed: bool| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while let Ok(said) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            if matches!(said, Said::Marked(why) if why.is_some() == failed) {
+                return;
+            }
+        }
+        panic!(
+            "no reading that {}",
+            if failed { "failed" } else { "succeeded" }
+        );
+    };
+    let state = || {
+        let conn = store::open_read_only(&store).unwrap();
+        let level = events::level(&conn, crate::figures::now_secs()).unwrap();
+        level.unwrap().state
+    };
+    let mode = |m| {
+        let log = root.join(events::LOG);
+        std::fs::set_permissions(log, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o000);
+    marked(true);
+    assert_eq!(state(), events::FAILED);
+    // A reading that keeps failing concludes nothing anew: the store is not written each turn.
+    let turns = |more: u64| {
+        let from = e.shared.turns.load(Ordering::SeqCst);
+        let end = Instant::now() + Duration::from_secs(20);
+        while e.shared.turns.load(Ordering::SeqCst) < from + more {
+            assert!(Instant::now() < end, "the loop did not turn");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    turns(1);
+    while rx.try_recv().is_ok() {}
+    turns(2);
+    assert!(!rx.try_iter().any(|said| matches!(said, Said::Concluded(_))));
+    mode(0o700);
+    marked(false);
+    assert_eq!(state(), events::RUNNING);
+    e.stop();
+}

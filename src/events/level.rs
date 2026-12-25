@@ -417,7 +417,11 @@ pub fn serve(
             if l.new_run {
                 level.files.kinds[CONNECTION_AT] = KindCollected::default();
             }
-            if l.state != RUNNING && (level.state == RUNNING || stopped_stored) {
+            // What a look found of the recorder is newer than a reading that failed before it,
+            // and it is the one with a way out for the person.
+            if l.state != RUNNING
+                && (level.state == RUNNING || level.state == FAILED || stopped_stored)
+            {
                 level = judged(level, l, now);
             }
         }

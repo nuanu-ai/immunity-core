@@ -4120,10 +4120,15 @@ pub(crate) mod tests {
             } else {
                 words
             };
+            // A reading of the core's that failed is made again by a check.
+            let next = match state {
+                v1::CollectorState::Failed => "   immunity run",
+                _ => "",
+            };
             assert_eq!(
                 faults_in(&s),
                 [format!(
-                    "! Events are not seen; event level: {words}: \"eslogger: Not permitted\""
+                    "! Events are not seen; event level: {words}: \"eslogger: Not permitted\"{next}"
                 )]
             );
         }
