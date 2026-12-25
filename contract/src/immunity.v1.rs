@@ -2427,13 +2427,14 @@ pub enum BehindReason {
     /// `saving`), which the evaluator waits for to write what it read.
     #[serde(rename = "store_held")]
     StoreHeld = 2,
-    /// The watcher's evaluator has lines left to read: its last write did not reach the end of the
-    /// log, as when it reads the lines written while none read, or a backlog, or it started a moment
-    /// ago and has not written yet.
+    /// The watcher's evaluator has lines left to read, and its watcher does not take it as stalled:
+    /// its last write did not reach the end of the log, as when it reads the lines written while none
+    /// read, or a backlog; or a whole line waits past where it read and it has not written for more
+    /// than a few seconds; or it started a moment ago and has not written yet.
     #[serde(rename = "catching_up")]
     CatchingUp = 3,
-    /// A whole line waits in the log past where the evaluator read, and it has not written for more
-    /// than a few seconds: it stalled.
+    /// The evaluator has lines left to read and has not written for longer than its watcher gives it,
+    /// 30 seconds, with nobody holding the store: it stalled.
     #[serde(rename = "not_advancing")]
     NotAdvancing = 4,
 }

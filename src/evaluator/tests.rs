@@ -619,9 +619,9 @@ fn a_failing_store_retries_on_a_growing_delay_despite_arriving_lines_stops_at_on
     );
     assert_eq!(rows(&store), 0);
 
-    // While it waits on the backoff delay with unread lines, both `immunity status` and
+    // While it waits on the backoff delay with unread lines, past the watcher's own bound, both `immunity status` and
     // `immunity matches` report the evaluator as behind (`not_advancing`), never current.
-    let late = crate::figures::now_secs() + 10;
+    let late = crate::figures::now_secs() + 40;
     let status = crate::status_answer(&store, &root, late).unwrap();
     let level = status.event_level.as_ref().unwrap();
     assert_eq!(
@@ -1179,9 +1179,10 @@ fn a_stop_whose_last_write_meets_another_store_writes_nothing_into_it() {
 }
 
 #[test]
-fn an_evaluator_holding_back_its_first_pass_writes_no_part_of_it_at_a_stop() {
+fn an_evaluator_holding_back_its_first_pass_has_advanced_and_writes_no_part_of_it_at_a_stop() {
     // On a fresh store with a backlog past the budget, stopping while holding back writes no
-    // partial pass into the store.
+    // partial pass into the store. The batch it read is an advance all the same, however long it
+    // took, so a first pass over a long log is never taken as stalled.
     let (dir, root, store) = scene("evaluator-stop-holds-back");
     let quiet = HIGH.replace("password", "nothing");
     let n = events::BATCH_BUDGET as usize / quiet.len() + 100;
@@ -1216,6 +1217,8 @@ fn an_evaluator_holding_back_its_first_pass_writes_no_part_of_it_at_a_stop() {
         std::thread::sleep(Duration::from_millis(5));
     }
     e.stop();
+    let advanced = Duration::from_millis(e.shared.advanced.load(Ordering::SeqCst));
+    assert!(advanced >= HELD_BACK, "{advanced:?}");
     assert_eq!(e.shared.attempts.load(Ordering::SeqCst), 0);
     assert_eq!(rows(&store), 0);
     let conn = store::open_read_only(&store).unwrap();

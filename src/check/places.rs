@@ -1058,4 +1058,4 @@ pub(super) fn read_other_autoruns(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

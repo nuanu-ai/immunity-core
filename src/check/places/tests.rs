@@ -4,7 +4,7 @@ use crate::contract::v1::evidence::Body;
 use crate::{answer, common, covered, plist, status};
 
 /// A check of the machine `mac` that asks nothing outside the test's folders.
-fn args_at(store: PathBuf, home: PathBuf, system_root: PathBuf) -> Args {
+pub(in crate::check) fn args_at(store: PathBuf, home: PathBuf, system_root: PathBuf) -> Args {
     Args {
         store,
         machine: "mac".into(),

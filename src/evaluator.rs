@@ -73,6 +73,8 @@ const GROUP: Duration = Duration::from_millis(50);
 /// How long lines that matched nothing, or rows a rule could not judge, wait before they are
 /// written: an idle Mac is not made to write at every line.
 const IDLE: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const HELD_BACK: Duration = Duration::from_secs(2);
 /// How long a write waits for SQLite's write lock under the run lock, before it lets go of the
 /// run lock for as long again and tries anew. No writer of Immunity Core holds the store without
 /// the run lock, only a tool outside it can, for as long as it likes: a command meanwhile gets
@@ -101,8 +103,9 @@ pub struct Read {
 }
 
 /// What the evaluator and the watcher's loop share: whether it is to stop, when it last
-/// advanced (it wrote, or found nothing left to write), since when it waits for the run lock and
-/// since when it finds the store held, `0` when it does not, each in milliseconds since it started, plus one.
+/// advanced (it wrote, read a batch it holds back, or found nothing left to write), since when it
+/// waits for the run lock and since when it finds the store held, `0` when it does not, each in
+/// milliseconds since it started, plus one.
 struct Shared {
     stop: AtomicBool,
     stopping: Mutex<bool>,
@@ -121,7 +124,8 @@ struct Shared {
     /// with this false is the idle one or a conclusion.
     #[cfg(test)]
     for_a_match: AtomicU64,
-    /// When set by a test, asks for a stop as soon as the evaluator holds back its first pass.
+    /// When set by a test, asks for a stop as soon as the evaluator holds back its first pass,
+    /// which then lasts `HELD_BACK` longer, as on a slow Mac.
     #[cfg(test)]
     stop_on_hold_back: AtomicBool,
 }
@@ -458,14 +462,17 @@ fn run(
                 starts = 0;
             }
         }
-        if !reader.owed() || last_write.elapsed() < IDLE {
+        #[cfg(test)]
+        if reader.holds_back() && shared.stop_on_hold_back.load(Ordering::SeqCst) {
+            shared.request_stop();
+            std::thread::sleep(HELD_BACK);
+        }
+        // A batch read and held back is an advance though nothing is written before the log's end
+        // (`Reader::holds_back`): a first pass over a long log is work that moves, not a stall.
+        if !reader.owed() || last_write.elapsed() < IDLE || reader.holds_back() {
             shared.advance();
         }
         if reader.more() {
-            #[cfg(test)]
-            if reader.holds_back() && shared.stop_on_hold_back.load(Ordering::SeqCst) {
-                shared.request_stop();
-            }
             continue;
         }
         // Wake for the group of matches, the idle write or the conclusion, whichever is first.
