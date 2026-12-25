@@ -1,11 +1,11 @@
 {
-  "answered_at": 1798224894,
+  "answered_at": 1798232100,
   "answered_outside_app": {
     "items": [
       {
         "answer": {
           "given": "expected",
-          "given_at": 1798224894,
+          "given_at": 1798232100,
           "in_force": true,
           "reason_cuts": [
             {
@@ -15,26 +15,26 @@
             }
           ],
           "reason_text": "invented: my own tool, started as tool --password=\\cut{immunity:flag-value 18}",
-          "until_at": 1800816894,
+          "until_at": 1800824100,
           "via": "agent"
         },
         "change": null,
         "finding": {
           "about_text": "file:machine:mac//opt/tools/bin/node",
           "confidence": "low",
-          "id": "f0620775183",
+          "id": "f55fbe978d1",
           "rule": "processes.detached-inline-code",
           "severity": "high",
           "state": "expected",
           "urgent": false
         },
-        "first_seen_at": 1798224833,
+        "first_seen_at": 1798232040,
         "folder_text": null,
         "group": null,
         "judged_harmless": false,
         "kind": "interpreter running code from its command line, detached",
         "kind_title": "Script running in the background",
-        "last_seen_at": 1798224833,
+        "last_seen_at": 1798232040,
         "no_longer_found": null,
         "no_longer_found_at": null,
         "package_text": null,
@@ -106,7 +106,7 @@
       "recovery": null,
       "said_text": "crates.io: cannot read /Users/example/absent: No such file or directory (os error 2); PyPI: cannot read /Users/example/absent: No such file or directory (os error 2); Go: cannot read /Users/example/absent: No such file or directory (os error 2)",
       "since_at": null,
-      "words": "The list of known vulnerabilities could not be updated since 2026-12-25 18:54 UTC"
+      "words": "The list of known vulnerabilities could not be updated since 2026-12-25 20:54 UTC"
     }
   ],
   "coverage": {
@@ -657,7 +657,7 @@
         0,
         3
       ],
-      "ends_at": 1798224894,
+      "ends_at": 1798232100,
       "step_seconds": 3600
     },
     "events_by_minute": {
@@ -723,7 +723,7 @@
         0,
         3
       ],
-      "ends_at": 1798224894,
+      "ends_at": 1798232100,
       "step_seconds": 60
     },
     "file_events": {
@@ -827,7 +827,7 @@
         0,
         2
       ],
-      "ends_at": 1798224894,
+      "ends_at": 1798232100,
       "step_seconds": 3600
     },
     "program_starts_by_minute": {
@@ -893,14 +893,14 @@
         0,
         2
       ],
-      "ends_at": 1798224894,
+      "ends_at": 1798232100,
       "step_seconds": 60
     },
-    "read_at": 1798224893,
+    "read_at": 1798232100,
     "reason_text": null,
     "said_by": null,
     "said_text": null,
-    "sensor_delay_at": 1798224893,
+    "sensor_delay_at": 1798232100,
     "sensor_delay_seconds": 3600,
     "silent_after_seconds": 180,
     "state": "running",
@@ -912,14 +912,14 @@
       "last_day": 0,
       "since_check": 0
     },
-    "written_at": 1798224891
+    "written_at": 1798232099
   },
   "format": 1,
   "headline": "needs_a_look",
   "headline_because": [],
   "history": {
     "reset": null,
-    "since": 1798224890
+    "since": 1798232097
   },
   "integrity": {
     "application_code_folders": 0,
@@ -964,9 +964,9 @@
   "journal_seq": 466,
   "last_finished_run": {
     "check": {
-      "finished_at": 1798224893,
-      "id": "1798224891-786378000",
-      "started_at": 1798224891,
+      "finished_at": 1798232100,
+      "id": "1798232099-057145000",
+      "started_at": 1798232099,
       "stopped_in": null,
       "stopped_in_since": null
     },
@@ -989,9 +989,9 @@
     ]
   },
   "last_run": {
-    "finished_at": 1798224893,
-    "id": "1798224891-786378000",
-    "started_at": 1798224891,
+    "finished_at": 1798232100,
+    "id": "1798232099-057145000",
+    "started_at": 1798232099,
     "stopped_in": null,
     "stopped_in_since": null
   },
@@ -1080,19 +1080,19 @@
           "finding": {
             "about_text": "file:machine:mac//opt/homebrew/Cellar/tool/1.0",
             "confidence": "high",
-            "id": "f13a1e78a50",
+            "id": "fa806d63e5c",
             "rule": "verdict.suspicious",
             "severity": "critical",
             "state": "open",
             "urgent": true
           },
-          "first_seen_at": 1798224894,
+          "first_seen_at": 1798232100,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "verdict of the responder",
           "kind_title": "Responder",
-          "last_seen_at": 1798224894,
+          "last_seen_at": 1798232100,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -1110,7 +1110,7 @@
                 "finding": {
                   "about_text": "file:machine:mac//opt/homebrew/Cellar/tool/1.0",
                   "confidence": "high",
-                  "id": "f13a1e78a50",
+                  "id": "fa806d63e5c",
                   "rule": "verdict.suspicious",
                   "severity": "critical",
                   "state": "open",
@@ -1124,19 +1124,19 @@
                     "length": 18
                   }
                 ],
-                "recorded_at": 1798224894,
+                "recorded_at": 1798232100,
                 "verdict": {
                   "case_text": "case-samples",
                   "confidence": "high",
                   "finding": {
-                    "id": "f20bcd3798c"
+                    "id": "fdb8644d438"
                   },
                   "format": 1,
                   "kind": "suspicious",
                   "reason_text": "invented: the package was published by an account taken over; it ran tool --password=\\cut{immunity:flag-value 18}",
                   "severity": "critical",
                   "shown_tag": null,
-                  "store_id": "8fba254f7597ecfc7553766a4fc063ae",
+                  "store_id": "43d4502d3fc91d521484654ff58e0f46",
                   "verdict_id": null
                 }
               }
@@ -1194,19 +1194,19 @@
           "finding": {
             "about_text": "component:checkout:machine:mac/dev/shop/npm/ansi-regex",
             "confidence": "high",
-            "id": "fc62d744b79",
+            "id": "f0b93cb064a",
             "rule": "lockfiles.malicious-package",
             "severity": "critical",
             "state": "open",
             "urgent": true
           },
-          "first_seen_at": 1798224890,
+          "first_seen_at": 1798232097,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "lockfile dependency",
           "kind_title": "Package in a project",
-          "last_seen_at": 1798224891,
+          "last_seen_at": 1798232099,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": "ansi-regex",
@@ -1243,19 +1243,19 @@
           "finding": {
             "about_text": "file:machine:mac/.zshrc",
             "confidence": "high",
-            "id": "f42b91aa9f8",
+            "id": "f5f839e6b80",
             "rule": "indicator.match",
             "severity": "high",
             "state": "open",
             "urgent": true
           },
-          "first_seen_at": 1798224891,
+          "first_seen_at": 1798232099,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "match of an indicator from the list",
           "kind_title": "Indicator match",
-          "last_seen_at": 1798224891,
+          "last_seen_at": 1798232099,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -1301,9 +1301,9 @@
             },
             "written": {
               "from_outside": 0,
-              "log_from_at": 1798224891,
+              "log_from_at": 1798232099,
               "no_record": 1,
-              "since_at": 1798224891,
+              "since_at": 1798232098,
               "writers": [
                 {
                   "application_team": null,
@@ -1337,19 +1337,19 @@
           "finding": {
             "about_text": "file:machine:mac//opt/homebrew/Cellar/tool/1.0",
             "confidence": "medium",
-            "id": "f20bcd3798c",
+            "id": "fdb8644d438",
             "rule": "integrity.package-files",
             "severity": "high",
             "state": "open",
             "urgent": true
           },
-          "first_seen_at": 1798224891,
+          "first_seen_at": 1798232099,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "installed package changed in place",
           "kind_title": "Package changed in place",
-          "last_seen_at": 1798224891,
+          "last_seen_at": 1798232099,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -1367,7 +1367,7 @@
             "verdict_finding": {
               "about_text": "file:machine:mac//opt/homebrew/Cellar/tool/1.0",
               "confidence": "high",
-              "id": "f13a1e78a50",
+              "id": "fa806d63e5c",
               "rule": "verdict.suspicious",
               "severity": "critical",
               "state": "open",
@@ -1403,7 +1403,7 @@
               "pid": 4300,
               "process_group_leader": null,
               "session_leader": null,
-              "start_micros": 1798221293123456,
+              "start_micros": 1798228500123456,
               "working_directory_checkout_id_text": null,
               "working_directory_text": null
             },
@@ -1416,19 +1416,19 @@
           "finding": {
             "about_text": "file:machine:mac//opt/tools/bin/node",
             "confidence": "high",
-            "id": "f13451ca591",
+            "id": "f8499c08fee",
             "rule": "indicator.match",
             "severity": "high",
             "state": "open",
             "urgent": true
           },
-          "first_seen_at": 1798224763,
+          "first_seen_at": 1798231970,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "match of an indicator from the list",
           "kind_title": "Indicator match",
-          "last_seen_at": 1798224763,
+          "last_seen_at": 1798231970,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -1616,21 +1616,21 @@
           "answer": null,
           "change": null,
           "finding": {
-            "about_text": "machine:mac",
+            "about_text": "program:file:machine:mac//Users/example/dev/site//",
             "confidence": "low",
-            "id": "f40331ad520",
+            "id": "f7beee61e66",
             "rule": "sigma:95361ce5-c891-4b0a-87ca-e24607884a96",
             "severity": "high",
             "state": "open",
             "urgent": false
           },
-          "first_seen_at": 1798224891,
+          "first_seen_at": 1798232098,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "program start matched by a published rule",
           "kind_title": "Program start",
-          "last_seen_at": 1798224893,
+          "last_seen_at": 1798232100,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -1642,7 +1642,7 @@
           "title": "A program started on this Mac in a way that a published detection rule marks as high risk.",
           "tool": null,
           "verdicts": null,
-          "where_text": "mac"
+          "where_text": "a program not known in /Users/example/dev/site"
         },
         "meaning": "Agents, build tools and people often run the same commands; attackers do too, according to SigmaHQ's rule set.",
         "technique_text": "T1027.001",
@@ -1663,19 +1663,19 @@
           "finding": {
             "about_text": "account:machine:mac/example-new",
             "confidence": "low",
-            "id": "fae772d11c3",
+            "id": "fbb5ef5c73e",
             "rule": "accounts.new",
             "severity": "medium",
             "state": "open",
             "urgent": false
           },
-          "first_seen_at": 1798224891,
+          "first_seen_at": 1798232099,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "account added",
           "kind_title": "Account",
-          "last_seen_at": 1798224891,
+          "last_seen_at": 1798232099,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -1719,19 +1719,19 @@
           "finding": {
             "about_text": "file:machine:mac//Library/Preferences/SystemConfiguration/preferences.plist#/HTTP/7bf4117662f8c62853fc78ea3f320e3dc8a26c199dda4271d794240455c8246d",
             "confidence": "low",
-            "id": "fdc5cec51cb",
+            "id": "f7fd1eadbef",
             "rule": "watched.proxy",
             "severity": "medium",
             "state": "open",
             "urgent": false
           },
-          "first_seen_at": 1798224891,
+          "first_seen_at": 1798232099,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "proxy setting",
           "kind_title": "Proxy",
-          "last_seen_at": 1798224891,
+          "last_seen_at": 1798232099,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -1769,19 +1769,19 @@
           "finding": {
             "about_text": "file:machine:mac/.zshrc",
             "confidence": "low",
-            "id": "f169f2d5041",
+            "id": "f3bb0cbe9ff",
             "rule": "watched.shell-profile",
             "severity": "medium",
             "state": "open",
             "urgent": false
           },
-          "first_seen_at": 1798224891,
+          "first_seen_at": 1798232099,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "shell profile",
           "kind_title": "Shell startup file",
-          "last_seen_at": 1798224891,
+          "last_seen_at": 1798232099,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -1853,7 +1853,7 @@
       "kind": "ways a project runs code by itself that are not read",
       "meaning": "None of the others is present in the projects that were looked at. Not every project was looked at, so the projects not looked at may hold some. Why: only the given folder was walked.",
       "scope": "projects",
-      "since_at": 1798224891,
+      "since_at": 1798232099,
       "title": "This version reads 21 of the 60 known ways a project can make code run by itself.",
       "value_text": null,
       "watched_kinds": [],
@@ -1871,7 +1871,7 @@
       "kind": "places in the home folder where a tool's settings run code by itself that are not read",
       "meaning": "None of the others is present on this Mac now.",
       "scope": "this_mac",
-      "since_at": 1798224891,
+      "since_at": 1798232099,
       "title": "This version reads 10 of the 13 known places where a developer tool's own settings can make code run by itself.",
       "value_text": null,
       "watched_kinds": [],
@@ -1907,8 +1907,8 @@
       "kind": "list of known vulnerabilities not current",
       "meaning": "Why: crates.io: the download failed; what failed is listed with this; npm: its newest record changed 2025-09-12 01:13 UTC, more than 7 days before this check; PyPI: the download failed; what failed is listed with this; Go: the download failed; what failed is listed with this. It is downloaded again at every check. Until it is, a vulnerability published after that date is not known here. The download uses a proxy only when the environment names one; it does not read the macOS proxy settings.",
       "scope": "threats",
-      "since_at": 1798224891,
-      "title": "The list of known vulnerabilities could not be updated since 2026-12-25 18:54 UTC.",
+      "since_at": 1798232099,
+      "title": "The list of known vulnerabilities could not be updated since 2026-12-25 20:54 UTC.",
       "value_text": "crates.io: cannot read /Users/example/absent: No such file or directory (os error 2); PyPI: cannot read /Users/example/absent: No such file or directory (os error 2); Go: cannot read /Users/example/absent: No such file or directory (os error 2)",
       "watched_kinds": [],
       "who": "nothing"
@@ -2132,10 +2132,10 @@
   ],
   "rules": {
     "connection_rules": 0,
-    "evaluated": 264,
+    "evaluated": 263,
     "file_events_collected": true,
-    "file_rules": 26,
-    "in_part": 25,
+    "file_rules": 27,
+    "in_part": 30,
     "judged": "none",
     "judged_note": "Nothing reads the event log, so no event is judged now.",
     "matched_last_day": [
@@ -2160,10 +2160,10 @@
     ],
     "matched_last_day_total": 1,
     "matches_last_day": 2,
-    "not_evaluated": 252,
-    "not_taken": 252,
+    "not_evaluated": 259,
+    "not_taken": 259,
     "not_watching": [],
-    "shipped": 289,
+    "shipped": 293,
     "watching": false,
     "watching_connection_rules": 0,
     "watching_file_rules": 0,
@@ -2204,14 +2204,14 @@
       }
     ]
   },
-  "store_id": "8fba254f7597ecfc7553766a4fc063ae",
+  "store_id": "43d4502d3fc91d521484654ff58e0f46",
   "this_mac": {
-    "checked_at": 1798224893,
+    "checked_at": 1798232100,
     "fresh": true,
     "fresh_for_seconds": 7200,
     "id_text": "machine:mac",
     "latest_sample": {
-      "at": 1798224833,
+      "at": 1798232040,
       "connections": 1,
       "programs": 3
     },
@@ -2269,7 +2269,7 @@
     ]
   },
   "threats": {
-    "checked_at": 1798224891,
+    "checked_at": 1798232099,
     "compared_ecosystems": [],
     "entries": null,
     "first_reading": null,
@@ -2316,7 +2316,7 @@
         "ecosystem": "npm",
         "matched": true,
         "not_current_why": "its newest record changed 2025-09-12 01:13 UTC, more than 7 days before this check",
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "source": "osv-npm"
       },
       {
@@ -2370,7 +2370,7 @@
       {
         "asked_this_run": true,
         "changed_at": null,
-        "checked_at": 1798224891,
+        "checked_at": 1798232099,
         "ecosystem": "crates.io",
         "first_reading": null,
         "malicious_records": null,
@@ -2385,14 +2385,14 @@
       },
       {
         "asked_this_run": true,
-        "changed_at": 1798224890,
-        "checked_at": 1798224891,
+        "changed_at": 1798232097,
+        "checked_at": 1798232099,
         "ecosystem": "npm",
         "first_reading": null,
         "malicious_records": 1,
         "matched": true,
         "outcome": "unchanged",
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "reason_text": null,
         "records": 1,
         "since_last_reading": null,
@@ -2402,7 +2402,7 @@
       {
         "asked_this_run": true,
         "changed_at": null,
-        "checked_at": 1798224891,
+        "checked_at": 1798232099,
         "ecosystem": "PyPI",
         "first_reading": null,
         "malicious_records": null,
@@ -2418,7 +2418,7 @@
       {
         "asked_this_run": true,
         "changed_at": null,
-        "checked_at": 1798224891,
+        "checked_at": 1798232099,
         "ecosystem": "Go",
         "first_reading": null,
         "malicious_records": null,
@@ -2437,18 +2437,18 @@
   "watched": {
     "changes": [
       {
-        "at": 1798224891,
+        "at": 1798232099,
         "change": "new",
         "kind": "proxy setting",
         "path_text": "/Library/Preferences/SystemConfiguration/preferences.plist#/HTTP/7bf4117662f8c62853fc78ea3f320e3dc8a26c199dda4271d794240455c8246d",
-        "run_id": "1798224891-786378000"
+        "run_id": "1798232099-057145000"
       },
       {
-        "at": 1798224891,
+        "at": 1798232099,
         "change": "changed",
         "kind": "shell profile",
         "path_text": ".zshrc",
-        "run_id": "1798224891-786378000"
+        "run_id": "1798232099-057145000"
       }
     ],
     "changes_total": 2,
@@ -2465,7 +2465,7 @@
         "kind": "autostart item",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2482,7 +2482,7 @@
         "kind": "login or logout hook",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2499,7 +2499,7 @@
         "kind": "shell profile",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2516,7 +2516,7 @@
         "kind": "ssh access file",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2533,7 +2533,7 @@
         "kind": "authentication module",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2550,7 +2550,7 @@
         "kind": "sudo policy file",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2567,7 +2567,7 @@
         "kind": "remote access setting",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2584,7 +2584,7 @@
         "kind": "proxy setting",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2601,7 +2601,7 @@
         "kind": "cron table",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2618,7 +2618,7 @@
         "kind": "git hook",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2635,7 +2635,7 @@
         "kind": "program a startup item runs",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2652,7 +2652,7 @@
         "kind": "task run when the project folder is opened",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2669,7 +2669,7 @@
         "kind": "setting or command an editor runs in a project",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 3,
           "none": 0,
@@ -2686,7 +2686,7 @@
         "kind": "program or tool a project tells a coding agent to run",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 9,
           "none": 0,
@@ -2703,7 +2703,7 @@
         "kind": "tool a coding agent may use in a project without asking",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2720,7 +2720,7 @@
         "kind": "script run when a project's packages are installed",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 2,
           "none": 0,
@@ -2737,7 +2737,7 @@
         "kind": "file in a project that git runs code from",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 4,
           "none": 0,
@@ -2754,7 +2754,7 @@
         "kind": "program or tool a coding agent is set to run",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 8,
           "none": 0,
@@ -2771,7 +2771,7 @@
         "kind": "file in the home folder that git runs code from",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
@@ -2788,7 +2788,7 @@
         "kind": "editor extension",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798224891,
+        "read_at": 1798232099,
         "readings": {
           "full": 1,
           "none": 0,
