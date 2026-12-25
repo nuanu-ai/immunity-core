@@ -2,7 +2,7 @@ title: "Curl Execution via Automator Application"
 id: "3540b77a-80a6-42ea-b7f4-714291a28a62"
 status: "test"
 description: "Detects the execution of curl via an automator application. Threat actors have been using automator applications in\norder to bypass security controls and download second stage payloads as automator apps can be signed/trusted by the\nsystem and are generally not subject to scanning."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_curl_execution_via_automator_application.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_curl_execution_via_automator_application.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1105"]
 logsource: {"product": "macos", "category": "process_creation"}

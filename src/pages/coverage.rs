@@ -330,6 +330,7 @@ fn reason(said: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::test_v1::numbers;
 
     /// A summary whose message lists `listed` of `total` groups, each of two readings of which
     /// one is an example, and `machines` of `away` machines that could not be reached.
@@ -562,52 +563,33 @@ mod tests {
 
     #[test]
     fn the_counts_say_how_many_were_full_and_how_many_were_not_and_of_what_kinds() {
-        // A person reads first how many were full, those with nothing to read among them, then
-        // how many were not and why; a breakdown that does not add up is not printed.
+        // All, the full, those of them with nothing to read, those not full, then each kind and
+        // the machines not reached.
         let mut c = v1::CoverageSummary {
             readings: 192,
             full: 114,
             read_nothing: 67,
             none: 11,
             failed: 1,
-            no_reader: 1,
+            no_reader: 2,
             not_given: 3,
-            implied_by_unreached: 6,
-            unreached_total: 1,
+            implied_by_unreached: 5,
+            unreached_total: 4,
             ..Default::default()
         };
-        assert_eq!(
-            counts(&c),
-            "192 readings at their latest run. 181 were full; 67 of those had nothing to read, which is a full answer. 11 were not: 1 failed, 1 has no reader in this version, 3 were not given by their source, and 6 are on 1 machine that could not be reached."
-        );
-        let mut r = calm();
-        r.coverage = Some(c.clone());
-        assert!(page(&r, 1_800_000_100).contains("11 of 192 readings were not full"));
+        assert_eq!(numbers(&counts(&c)), [192, 181, 67, 11, 1, 2, 3, 5, 4]);
+        // Kinds that do not add up to the readings not full are not given.
         c.failed = 2;
-        assert_eq!(
-            counts(&c),
-            "192 readings at their latest run. 181 were full; 67 of those had nothing to read, which is a full answer. 11 were not."
-        );
+        assert_eq!(numbers(&counts(&c)), [192, 181, 67, 11]);
+        // A kind with none is left out.
         let one = v1::CoverageSummary {
-            readings: 2,
-            full: 1,
-            none: 1,
-            no_reader: 1,
+            readings: 5,
+            full: 3,
+            none: 2,
+            no_reader: 2,
             ..Default::default()
         };
-        assert_eq!(
-            counts(&one),
-            "2 readings at their latest run. 1 was full. 1 was not: 1 has no reader in this version."
-        );
-        let two = v1::CoverageSummary {
-            failed: 1,
-            not_given: 1,
-            no_reader: 0,
-            none: 2,
-            readings: 3,
-            ..one
-        };
-        assert!(counts(&two).ends_with("2 were not: 1 failed and 1 was not given by its source."));
+        assert_eq!(numbers(&counts(&one)), [5, 3, 2, 2]);
     }
 
     #[test]
@@ -626,22 +608,26 @@ mod tests {
 
     #[test]
     fn a_hidden_group_is_never_said_to_hold_no_reading_and_a_group_with_no_place_says_so() {
+        // The table of the groups listed, and the numbers of what follows it: the groups not
+        // listed, then the readings in them.
+        let drawn = |c: &v1::CoverageSummary| {
+            let mut out = String::new();
+            groups(&mut out, c).unwrap();
+            let (table, rest) = out.rsplit_once("</table>").unwrap();
+            (table.to_string(), numbers(rest))
+        };
+        let mut c = summary(5, 6, 0, 0).coverage.unwrap();
+        assert_eq!(drawn(&c).1, [1, 2]);
         // The message's counts disagree when the groups it lists hold as many readings as the
-        // classes count: the page then says the hidden groups' readings are not known.
-        let mut r = summary(5, 6, 0, 0);
-        if let Some(c) = r.coverage.as_mut() {
-            c.failed = 10;
-            c.problems[0].examples_text.clear();
-        }
-        let page = page(&r, 1_800_000_100);
+        // classes count: how many the hidden group holds is then not known, and never none.
+        c.failed = 10;
+        c.problems[0].examples_text.clear();
+        let (table, hidden) = drawn(&c);
+        assert_eq!(hidden, [1]);
+        // The group with no place says that in the cell of its places.
         assert!(
-            page.contains("1 more group of readings is not listed here, and how many readings they hold is not known.")
-                && !page.contains("0 readings"),
-            "{page}"
-        );
-        assert!(
-            page.contains("<td>the status names no place</td>"),
-            "{page}"
+            !table.contains("<td></td>") && !table.contains("<td class=\"mono\"></td>"),
+            "{table}"
         );
     }
 

@@ -2,7 +2,7 @@ title: "Disown Execution via Shell Command from Volume Mount"
 id: "511bd55d-f845-45da-8b35-7dd9a40fa7b2"
 status: "test"
 description: "Detects when disown is executed by a shell command with the responsible process having been executed from a volume\nmount. The use of the disown binary on macOS is in itself an anomaly and something that almost never occurs but when\npaired with being executed via a shell command from a volume mounted binary indicates malicious activity. Disown\noriginates from unix and allows one to remove any and all jobs from the current shell. A threat actor may do this in\norder to ensure there are no current jobs executing or that may execute that could prevent their actions from completing\nor cause them to be noticed."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_disown_execution_via_shell_command_from_volume_mount.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_disown_execution_via_shell_command_from_volume_mount.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.004"]
 logsource: {"product": "macos", "category": "process_creation"}

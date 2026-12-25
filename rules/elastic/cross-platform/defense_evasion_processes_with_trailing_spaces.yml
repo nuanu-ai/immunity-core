@@ -2,7 +2,7 @@ title: "Processes with Trailing Spaces"
 id: "0c093569-dff9-42b6-87b1-0242d9f7d9b4"
 status: "test"
 description: "Identify instances where adversaries include trailing space characters to mimic regular files, disguising their activity\nto evade default file handling mechanisms."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_processes_with_trailing_spaces.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/defense_evasion_processes_with_trailing_spaces.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2023-08-24"

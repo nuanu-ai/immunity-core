@@ -2,11 +2,11 @@ title: "Suspicious CronTab Creation or Modification"
 id: "530178da-92ea-43ce-94c2-8877a826783d"
 status: "test"
 description: "Identifies attempts to create or modify a crontab via a process that is not crontab (i.e python, osascript, etc.). This\nactivity should not be highly prevalent and could indicate the use of cron as a persistence mechanism by a threat actor."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_crontab_creation.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/persistence_crontab_creation.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2022-04-25"
-modified: "2026-09-18"
+modified: "2026-12-11"
 tags: ["attack.t1053.003"]
 logsource: {"product": "macos", "category": "file_event"}
 detection:

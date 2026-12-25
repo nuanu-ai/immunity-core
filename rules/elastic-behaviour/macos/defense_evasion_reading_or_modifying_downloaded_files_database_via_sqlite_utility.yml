@@ -2,7 +2,7 @@ title: "Reading or Modifying Downloaded Files Database via SQLite Utility"
 id: "b8fb52cd-5f06-4519-921d-bd1b363dc01b"
 status: "test"
 description: "Identifies the sqlite3 utility being used to search or manipulate the database containing metadata on downloaded files.\nAttackers may configure their malware to check the downloaded files database and determine the URL that their malware\nwas downloaded from in order to track their infections during a campaign."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_reading_or_modifying_downloaded_files_database_via_sqlite_utility.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_reading_or_modifying_downloaded_files_database_via_sqlite_utility.toml"]
 license: "Elastic License v2"
 tags: []
 logsource: {"product": "macos", "category": "process_creation"}

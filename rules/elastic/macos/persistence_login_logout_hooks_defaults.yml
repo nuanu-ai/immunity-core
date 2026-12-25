@@ -2,11 +2,11 @@ title: "Persistence via Login or Logout Hook"
 id: "5d0265bf-dea9-41a9-92ad-48a8dcd05080"
 status: "test"
 description: "Identifies use of the Defaults command to install a login or logoff hook in MacOS. An adversary may abuse this\ncapability to establish persistence in an environment by inserting code to be executed at login or logout."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_login_logout_hooks_defaults.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/persistence_login_logout_hooks_defaults.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2020-12-07"
-modified: "2026-09-18"
+modified: "2026-12-11"
 tags: ["attack.t1037.002"]
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -17,4 +17,4 @@ detection:
   s5: {"process.args|exists": true}
   condition: "(s1 and s2 and s3 and (s5 and not s4))"
 level: "medium"
-elastic: {"rule_id": "5d0265bf-dea9-41a9-92ad-48a8dcd05080", "severity": "medium", "risk_score": 47, "query_sha256": "8428ec4cfbd2abf078244d2e3d649ce8295a3befd151a2e1a3c85400257b90df", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.args"], "folded_fields": []}
+elastic: {"rule_id": "5d0265bf-dea9-41a9-92ad-48a8dcd05080", "severity": "medium", "risk_score": 47, "query_sha256": "db8f19952c6872a5079690dda689ce3fed3653cbdb150dab4b0ed3f41317da22", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.args"], "folded_fields": []}

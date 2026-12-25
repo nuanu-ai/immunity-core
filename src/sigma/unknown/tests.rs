@@ -809,7 +809,7 @@ fn every_shipped_rule_that_reads_the_parent_s_arguments_is_marked_so_and_no_othe
     }
     assert_eq!(
         read,
-        BTreeMap::from([("elastic", 12), ("elastic-behaviour", 7)])
+        BTreeMap::from([("elastic", 13), ("elastic-behaviour", 8)])
     );
     assert_eq!(
         marked(&touch_rule()).into_values().collect::<Vec<_>>(),
@@ -858,7 +858,7 @@ fn every_shipped_rule_that_reads_the_effective_parent_is_marked_so_and_no_other(
     }
     assert_eq!(
         read,
-        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 25)])
+        BTreeMap::from([("elastic", 9), ("elastic-behaviour", 25)])
     );
 }
 
@@ -964,7 +964,7 @@ fn every_shipped_rule_that_reads_the_effective_parent_reads_it_only_to_exclude()
     }
     assert_eq!(
         read,
-        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 25)])
+        BTreeMap::from([("elastic", 9), ("elastic-behaviour", 25)])
     );
 }
 

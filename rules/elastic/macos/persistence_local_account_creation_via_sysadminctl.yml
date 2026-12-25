@@ -1,0 +1,19 @@
+title: "Local Account Creation via Sysadminctl"
+id: "b8ab618d-3f6b-49c1-a646-88bb6364a213"
+status: "test"
+description: "Identifies the creation of a local user account via the sysadminctl utility on macOS. Adversaries may create a local\naccount to maintain persistence on a compromised host. When the -admin flag is specified, the new account is added to\nthe admin group, which also constitutes privilege escalation; account creation without -admin is persistence only."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/persistence_local_account_creation_via_sysadminctl.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-11-16"
+modified: "2026-11-16"
+tags: ["attack.t1098.007", "attack.t1136.001"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["sysadminctl"]}
+  s2: {"process.args|contains": ["\u0000-addUser\u0000"]}
+  s3: {"process.Ext.effective_parent.executable|cased": ["/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon", "/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfManagementService.app/Contents/MacOS/JamfManagementService", "/usr/local/jamf/bin/jamf", "/opt/jc/bin/jumpcloud-agent", "/Library/Addigy/go-agent", "/Library/Addigy/auditor", "/Library/Intune/Microsoft Intune Agent.app/Contents/MacOS/IntuneMdmDaemon", "/Library/Application Support/Mosyle/MosyleMDM.app/Contents/MacOS/MosyleMDM", "/Library/Kandji/Kandji Agent.app/Contents/Helpers/Kandji Library Manager.app/Contents/MacOS/kandji-library-manager", "/Library/Iru/Iru Agent.app/Contents/Helpers/Iru Library Manager.app/Contents/MacOS/kandji-library-manager", "/usr/local/sbin/FileWave.app/Contents/MacOS/fwcld", "/Applications/NinjaRMMAgent/programfiles/ninjarmm-macagent", "/Library/Tanium/TaniumClient/TaniumClient", "/Library/PrivilegedHelperTools/com.jigsaw24.Elevate24Helper.app/Contents/MacOS/com.jigsaw24.Elevate24Helper"]}
+  s4: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(s1 and s2 and (s4 and not s3))"
+level: "medium"
+elastic: {"rule_id": "b8ab618d-3f6b-49c1-a646-88bb6364a213", "severity": "medium", "risk_score": 47, "query_sha256": "b33712fa052463c408dd505c0e04fdafd579241217d590f190bed223536f4dce", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable"], "folded_fields": []}

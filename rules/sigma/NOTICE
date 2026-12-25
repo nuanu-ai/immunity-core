@@ -1,6 +1,6 @@
-Sigma rules for macOS, copied unchanged on 12 November 2026 from the SigmaHQ rule set,
-https://github.com/SigmaHQ/sigma, at commit d7c9da10c170a6988d68ebdf2c9f7bd8782b7c55 of
-10 November 2026. Every rule whose logsource names `product: macos` in `rules/`,
+Sigma rules for macOS, copied unchanged on 25 December 2026 from the SigmaHQ rule set,
+https://github.com/SigmaHQ/sigma, at commit 7e5653f48a85fd2e12f79f2ead7451776e49dce0 of
+22 December 2026. Every rule whose logsource names `product: macos` in `rules/`,
 `rules-emerging-threats/` and `rules-threat-hunting/` is here, at the path it has in that
 repository. Each file is byte-for-byte as published; none is modified. `SHA256SUMS` holds the
 sha256 of every file, and a test fails when a file differs from it. They are compiled

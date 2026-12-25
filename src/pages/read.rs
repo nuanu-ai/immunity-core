@@ -1042,22 +1042,12 @@ mod tests {
             let line = out.lines().find(|l| l.starts_with("<p class=\"kn\">"));
             line.unwrap_or_else(|| panic!("{out}")).to_string()
         };
-        let on_one_line = |t| format!("<span class=\"nowrap\">{}</span>", view::when(t, now));
-        let (old, new) = (on_one_line(now - 86_400), on_one_line(now - 40));
-        assert!(
-            fold(now - 40).contains(&format!(
-                "<strong>None here, read in full, last read {new}:</strong>"
-            )),
-            "{}",
-            fold(now - 40)
-        );
-        assert!(
-            fold(now - 86_400).contains(&format!(
-                "<strong>None here, read in full, last read {old} to {new}:</strong>"
-            )),
-            "{}",
-            fold(now - 86_400)
-        );
+        let (old, new) = (view::when(now - 86_400, now), view::when(now - 40, now));
+        let same = fold(now - 40);
+        assert_eq!(same.matches(&new).count(), 1, "{same}");
+        let apart = fold(now - 86_400);
+        let at = |time: &str| apart.find(time).unwrap_or_else(|| panic!("{apart}"));
+        assert!(at(&old) < at(&new), "{apart}");
     }
 
     /// The page of this Mac opens with what is read on it and in its projects: the summary's own

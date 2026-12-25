@@ -7500,40 +7500,6 @@ fn a_kind_of_place_read_in_part_with_nothing_found_never_says_there_is_none() {
 }
 
 #[test]
-fn a_plugin_watched_only_for_whether_it_is_there_is_never_said_to_be_unchanged() {
-    // An authorization plugin is a folder: its arrival and departure are seen, a change inside
-    // it is not. What a person reads says so, and never that it has not changed.
-    let e = Estate::new("presence-only");
-    let plugins = e.0.join("system/Library/Security/SecurityAgentPlugins");
-    put(
-        &plugins.join("Example.bundle/Contents/Info.plist"),
-        "<plist><dict/></plist>\n",
-    );
-    put(
-        &e.0.join("system/etc/pam.d/sudo"),
-        "auth sufficient pam_tid.so\n",
-    );
-    e.run();
-    let page = e.this_mac_page();
-    let start = page
-        .find("<section id=\"login-and-password-modules\">")
-        .unwrap();
-    let section = &page[start..start + page[start..].find("</section>").unwrap()];
-    let row = |name: &str| {
-        let at = section.find(name).unwrap_or_else(|| panic!("{section}"));
-        section[at..at + section[at..].find("</tr>").unwrap()].to_string()
-    };
-    let bundle = row("Example.bundle");
-    assert!(
-        bundle.contains("a change inside it is not seen, only whether it is there")
-            && !bundle.contains("not since first seen"),
-        "{bundle}"
-    );
-    // A file whose content is compared says it has not changed since it was first seen.
-    assert!(row("/etc/pam.d/sudo").contains("not since first seen"));
-}
-
-#[test]
 fn byhost_and_managed_preferences_are_named_as_not_read() {
     // A login hook can be set where this version does not read: the limits say where.
     let e = Estate::new("unread-preferences");

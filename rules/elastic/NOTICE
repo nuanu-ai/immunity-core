@@ -1,18 +1,18 @@
 Detection rules for macOS from Elastic's rule set, https://github.com/elastic/detection-rules,
-at commit 032ac5ecb0b4035a12b03dd25164e2fbcfae9fad, translated into Sigma.
+at commit ac02ecf0d4129ee9aacb4d547982ae06c8d5435a of 23 December 2026, translated into Sigma.
 
-Of the 185 rules there that apply to macOS, 96 are here as Sigma files, at the path their
+Of the 196 rules there that apply to macOS, 100 are here as Sigma files, at the path their
 upstream rule has under that repository's `rules/` folder (`macos/` or `cross-platform/`),
-with `.yml` for `.toml`: 89 rules of one event and 7 sequences. Each file is a mechanical translation of the upstream rule it names,
-and is not the upstream file. Its `references` link to the upstream file at that commit, and
-its `elastic` block gives the upstream rule's `rule_id`, severity and risk score, the sha256 of
+with `.yml` for `.toml`: 93 rules of one event and 7 sequences. Each file is a mechanical translation of the upstream rule it names,
+and is not the upstream file. Its `references` link to the upstream file at that commit (of
+a rule kept from an earlier commit, at that earlier one), and its `elastic` block gives the upstream rule's `rule_id`, severity and risk score, the sha256 of
 its query, the kinds of event it is evaluated over, what the translation left out of it, and
 the fields it negates that may be absent. A rule written in EQL is read with Elastic's `eql`
-library, and one written in KQL, of the type `query`, with Elastic's KQL library; 93 of the
+library, and one written in KQL, of the type `query`, with Elastic's KQL library; 97 of the
 files come from EQL and 3 from KQL. The translator is kept outside this
 repository. Its case-folded field keys use the core’s current prefix, `immunity.folded.`; only
-that prefix was substituted after translation. `SHA256SUMS` holds the sha256 of each shipped file
-and of `not-taken.tsv`, and a test fails when a file differs from it. Immunity Core reads a file of
+that prefix was substituted after translation. `SHA256SUMS` holds the sha256 of each shipped file,
+of `not-taken.tsv` and of `kept.tsv`, and a test fails when a file differs from it. Immunity Core reads a file of
 this set only in the shape the translator writes, with the record's `severity` equal to the
 rule's `level`.
 
@@ -25,23 +25,30 @@ Suspicious File Creation via Pkg Install Script, is evaluated in part: an altern
 step 2 reads `file.Ext.header_bytes`, which the log does not give, and never matches.
 
 Each translation was checked against a reference that follows Elasticsearch's documented
-meaning of the upstream query, on 66,801 invented events evaluated by `sigma-rust` 0.7.0, the
+meaning of the upstream query, on 71,416 invented events evaluated by `sigma-rust` 0.7.0, the
 evaluator this program uses, over events built as this program builds them. They disagreed on
-none. For a rule written in KQL, the reference is the KQL library's own evaluator. The 7 sequences were checked against a reference that follows Elasticsearch's documented
+none. The rule kept from an earlier commit was checked the same way at that commit. For a rule written in KQL, the reference is the KQL library's own evaluator. The 7 sequences were checked against a reference that follows Elasticsearch's documented
 matching of a sequence (the newest partial match of a step for each key, `maxspan` from the
 first event, a partial match used once), on 98 invented streams of events run through this
 program's own matcher. They agreed on every stream.
 
-The 28 rules, and the steps of 3 sequences, whose `null_sensitive` list is not empty negate a field that an event may lack:
+The 36 rules, and the steps of 3 sequences, whose `null_sensitive` list is not empty negate a field that an event may lack:
 `process.args`, `process.parent.executable`, `process.parent.name`, `process.parent.args`,
 `process.parent.command_line`, `process.working_directory`, `user.id`,
-`process.Ext.effective_parent.executable`, `process.code_signature.signing_id` or
-`process.code_signature.trusted`. Their translation rests on an
+`process.Ext.effective_parent.executable`, `process.code_signature.signing_id`,
+`process.code_signature.trusted` or `process.parent.code_signature.trusted`. Their translation rests on an
 assumption about how Elasticsearch treats a missing field: that a comparison with a field the
 event does not have is neither true nor false, so its negation does not hold either. The
 translation asks for the field to be present wherever it is negated.
 
-`not-taken.tsv` lists the other 89 rules, each with its upstream path, rule id, name,
+`kept.tsv` lists the rules kept from an earlier commit than the set's, each with its rule id, that
+commit and the reason. Their files are those translated and shipped at that commit, unchanged.
+
+Kept from an earlier commit:
+- Potential Reverse Shell Activity via Terminal (`a1a0375f-22c2-48c0-81a4-7c2d11cc6856`), as at 032ac5ecb0b4035a12b03dd25164e2fbcfae9fad:
+  its publisher rewrote it in ES|QL, which the core does not evaluate.
+
+`not-taken.tsv` lists the other 96 rules, each with its upstream path, rule id, name,
 severity, the reason it was not taken and the translation's detail: `sequence` (a sequence a step
 of which cannot be evaluated here, with what stops each such step in the detail), `not_eql` (it is written in ES|QL, or in KQL as a rule of the type `new_terms` or
 `threshold`), `needs_events` (it is about events
@@ -49,8 +56,10 @@ this program does not record), `needs_fields` (a part it cannot do without reads
 events do not give), `backslash_in_wildcard` (a pattern holds a backslash among wildcards,
 whose meaning in Elasticsearch is not documented), `regex` (a part it cannot do without is a
 regular expression in EQL's syntax, which is not translated), `spans_kinds` (it is about program
-starts and file events at once) and `unsupported` (a rule written in KQL whose value the KQL
-library's converter takes otherwise than its evaluator does, `kql_departs` in the detail).
+starts and file events at once) and `unsupported` (a rule written in KQL: one whose value
+the KQL library's converter takes otherwise than its evaluator does, `kql_departs` in the detail, or
+one that negates a field the log does not always give and can match without it, where the
+translation would ask for the field, `kql_absent`).
 
 The files are compiled into the program and evaluated by it. Nothing fetches rules at run
 time.
@@ -58,6 +67,6 @@ time.
 The upstream rules are licensed under the Elastic License 2.0, as each file's `license` field
 says ("Elastic License v2"). Its text is at https://www.elastic.co/licensing/elastic-license
 and in the repository's `LICENSE.txt` at that commit,
-https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/LICENSE.txt.
+https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/LICENSE.txt.
 Each file names its authors in its `author` field, as the upstream rule does, and a message the
 program makes from a match with a rule carries that rule's authors.

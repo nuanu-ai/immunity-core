@@ -2,7 +2,7 @@ title: "Untrusted or Unsigned binary Execution via Osascript"
 id: "8d320f09-1887-4390-905b-6cad0df36653"
 status: "test"
 description: "Detects when Osascript is used to execute an unsigned or untrusted binary. This is highly un-common and has been\nobserved in several malware campaigns in order to execute second-stage payloads."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_untrusted_or_unsigned_binary_execution_via_osascript.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_untrusted_or_unsigned_binary_execution_via_osascript.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.002"]
 logsource: {"product": "macos", "category": "process_creation"}

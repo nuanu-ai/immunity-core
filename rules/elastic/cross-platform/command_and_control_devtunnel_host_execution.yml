@@ -1,0 +1,20 @@
+title: "Attempt to Establish Microsoft Dev Tunnel"
+id: "66e69fb6-878b-4659-8d17-723abbadad70"
+status: "test"
+description: "Detects the Microsoft devtunnel command line client started with the host or connect subcommand, which exposes a\nlocal port through, or connects to, a tunnel relayed by Microsoft Dev Tunnels infrastructure. The client is signed by\nMicrosoft and its traffic goes to trusted Microsoft domains, which makes it a Living-Off-The-Land vector for command\nand control and for exposing internal services."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/command_and_control_devtunnel_host_execution.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-11-23"
+modified: "2026-11-23"
+tags: ["attack.t1102.002", "attack.t1572"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["devtunnel", "devtunnel.exe"]}
+  s2: {"process.args|contains": ["\u0000host\u0000", "\u0000connect\u0000"]}
+  s3: {"process.args|contains": ["\u0000create\u0000", "\u0000delete\u0000", "\u0000list\u0000", "\u0000show\u0000", "\u0000update\u0000", "\u0000token\u0000", "\u0000access\u0000", "\u0000port\u0000", "\u0000user\u0000"]}
+  s4: {"process.args|exists": true}
+  condition: "(s1 and s2 and (s4 and not s3))"
+level: "medium"
+elastic: {"rule_id": "66e69fb6-878b-4659-8d17-723abbadad70", "severity": "medium", "risk_score": 47, "query_sha256": "591568987ffcc2285b3efe1aed8bcc260acc44a6691885a2246cf8e10f77e0d6", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.pe.original_file_name"], "also_asks_events": ["start"], "null_sensitive": ["process.args"], "folded_fields": []}
+falsepositives: ["    Developers use Microsoft Dev Tunnels to share a local web application or API during development and testing.\n    Verify the user, the parent process and the exposed port before adding exceptions.\n    "]

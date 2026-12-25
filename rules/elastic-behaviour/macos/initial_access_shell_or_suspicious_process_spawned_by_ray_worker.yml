@@ -1,0 +1,21 @@
+title: "Shell or Suspicious Process Spawned by Ray Worker"
+id: "ef2c037d-2fc9-4fdd-820b-9153533e50de"
+status: "test"
+description: "Identifies a Ray worker (ray/_private/workers/default_worker.py) spawning a shell, an inline Python command (python -c /\npython3 -c), or a discovery or download utility. Ray runs job entrypoints from that worker through a shell, so a Python\nreverse shell shows up as sh -c or bash -c whose command line contains python -c and the program it starts, such as\n/bin/sh -i. On an exposed cluster this is exploitation of the public-facing Ray jobs API (CVE-2023-48022). Ray commonly\nhosts LLM training, fine-tuning, and serving, so this can be an attack on that infrastructure: theft of model weights,\ndatasets, or API and cloud tokens, tampering with a served model, or use of the GPUs for cryptomining."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/initial_access_shell_or_suspicious_process_spawned_by_ray_worker.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1033", "attack.t1059.001", "attack.t1059.003", "attack.t1059.004", "attack.t1059.006", "attack.t1082", "attack.t1105", "attack.t1190"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.name": ["python*"]}
+  s2: {"process.parent.command_line": ["*/ray/_private/workers/default_worker.py*"]}
+  s3: {"process.name": ["cmd.exe", "powershell.exe", "pwsh.exe", "bash", "bash.exe", "sh", "zsh", "dash", "tcsh", "csh", "ksh", "fish", "mksh", "busybox", "curl", "curl.exe", "wget", "wget.exe", "whoami", "whoami.exe", "id", "uname", "hostname", "hostname.exe", "nc", "ncat", "netcat", "netcat.openbsd", "netcat.traditional", "nc.openbsd", "nc.traditional", "socat", "openssl"]}
+  s4: {"process.name": ["python*"]}
+  s5: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s6: {"process.command_line|cased": ["uname -p", "/bin/sh /sbin/ldconfig -p"]}
+  s7: {"process.executable|cased": ["/usr/bin/dash"]}
+  s8: {"process.command_line|cased": ["/bin/sh -c cat /sys/module/amdgpu/initstate |grep live"]}
+  s9: {"process.parent.command_line|cased": ["*/ray/_private/workers/default_worker.py --node-ip-address=* --node-manager-port=* --object-store-name=* --raylet-name=*"]}
+  s10: {"process.parent.command_line|exists": true}
+  condition: "(s1 and s2 and (s3 or (s4 and s5)) and (not s6 and (not s7 or not s8 or (s10 and not s9))))"
+elastic: {"rule_id": "ef2c037d-2fc9-4fdd-820b-9153533e50de", "severity": null, "risk_score": null, "query_sha256": "a4a4db81e860986632f64b25218adcced98141fe53670419a0fd566afde49c5b", "kinds": ["start"], "in_part_missing_fields": ["backslash_in_wildcard process.parent.command_line: *\\ray\\_private\\workers\\default_worker.py*"], "also_asks_events": ["start"], "null_sensitive": ["process.parent.command_line"], "folded_fields": [], "version": "1.0.2", "actions_ignored": ["kill_process process.entity_id"], "elastic_also_evaluates_on": []}
