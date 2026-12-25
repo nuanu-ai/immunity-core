@@ -1301,9 +1301,19 @@ fn a_match_says_which_finding_it_went_to_as_the_core_recorded_it_with_the_person
         .unwrap()
         .as_secs() as i64;
     let t1 = format!("{}.000001Z", common::utc_iso(secs));
+    // The program responsible for it is known, itself, so its finding can be expected.
+    let known = |seq: u64| {
+        let version = 9_400 + seq;
+        start(seq, &t1, "/bin/sh", "/bin/dd", &DD).replace(
+            r#""audit_token":{"pid":402,"euid":501}"#,
+            &format!(
+                r#""audit_token":{{"pid":402,"euid":501,"pidversion":{version}}},"responsible_audit_token":{{"pid":402,"pidversion":{version}}}"#
+            ),
+        )
+    };
     dir.append(
         H00,
-        &(start(1, &t1, "/bin/sh", "/bin/dd", &DD)
+        &(known(1)
             + &start(
                 2,
                 &t1,
@@ -1406,7 +1416,7 @@ fn a_match_says_which_finding_it_went_to_as_the_core_recorded_it_with_the_person
     // The person marks it expected; a repeat goes to the same finding, and both matches say
     // it was answered.
     dir.report(&["finding", &first, "expected", "--reason", "invented"]);
-    dir.append(H00, &start(3, &now_time(), "/bin/sh", "/bin/dd", &DD));
+    dir.append(H00, &known(3));
     dir.run();
     let m = dir.matches(&[]);
     assert_eq!(
@@ -1421,7 +1431,7 @@ fn a_match_says_which_finding_it_went_to_as_the_core_recorded_it_with_the_person
     // The person closes it; a later start raises a new finding. Each match names the finding
     // it went to, the closed one too, whatever the times the findings were last seen.
     dir.report(&["finding", &first, "seen"]);
-    dir.append(H00, &start(4, &now_time(), "/bin/sh", "/bin/dd", &DD));
+    dir.append(H00, &known(4));
     dir.run();
     let second = dir
         .findings_of(PADDING)

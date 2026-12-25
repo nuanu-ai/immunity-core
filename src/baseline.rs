@@ -33,6 +33,7 @@ use crate::unit::{Unit, under};
 use crate::{agent_folders, autorun, checkouts, store};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 
 // The tables are defined in `store/schema.rs` (`BASELINE`).
 
@@ -88,6 +89,30 @@ pub fn deepest_checkout<'a>(
         .filter_map(|c| c.strip_prefix(machine)?.strip_prefix('/'))
         .filter(|rel| under(path, rel))
         .max_by_key(|rel| rel.len())
+}
+
+/// The deepest checkout the store knows now on `machine` that holds `path`, as ids name its path:
+/// one that is gone holds nothing. Asked by the id of each folder that holds the path, so what it
+/// costs does not grow with the store.
+pub fn checkout_holding(
+    conn: &Connection,
+    machine: &str,
+    path: &str,
+) -> rusqlite::Result<Option<String>> {
+    let mut known = conn.prepare(
+        "SELECT 1 FROM assertion
+         WHERE subject = ?1 AND predicate = 'located_on' AND +layer = 'live'
+           AND +reader IN (?2, ?3)",
+    )?;
+    for folder in Path::new(path).ancestors().filter_map(Path::to_str) {
+        // Above the topmost folder of a path relative to the home folder is the home folder.
+        let rel = if folder.is_empty() { "." } else { folder };
+        let id = format!("checkout:{machine}/{rel}");
+        if known.exists(params![id, checkouts::READER, agent_folders::READER])? {
+            return Ok(Some(rel.to_string()));
+        }
+    }
+    Ok(None)
 }
 
 /// Every unit a row of this build of `kind` could name `name`, its public name: none when no

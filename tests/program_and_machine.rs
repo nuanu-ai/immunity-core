@@ -2133,6 +2133,47 @@ fn an_answer_never_holds_fewer_findings_than_the_store_has_about_the_place_asked
     assert_eq!(finding_ids(&projects), finding_ids(&project));
 }
 
+/// The same promise for a published rule's finding, which is about a program in a place: in a
+/// project, and in a folder no project held, one that became part of a project later included.
+#[test]
+fn a_rule_finding_about_a_program_under_the_folder_asked_is_in_the_answer() {
+    let e = Estate::new("rule-finding-inside");
+    e.checkout("dev/shop");
+    e.run();
+    let conn = rusqlite::Connection::open(e.store()).unwrap();
+    // As a check raises them.
+    for (id, about) in [
+        ("f-shop", "checkout:machine:mac/dev/shop"),
+        ("f-part", "file:machine:mac/dev/shop/part"),
+        ("f-loose", "file:machine:mac/dev/loose/part"),
+        ("f-other", "file:machine:mac/other"),
+    ] {
+        let about = format!("program:{about}//usr/bin/tar");
+        conn.execute(
+            "INSERT INTO entity (id, type) VALUES (?1, 'program')",
+            [&about],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO finding (id, rule, about, occurrence, state, first_seen_at,
+                                  first_seen_run, last_seen_at, last_seen_run)
+             VALUES (?1, 'sigma:invented', ?2, 1, 'open', 1, 'invented', 1, 'invented')",
+            [id, &about],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    for (asked, given) in [
+        ("~/dev/shop", &["f-part", "f-shop"][..]),
+        ("checkout:machine:mac/dev/shop", &["f-part", "f-shop"]),
+        ("~/dev", &["f-loose", "f-part", "f-shop"]),
+        ("~/dev/loose", &["f-loose"]),
+    ] {
+        let known = e.known("project", Some(asked));
+        assert_eq!(finding_ids(&known), given, "{asked}");
+    }
+}
+
 /// The promise of a file inside a program: one its reading does not compare, a settings file or
 /// compiled Python in a folder of code, is never answered with every reading full. It answers for
 /// the program with a reading made by rule that a single path inside is not judged on its own.
