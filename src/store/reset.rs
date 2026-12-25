@@ -199,14 +199,18 @@ fn is_replaceable(word: &str) -> bool {
 
 /// Step 1 (with `held = false`) and the re-check in step 2 (with `held = true`, under the folder
 /// lock). A readable store (including one migrated from a published older format) ends with
-/// `StoreReadable`. An absent main file with orphan `-wal`, `-shm` or `-journal` files beside it
-/// is accepted for any outcome `reset` takes, so an interrupted reset finishes when run again
-/// with the same command.
+/// `StoreReadable`; one refused as damaged is read whole for that, since a store with a damaged
+/// page opens and refuses only whoever reads that page (`whole`). An absent main file with orphan
+/// `-wal`, `-shm` or `-journal` files beside it is accepted for any outcome `reset` takes, so an
+/// interrupted reset finishes when run again with the same command.
 fn inspect(path: &Path, refused: &str, held: bool) -> Result<Outcome, Error> {
-    let read = if held {
-        super::read_held(path, &super::migrate::this())
-    } else {
-        super::read(path, |_| Ok(()))
+    let look = |conn: &rusqlite::Connection| match refused == Code::Damaged.literal() {
+        true => whole(conn),
+        false => Ok(()),
+    };
+    let read = match held {
+        true => super::read_held(path, look),
+        false => super::read(path, look),
     };
     match read {
         Ok(()) => Err(Error::StoreReadable),
@@ -231,6 +235,16 @@ fn inspect(path: &Path, refused: &str, held: bool) -> Result<Outcome, Error> {
                 Err(Error::Outcome(o))
             }
         }
+    }
+}
+
+/// Reads every page of the store with SQLite's own `integrity_check`: `damaged` with the first
+/// thing it found wrong, as a statement that met the page is.
+fn whole(conn: &rusqlite::Connection) -> super::Res<()> {
+    let said: String = conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+    match said == "ok" {
+        true => Ok(()),
+        false => Err(Outcome::with_cause(Code::Damaged, OutcomeCause::SqliteCorrupt, said).into()),
     }
 }
 

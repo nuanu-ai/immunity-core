@@ -59,7 +59,7 @@ CISA KEV is parsed with `serde_json` under its 8 MiB cap. Any input outside its 
 
 OSV archives are unpacked by `/usr/bin/bsdtar` (macOS) with an empty environment, empty stdin and stdout-only output, so archive content never becomes a path or a command:
 
-- Listing: 64 MiB cap, 30 s limit.
+- Listing: 64 MiB cap, stopped when it gives nothing for 120 s.
 - Records: 1 GiB total, 4 MiB per record, 120 s per wait.
 - Stderr: 64 KiB cap.
 - Entries: every entry must be top-level `<id>.json` matching the listing one for one. A record outside its fixed shape fails the whole reading; unknown fields are ignored.
@@ -222,7 +222,7 @@ An answer is per vulnerability and place, where a place is a scope and a kind.
 
 An incident report publishes indicators: file hashes, domains, IP addresses and URLs. Immunity Core reads an indicator list from a file supplied by the user or their agent. Text in the list is untrusted like any feed: nothing in it is visited, downloaded, run or printed raw.
 
-The list lives at `indicators.json` next to the store, or at the path given with `immunity run --indicators <file>`; no file there is not applicable. It must be a JSON array of `{"kind", "value", "note_text"}` objects with no other fields, under 8 MiB. Each `kind` is a STIX 2.1 object path: `file:hashes.'SHA-256'`, `domain-name:value`, `ipv4-addr:value` or `url:value`. A list outside this shape fails as a whole, and the previously read list stays in force.
+The list lives at `indicators.json` next to the store, or at the path given with `immunity run --indicators <file>`. A given path with no file is a misuse (exit 2). With none given and no `indicators.json`, a list is not applicable, and any check, one narrowed with `--checkouts-root` too, lets go of the one read before, one given by path included: nothing goes on being matched against it and no reading of it stands. It must be a JSON array of `{"kind", "value", "note_text"}` objects with no other fields, under 8 MiB. Each `kind` is a STIX 2.1 object path: `file:hashes.'SHA-256'`, `domain-name:value`, `ipv4-addr:value` or `url:value`. A list outside this shape fails as a whole, and the previously read list stays in force.
 
 ### What is matched
 

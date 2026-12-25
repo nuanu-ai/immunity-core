@@ -5214,7 +5214,44 @@ fn a_store_folder_that_cannot_be_made_is_named_in_the_error() {
     assert!(!out.status.success());
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let error = &v["errors"][0];
-    assert_eq!(error["code"], "run_failed", "{v:#}");
+    let told = |error: &serde_json::Value| {
+        ["code", "outcome", "cause", "recovery"].map(|f| error[f].as_str().unwrap().to_string())
+    };
+    let folder = [
+        "store_unreadable",
+        "folder",
+        "access_denied",
+        "restore_storage_access",
+    ];
+    assert_eq!(
+        (out.status.code(), told(error)),
+        (Some(3), folder.map(String::from))
+    );
+    // `immunity sample` makes the folder too, and tells the same failure the same way.
+    let sample = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        .env("HOME", &dir.0)
+        .args(["sample", "--json", "--store"])
+        .arg(&store)
+        .output()
+        .unwrap();
+    let sampled: serde_json::Value = serde_json::from_slice(&sample.stdout).unwrap();
+    assert_eq!(
+        (sample.status.code(), told(&sampled["errors"][0])),
+        (Some(3), folder.map(String::from))
+    );
+    // A folder that is there and cannot be written is the store's failure too.
+    let unwritable = dir.0.join("unwritable");
+    std::fs::create_dir_all(&unwritable).unwrap();
+    let _shut = common::Mode::with_restore(unwritable.clone(), 0o555, 0o755);
+    let shut = immunity_run(&dir.0, &unwritable.join("store.db"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    let refused: serde_json::Value = serde_json::from_slice(&shut.stdout).unwrap();
+    assert_eq!(
+        (shut.status.code(), refused["errors"][0]["outcome"].as_str()),
+        (Some(3), Some("not_writable"))
+    );
     // Under a long TMPDIR the folder's path takes the field past its cap, and it ends in "…".
     let detail = error["detail_text"].as_str().unwrap();
     let whole = detail.contains(&said);
@@ -5223,6 +5260,25 @@ fn a_store_folder_that_cannot_be_made_is_named_in_the_error() {
             .is_some_and(|i| said.starts_with(&d[i..]))
     });
     assert!(whole || cut, "{v:#}");
+}
+
+#[test]
+fn a_check_given_a_list_of_indicators_that_is_not_there_is_refused_before_it_starts() {
+    // Ended as usual, a mistyped path reads as "nothing on the list is on this Mac".
+    let dir = Dir::new("no-such-list");
+    let store = dir.store();
+    let out = immunity_run(&dir.0, &store)
+        .arg("--indicators")
+        .arg(dir.0.join("indicatrs.json"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (out.status.code(), v["errors"][0]["code"].as_str()),
+        (Some(2), Some("usage"))
+    );
+    assert!(!store.exists());
 }
 
 #[test]

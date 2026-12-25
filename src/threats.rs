@@ -165,8 +165,14 @@ const PROXY_REFUSED: Why =
 const REFUSED: Why = not_yours("the server, or something between, refused the download");
 const SERVER: Why = not_yours("the server answered with an error");
 const CUT: Why = not_yours("the connection was cut off");
-const NOT_DATA: Why = not_yours("what came back was not the data asked for");
+pub(crate) const NOT_DATA: Why = not_yours("what came back was not the data asked for");
 const OTHER: Why = not_yours("the download failed; what failed is listed with this");
+pub(crate) const NOT_UNPACKED: Why =
+    not_yours("this Mac could not unpack the download; what failed is listed with this");
+
+/// How a reason begins when the download came and this Mac failed to unpack it, whatever is in
+/// it. Whoever writes such a reason begins it with this, and `why` knows it by this alone.
+pub(crate) const UNPACKING: &str = "cannot unpack the download on this Mac: ";
 
 /// curl's exit codes, as curl(1) documents them under EXIT CODES, each with fixed words. A
 /// code not here is `OTHER`, with curl's own words beside it. 22 and 56 are read further.
@@ -195,8 +201,8 @@ const CURL_EXITS: [(u32, Why); 12] = [
 ];
 
 /// Why a download failed, read from the reason the program wrote for it: curl's exit code with
-/// what curl said; the HTTP status a server answered; this Mac failing to run curl or to keep
-/// what came; or, for anything else, a body that was not the data, one case whatever the source.
+/// what curl said; the HTTP status a server answered; this Mac failing to run curl, to keep what
+/// came or to unpack it; or, for anything else, a body that was not the data, one case whatever the source.
 pub fn why(reason: &str) -> Why {
     if let Some(rest) = reason.strip_prefix("curl failed, ") {
         // `curl_error` writes `curl failed, exit status: <code>: <what curl said>`.
@@ -228,6 +234,9 @@ pub fn why(reason: &str) -> Why {
     if let Some(code) = reason.strip_prefix("the server answered HTTP ") {
         return status(code);
     }
+    if reason.starts_with(UNPACKING) {
+        return NOT_UNPACKED;
+    }
     // This Mac could not run curl or keep what came: not an answer from anyone.
     if LOCAL.iter().any(|p| reason.starts_with(p)) {
         return OTHER;
@@ -236,10 +245,11 @@ pub fn why(reason: &str) -> Why {
 }
 
 /// How a reason begins when this Mac could not run curl or keep what came.
-const LOCAL: [&str; 5] = [
+const LOCAL: [&str; 6] = [
     "cannot run ",
     "curl did not finish",
     "cannot make ",
+    "cannot update ",
     "cannot read ",
     "could not be read",
 ];
@@ -658,6 +668,7 @@ mod tests {
             &REFUSED,
             &SERVER,
             &NOT_DATA,
+            &NOT_UNPACKED,
             &OTHER,
         ]);
         let yours: Vec<&str> = all.filter(|w| w.yours).map(|w| w.said).collect();
