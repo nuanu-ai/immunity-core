@@ -2,7 +2,7 @@ title: "ROT Encoded Python Script Execution, step 1"
 id: "2854b380-5da6-5ccc-9163-7c2c79727b57"
 status: "test"
 description: "Step 1 of the sequence ROT Encoded Python Script Execution."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_encoding_rot13_python_script.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/defense_evasion_encoding_rot13_python_script.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -18,7 +18,7 @@ title: "ROT Encoded Python Script Execution, step 2"
 id: "ccb93c63-007c-5940-a82a-79df3548e4ba"
 status: "test"
 description: "Step 2 of the sequence ROT Encoded Python Script Execution."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_encoding_rot13_python_script.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/defense_evasion_encoding_rot13_python_script.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "file_event"}
 detection:
@@ -32,7 +32,7 @@ title: "ROT Encoded Python Script Execution"
 id: "5ab49127-b1b3-46e6-8a38-9e8512a2a363"
 status: "test"
 description: "Identifies the execution of a Python script that uses the ROT cipher for letters substitution. Adversaries may\nuse this method to encode and obfuscate part of their malicious code in legit python packages."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_encoding_rot13_python_script.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/defense_evasion_encoding_rot13_python_script.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2024-09-17"

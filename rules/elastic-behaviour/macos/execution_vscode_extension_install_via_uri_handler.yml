@@ -2,7 +2,7 @@ title: "VScode Extension Install via URI Handler"
 id: "0832e2f1-cb90-4fb1-a484-5c98e3d06ec5"
 status: "test"
 description: "Detects when VScode attempts to retrieve a file via its URI handler in order to download, install and execute a VScode\nextension. An alternate method for installing extensions, not mentioned in the VSCode docs, is via the VSCode URI\nhandler. The vscode:// URI protocol handler is registered automatically when VSCode is installed. When opening a URL\nsuch as vscode://hellothere.test from a browser, a prompt will first be shown to open the URL in VSCode. After opening,\nthe URL argument vscode://hellothere.test will be sent to the registered command line \"Code.exe\" \"--open-url\" \"--\"\n\"vscode://hellothere.test\"."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_vscode_extension_install_via_uri_handler.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_vscode_extension_install_via_uri_handler.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.004", "attack.t1204.001"]
 logsource: {"product": "macos", "category": "process_creation"}

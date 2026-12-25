@@ -2,7 +2,7 @@ title: "Multi-Layered Deobfuscation via Unusual Parent, step 1"
 id: "30c045c4-e832-5c39-86d0-6d2df9f83aa9"
 status: "test"
 description: "Step 1 of the sequence Multi-Layered Deobfuscation via Unusual Parent."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_multi_layered_deobfuscation_via_unusual_parent.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_multi_layered_deobfuscation_via_unusual_parent.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -20,7 +20,7 @@ title: "Multi-Layered Deobfuscation via Unusual Parent, step 2"
 id: "6e737b3b-e7bf-5c5e-9a1d-4df6132c180e"
 status: "test"
 description: "Step 2 of the sequence Multi-Layered Deobfuscation via Unusual Parent."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_multi_layered_deobfuscation_via_unusual_parent.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_multi_layered_deobfuscation_via_unusual_parent.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -32,7 +32,7 @@ title: "Multi-Layered Deobfuscation via Unusual Parent"
 id: "0a9e507e-e2a7-4e35-8a7e-93a54dc167e3"
 status: "test"
 description: "Detects multiple base64/xxd deobfuscation processes spawned by scripting interpreters within 5 seconds. This pattern\nindicates multi-layered payload decoding commonly used by malware and scripted attacks."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_multi_layered_deobfuscation_via_unusual_parent.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_multi_layered_deobfuscation_via_unusual_parent.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1027", "attack.t1140"]
 correlation:

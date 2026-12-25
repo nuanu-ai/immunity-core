@@ -2,7 +2,7 @@ title: "Temporary Binary Execution via Osascript"
 id: "a75b6762-fc64-4c96-b3b8-48ed000d997b"
 status: "test"
 description: "Detects when a binary is executed from a temporary directory via osascript. Threat actors have been see leveraging\napplescript to automate post execution tasks, such as downloading and executing a binary from a temporary directory."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_temporary_binary_execution_via_osascript.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_temporary_binary_execution_via_osascript.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.002"]
 logsource: {"product": "macos", "category": "process_creation"}

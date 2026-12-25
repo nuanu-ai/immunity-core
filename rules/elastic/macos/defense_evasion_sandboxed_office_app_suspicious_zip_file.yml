@@ -2,11 +2,11 @@ title: "Potential Microsoft Office Sandbox Evasion"
 id: "d22a85c6-d2ad-4cc4-bf7b-54787473669a"
 status: "test"
 description: "Identifies the creation of a suspicious zip file prepended with special characters. Sandboxed Microsoft Office\napplications on macOS are allowed to write files that start with special characters, which can be combined with an\nAutoStart location to achieve sandbox evasion."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/defense_evasion_sandboxed_office_app_suspicious_zip_file.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/defense_evasion_sandboxed_office_app_suspicious_zip_file.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2021-01-11"
-modified: "2026-09-18"
+modified: "2026-12-11"
 tags: ["attack.t1036.005", "attack.t1497"]
 logsource: {"product": "macos", "category": "file_event"}
 detection:

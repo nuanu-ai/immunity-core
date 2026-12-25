@@ -2,7 +2,7 @@ title: "Potential Kerberos Attack via Bifrost"
 id: "fecebe4f-2d28-46e7-9bc1-71cdd8ecdd60"
 status: "test"
 description: "Identifies use of Bifrost, a known macOS Kerberos pentesting tool, which can be used to dump cached Kerberos tickets or\nattempt unauthorized authentication techniques such as pass-the-ticket/hash and kerberoasting."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/lateral_movement_potential_kerberos_attack_via_bifrost.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/lateral_movement_potential_kerberos_attack_via_bifrost.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1550.003", "attack.t1558.003"]
 logsource: {"product": "macos", "category": "process_creation"}
