@@ -169,20 +169,22 @@ const SHORT: usize = 80;
 
 /// `at` is the one place to look for the command instead of the usual ones.
 pub fn read(at: Option<&Path>, home: &Path) -> Found {
-    let cli = match at {
-        Some(at) => at.is_file().then(|| at.to_path_buf()),
+    let found = match at {
+        Some(at) => crate::tools::given(at),
         None => {
             let homes = crate::watched::homes(home);
-            let homes = [homes[0].as_path(), homes[1].as_path()];
-            let found = crate::tools::find(&installed(home), &homes);
+            let found = crate::tools::find(&installed(home), &[&homes[0], &homes[1]]);
             // Found nowhere else, it may be where it was not looked for.
             if let (None, Some(g)) = (&found.at, found.guarded.first()) {
                 return Found::Guarded(g.clone());
             }
-            found.at
+            found.told()
         }
     };
-    read_from(cli.as_deref(), processes)
+    match found {
+        Ok(cli) => read_from(cli.as_deref(), processes),
+        Err((why, errno)) => Found::Failed(why, errno),
+    }
 }
 
 /// What a person calls it.
@@ -645,6 +647,21 @@ exit 1";
         });
         assert!(matches!(found, Found::Absent(NOT_INSTALLED)));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_place_that_cannot_be_looked_at_is_a_failed_reading_and_never_not_installed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = folder("shut");
+        let shut = dir.join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        let cli = command(&shut, &format!("cat <<'END'\n{PEERS}\nEND"));
+        let mode = |m| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        let found = read(Some(&cli), &dir);
+        mode(0o755);
+        assert!(matches!(found, Found::Failed(_, Some(libc::EACCES))));
+        assert!(matches!(read(Some(&cli), &dir), Found::Read(_)));
     }
 
     #[test]

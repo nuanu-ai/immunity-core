@@ -63,7 +63,7 @@ use crate::unit::Unit;
 use rusqlite::{Connection, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -983,8 +983,9 @@ pub enum OnDisk {
     Checkout(PathBuf),
     /// The folder is gone, or no folder above it holds `.git`.
     Nothing,
-    /// The disk could not say, for want of permission, with the system's error number.
-    Unknown(Option<i32>),
+    /// The disk could not say, for want of permission, with the system's error number; and the
+    /// checkout found above the folder it could not say it of, which may be one of its own.
+    Unknown(Option<i32>, Option<PathBuf>),
     /// It leads into this folder macOS asks permission for, which was not entered.
     Guarded(PathBuf),
 }
@@ -1004,12 +1005,26 @@ pub fn checkout_of(folder: &str, home: &Path, homes: &[&Path]) -> OnDisk {
         crate::guarded::Real::At(real) => real,
         crate::guarded::Real::Guarded(g) => return OnDisk::Guarded(g),
         crate::guarded::Real::Failed(e) if gone(&e) => return OnDisk::Nothing,
-        crate::guarded::Real::Failed(e) => return OnDisk::Unknown(e.raw_os_error()),
+        crate::guarded::Real::Failed(e) => return OnDisk::Unknown(e.raw_os_error(), None),
     };
-    real.ancestors()
-        .take_while(|dir| *dir != home)
-        .find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
-        .map_or(OnDisk::Nothing, |dir| OnDisk::Checkout(dir.to_path_buf()))
+    let (mut found, mut untold) = (None, None);
+    for dir in real.ancestors().take_while(|dir| *dir != home) {
+        match still_there(dir) {
+            Ok(true) => {
+                found = Some(dir.to_path_buf());
+                break;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                untold.get_or_insert(e.raw_os_error());
+            }
+        }
+    }
+    match (untold, found) {
+        (Some(errno), found) => OnDisk::Unknown(errno, found),
+        (None, Some(found)) => OnDisk::Checkout(found),
+        (None, None) => OnDisk::Nothing,
+    }
 }
 
 /// Whether a checkout this reader holds is still there, or what the system said when the disk
@@ -1022,8 +1037,9 @@ pub fn still_there(path: &Path) -> std::io::Result<bool> {
     }
 }
 
+/// A folder on the way that is now a file holds nothing, as in the walk of the home folder.
 fn gone(e: &std::io::Error) -> bool {
-    e.kind() == ErrorKind::NotFound
+    crate::look::Absent::on_the_way(e).is_some()
 }
 
 #[cfg(test)]

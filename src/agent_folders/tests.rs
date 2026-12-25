@@ -1529,3 +1529,38 @@ fn a_session_file_shut_carries_the_systems_number_and_a_folder_that_is_a_link_no
     let said = [(shown(&file), Some(libc::EACCES)), (shown(&link), None)];
     assert_eq!(errno, said);
 }
+
+#[test]
+fn a_working_folder_or_a_folder_above_it_that_became_a_file_is_gone_and_one_shut_is_unknown() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Trial::new("became-a-file");
+    let home = t.file("home");
+    let homes = [home.as_path()];
+    let at = |rel: &str| {
+        let folder = t.file(rel);
+        checkout_of(folder.to_str().unwrap(), &home, &homes)
+    };
+    std::fs::create_dir_all(t.file("repo/.git")).unwrap();
+    std::fs::create_dir_all(t.file("repo/shut")).unwrap();
+    std::fs::create_dir_all(t.file("shut")).unwrap();
+    std::fs::write(t.file("app"), "a file\n").unwrap();
+    // The folder itself, and one above it.
+    for rel in ["app", "app/src"] {
+        assert_eq!(at(rel), OnDisk::Nothing, "{rel}");
+        assert!(!still_there(&t.file(rel)).unwrap(), "{rel}");
+    }
+    // Whether a folder that may not be searched is a checkout is not known, also inside another
+    // checkout, which is found all the same.
+    let mode = |rel: &str, m| {
+        std::fs::set_permissions(t.file(rel), std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    for rel in ["shut", "repo/shut"] {
+        mode(rel, 0o000);
+    }
+    let found = [at("shut"), at("repo/shut")];
+    for rel in ["shut", "repo/shut"] {
+        mode(rel, 0o755);
+    }
+    let unknown = |above| OnDisk::Unknown(Some(libc::EACCES), above);
+    assert_eq!(found, [unknown(None), unknown(Some(t.file("repo")))]);
+}

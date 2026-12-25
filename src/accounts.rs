@@ -16,7 +16,7 @@
 //! may share one, including the number 0. Whoever made the account chose its name. The name
 //! is a fact's subject and object and is never put into a sentence.
 //! An entry of the administrators' group by an identifier is the
-//! membership of the local account whose `GeneratedUID` it is; one no local account has, and a
+//! membership of every local account whose `GeneratedUID` it is; one no local account has, and a
 //! nested group, is an entry of its own (`entry`).
 //!
 //! The reading is whole or none. It is whole only when each answer is shown to be whole: all of
@@ -468,31 +468,31 @@ impl Seen {
             }
             fact(id, HIDDEN, yes(a.hidden), n);
         }
-        // An identifier of a local account is its membership; one of no local account, and a
-        // nested group, is an entry of its own.
-        let by_guid: BTreeMap<&str, &str> = (self.accounts.iter())
-            .filter_map(|a| Some((a.guid.as_deref()?, a.name.as_str())))
-            .collect();
-        let mut entries: Vec<(String, &str, &str)> = Vec::new();
-        for name in &self.membership {
-            entries.push((subject(machine, name), MEMBERSHIP, name));
-        }
-        for id in &self.members {
-            let of = match by_guid.get(id.as_str()) {
-                Some(name) => subject(machine, name),
-                None => entry(machine, id),
-            };
-            entries.push((of, MEMBERS, id));
-        }
-        for id in &self.nested {
-            entries.push((entry(machine, id), NESTED, id));
-        }
+        // An identifier is the membership of every local account that has it; one of no local
+        // account, and a nested group, is an entry of its own.
         let mut held = HashSet::new();
-        for (of, list, value) in entries {
-            let n = extract.add(&format!("admin\t{list}\t{}", field(value)));
+        let mut member = |of: String, list: &'static str, n: usize| {
             if held.insert((of.clone(), list)) {
                 fact(of, ADMINISTRATOR, list.to_string(), n);
             }
+        };
+        let mut line =
+            |list, value: &String| extract.add(&format!("admin\t{list}\t{}", field(value)));
+        for name in &self.membership {
+            member(subject(machine, name), MEMBERSHIP, line(MEMBERSHIP, name));
+        }
+        for id in &self.members {
+            let n = line(MEMBERS, id);
+            let mut of = (self.accounts.iter())
+                .filter(|a| a.guid.as_ref() == Some(id))
+                .peekable();
+            if of.peek().is_none() {
+                member(entry(machine, id), MEMBERS, n);
+            }
+            of.for_each(|a| member(subject(machine, &a.name), MEMBERS, n));
+        }
+        for id in &self.nested {
+            member(entry(machine, id), NESTED, line(NESTED, id));
         }
         // Root's sign-in values are kept only as digests, as a watched value is: a legacy hash
         // or a machine's own identifier never reaches the store, the raw input or the journal.

@@ -104,6 +104,34 @@ pub struct Found {
     pub failed: Vec<(PathBuf, String, Option<i32>)>,
 }
 
+/// Why a place could not be looked at, with the system's error number when it gave one.
+pub type NotLooked = (String, Option<i32>);
+
+fn not_looked(path: &Path, why: &str, errno: Option<i32>) -> NotLooked {
+    (format!("cannot look at {}: {why}", path.display()), errno)
+}
+
+impl Found {
+    /// The program, or `None` when every place it was looked for in has none. A place that could
+    /// not be looked at is no proof of that and fails the lookup, unless the program was found.
+    pub fn told(self) -> Result<Option<PathBuf>, NotLooked> {
+        match (self.at, self.failed.first()) {
+            (None, Some((path, why, errno))) => Err(not_looked(path, why, *errno)),
+            (at, _) => Ok(at),
+        }
+    }
+}
+
+/// The program at the one place a person gave: `None` when no regular file is there, and why
+/// when the place could not be looked at.
+pub fn given(path: &Path) -> Result<Option<PathBuf>, NotLooked> {
+    match std::fs::metadata(path) {
+        Ok(m) => Ok(m.is_file().then(|| path.to_path_buf())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(not_looked(path, &e.to_string(), e.raw_os_error())),
+    }
+}
+
 /// The first runnable program among `known`. A place that leads into a folder macOS asks
 /// permission for, whatever name leads there, is not looked into: it is named in `guarded`.
 /// A place that cannot be looked at for any reason other than `NotFound` is named in `failed`.
@@ -1117,6 +1145,24 @@ mod tests {
         assert_eq!(found.failed.len(), 1);
         assert_eq!(found.failed[0].0, locked.join("tool"));
         assert_eq!(found.failed[0].2, Some(libc::EACCES));
+        assert!(matches!(found.told(), Err((_, Some(libc::EACCES)))));
+    }
+
+    #[test]
+    fn a_program_found_after_a_place_that_could_not_be_looked_at_is_the_one_to_run() {
+        let dir = crate::common::Scratch::new("tools-found-after");
+        let (shut, tool) = (dir.join("shut/tool"), dir.join("bin/tool"));
+        file(&shut, 0o755);
+        file(&tool, 0o755);
+        let mode = |m| {
+            let of = std::fs::Permissions::from_mode(m);
+            std::fs::set_permissions(dir.join("shut"), of).unwrap();
+        };
+        mode(0o000);
+        let found = find(&[shut, tool.clone()], &[&dir]).told();
+        mode(0o755);
+        assert_eq!(found, Ok(Some(tool)));
+        assert_eq!(find(&[dir.join("none")], &[&dir]).told(), Ok(None));
     }
 
     #[test]
