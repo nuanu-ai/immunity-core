@@ -422,13 +422,7 @@ impl Watcher {
     /// is ready, which a watcher is only from then on.
     fn ready(self, mac: &Mac) -> Watcher {
         let w = self.started();
-        let lock = mac.root.join("store/watch.lock");
-        poll_until(WAIT, "the watcher never said it was ready", || {
-            std::fs::read_to_string(&lock)
-                .unwrap_or_default()
-                .contains("\nready")
-                .then_some(())
-        });
+        lock_file_says(mac, "ready");
         w
     }
 
@@ -545,6 +539,19 @@ impl Drop for Reap {
         // SAFETY: kill(2) on a process this test started.
         unsafe { libc::kill(self.0, libc::SIGKILL) };
     }
+}
+
+/// Waits until the watcher's lock file gives its state as `word`. It gives none, and so says
+/// nothing of places left unwatched, until the watcher has read every place and its evaluator
+/// has read the log to its end once, which comes in either order with the first `read` line.
+fn lock_file_says(mac: &Mac, word: &str) {
+    let lock = mac.root.join("store/watch.lock");
+    poll_until(WAIT, &format!("the watcher never said {word}"), || {
+        std::fs::read_to_string(&lock)
+            .unwrap_or_default()
+            .contains(&format!("\n{word}"))
+            .then_some(())
+    });
 }
 
 fn wait_for_orphan_to_exit(reap: Reap) {
@@ -1545,6 +1552,7 @@ fn a_place_left_unsubscribed_is_not_watched_live_until_a_later_subscription_take
     let mut w = mac.watch_with(&["--alive-every", "1"]);
     let watching = w.next("watching");
     w.next("read");
+    lock_file_says(&mac, "unwatched");
     let problems: Vec<_> = w.seen.iter().filter(|v| v["event"] == "problem").collect();
     assert!(!problems.is_empty());
     for p in &problems {
@@ -1608,7 +1616,7 @@ fn a_place_left_unsubscribed_is_not_watched_live_until_a_later_subscription_take
 #[test]
 fn a_subscription_that_leaves_no_place_unwatched_records_no_failure() {
     let mac = Mac::new("subscribed");
-    let _w = mac.watch().started();
+    let _w = mac.watch().ready(&mac);
     assert!(mac.rows("SELECT what FROM watcher_failed").is_empty());
     assert_eq!(mac.status()["watching"]["failed"], serde_json::json!([]));
 }
@@ -1627,8 +1635,17 @@ fn places_left_unwatched_are_the_watchers_own_word_whatever_store_is_put_in_plac
     let mut w = mac
         .watch_with(&["--alive-every", "1", "--events-every", "1"])
         .started();
-    let places = || (Value::from(false), vec![Value::from("places")]);
-    assert_eq!(failing(&mac), places());
+    // A swap takes the store's row away, and then the lock file's word is all there is.
+    lock_file_says(&mac, "unwatched");
+    // An evaluator slower than its period of a second here is a failure of its own beside this.
+    let says_so = |mac: &Mac| {
+        let (live, whats) = failing(mac);
+        assert!(
+            live == false && whats.contains(&"places".into()),
+            "{live} {whats:?}"
+        );
+    };
+    says_so(&mac);
     // A copy of the store without the row, renamed over it: there is a store at every moment.
     // Under the run lock, so no writer adds to the `-wal` the copy finds beside it, which the
     // old store's log, copied into its file, leaves empty.
@@ -1652,23 +1669,21 @@ fn places_left_unwatched_are_the_watchers_own_word_whatever_store_is_put_in_plac
     folder.unlock().unwrap();
     for _ in 0..2 {
         w.next("alive");
-        assert_eq!(failing(&mac), places());
+        says_so(&mac);
     }
     folder.lock().unwrap();
     swap(&mac);
     for _ in 0..2 {
         w.next("alive");
-        assert_eq!(failing(&mac), places());
+        says_so(&mac);
     }
     folder.unlock().unwrap();
-    let detail = |mac: &Mac| mac.status()["watching"]["failed"][0]["detail_text"].to_string();
-    for _ in 0..5 {
-        w.next("alive");
-        if detail(&mac).contains("etc/ssh") {
-            break;
-        }
-    }
-    assert!(detail(&mac).contains("etc/ssh"), "{}", detail(&mac));
+    poll_until(WAIT, "the new store never said which places", || {
+        let failed = mac.status()["watching"]["failed"].clone();
+        (failed.as_array().unwrap().iter())
+            .any(|f| f["what"] == "places" && f["detail_text"].to_string().contains("etc/ssh"))
+            .then_some(())
+    });
 }
 
 #[test]
@@ -1687,6 +1702,7 @@ fn a_place_left_unwatched_ends_at_the_next_look_after_its_cause_is_gone_though_t
     std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
     let _open = Mode(closed, 0o755);
     let mut w = mac.watch_with(&["--alive-every", "1"]).started();
+    lock_file_says(&mac, "unwatched");
     let problems = w.lines("problem").len();
     assert!(problems > 0);
     assert_eq!(failing(&mac), (false.into(), vec!["places".into()]));
@@ -1817,7 +1833,7 @@ fn a_look_that_leaves_nothing_takes_back_what_an_earlier_look_left_for_the_store
             "--alive-every",
             "1",
         ])
-        .started();
+        .ready(&mac);
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(&file).unwrap();
     let closed = Mode(file.clone(), 0o755);
