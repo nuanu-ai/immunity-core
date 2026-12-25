@@ -4,7 +4,7 @@ use crate::contract::v1::evidence::Body;
 use crate::{answer, common, covered, plist, status};
 
 /// A check of the machine `mac` that asks nothing outside the test's folders.
-fn args_at(store: PathBuf, home: PathBuf, system_root: PathBuf) -> Args {
+pub(in crate::check) fn args_at(store: PathBuf, home: PathBuf, system_root: PathBuf) -> Args {
     Args {
         store,
         machine: "mac".into(),
@@ -103,8 +103,8 @@ fn read_watched_counts_first_reads_and_reports_changed_only_for_existing_changed
         (rows, first_reads)
     };
 
-    // Run 1: closed `LaunchAgents` folder (unread first-read) and unreadable `.zshrc`
-    // (watched_as recorded, content unread).
+    // Run 1: closed `LaunchAgents` folder and unreadable `.zshrc` (watched_as recorded, content
+    // unread): neither was read, so neither is told as read.
     let zshrc = home.join(".zshrc");
     std::fs::write(&zshrc, "echo 1\n").unwrap();
     std::fs::set_permissions(&zshrc, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -112,11 +112,7 @@ fn read_watched_counts_first_reads_and_reports_changed_only_for_existing_changed
     let (_, fr1) = pass(&mut conn, "run-1", 10);
     std::fs::set_permissions(&zshrc, std::fs::Permissions::from_mode(0o644)).unwrap();
     std::fs::set_permissions(&agents, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(
-        fr1.iter()
-            .any(|(s, n)| s.ends_with("/Library/LaunchAgents") && n == "1"),
-        "{fr1:?}"
-    );
+    assert!(fr1.is_empty(), "{fr1:?}");
 
     // Run 2: `.zshrc` becomes readable (content first-read on a known entry, not reported as
     // changed).

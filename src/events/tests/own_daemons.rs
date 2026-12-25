@@ -2,7 +2,7 @@
 //! reports when one, two or all three of them are removed.
 
 use super::*;
-use crate::contract::v1::{CollectorState, Headline, NotWatchingReason, ThisMacState};
+use crate::contract::v1::{CollectorState, Course, Headline, NotWatchingReason, ThisMacState};
 use crate::unit::Unit;
 use crate::watched::{Content, Entry};
 use std::path::PathBuf;
@@ -1151,11 +1151,11 @@ fn the_first_reading_keeps_the_sensor_refusal_ahead_of_the_daemons_error() {
 }
 
 #[test]
-fn a_full_log_volume_explains_only_silence_or_failure_and_keeps_the_diagnostic() {
+fn a_full_log_volume_is_named_only_for_silence_or_failure_and_never_answered_with_an_install() {
     for mac in [Mac::single("collector-full"), Mac::running("earlier-full")] {
         // The volume the tests run on has room for more than one write.
         assert!(log_free_bytes(&mac.root).is_some_and(|free| free > 64 << 10));
-        let status = |space| {
+        let whole = |space| {
             crate::status_read(
                 &mac.conn,
                 &mac.dir.join("store.db"),
@@ -1165,8 +1165,18 @@ fn a_full_log_volume_explains_only_silence_or_failure_and_keeps_the_diagnostic()
             )
             .unwrap()
             .1
-            .event_level
-            .unwrap()
+        };
+        let status = |space| whole(space).event_level.unwrap();
+        // The condition of the recorder: its course and its step, and the advice of its cause.
+        let recorder = |space| {
+            let because = crate::contract::v1::HeadlineBecause::EventLevel;
+            let found = whole(space).conditions.into_iter();
+            let mut found = found.filter(|c| c.because() == because);
+            let c = found.next().unwrap();
+            assert!(found.next().is_none());
+            let mut causes = whole(space).not_covered.into_iter();
+            let cause = causes.find(|u| Some(&u.id) == c.not_covered_id.as_ref());
+            (c.course(), c.recovery, cause.unwrap().advice)
         };
         assert!(status(Some(0)).log_free_bytes.is_none());
         let log = mac.root.join(LOG);
@@ -1186,6 +1196,17 @@ fn a_full_log_volume_explains_only_silence_or_failure_and_keeps_the_diagnostic()
             assert_eq!(level.said_text.is_some(), state == CollectorState::Failing);
             assert!(status(Some(65536)).log_free_bytes.is_none());
             assert!(status(None).log_free_bytes.is_none());
+            let full = crate::covered::LOG_VOLUME_FULL.to_string();
+            assert_eq!(recorder(Some(65535)), (Course::Standing, None, full));
+            let cause = match state {
+                CollectorState::Silent => &crate::covered::EVENTS_SILENT,
+                _ => &crate::covered::EVENTS_FAILING,
+            };
+            let step = Some("turn_on_events".to_string());
+            assert_eq!(
+                recorder(Some(65536)),
+                (Course::Standing, step, cause.advice.to_string())
+            );
             std::fs::write(log.join(SCRIPTS_SAID), "immunity-collector: write error").unwrap();
         }
     }

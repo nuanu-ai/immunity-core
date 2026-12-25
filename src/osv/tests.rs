@@ -314,6 +314,135 @@ fn an_archive_or_its_records_over_their_caps_are_not_read() {
     assert!(bf(F::Signaled(9)).contains("signal 9"));
 }
 
+#[test]
+fn what_this_mac_failed_to_unpack_is_never_told_as_what_the_server_sent() {
+    use super::{Failed as F, Stream, bsdtar_failed, finished, not_read, threats};
+    use std::os::unix::process::ExitStatusExt;
+    let gone = || std::io::Error::from_raw_os_error(libc::EAGAIN);
+    let late = |output_held_open| F::TimedOut {
+        limit: super::UNPACK_WAIT,
+        output_held_open,
+    };
+    let exit = std::process::ExitStatus::from_raw(1 << 8);
+    let here = [
+        bsdtar_failed(F::Start(gone())),
+        bsdtar_failed(F::Io(gone())),
+        bsdtar_failed(F::Signaled(9)),
+        bsdtar_failed(late(false)),
+        bsdtar_failed(late(true)),
+        finished(exit, b"").unwrap_err(),
+        not_read(&gone()),
+    ];
+    for reason in here {
+        assert_eq!(threats::why(&reason), threats::NOT_UNPACKED, "{reason}");
+    }
+    // What is wrong with the archive itself still is what came back.
+    let dir = Dir::new("unpack-whose");
+    let good = npm_zip(&dir.0, "good.zip", vec![]);
+    let bytes = std::fs::read(&good).unwrap();
+    let cut = dir.0.join("cut.zip");
+    std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+    let there = [
+        read(&cut, STREAM_CAP, super::RECORD_CAP).unwrap_err(),
+        bsdtar_failed(F::Over {
+            stream: Stream::Stdout,
+            cap: 8,
+        }),
+    ];
+    for reason in there {
+        assert_eq!(threats::why(&reason), threats::NOT_DATA, "{reason}");
+    }
+}
+
+#[test]
+fn a_feeds_folder_that_cannot_be_read_is_never_told_as_what_the_server_sent() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("feeds-shut");
+    let feeds = dir.0.join(super::FOLDER);
+    std::fs::create_dir_all(&feeds).unwrap();
+    let mode = |m| std::fs::set_permissions(&feeds, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o300);
+    // The folder is read before curl would start, so none is needed.
+    let curl = dir.0.join("no-curl");
+    let got = super::get(None, &super::FEEDS[0], None, &curl, &dir.0, 1_800_000_000);
+    mode(0o700);
+    let Ok(super::Got::Failed(reason)) = got else {
+        panic!("the folder could be read");
+    };
+    assert!(reason.starts_with("cannot update "), "{reason}");
+    assert_ne!(super::threats::why(&reason), super::threats::NOT_DATA);
+}
+
+#[test]
+fn a_listing_that_goes_on_arriving_is_read_whole_however_long_it_takes() {
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+    let dir = Dir::new("slow-listing");
+    let good = npm_zip(&dir.0, "good.zip", vec![]);
+    let bsdtar = |name: &str, each: &str| {
+        let slow = dir.0.join(name);
+        // The real command's own answer, slowed.
+        let script = format!(
+            "#!/bin/sh\n/usr/bin/bsdtar \"$@\" | while read -r l; do {each}; echo \"$l\"; done\n"
+        );
+        std::fs::write(&slow, script).unwrap();
+        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+        slow.to_str().unwrap().to_string()
+    };
+    let wait = Duration::from_secs(3);
+    let begun = std::time::Instant::now();
+    let all = super::listing(&bsdtar("slow", "/bin/sleep 1"), &good, wait).unwrap();
+    assert!(begun.elapsed() > wait);
+    assert_eq!(all.split(|b| *b == b'\n').count(), NPM.len() + 1);
+    // One that gives nothing is stopped, and told as this Mac's.
+    let stuck = bsdtar("stuck", "/bin/sleep 60");
+    let reason = super::listing(&stuck, &good, Duration::from_millis(200)).unwrap_err();
+    assert_eq!(super::threats::why(&reason), super::threats::NOT_UNPACKED);
+}
+
+#[test]
+fn the_kept_archive_of_a_failed_reading_stays_until_a_reading_that_succeeded_is_committed() {
+    // A check cut short before its commit leaves the store naming the archive.
+    let dir = Dir::new("failed-kept");
+    let feed = &super::FEEDS[1];
+    let kept = dir.0.join(super::kept_failed(feed));
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::write(&kept, b"what failed").unwrap();
+    let good = npm_zip(&dir.0, "good.zip", vec![]);
+    let mut conn = crate::store::open_or_make(&dir.0.join("store.db")).unwrap();
+    let read = |tx: &rusqlite::Transaction, got| {
+        super::record(
+            tx,
+            "r1",
+            1_800_000_000,
+            &dir.0,
+            feed,
+            got,
+            #[cfg(debug_assertions)]
+            None,
+        )
+        .unwrap()
+    };
+    let archive = || super::Got::Archive {
+        path: good.clone(),
+        etag: None,
+        downloaded_at: None,
+        prepared: None,
+    };
+    let tx = conn.transaction().unwrap();
+    read(&tx, super::Got::Failed("invented".to_string()));
+    tx.commit().unwrap();
+    super::let_go_failed(&conn, &dir.0);
+    let tx = conn.transaction().unwrap();
+    read(&tx, archive());
+    drop(tx);
+    assert!(kept.exists());
+    let tx = conn.transaction().unwrap();
+    read(&tx, archive());
+    tx.commit().unwrap();
+    super::let_go_failed(&conn, &dir.0);
+    assert!(!kept.exists());
+}
+
 /// A reader that gives at most a few bytes at a time, as a pipe may.
 struct Trickle<'a>(&'a [u8]);
 

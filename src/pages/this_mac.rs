@@ -52,6 +52,9 @@ fn about(what: &str) -> &'static str {
         "git hooks in projects" => {
             "Scripts git runs by itself in your projects, for example before a commit."
         }
+        "programs startup items run" => {
+            "The programs that your startup items and the login and logout hooks start, each read at every full check."
+        }
         "applications" => "Applications in the Applications folders, with who signed each.",
         "Homebrew packages" => "What Homebrew installed in /opt/homebrew or /usr/local.",
         "npm packages" => {
@@ -977,6 +980,13 @@ mod tests {
         let mut lone = String::new();
         told(&mut lone, &[]).unwrap();
         assert!(lone.contains(KEPT_AS_LIST), "{lone}");
+    }
+
+    #[test]
+    fn every_kind_listed_as_watched_says_what_it_is() {
+        for (_, what, _) in covered::watched() {
+            assert!(!about(what).trim().is_empty(), "{what}");
+        }
     }
 
     #[test]

@@ -45,12 +45,16 @@ pub const LIMIT: usize = 1000;
 pub const BYTES: usize = 4 << 20;
 /// The version of a place's encoding, its first number. This build writes it and reads only it.
 const PLACE_VERSION: u64 = 6;
-/// How long the evaluator may be silent while it has lines left, its last write short of the end
-/// of the log or a whole line waiting past where the store says it read, before it is taken as
-/// not advancing, in seconds. While it reads it writes at least once a second (`evaluator::IDLE`),
-/// and the time of its write is kept to the second, so a healthy evaluator is at most two seconds
-/// old by it; three leaves a second for a write that waits on SQLite's lock.
+/// How long after its last write an evaluator that had caught up is current though a whole line
+/// waits past where the store says it read, in seconds: silent for longer, it is behind. While
+/// it reads it writes at least once a second (`evaluator::IDLE`), and the time of its write is
+/// kept to the second, so a healthy evaluator is at most two seconds old by it; three leaves a
+/// second for a write that waits on SQLite's lock.
 const LATE: i64 = 3;
+/// How long the evaluator may be silent with lines left, and nobody holding the store, before it
+/// is taken as not advancing, in seconds: as long as its watcher gives it (`Evaluator::stalled`).
+const STALLED: i64 =
+    crate::watcher::EVENTS_EVERY.as_secs() as i64 * crate::watcher::STALLED_AFTER as i64;
 
 const AFTER: &str = "--after takes the place an answer of immunity matches printed in continue_after, whole and as printed; for a place this version cannot read, such as one an earlier version printed, run immunity matches without --after to start from the oldest match kept";
 
@@ -497,10 +501,9 @@ fn answered(
 /// or a line waits), because a full check holds the store, because another writer holds the run
 /// lock, which is catching up while the watcher starts for as long as it lets its evaluator wait
 /// for that lock (`watcher::CHECK_LIMIT`) and after that for as long as the watcher may go
-/// untouched (`watcher::UNTOUCHED`), or because it stalled: at `LATE` when it had caught up, and
-/// when it had not, once the watcher itself takes its evaluator as stalled
-/// (`watcher::STALLED_AFTER` conclusions). Both `immunity matches` and `immunity status` judge
-/// the evaluator here.
+/// untouched (`watcher::UNTOUCHED`), or with nobody holding it, catching up until `STALLED`, when
+/// the watcher itself takes its evaluator as stalled, and not advancing after. Both `immunity
+/// matches` and `immunity status` judge the evaluator here.
 pub(crate) fn evaluator(
     tx: &Connection,
     home: &Path,
@@ -559,12 +562,10 @@ pub(crate) fn evaluator(
         return behind(Why::CatchingUp);
     }
     // Behind with nobody holding the store: it writes after each batch of the log, and a batch
-    // can take longer than `LATE` to judge on a loaded Mac. The watcher gives its evaluator
-    // `watcher::STALLED_AFTER` conclusions before it takes it as stalled, so until then it is catching
-    // up. One that had caught up and leaves a whole line waiting has a few lines to judge and is
-    // not advancing at `LATE`, as before.
-    let stalled = crate::watcher::EVENTS_EVERY * crate::watcher::STALLED_AFTER;
-    match !caught_up && u64::try_from(silent).is_ok_and(|s| s <= stalled.as_secs()) {
+    // can take longer than `LATE` to judge on a loaded Mac. One that had caught up writes only at
+    // its conclusions, so a line that came a moment ago finds it silent for longer than `LATE`
+    // too. Until its watcher takes it as stalled, both are catching up.
+    match silent <= STALLED {
         true => behind(Why::CatchingUp),
         false => behind(Why::NotAdvancing),
     }

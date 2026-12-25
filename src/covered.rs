@@ -763,6 +763,10 @@ pub const EVENTS_FAILING: Cause = Cause {
     advice: "Ask your agent to look at what it said. Running the event level's install command again may help.",
 };
 
+/// The advice of `EVENTS_FAILING` and `EVENTS_SILENT` while the volume of the log has no room for a
+/// write (`EventLevel.log_free_bytes`): a recorder installed again cannot write to it either.
+pub const LOG_VOLUME_FULL: &str = "Free space on the disk that holds the event log.";
+
 pub const EVENTS_SILENT: Cause = Cause {
     id: "event-level-silent",
     who: YOU,

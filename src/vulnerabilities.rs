@@ -10,9 +10,9 @@
 //! feed that is not current. "Affects me" wins over every reason.
 //!
 //! The answers are computed by every run and kept, each with what it rests on: the lockfile
-//! and line, the record with its `modified`, the feed reading and its time. An answer that
-//! changes between runs keeps the one before in `vulnerability_answer_past`, so the change can
-//! be seen later; no event is made of it in this version.
+//! and line, the record with its `modified`, the feed reading and its time. An "affects me" that
+//! ends is kept in `vulnerability_answer_past`, from which a finding that ends with it says what
+//! it was about (`ended`); no event is made of it in this version.
 //!
 //! Text from a record is the feed's, partly written by anyone: it is returned only in `_text`
 //! fields and escaped wherever it is shown, always with the record's id and its source.
@@ -1290,8 +1290,9 @@ fn answer_one(
     }
 }
 
-/// Writes the answers: an answer that stays keeps when it began; one that changed or went is
-/// kept in the past table with when it stopped.
+/// Writes the answers: an answer that stays keeps when it began; an "affects me" that changed or
+/// went is kept in the past table with when it stopped, for the finding that ends with it
+/// (`ended`). No other answer that ended is kept: nothing reads one.
 fn write_answers(
     tx: &Transaction,
     computed: &[Computed],
@@ -1316,7 +1317,8 @@ fn write_answers(
          SELECT checkout, ecosystem, package, source, advisory, modified, answer, reason, detail,
                 entries, fixed, reading, read_at, since_run, since_at, run_id, at, ?6, ?7
          FROM vulnerability_answer
-         WHERE checkout = ?1 AND ecosystem = ?2 AND package = ?3 AND source = ?4 AND advisory = ?5",
+         WHERE checkout = ?1 AND ecosystem = ?2 AND package = ?3 AND source = ?4 AND advisory = ?5
+           AND answer = 'affected'",
     )?;
     let mut put = tx.prepare(
         "INSERT INTO vulnerability_answer (checkout, ecosystem, package, source, advisory,
@@ -3206,6 +3208,39 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!((why, kept), (NOT_NAMED, vec![(first, "1.0.0")]));
+    }
+
+    #[test]
+    fn of_the_answers_that_ended_only_one_that_affected_is_kept() {
+        let dir = crate::common::Scratch::new("past-affected");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let at = "package-lock.json#node_modules/left-pad";
+        let entries: [(&str, Source, &[&str], &str); 2] = [
+            ("shop", Source::Registry, &["1.3.0"], at),
+            ("site", Source::Registry, &["1.2.0"], at),
+        ];
+        by_hand(&tx, "left-pad", &entries, &[(LEFT_PAD, LEFT_PAD_RANGES)]);
+        let answers = |table: &str| -> Vec<(String, String)> {
+            tx.prepare(&format!(
+                "SELECT checkout, answer FROM {table} ORDER BY checkout"
+            ))
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        let site = (checkout("site"), "affected".to_string());
+        match_all(&tx, "r1", NOW).unwrap();
+        let shop = (checkout("shop"), "not_affected".to_string());
+        assert_eq!(answers("vulnerability_answer"), [shop, site.clone()]);
+        // The record is withdrawn, so both answers end.
+        tx.execute("UPDATE advisory SET withdrawn = '2026-10-04T00:00:00Z'", [])
+            .unwrap();
+        match_all(&tx, "r2", NOW + 60).unwrap();
+        assert_eq!(answers("vulnerability_answer"), []);
+        assert_eq!(answers("vulnerability_answer_past"), [site]);
     }
 
     #[test]

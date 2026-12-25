@@ -57,8 +57,8 @@ use std::time::{Duration, Instant};
 /// promise for an event is one to two seconds. A look at a log that did not grow is a listing of
 /// its folder.
 pub const TICK: Duration = Duration::from_secs(1);
-/// The longest wait between retries when opening or writing the store keeps failing: doubles
-/// from `TICK` (1 s, 2 s, 4 s, 8 s, 16 s, 32 s) up to one minute. Once a minute keeps a full or
+/// The longest wait between retries when a line of the log cannot be read, or opening or writing
+/// the store keeps failing: doubles from `TICK` (1 s, 2 s, 4 s, 8 s, 16 s, 32 s) up to one minute. Once a minute keeps a full or
 /// broken Mac quiet instead of retrying on every arriving event, matches the watcher's own minute
 /// cadence (`watcher::ALIVE`), and recovers within a minute once space or write access returns. The
 /// event log is trimmed by size as well as age (by a job that runs every minute), so a line
@@ -73,6 +73,8 @@ const GROUP: Duration = Duration::from_millis(50);
 /// How long lines that matched nothing, or rows a rule could not judge, wait before they are
 /// written: an idle Mac is not made to write at every line.
 const IDLE: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const HELD_BACK: Duration = Duration::from_secs(2);
 /// How long a write waits for SQLite's write lock under the run lock, before it lets go of the
 /// run lock for as long again and tries anew. No writer of Immunity Core holds the store without
 /// the run lock, only a tool outside it can, for as long as it likes: a command meanwhile gets
@@ -101,8 +103,9 @@ pub struct Read {
 }
 
 /// What the evaluator and the watcher's loop share: whether it is to stop, when it last
-/// advanced (it wrote, or found nothing left to write), since when it waits for the run lock and
-/// since when it finds the store held, `0` when it does not, each in milliseconds since it started, plus one.
+/// advanced (it wrote, read a batch it holds back, found nothing left to write, or waits to read
+/// again a log with a line it cannot read), since when it waits for the run lock and since when
+/// it finds the store held, `0` when it does not, each in milliseconds since it started, plus one.
 struct Shared {
     stop: AtomicBool,
     stopping: Mutex<bool>,
@@ -121,7 +124,8 @@ struct Shared {
     /// with this false is the idle one or a conclusion.
     #[cfg(test)]
     for_a_match: AtomicU64,
-    /// When set by a test, asks for a stop as soon as the evaluator holds back its first pass.
+    /// When set by a test, asks for a stop as soon as the evaluator holds back its first pass,
+    /// which then lasts `HELD_BACK` longer, as on a slow Mac.
     #[cfg(test)]
     stop_on_hold_back: AtomicBool,
 }
@@ -366,10 +370,25 @@ fn run(
     let (mut starts, mut state) = (0, None);
     // Whether the level's state in the store is still that of a reading that failed.
     let mut failed = false;
+    // How many readings in a row met a line this version cannot read, and when the next is made:
+    // each walks the log from its oldest line for the memory of processes, and the line stays as
+    // it is. A log that could not be opened is tried again at the next turn: it costs little, and
+    // the person who gave the access back waits for it.
+    let (mut unread, mut again_at) = (0u32, None::<Instant>);
     // The time and the run of the loop's last turn: what a write of that turn is stamped with,
     // the last write at a stop too.
     let mut stamp = crate::covered::stamped_run(events::RUN_PREFIX);
     while !shared.stop.load(Ordering::SeqCst) {
+        if let Some(at) = again_at {
+            let left = at.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                // It waits by design: the failure is what stands, and no stall beside it.
+                shared.advance();
+                shared.sleep_or_stop(left.min(TICK));
+                continue;
+            }
+            (again_at, look) = (None, true);
+        }
         stamp = crate::covered::stamped_run(events::RUN_PREFIX);
         let (now, run_id) = (stamp.0, stamp.1.clone());
         let due = last_conclusion.is_none_or(|t| t.elapsed() >= every);
@@ -441,6 +460,12 @@ fn run(
             }
             starts += out.starts;
             failed = out.failed.is_some();
+            if out.unreadable_line {
+                again_at = Some(last_write + retry_delay(unread, TICK, RETRY_MAX));
+                unread = unread.saturating_add(1);
+            } else {
+                unread = 0;
+            }
             if conclude {
                 last_conclusion = Some(last_write);
                 let changed = state != Some(out.state);
@@ -458,14 +483,16 @@ fn run(
                 starts = 0;
             }
         }
-        if !reader.owed() || last_write.elapsed() < IDLE {
-            shared.advance();
+        #[cfg(test)]
+        if reader.holds_back() && shared.stop_on_hold_back.load(Ordering::SeqCst) {
+            shared.request_stop();
+            std::thread::sleep(HELD_BACK);
         }
+        // Every turn that comes here advanced: it wrote, owes nothing, owes what it read less than
+        // `IDLE` ago, or read a batch it holds back (`Reader::holds_back`), which is work that
+        // moves, not a stall. A turn whose write failed does not come here.
+        shared.advance();
         if reader.more() {
-            #[cfg(test)]
-            if reader.holds_back() && shared.stop_on_hold_back.load(Ordering::SeqCst) {
-                shared.request_stop();
-            }
             continue;
         }
         // Wake for the group of matches, the idle write or the conclusion, whichever is first.
