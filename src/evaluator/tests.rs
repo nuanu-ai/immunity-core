@@ -464,6 +464,72 @@ fn an_evaluator_that_has_not_advanced_for_three_conclusions_or_waited_past_a_che
     assert!(of(start, Duration::ZERO, waiting(limit + 60)).stalled(every));
 }
 
+/// Waits until `done`, for as long as a Mac under load may need.
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let t = Instant::now();
+    while !done() {
+        assert!(t.elapsed() < Duration::from_secs(60), "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn an_evaluator_with_nothing_left_to_write_is_not_stalled_however_long_ago_it_last_wrote() {
+    let (dir, root, store) = scene("evaluator-idle-advances");
+    let (tx, rx) = mpsc::channel();
+    // No conclusion comes due after the first, so no write marks it as advanced meanwhile.
+    let mut e = Evaluator::start(
+        store.clone(),
+        store_id_of(&store),
+        root,
+        Duration::from_secs(3600),
+        move |said| tx.send(said).is_ok(),
+    )
+    .unwrap();
+    while !matches!(
+        rx.recv_timeout(Duration::from_secs(60)).unwrap(),
+        Said::CaughtUp
+    ) {}
+    let (wrote, caught_up) = (e.shared.attempts.load(Ordering::SeqCst), Instant::now());
+    // Past three conclusions of a second, and the second after a write.
+    wait_until("time", || caught_up.elapsed() > Duration::from_millis(4200));
+    let turns = e.shared.turns.load(Ordering::SeqCst);
+    wait_until("no turn", || e.shared.turns.load(Ordering::SeqCst) > turns);
+    assert!(!e.stalled(Duration::from_secs(1)));
+    assert_eq!(e.shared.attempts.load(Ordering::SeqCst), wrote);
+    e.stop();
+    drop(dir);
+}
+
+#[test]
+fn an_evaluator_that_cannot_write_what_it_read_is_stalled_after_three_conclusions_not_before() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, root, store) = scene("evaluator-owes-stalled");
+    let (mut e, rx) = started(&store, &root);
+    let set_mode = |m| {
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    set_mode(0o444);
+    append(&root, HIGH);
+    while !matches!(
+        rx.recv_timeout(Duration::from_secs(60)).unwrap(),
+        Said::Marked(Some(_))
+    ) {}
+    let tried = e.shared.attempts.load(Ordering::SeqCst);
+    let advanced = e.shared.advanced.load(Ordering::SeqCst);
+    assert!(!e.stalled(Duration::from_secs(20)));
+    // Two more tries, one and three seconds after the first: a try that fails is no advance.
+    // While a try is under way `stalled` asks how long it waits for the run lock instead.
+    wait_until("no further tries", || {
+        e.shared.attempts.load(Ordering::SeqCst) >= tried + 2
+    });
+    wait_until("not stalled", || e.stalled(Duration::from_millis(900)));
+    assert_eq!(e.shared.advanced.load(Ordering::SeqCst), advanced);
+    e.stop();
+    set_mode(0o644);
+    drop(dir);
+}
+
 #[test]
 fn an_evaluator_stops_without_writing_when_the_store_id_changes() {
     let (dir, root, store) = scene("evaluator-new-store-id");
@@ -620,9 +686,9 @@ fn a_failing_store_retries_on_a_growing_delay_despite_arriving_lines_stops_at_on
     );
     assert_eq!(rows(&store), 0);
 
-    // While it waits on the backoff delay with unread lines, both `immunity status` and
+    // While it waits on the backoff delay with unread lines, past the watcher's own bound, both `immunity status` and
     // `immunity matches` report the evaluator as behind (`not_advancing`), never current.
-    let late = crate::figures::now_secs() + 10;
+    let late = crate::figures::now_secs() + 40;
     let status = crate::status_answer(&store, &root, late).unwrap();
     let level = status.event_level.as_ref().unwrap();
     assert_eq!(
@@ -1248,9 +1314,10 @@ fn a_stop_whose_last_write_meets_another_store_writes_nothing_into_it() {
 }
 
 #[test]
-fn an_evaluator_holding_back_its_first_pass_writes_no_part_of_it_at_a_stop() {
+fn an_evaluator_holding_back_its_first_pass_has_advanced_and_writes_no_part_of_it_at_a_stop() {
     // On a fresh store with a backlog past the budget, stopping while holding back writes no
-    // partial pass into the store.
+    // partial pass into the store. The batch it read is an advance all the same, however long it
+    // took, so a first pass over a long log is never taken as stalled.
     let (dir, root, store) = scene("evaluator-stop-holds-back");
     let quiet = HIGH.replace("password", "nothing");
     let n = events::BATCH_BUDGET as usize / quiet.len() + 100;
@@ -1285,6 +1352,8 @@ fn an_evaluator_holding_back_its_first_pass_writes_no_part_of_it_at_a_stop() {
         std::thread::sleep(Duration::from_millis(5));
     }
     e.stop();
+    let advanced = Duration::from_millis(e.shared.advanced.load(Ordering::SeqCst));
+    assert!(advanced >= HELD_BACK, "{advanced:?}");
     assert_eq!(e.shared.attempts.load(Ordering::SeqCst), 0);
     assert_eq!(rows(&store), 0);
     let conn = store::open_read_only(&store).unwrap();

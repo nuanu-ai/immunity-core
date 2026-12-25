@@ -88,6 +88,7 @@ mod sigma;
 mod spelling;
 mod ssh_config;
 mod status;
+mod step;
 mod store;
 mod sweep;
 mod tailnet;
@@ -179,9 +180,9 @@ struct VulnerabilityArgs {
 }
 
 /// `immunity findings`: every finding as the contract's message, in the form named; for a person
-/// the open findings, or every one with `--all`. `--whole` fills `Findings.whole` with every
+/// the open findings, or every one with `--all`. `--full` fills `Findings.whole` with every
 /// listed finding; `--id <id>` leaves the list unchanged and puts only those findings in
-/// `Findings.whole` (with or without `--whole`).
+/// `Findings.whole` (with or without `--full`).
 struct FindingsArgs {
     store: PathBuf,
     form: answer::Form,
@@ -476,7 +477,7 @@ fn parse_args_with(
                     all = true;
                     Ok(())
                 }
-                "--whole" => {
+                "--full" => {
                     whole = true;
                     Ok(())
                 }
@@ -1472,6 +1473,16 @@ fn status_read_with(
         )
     {
         level.log_free_bytes = space.filter(|&bytes| bytes < LOG_WRITE);
+        // The advice and the conditions rest on it, so the message is headed again with it.
+        if level.log_free_bytes.is_some() {
+            let stopped = [covered::EVENTS_SILENT.id, covered::EVENTS_FAILING.id];
+            for u in &mut m.not_covered {
+                if stopped.contains(&u.id.as_str()) {
+                    u.advice = covered::LOG_VOLUME_FULL.to_string();
+                }
+            }
+            m = headline::headed(m);
+        }
     }
     // The stage is read only of the check its lock says runs, and changes nothing else.
     if let Some((stage, at)) = st
@@ -3493,7 +3504,7 @@ mod tests {
             "--store",
             "/tmp/s.db",
             "--all",
-            "--whole",
+            "--full",
             "--id",
             "f0000000001",
             "--id",

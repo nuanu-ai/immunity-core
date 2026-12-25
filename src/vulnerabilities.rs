@@ -847,11 +847,20 @@ pub struct Record {
     kind: String,
 }
 
+/// The records that affect a component.
+#[derive(Debug, Default, PartialEq)]
+pub struct Affected {
+    /// When a malicious one does, the releases such records affect but for npm's placeholder:
+    /// none when the placeholder is all they affect (`only_placeholder`).
+    pub malicious: Option<BTreeSet<String>>,
+    /// The ids of the others.
+    pub others: Vec<String>,
+}
+
 /// What a run's matching found, for the findings.
 pub struct Matched {
-    /// Per component with an affected entry, by the id it is read under: its affecting records
-    /// with their kind, and whether they affect only npm's placeholder (`only_placeholder`).
-    pub affected: BTreeMap<String, Vec<(String, String, bool)>>,
+    /// Each component with an affected entry, by the id it is read under.
+    pub affected: BTreeMap<String, Affected>,
     /// The checkouts and ecosystems whose lockfiles this run read in full (`lockfiles_for`).
     read: HashSet<(String, &'static str)>,
     /// The components those lockfiles hold for which this run has an answer `unknown` or data
@@ -1085,26 +1094,29 @@ pub fn match_all_at(
     // component follows its own entries, whatever the package's answer: with one that cannot be
     // told it is untold, even when another is affected, so a finding of another rule about it
     // stands.
-    let mut affected: BTreeMap<String, Vec<(String, String, bool)>> = BTreeMap::new();
+    let mut affected: BTreeMap<String, Affected> = BTreeMap::new();
     for c in &computed {
         let entries = &packages[&(c.checkout.clone(), c.ecosystem, c.package.clone())];
         // `answer_one` gives the entries in their order.
-        let mut of: BTreeMap<&str, (Vec<String>, bool)> = BTreeMap::new();
+        let mut of: BTreeMap<&str, (Vec<&String>, bool)> = BTreeMap::new();
         let shown = c.entries.as_array().into_iter().flatten();
         for ((e, shown), untold) in entries.iter().zip(shown).zip(&c.untold) {
             let (versions, unknown) = of.entry(&e.component).or_default();
             if let (true, Some(v)) = (shown["affected"] == true, &e.version) {
-                versions.push(v.clone());
+                versions.push(v);
             }
             *unknown |= untold;
         }
         for (component, (versions, unknown)) in of {
             if !versions.is_empty() {
-                affected.entry(component.to_string()).or_default().push((
-                    c.advisory.clone(),
-                    c.kind.clone(),
-                    only_placeholder(c.ecosystem, versions.iter()),
-                ));
+                let by = affected.entry(component.to_string()).or_default();
+                if c.kind == "malicious" {
+                    let harmful = |v: &&String| !only_placeholder(c.ecosystem, [*v].into_iter());
+                    let releases = versions.into_iter().filter(harmful).cloned();
+                    by.malicious.get_or_insert_default().extend(releases);
+                } else {
+                    by.others.push(c.advisory.clone());
+                }
             }
             if unknown {
                 untold.insert(component.to_string());
@@ -1771,11 +1783,14 @@ pub fn ended(
     Ok((why, was.iter().map(Affecting::kept).collect()))
 }
 
+/// The release npm puts in place of a name it removed as malicious.
+pub const PLACEHOLDER: &str = "0.0.1-security";
+
 /// Whether these releases of a package are only npm's placeholder for a name it removed as
 /// malicious: the name is the finding, not code that runs. In any other ecosystem the same
 /// version is a release like another.
 fn only_placeholder<'a>(ecosystem: &str, mut releases: impl Iterator<Item = &'a String>) -> bool {
-    ecosystem == "npm" && releases.all(|v| v == "0.0.1-security")
+    ecosystem == "npm" && releases.all(|v| v == PLACEHOLDER)
 }
 
 /// Whether the finding of `rule` about `about` rests on the answer `a`, as a run raises it
@@ -2787,6 +2802,16 @@ pub(crate) mod tests {
         format!("checkout:machine:mac/dev/{project}")
     }
 
+    /// A finding held about `about`, found for one invented release.
+    fn held(about: &str) -> crate::findings::Held {
+        crate::findings::Held {
+            about: about.to_string(),
+            found: ["1.0.0".to_string()].into(),
+            release: None,
+            read: None,
+        }
+    }
+
     fn component(project: &str, package: &str, source: Source) -> String {
         component_in("npm", project, package, source)
     }
@@ -2933,7 +2958,10 @@ pub(crate) mod tests {
             held,
             [(
                 &about,
-                &vec![(LEFT_PAD.to_string(), "vulnerability".to_string(), false)]
+                &Affected {
+                    malicious: None,
+                    others: vec![LEFT_PAD.to_string()]
+                }
             )]
         );
         // What it says of the package is found from the answer, kept under the plain name.
@@ -3028,14 +3056,13 @@ pub(crate) mod tests {
         let rule = crate::findings::MALICIOUS_PACKAGE;
         let shop = component("shop", "quill", Source::UnrecordedIndex);
         let never = |_: &str| Ok(false);
-        crate::findings::hold(&tx, rule, &[(shop.clone(), vec![])], &never, "r0", NOW).unwrap();
+        let none = HashMap::new();
+        crate::findings::hold(&tx, rule, &[held(&shop)], &none, &never, "r0", NOW).unwrap();
 
         let matched = match_all(&tx, "r1", NOW).unwrap();
-        let now: Vec<(String, Vec<i64>)> = (matched.affected.keys())
-            .map(|c| (c.clone(), vec![]))
-            .collect();
+        let now: Vec<_> = matched.affected.keys().map(|c| held(c)).collect();
         let known = |about: &str| matched.known(&tx, about);
-        crate::findings::hold(&tx, rule, &now, &known, "r1", NOW).unwrap();
+        crate::findings::hold(&tx, rule, &now, &none, &known, "r1", NOW).unwrap();
 
         // The package is affected, but its unrecorded component cannot be told: its finding
         // stands.
@@ -3103,13 +3130,14 @@ pub(crate) mod tests {
         let rule = crate::findings::MALICIOUS_PACKAGE;
         let about = component("shop", "quill", Source::Registry);
         let never = |_: &str| Ok(false);
-        crate::findings::hold(&tx, rule, &[(about.clone(), vec![])], &never, "r0", NOW).unwrap();
+        let none = HashMap::new();
+        crate::findings::hold(&tx, rule, &[held(&about)], &none, &never, "r0", NOW).unwrap();
 
         let matched = match_all(&tx, "r1", NOW).unwrap();
         assert!(matched.affected.contains_key(&about));
         // This check holds it under another rule, so this one is cleared only if it is known.
         let known = |about: &str| matched.known(&tx, about);
-        crate::findings::hold(&tx, rule, &[], &known, "r1", NOW).unwrap();
+        crate::findings::hold(&tx, rule, &[], &none, &known, "r1", NOW).unwrap();
 
         let state: String = tx
             .query_row(

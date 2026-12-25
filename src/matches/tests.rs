@@ -980,13 +980,12 @@ fn a_behind_and_silent_evaluator_says_a_check_holds_the_store_and_stalls_when_th
         .unwrap();
     tx.commit().unwrap();
     let late = NOW + LATE + 1;
-    let bound = (crate::watcher::EVENTS_EVERY * crate::watcher::STALLED_AFTER).as_secs() as i64;
     assert_eq!(
-        evaluator_of(&asked(&dir, &root, None, LIMIT, NOW + bound)),
+        evaluator_of(&asked(&dir, &root, None, LIMIT, NOW + STALLED)),
         (v1::EvaluatorState::Behind, v1::BehindReason::CatchingUp)
     );
     assert_eq!(
-        evaluator_of(&asked(&dir, &root, None, LIMIT, NOW + bound + 1)),
+        evaluator_of(&asked(&dir, &root, None, LIMIT, NOW + STALLED + 1)),
         (v1::EvaluatorState::Behind, v1::BehindReason::NotAdvancing)
     );
     std::fs::create_dir_all(dir.join(crate::osv::FOLDER)).unwrap();
@@ -1085,13 +1084,13 @@ fn a_line_waiting_past_the_evaluator_s_place_is_behind_once_it_was_silent_past_t
     let (dir, root, _w) = scene("stalled");
     let text = dd(1, "kept") + &sw_vers(2) + &git(3, "kept") + &created("kept") + &dd(4, "kept");
     log_file(&root, NAME, &text, 0);
-    let late = NOW + LATE + 1;
+    let late = NOW + STALLED + 1;
     let a = asked(&dir, &root, None, LIMIT, late);
     assert_eq!(
         evaluator_of(&a),
         (v1::EvaluatorState::Behind, v1::BehindReason::NotAdvancing)
     );
-    // Silent for no more than the bound, it is current; a line not yet whole waits for none.
+    // Silent for no more than `LATE`, it is current; a line not yet whole waits for none.
     assert_eq!(
         evaluator_of(&asked(&dir, &root, None, LIMIT, NOW + LATE)).0,
         v1::EvaluatorState::Current

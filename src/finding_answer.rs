@@ -484,10 +484,12 @@ fn tag(m: &v1::Finding, answered: i64) -> String {
     }
     // That the data was read anew says nothing of the package; what it says now is the evidence.
     m.rests_on.retain(|b| b.entry != "advisories_read");
-    // Off the list of exploited vulnerabilities is said only while that list is current.
+    // Off the list of exploited vulnerabilities is said only while that list is current. What is
+    // new depends on whether the earlier occurrence is answered; the records say what there is.
     if let Some(v1::evidence::Body::VulnerablePackage(p)) =
         m.evidence.as_mut().and_then(|e| e.body.as_mut())
     {
+        p.new_since_answer_text.clear();
         for r in &mut p.records {
             r.exploited = r.exploited.filter(|on_list| *on_list);
         }
@@ -506,10 +508,12 @@ pub fn refs(items: &[Item]) -> BTreeMap<String, v1::FindingRef> {
 }
 
 /// Every "affects me" answer, indexed by plain component id, and what each finding about a
-/// package kept when it was cleared or its package left, read once for a whole list.
+/// package kept when it was cleared or its package left, and was last found for, read once for a
+/// whole list.
 pub struct Packages {
     by_component: HashMap<String, Vec<vulnerabilities::Affecting>>,
     kept: BTreeMap<String, vulnerabilities::Kept>,
+    found: HashMap<String, BTreeSet<String>>,
 }
 
 pub fn packages(conn: &Connection) -> rusqlite::Result<Packages> {
@@ -529,6 +533,7 @@ pub(crate) fn packages_with(
     Ok(Packages {
         by_component,
         kept: vulnerabilities::kept(conn)?,
+        found: findings::found(conn)?,
     })
 }
 
@@ -545,6 +550,15 @@ impl Packages {
         match self.kept.get(&i.id) {
             Some(k) => Self::in_list(&k.was, &i.about),
             None => self.of(&i.about),
+        }
+    }
+
+    /// What the finding `id` was found for that the finding `before` was not; nothing when that
+    /// is not known of either.
+    fn new_since(&self, id: &str, before: &str) -> Vec<String> {
+        match (self.found.get(id), self.found.get(before)) {
+            (Some(now), Some(then)) => now.difference(then).map(|n| whole(n)).collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -737,11 +751,17 @@ pub(crate) fn evidence_with(
                 f.sampled.as_ref().unwrap_or(&serde_json::Value::Null),
                 &p.checkouts,
             )),
-            Some("lockfiles") => Body::VulnerablePackage(p.packages(conn)?.evidence_of(
-                &f.id,
-                &f.about,
-                || p.catalogue_current(conn),
-            )?),
+            Some("lockfiles") => {
+                let packages = p.packages(conn)?;
+                let current = || p.catalogue_current(conn);
+                let mut package = packages.evidence_of(&f.id, &f.about, current)?;
+                if let Some(e) = earlier(p, conn, f)?
+                    && let (Some(_), Some(before)) = (e.answer, e.finding)
+                {
+                    package.new_since_answer_text = packages.new_since(&f.id, &before.id);
+                }
+                Body::VulnerablePackage(package)
+            }
             Some("accounts") => Body::AccountChanged(v1::AccountChanged {
                 entry_text: whole(crate::accounts::named(&f.about).unwrap_or(&f.about)),
                 lists: crate::accounts::lists(conn, &f.about)?,
@@ -1757,7 +1777,7 @@ mod tests {
             Some("f0000000001")
         );
         // Unknown id in valid shape or bad shape refuses the whole answer with the same refusal as
-        // `one`, with or without `--whole`.
+        // `one`, with or without `--full`.
         for bad in ["f0000000999", "not-an-id"] {
             let err_one = super::one(&conn, bad, &[], false, now)
                 .unwrap()

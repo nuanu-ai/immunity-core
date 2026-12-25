@@ -9,6 +9,7 @@
   "evidence": {
     "vulnerable_package": {
       "ecosystem": "npm",
+      "new_since_answer_text": [],
       "no_longer_found": null,
       "no_longer_found_at": null,
       "package_text": "ansi-regex",
