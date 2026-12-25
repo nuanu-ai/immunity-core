@@ -684,7 +684,8 @@ const JSC: &str =
 /// Runs the section's script over a stand-in for the page made a minute and a half ago while
 /// the level was `state`, with `live` as the file holds it, written `age` seconds ago, or no
 /// file. Returns the text the script left in each element it names, by name, and whether it
-/// is hidden.
+/// is hidden; and as `written_at` and `made_at` the times of the file and of the page, to the
+/// minute in UTC.
 fn page_after(state: &str, live: Option<Value>, age: i64) -> Value {
     page_made_after(state, live, age, 90)
 }
@@ -730,6 +731,9 @@ function setInterval() {{}}
 {SCRIPT}
 var out = {{}};
 for (var k in made) out[k] = {{ text: made[k].textContent, hidden: made[k].hidden }};
+function minute(t) {{ return new Date(t * 1000).toISOString().slice(0, 16).replace("T", " "); }}
+out.made_at = minute(Number(sec.a["data-made"]));
+if (LIVE) out.written_at = minute(LIVE.written_at_seconds);
 print(JSON.stringify(out));
 "#,
         live.map_or("null".to_string(), |v| v.to_string()),
@@ -758,6 +762,16 @@ pub(crate) fn run_js(stand_in: &str) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
+/// That the header says it is not updating, with the time `from` its numbers are from where it is
+/// given.
+fn not_updating(page: &Value, from: Option<&str>) {
+    let said = page["said"]["text"].as_str().unwrap();
+    assert!(said.starts_with("not updating"), "{page}");
+    if let Some(from) = from {
+        assert!(said.contains(page[from].as_str().unwrap()), "{page}");
+    }
+}
+
 fn running_live() -> Value {
     let mut l = level(Tally {
         starts: 154_358,
@@ -773,10 +787,10 @@ fn running_live() -> Value {
 }
 
 #[test]
-fn the_page_says_how_fresh_its_numbers_are_and_that_it_is_not_updating_once_the_file_is_a_minute_old()
- {
+fn a_page_with_old_numbers_says_when_they_are_from() {
     // A page that keeps showing numbers nobody updates would read as watched: once the
-    // watcher's file is a minute old, or there is none, the page says so in its header.
+    // watcher's file is a minute old, or there is none, the page says so in its header. The file
+    // is as old after a sleep or behind a long check, with a watcher that runs.
     let fresh = page_after(events::RUNNING, Some(running_live()), 5);
     assert_eq!(fresh["said"]["text"], "updated 5 seconds ago", "{fresh}");
     assert_eq!(fresh["last_day"]["text"], "154,358", "{fresh}");
@@ -787,11 +801,11 @@ fn the_page_says_how_fresh_its_numbers_are_and_that_it_is_not_updating_once_the_
     assert_eq!(fresh["week"]["text"], "0", "{fresh}");
     assert_eq!(fresh["moved"]["hidden"], true, "{fresh}");
     let old = page_after(events::RUNNING, Some(running_live()), 61);
-    assert_eq!(old["said"]["text"], "not updating: no watcher is running");
+    not_updating(&old, Some("written_at"));
     let within = page_after(events::RUNNING, Some(running_live()), 50);
     assert_eq!(within["said"]["text"], "updated 50 seconds ago");
     let none = page_after(events::RUNNING, None, 0);
-    assert_eq!(none["said"]["text"], "not updating: no watcher is running");
+    not_updating(&none, None);
     assert!(none.get("last_day").is_none(), "{none}");
 }
 
@@ -809,8 +823,9 @@ fn a_file_written_before_the_page_was_made_never_replaces_the_page_s_numbers() {
     assert_eq!(older["said"]["text"], "as made, 12:00", "{older}");
     assert!(older.get("last_day").is_none(), "{older}");
     assert!(older.get("week").is_none(), "{older}");
-    let stale = page_made_after(events::RUNNING, Some(running_live()), 61, 0);
-    assert_eq!(stale["said"]["text"], "not updating: no watcher is running");
+    // Once it is old, the numbers shown are the page's own, and so is their time.
+    let stale = page_made_after(events::RUNNING, Some(running_live()), 7200, 0);
+    not_updating(&stale, Some("made_at"));
     // One written at the moment the page was made is drawn.
     let same = page_made_after(events::RUNNING, Some(running_live()), 36, 36);
     assert_eq!(same["last_day"]["text"], "154,358", "{same}");
@@ -846,11 +861,11 @@ fn a_file_from_a_watcher_of_another_build_is_never_drawn_as_the_page_s_numbers()
         assert!(page.get("last_day").is_none(), "{page}");
         assert!(page.get("lost").is_none(), "{page}");
     }
-    // One that is also a minute old is no watcher at all.
+    // One that is also a minute old is not updating, and its time is not that of the numbers.
     let mut old = running_live();
     old["shape"] = serde_json::json!(LIVE_SHAPE - 1);
-    let page = page_after(events::RUNNING, Some(old), 61);
-    assert_eq!(page["said"]["text"], "not updating: no watcher is running");
+    let page = page_made_after(events::RUNNING, Some(old), 61, 7200);
+    not_updating(&page, Some("made_at"));
 }
 
 #[test]
@@ -877,6 +892,9 @@ fn a_page_made_while_the_level_ran_never_shows_its_numbers_as_current_once_it_st
         live(Some(&l), 0, None)["file_events_last_day"],
         serde_json::Value::Null
     );
+    // Once that file is old, the time said is that of the numbers shown, and not the file's.
+    let old = page_made_after(events::RUNNING, Some(live(Some(&l), 0, None)), 61, 7200);
+    not_updating(&old, Some("made_at"));
     let page = page_after(events::RUNNING, Some(live(Some(&l), 0, None)), 5);
     assert_eq!(
         page["moved"],

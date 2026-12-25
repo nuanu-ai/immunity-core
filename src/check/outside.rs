@@ -93,6 +93,9 @@ pub(super) fn get_feeds(
     let mut got = Vec::new();
     for (feed, input) in osv::FEEDS.iter().zip(inputs) {
         got.push(osv::get(conn, feed, input.as_deref(), curl, home, now)?);
+        // A download marks nothing while curl runs, and one that ended is progress: without the
+        // mark the limits of all the feeds would add up to one stretch with no sign of it.
+        crate::progress::mark(crate::progress::Place::Step);
     }
     Ok(got)
 }
@@ -197,4 +200,25 @@ pub(super) fn match_dependencies(run: &Run) -> Result<(), Box<dyn Error>> {
         findings::hold(run.tx, rule, &now, &known, run.run_id, run.at)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::places::tests::args_at;
+    use super::*;
+    use crate::{common, progress};
+
+    #[test]
+    fn each_download_that_ended_is_progress_of_the_check() {
+        let dir = common::Scratch::new("downloads-mark");
+        let mut args = args_at(dir.join("store.db"), dir.to_path_buf(), dir.join("sys"));
+        // Ends at once with nothing downloaded: a download that failed has ended too.
+        args.curl = Some(PathBuf::from("/usr/bin/false"));
+        let marks = progress::Handle::new();
+        progress::set(&marks);
+        let before = marks.count();
+        let got = get_feeds(None, &args, &dir, 1_791_000_000).unwrap();
+        assert!(got.iter().all(|g| matches!(g, osv::Got::Failed(_))));
+        assert_eq!(marks.count() - before, osv::FEEDS.len() as u64);
+    }
 }

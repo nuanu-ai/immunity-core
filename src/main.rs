@@ -88,6 +88,7 @@ mod sigma;
 mod spelling;
 mod ssh_config;
 mod status;
+mod step;
 mod store;
 mod sweep;
 mod tailnet;
@@ -1472,6 +1473,16 @@ fn status_read_with(
         )
     {
         level.log_free_bytes = space.filter(|&bytes| bytes < LOG_WRITE);
+        // The advice and the conditions rest on it, so the message is headed again with it.
+        if level.log_free_bytes.is_some() {
+            let stopped = [covered::EVENTS_SILENT.id, covered::EVENTS_FAILING.id];
+            for u in &mut m.not_covered {
+                if stopped.contains(&u.id.as_str()) {
+                    u.advice = covered::LOG_VOLUME_FULL.to_string();
+                }
+            }
+            m = headline::headed(m);
+        }
     }
     // The stage is read only of the check its lock says runs, and changes nothing else.
     if let Some((stage, at)) = st

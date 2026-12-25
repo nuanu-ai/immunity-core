@@ -165,7 +165,7 @@ fn status_and_matches_agree_on_every_evaluator_state_and_reason() {
         assert_eq!(got, (Some(m.state), m_behind, m.reason_text), "{s:?}");
         got
     };
-    let late = NOW + LATE + 1;
+    let late = NOW + STALLED + 1;
     // current
     let (dir, root, _, _w, quiet_log) = calm_scene("agree-current");
     assert_eq!(
@@ -266,7 +266,7 @@ fn during_downloading_a_silent_evaluator_with_a_line_waiting_is_not_advancing_in
         store::journal_note(&conn, NOW, "run-2", "run_started", "").unwrap();
     }
     log_file(&root, NAME, &(quiet_log + &dd(2, "kept")), 0);
-    let late = NOW + LATE + 1;
+    let late = NOW + STALLED + 1;
     // Before any stage is written, and during `downloading`, the check does not hold the run lock.
     for noted in [false, true] {
         if noted {
@@ -296,6 +296,45 @@ fn during_downloading_a_silent_evaluator_with_a_line_waiting_is_not_advancing_in
             ),
             "{noted}"
         );
+    }
+}
+
+#[test]
+fn an_evaluator_silent_for_less_than_the_watchers_own_stall_is_behind_and_asks_for_nothing() {
+    // It had read to the end of the log, and one line waits since: behind, never current, and
+    // no step for the person until its watcher would take it as stalled.
+    let (dir, root, store, _w, quiet_log) = calm_scene("status-short-silence");
+    log_file(&root, NAME, &(quiet_log + &dd(2, "kept")), 0);
+    let turn_on = Some("turn_on".to_string());
+    for (silent, headline, why, recovery) in [
+        (
+            LATE + 1,
+            v1::Headline::CatchingUp,
+            v1::BehindReason::CatchingUp,
+            None,
+        ),
+        (
+            30,
+            v1::Headline::CatchingUp,
+            v1::BehindReason::CatchingUp,
+            None,
+        ),
+        (
+            31,
+            v1::Headline::InPart,
+            v1::BehindReason::NotAdvancing,
+            turn_on,
+        ),
+    ] {
+        assert_eq!(
+            evaluator_of(&asked(&dir, &root, None, LIMIT, NOW + silent)),
+            (v1::EvaluatorState::Behind, why),
+            "{silent}"
+        );
+        let s = crate::status_answer(&store, &root, NOW + silent).unwrap();
+        assert_eq!(s.headline(), headline, "{silent}");
+        assert_eq!(s.conditions.len(), 1, "{silent}");
+        assert_eq!(s.conditions[0].recovery, recovery, "{silent}");
     }
 }
 
@@ -347,7 +386,7 @@ fn between_a_checks_commit_and_the_end_of_tidying_a_waiting_line_keeps_status_ou
     // evaluator is no longer `store_held`: it is `not_advancing`.
     run_lock.unlock().unwrap();
     check.release_for_test();
-    let after = crate::status_answer(&store, &root, NOW + LATE + 1).unwrap();
+    let after = crate::status_answer(&store, &root, NOW + STALLED + 1).unwrap();
     assert_eq!(
         status_evaluator(&after),
         (
@@ -377,7 +416,7 @@ fn a_silent_evaluator_while_another_writer_holds_the_run_lock_asks_for_no_turn_o
         (c.reason.clone(), c.course, c.recovery.clone())
     };
     assert_eq!(
-        evaluator(NOW + LATE + 1),
+        evaluator(NOW + STALLED + 1),
         (
             crate::headline::reason::EVALUATOR_CATCHING_UP.to_string(),
             v1::Course::Passing as i32,
@@ -387,7 +426,7 @@ fn a_silent_evaluator_while_another_writer_holds_the_run_lock_asks_for_no_turn_o
     let not_advancing = (
         crate::headline::reason::EVALUATOR_NOT_ADVANCING.to_string(),
         v1::Course::Standing as i32,
-        Some(crate::headline::recovery::TURN_ON.to_string()),
+        Some("turn_on".to_string()),
     );
     let untouched = NOW + crate::watcher::UNTOUCHED.as_secs() as i64;
     let catching_up = crate::headline::reason::EVALUATOR_CATCHING_UP;

@@ -11,7 +11,7 @@
 //! (`live`): numbers, rule ids of shipped rules and fixed words, nothing from an event,
 //! a rule's text or the store's free text. One fixed script, `src/happens.js`, written beside
 //! the pages, loads it every ten seconds and redraws the numbers in place; the header says how
-//! fresh they are, or "not updating: no watcher is running" once the file is a minute old. A file
+//! fresh they are, or "not updating" and when they are from once the file is a minute old. A file
 //! written before the page was made (`data-made` on the section) is never drawn. It is
 //! the page's only script, and it adds no text but its own words and numbers; under "Attack
 //! techniques watched" it only shows and hides the panels the page already wrote. It also shows the button

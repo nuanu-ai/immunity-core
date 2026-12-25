@@ -77,6 +77,7 @@
   // When the page was made, in seconds. A file written before it holds older numbers than the
   // page's own, so it is never drawn, and the header keeps the page's words while it is fresh.
   var made = Number(sec.getAttribute("data-made"));
+  var drawn = made; // when the numbers shown are from: the page's own until a file is drawn
   // What the file's numbers mean in this build. A watcher of another build may count other
   // things under the same names, so its file is never drawn.
   var shape = Number(sec.getAttribute("data-shape"));
@@ -191,11 +192,19 @@
     })(shown[i]);
   }
 
-  // What the header says: how fresh the numbers are, or that nothing updates them.
+  // What the header says: how fresh the numbers are, or when they are from.
   function said(live, now) {
     var age = live ? now - live.written_at_seconds : NaN;
     if (age < -AHEAD) return "updated at a time ahead of this Mac's clock";
-    if (!(age <= STALE)) return "not updating: no watcher is running";
+    // Old numbers do not say why: the Mac slept, a check holds the store, or no watcher runs.
+    if (!live) return "not updating: no numbers from a watcher yet";
+    if (!(age <= STALE)) {
+      var from = new Date(drawn * 1000).toISOString();
+      return (
+        "not updating: the latest numbers are from " +
+        from.slice(0, 10) + " " + from.slice(11, 16) + " UTC"
+      );
+    }
     if (live.shape !== shape)
       return "not updating: the watcher is of another version of Immunity Core";
     if (!(live.written_at_seconds >= made)) return asMade;
@@ -246,6 +255,7 @@
     if (note) note.hidden = !moved;
     sec.setAttribute("data-moved", moved ? "yes" : "no");
     if (moved || live.state !== "running") return;
+    drawn = live.written_at_seconds;
     set("last_day", num(live.last_day));
     set("last_hour", num(live.last_hour));
     plots(live);
