@@ -18,6 +18,7 @@
 //! Nothing here is calmer than the message: what was lost and what is not evaluated is in the
 //! default text whenever the message holds it, in words, and never dim.
 
+use crate::calm::{Grounds, calm};
 use crate::contract::v1;
 use crate::escaped;
 use crate::figures::{self, count};
@@ -467,12 +468,14 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     let c = m.collector.clone().unwrap_or_default();
     let lost = lost_said(&s);
     let shadow = shadow_said(&s);
-    let quiet = s.state == v1::EvaluatorState::Current as i32
-        && c.state == v1::CollectorState::Running as i32
-        && lost.is_empty()
-        && shadow.is_none()
-        && c.file_events_collected
-        && m.unevaluated.is_empty();
+    let quiet = calm(&Grounds {
+        fresh: s.state == v1::EvaluatorState::Current as i32
+            && c.state == v1::CollectorState::Running as i32,
+        whole: lost.is_empty()
+            && shadow.is_none()
+            && c.file_events_collected
+            && m.unevaluated.is_empty(),
+    });
     let answer = match (n, high) {
         (0, _) => none.to_string(),
         (_, 0) => held,
@@ -485,12 +488,11 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     let right = c
         .written_at
         .map(|at| format!("log written {}", screen.time(at, now)));
-    match (n, quiet) {
-        (0, true) => {
-            out.extend(screen.headline(&format!("✓ {answer}"), GREEN.bold(), right.as_deref()))
-        }
-        _ => out.extend(screen.headline(&answer, BOLD, right.as_deref())),
-    }
+    let (said, style) = match quiet.filter(|_| n == 0) {
+        Some(leave) => screen::calm(leave, &answer),
+        None => (answer, BOLD),
+    };
+    out.extend(screen.headline(&said, style, right.as_deref()));
     if n > 0 {
         out.push(String::new());
         if single {
@@ -787,30 +789,33 @@ fn watching_said(r: &v1::RulesNow) -> (String, Style) {
             }
             (s, PLAIN)
         }
+        // Why, as the core says it: the level is off, or nothing reads its log.
         _ => (
-            "the event level is not on, so no rule is watching".to_string(),
+            match r.judged_note.as_deref() {
+                Some(why) => format!("no rule is watching now: {}", beside_label(why)),
+                None => "no rule is watching now".to_string(),
+            },
             YELLOW,
         ),
     }
 }
 
-/// What the rules could not judge over the last day, as the core says it (`judged_note`), on a
-/// line of its own beside its label, in the colour of a warning: `Lost` when some events were
-/// not read, `Not running` when the event level is not running. None when everything was judged.
-fn judged_said(r: &v1::RulesNow) -> Option<(&'static str, String)> {
-    let note = r.judged_note.as_deref()?;
-    let label = if r.judged == v1::Judged::Part as i32 {
-        "Lost"
-    } else {
-        "Not running"
-    };
-    // A value beside a label, as the others: no capital, no full stop.
-    let mut said = note.trim_end_matches('.').to_string();
+/// A sentence of the core's as a value beside a label, as the others: no capital, no full stop.
+fn beside_label(sentence: &str) -> String {
+    let mut said = sentence.trim_end_matches('.').to_string();
     if let Some(first) = said.get(..1) {
         let lower = first.to_lowercase();
         said.replace_range(..1, &lower);
     }
-    Some((label, said))
+    said
+}
+
+/// What the rules could not judge over the last day, as the core says it (`judged_note`), on a
+/// line of its own under `Lost`, in the colour of a warning. None when everything was judged, and
+/// when no rule watches, where `watching_said` says why.
+fn lost_of_judged(r: &v1::RulesNow) -> Option<String> {
+    let part = r.judged == v1::Judged::Part as i32;
+    r.judged_note.as_deref().filter(|_| part).map(beside_label)
 }
 
 /// The matches of the last day as the message counts them: how many, then the rules that matched,
@@ -1025,8 +1030,8 @@ pub fn rules(m: &v1::Rules, all: bool, screen: &Screen) -> String {
     let now = m.now.clone().unwrap_or_default();
     let (watching, style) = watching_said(&now);
     out.extend(screen.labelled(2, label, "Watching", &watching, style, None, 0));
-    if let Some((what, said)) = judged_said(&now) {
-        out.extend(screen.labelled(2, label, what, &said, YELLOW, None, 0));
+    if let Some(said) = lost_of_judged(&now) {
+        out.extend(screen.labelled(2, label, "Lost", &said, YELLOW, None, 0));
     }
     let (matched, style) = matched_said(m);
     out.extend(screen.labelled(
@@ -1076,10 +1081,14 @@ pub fn rules(m: &v1::Rules, all: bool, screen: &Screen) -> String {
         ));
     }
     out.push(String::new());
-    out.extend(screen.nexts(&[
+    let mut next = vec![
         ("immunity rules --all", "every rule, one per line"),
         ("immunity rules --over-log", "what matched in the event log"),
-    ]));
+    ];
+    if now.watching == Some(false) {
+        next.insert(0, ("immunity status", "what to do about it"));
+    }
+    out.extend(screen.nexts(&next));
     screen::joined(&out)
 }
 
@@ -1367,15 +1376,12 @@ pub fn statement_made(m: &v1::StatementMade, screen: &Screen) -> String {
     let mut undo: Option<(&str, &str)> = None;
     match &m.done {
         Some(v1::statement_made::Done::Said(s)) => {
-            out.extend(opening(
-                screen,
-                &format!(
-                    "✓ Said: {} is {}",
-                    Name::given(&m.machine_text).quoted(),
-                    s.said
-                ),
-                GREEN.bold(),
+            let (said, style) = screen::done(&format!(
+                "Said: {} is {}",
+                Name::given(&m.machine_text).quoted(),
+                s.said
             ));
+            out.extend(opening(screen, &said, style));
             out.extend(screen.para(
                 2,
                 &format!("Its reason: {}", Said::given(&s.reason_text).quoted()),
@@ -1399,15 +1405,12 @@ pub fn statement_made(m: &v1::StatementMade, screen: &Screen) -> String {
         }
         Some(v1::statement_made::Done::Withdrawn(w)) => {
             for s in &w.statements {
-                out.extend(opening(
-                    screen,
-                    &format!(
-                        "✓ Withdrawn: the statement that {} is {} no longer stands, and is kept.",
-                        Name::given(&s.machine_text).quoted(),
-                        s.said
-                    ),
-                    GREEN.bold(),
+                let (said, style) = screen::done(&format!(
+                    "Withdrawn: the statement that {} is {} no longer stands, and is kept.",
+                    Name::given(&s.machine_text).quoted(),
+                    s.said
                 ));
+                out.extend(opening(screen, &said, style));
             }
             undo = Some((
                 "immunity owner <name> retired --reason <text>",
@@ -2528,11 +2531,6 @@ mod tests {
             lost.contains("\u{1b}[33mover the last day some program starts were lost\u{1b}[0m"),
             "{lost:?}"
         );
-        // Not running is said under its own word.
-        let mut m = rules_of("odd");
-        m.now.as_mut().unwrap().judged = v1::Judged::None as i32;
-        let text = rules(&m, false, &Screen::pipe());
-        assert!(text.contains("\n  Not running   "), "{text}");
         // Nothing lost, no such line.
         let mut m = rules_of("odd");
         m.now.as_mut().unwrap().judged_note = None;

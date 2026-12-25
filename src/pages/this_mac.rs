@@ -338,7 +338,7 @@ fn kinds(out: &mut String, s: &Mac, r: &v1::Status, now: i64) -> Out {
                 files(out, s, as_, head, none, changes, now)?;
             }
             Count::Installed(kind) => {
-                let whole = installed_whole(r, kind) == Some(true);
+                let whole = installed_whole(r, kind) == Some(true) && super::read::check_fresh(r);
                 let readings = s.readings(integrity::READER, &[kind.to_string()]);
                 let gap = s.gap(whole, &readings, &[], now);
                 installed(out, s, kind, (gap.as_deref(), count_of(what)))?;
@@ -348,7 +348,7 @@ fn kinds(out: &mut String, s: &Mac, r: &v1::Status, now: i64) -> Out {
                 // said in the present only while that check is fresh; else the count is left out
                 // and the gap says why, as the lists of the other kinds do.
                 let count = mac.watched.iter().find(|w| w.what == what);
-                let whole = count.is_some() && super::read::count_fresh(r);
+                let whole = count.is_some() && super::read::check_fresh(r);
                 let readings = if what == watched::TRUST {
                     [watched::TRUST_ADMIN, watched::TRUST_USER]
                         .into_iter()
@@ -1047,6 +1047,7 @@ mod tests {
         v1::Status {
             this_mac: Some(v1::ThisMac {
                 id_text: Some(MAC.to_string()),
+                fresh: true,
                 ..Default::default()
             }),
             last_finished_run: Some(v1::FinishedCheck {
@@ -1231,7 +1232,10 @@ mod tests {
             ..Default::default()
         };
         assert!(section(&status(vec![], vec![reading(Full)]), &empty, kegs).contains(NONE_FOUND));
+        let mut old = status(vec![], vec![reading(Full)]);
+        old.this_mac.as_mut().unwrap().fresh = false;
         for r in [
+            old,
             status(vec![], vec![reading(Partial)]),
             status(vec![], vec![]),
         ] {

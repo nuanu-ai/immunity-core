@@ -6,6 +6,7 @@
 //! (`read_index`). Every row is drawn from the status alone.
 
 use super::{BEYOND, NOT_READ, NOT_READ_TITLE, THIS_MAC, VULNERABILITIES, anchor, grouped};
+use crate::calm::{Calm, Grounds, calm};
 use crate::contract::v1;
 use crate::covered::{self, Count};
 use crate::escaped::esc;
@@ -16,14 +17,16 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 /// How far a state says a kind of place is read, worst first: a fault of the status; no reading
-/// of it yet; read, short of in full and fresh, or a count that proves no more; read in full and
-/// fresh, or nothing more than a count beside such a state. A row that sums kinds takes the worst
+/// of it yet; read, short of in full and fresh, or a count that proves no more; checked, where
+/// whether all of it was read is not known here; read in full and fresh, or nothing more than a
+/// count beside such a state. A row that sums kinds takes the worst
 /// of theirs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Level {
     Fault,
     Never,
     Short,
+    Checked,
     Whole,
 }
 
@@ -44,24 +47,37 @@ const NONE_HERE: &str = "none here";
 
 impl Standing {
     /// Read in full and fresh.
-    fn whole(said: &str) -> Standing {
+    fn whole(_: Calm, said: &str) -> Standing {
         Standing {
-            dot: " calm",
-            said: esc(said),
             level: Level::Whole,
+            ..Standing::read(said)
+        }
+    }
+
+    /// Read in full and fresh, and nothing is there.
+    fn none_here(_: Calm) -> Standing {
+        Standing::beside(NONE_HERE.to_string())
+    }
+
+    /// Checked by the server check, which does not say here whether all of it could be read.
+    fn checked() -> Standing {
+        Standing {
+            level: Level::Checked,
+            ..Standing::read("checked")
         }
     }
 
     /// Read, short of in full and fresh, or as far as this version reads here.
     fn read(said: &str) -> Standing {
         Standing {
+            dot: " calm",
+            said: esc(said),
             level: Level::Short,
-            ..Standing::whole(said)
         }
     }
 
-    /// None here, or a count beside a state, that says nothing short of it.
-    fn none(said: String) -> Standing {
+    /// A count beside a state, that says nothing short of it.
+    fn beside(said: String) -> Standing {
         Standing {
             dot: "",
             said,
@@ -73,7 +89,7 @@ impl Standing {
     fn part(said: String) -> Standing {
         Standing {
             level: Level::Short,
-            ..Standing::none(said)
+            ..Standing::beside(said)
         }
     }
 
@@ -161,7 +177,7 @@ impl Row {
     /// That all the row says is that there is none here, read in full and fresh: a row that says
     /// anything else, a fault, a reading short of full, no reading, is never folded.
     fn none_here(&self) -> bool {
-        self.states == [Standing::none(NONE_HERE.to_string())]
+        self.states == [Standing::beside(NONE_HERE.to_string())]
     }
 
     /// The worst of its states: a row with none says nothing is known of it.
@@ -286,11 +302,15 @@ fn summed(out: &mut String, group: &str, of: &[&Row], now: i64) -> Out {
         counted(of.len() as i64, "kind of place", "kinds of place"),
         counted(things as i64, "thing", "things"),
     ];
-    let short = of.iter().filter(|r| r.level() != Level::Whole).count();
+    let short = of.iter().filter(|r| r.level() < Level::Checked).count();
     if short > 0 {
         said.push(format!("{} not read in full", grouped(short as i64)));
     }
     let never = of.iter().filter(|r| r.level() == Level::Never).count();
+    let leave = calm(&Grounds {
+        fresh: level == Level::Whole,
+        whole: level == Level::Whole,
+    });
     let state = match level {
         Level::Fault => {
             let words = "not all can be read now";
@@ -300,8 +320,11 @@ fn summed(out: &mut String, group: &str, of: &[&Row], now: i64) -> Out {
         }
         Level::Never if never == of.len() => Standing::never("not checked yet"),
         Level::Never => Standing::never(&format!("{} not checked yet", grouped(never as i64))),
-        Level::Short => Standing::read("read"),
-        Level::Whole => Standing::whole("read in full"),
+        Level::Checked => Standing::checked(),
+        Level::Short | Level::Whole => match leave {
+            Some(leave) => Standing::whole(leave, "read in full"),
+            None => Standing::read("read"),
+        },
     };
     writeln!(
         out,
@@ -401,12 +424,15 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
             // current now, and projects were looked for everywhere; why one was not is a fault
             // above or a limit at the end.
             let current = (t.feeds.iter()).filter(|f| f.matched).all(|f| f.current);
-            let all = crate::text::Matched::of(&t).all_compared() && walked && current;
+            let all = calm(&Grounds {
+                fresh: current,
+                whole: crate::text::Matched::of(&t).all_compared() && walked,
+            });
             read = Some(match (t.matched_this_store, t.projects_compared, all) {
                 (false, ..) => Standing::never("not compared yet"),
                 (true, 0, _) => Standing::never("no project compared"),
-                (true, _, true) => Standing::whole("compared at every check"),
-                (true, _, false) => Standing::read("compared"),
+                (true, _, Some(leave)) => Standing::whole(leave, "compared at every check"),
+                (true, _, None) => Standing::read("compared"),
             });
             last = check.filter(|_| t.matched_this_store);
             let known: u64 = (t.affected_records_by_label.iter())
@@ -414,7 +440,7 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
                 .map(|c| c.count)
                 .sum();
             if t.matched_this_store && known > 0 {
-                beside.push(Standing::none(format!(
+                beside.push(Standing::beside(format!(
                     "<a href=\"{}{VULNERABILITIES}.html\">{}</a>",
                     from.details,
                     esc(&counted(
@@ -430,32 +456,36 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
                     let read_at = r.threats.as_ref().and_then(|c| c.read_at);
                     let list = [covered::THREATS_UNREAD.id, covered::THREATS_FIXABLE.id];
                     let unknown = "whether any is used in attacks is not known";
-                    beside.push(
-                        match crate::vulnerabilities::catalogue_current_at(read_at, now) {
-                            false => {
-                                by(&list, unknown).unwrap_or_else(|| Standing::part(esc(unknown)))
-                            }
-                            true => Standing::whole("none of these is known to be used in attacks"),
-                        },
-                    );
+                    let listed = calm(&Grounds {
+                        fresh: crate::vulnerabilities::catalogue_current_at(read_at, now),
+                        whole: true,
+                    });
+                    beside.push(match listed {
+                        None => by(&list, unknown).unwrap_or_else(|| Standing::part(esc(unknown))),
+                        Some(leave) => {
+                            Standing::whole(leave, "none of these is known to be used in attacks")
+                        }
+                    });
                 }
             }
         }
         let read = read.unwrap_or_else(|| {
             // Whole only by the status's word for its kind; a kind kept in projects also needs
             // the projects looked for.
-            let (whole, at) = match count {
+            let (fresh, whole, at) = match count {
                 Count::Files(as_) => match kinds.iter().find(|k| k.kind == as_) {
-                    Some(k) => (k.coverage == Some(full) && k.fresh, k.read_at),
-                    None => (false, None),
+                    Some(k) => (k.fresh, k.coverage == Some(full), k.read_at),
+                    None => (false, false, None),
                 },
                 Count::Installed(kind) => match installed_whole(r, kind) {
-                    Some(whole) => (whole, check),
-                    None => (false, None),
+                    Some(whole) => (check_fresh(r), whole, check),
+                    None => (false, false, None),
                 },
-                // Counted only from a whole reading of the latest check; whole while it is fresh.
-                Count::Accounts | Count::Trust => (count_fresh(r), check.filter(|_| n.is_some())),
-                Count::Dependencies => (false, None),
+                // Counted only from a whole reading of the latest check.
+                Count::Accounts | Count::Trust => {
+                    (check_fresh(r), true, check.filter(|_| n.is_some()))
+                }
+                Count::Dependencies => (false, false, None),
             };
             last = at;
             // With no reading of it, a count proves nothing read.
@@ -463,14 +493,17 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
                 return Standing::never("not checked yet");
             }
             let in_projects = covered::in_projects(count);
-            let whole = whole && (!in_projects || walked);
+            let leave = calm(&Grounds {
+                fresh,
+                whole: whole && (!in_projects || walked),
+            });
             let found = in_projects && in_found;
-            match (n.unwrap_or(0) == 0, found, whole) {
-                (true, true, true) => Standing::part("none in the projects found".to_string()),
-                (true, false, true) => Standing::none(NONE_HERE.to_string()),
+            match (n.unwrap_or(0) == 0, found, leave) {
+                (true, true, Some(_)) => Standing::part("none in the projects found".to_string()),
+                (true, false, Some(leave)) => Standing::none_here(leave),
                 (_, true, _) => Standing::read("read in the projects found"),
-                (false, false, true) => Standing::whole("read in full"),
-                (_, false, false) => Standing::read("read"),
+                (false, false, Some(leave)) => Standing::whole(leave, "read in full"),
+                (_, false, None) => Standing::read("read"),
             }
         });
         let mut states = match faulted.is_empty() {
@@ -520,7 +553,7 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
         if states.is_empty() {
             states.push(match e.servers_checked_in_last_check {
                 0 => Standing::never("not checked yet"),
-                n if n == e.servers => Standing::whole("checked"),
+                n if n == e.servers => Standing::checked(),
                 n => Standing::part(esc(&format!("{} checked", grouped(n as i64)))),
             });
         }
@@ -553,9 +586,9 @@ pub(crate) fn read_index(out: &mut String, r: &v1::Status, now: i64) -> Out {
     Ok(())
 }
 
-/// Only a whole reading from the latest full check gives a count of accounts or trust
-/// domains (`covered::this_mac`). The count speaks for now while that check is fresh.
-pub(super) fn count_fresh(r: &v1::Status) -> bool {
+/// Whether what the latest full check read speaks for now: the counts of accounts and trust
+/// domains, which only a whole reading of it gives (`covered::this_mac`), and installed software.
+pub(super) fn check_fresh(r: &v1::Status) -> bool {
     r.this_mac.as_ref().is_some_and(|m| m.fresh)
 }
 
@@ -861,6 +894,9 @@ mod tests {
             ..Default::default()
         };
         r.integrity = Some(reading(v1::Completeness::Full));
+        // Of a check too old to speak for now it is read, never in full.
+        assert_eq!(row(&r, "Homebrew", now).0, format!("{CALM}read"));
+        r.this_mac.as_mut().unwrap().fresh = true;
         assert_eq!(
             row(&r, "Homebrew", now),
             (format!("{CALM}read in full"), view::when(now - 60, now))
@@ -1279,7 +1315,8 @@ mod tests {
             }
             group_state(&group_row(&r, BEYOND_THIS_MAC, now)).to_string()
         };
-        assert_eq!(servers(3, false), format!("{CALM}read in full"));
+        // Checked says nothing of whether all of a server could be read, so the group does not either.
+        assert_eq!(servers(3, false), format!("{CALM}checked"));
         assert_eq!(servers(2, false), format!("{CALM}read"));
         assert_eq!(servers(0, false), format!("{NEVER}not checked yet"));
         assert!(servers(3, true).starts_with("<span class=\"dot off look\">"));

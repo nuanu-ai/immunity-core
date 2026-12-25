@@ -154,18 +154,13 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
         .as_ref()
         .filter(|l| l.finished_at.is_none() && !s.running)
     {
-        use crate::watcher::Case;
-        let watcher_runs = matches!(
-            watch_case,
-            Case::Live | Case::LiveFailed | Case::Failing | Case::Starting | Case::Restarting
-        );
         out.push(Condition {
             because: B::LastRun as i32,
             reason: reason::CHECK_DIED.to_string(),
             // Passing under a watcher that runs, starts or restarts because it starts the next
             // check, and when checks stop finishing the status stops being fresh and the headline
             // is stale.
-            course: if watcher_runs {
+            course: if watch_case.runs() {
                 Course::Passing as i32
             } else {
                 Course::Standing as i32

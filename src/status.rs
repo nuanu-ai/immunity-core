@@ -692,37 +692,46 @@ pub struct State {
     pub(crate) affecting: Vec<crate::vulnerabilities::Affecting>,
 }
 
+impl State {
+    /// Whether anyone reads the event log now (`matches::log_read`).
+    pub(crate) fn log_read(&self) -> bool {
+        (self.evaluator.as_ref())
+            .is_some_and(|(state, behind, _)| crate::matches::log_read(*state, *behind))
+    }
+}
+
 /// What the store holds for `immunity status` at `now`, with the event level served from a look
 /// at the collector's files under `root` (`/` but in tests), never from the watcher's.
 pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State> {
     let latest_done = store::latest_finished(conn)?;
     let coverage = crate::covered::latest_coverage(conn)?;
-    let problems = problems(conn, &coverage)?;
+    let groups = match latest_done {
+        Some(_) => Some(store::machine_groups(conn)?),
+        None => None,
+    };
+    let standing = crate::owner::standing_with(conn, groups.as_deref(), None)?;
+    let counted = without_set_aside(&coverage, &standing);
+    let problems = problems(conn, &counted)?;
     let lost = crate::fault::lost(conn, &coverage)?;
     let counts = watched::counts(conn)?;
-    let lacks = crate::covered::lacks_of(conn, &coverage)?;
+    let lacks = crate::covered::lacks_of(conn, &counted)?;
     let affecting = crate::vulnerabilities::affecting(conn)?;
-    let (groups, standing, summary) = match latest_done {
-        Some(run) => {
-            let groups = store::machine_groups(conn)?;
-            let standing = crate::owner::standing_with(conn, Some(&groups), None)?;
-            let summary = summary_with(
-                conn,
-                run,
-                home,
-                now,
-                SummaryCache {
-                    latest: &coverage,
-                    groups: &groups,
-                    standing: &standing,
-                    counts: &counts,
-                    lacks: &lacks,
-                    affecting: &affecting,
-                },
-            )?;
-            (Some(groups), standing, Some(summary))
-        }
-        None => (None, crate::owner::standing(conn)?, None),
+    let summary = match (latest_done, &groups) {
+        (Some(run), Some(groups)) => Some(summary_with(
+            conn,
+            run,
+            home,
+            now,
+            SummaryCache {
+                latest: &coverage,
+                groups,
+                standing: &standing,
+                counts: &counts,
+                lacks: &lacks,
+                affecting: &affecting,
+            },
+        )?),
+        _ => None,
     };
     let found = findings::all_with(conn, now, Some(&affecting))?;
     let needs = needs_of(&found);
@@ -822,7 +831,7 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
         .map_or(fallback_catalogue.as_ref(), |s| s.catalogue.as_ref());
     let not_covered = crate::covered::not_covered_at_with(
         conn,
-        &coverage,
+        &counted,
         &problems,
         cat,
         event_level.as_ref(),
@@ -855,6 +864,32 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
         groups,
         affecting,
     })
+}
+
+/// The latest readings without those the server check made of a machine under a standing
+/// statement (retired, not the person's) or of a container on it: the check does not visit it any
+/// more, so what its last visit could not read is no fault, and no step would end it. Only the
+/// server check's readings go, and it never visits this Mac. They stay in the store.
+fn without_set_aside<'a>(
+    latest: &'a [Latest],
+    standing: &[crate::owner::Standing],
+) -> std::borrow::Cow<'a, [Latest]> {
+    if standing.is_empty() {
+        return latest.into();
+    }
+    let machine = |scope: &str| {
+        let on = scope.strip_prefix("container:").unwrap_or(scope);
+        on.split('/').next().unwrap_or(on).to_string()
+    };
+    (latest.iter())
+        .filter(|r| {
+            r.reader != servers::READER || {
+                let of = machine(&r.scope);
+                !standing.iter().any(|s| s.covers(&of))
+            }
+        })
+        .cloned()
+        .collect()
 }
 
 /// The open findings, in the order of everything that needs a look (`findings::order`), from
@@ -1001,7 +1036,10 @@ pub fn message(
                 crate::autorun::MacOs::this_mac(),
             ))
             .collect(),
-        rules: Some(rules_now(state.and_then(|s| s.event_level.as_ref()))),
+        rules: Some(rules_now(
+            state.and_then(|s| s.event_level.as_ref()),
+            state.is_some_and(State::log_read),
+        )),
         watching: crate::watcher::watcher(watcher, conn)?,
         answers_note: findings::ANSWERS_NOTE.to_string(),
         login_job_installed: login_job_installed(path),
@@ -1649,28 +1687,37 @@ fn coverage_message(p: &Problems) -> crate::contract::v1::CoverageSummary {
     }
 }
 
-/// The published rules this build ships and what they do now, as the contract gives them.
-pub fn rules_now(level: Option<&crate::events::Level>) -> crate::contract::v1::RulesNow {
-    rules_now_of(crate::sigma::Rules::shipped(), level)
+/// The published rules this build ships and what they do now, as the contract gives them, with
+/// whether anyone reads the event log (`matches::log_read`).
+pub fn rules_now(
+    level: Option<&crate::events::Level>,
+    log_read: bool,
+) -> crate::contract::v1::RulesNow {
+    rules_now_of(crate::sigma::Rules::shipped(), level, log_read)
 }
 
 /// `rules_now` for these rules: see `rules_section`.
 pub(crate) fn rules_now_of(
     rules: &crate::sigma::Rules,
     level: Option<&crate::events::Level>,
+    log_read: bool,
 ) -> crate::contract::v1::RulesNow {
     use crate::contract::{v1, value_of};
     use crate::escaped::whole;
     use crate::sigma::Kind;
     let (evaluated, in_part, not_evaluated) = rules.groups();
-    let watching = level.filter(|l| l.state == crate::events::RUNNING);
-    let files = watching.is_some_and(|l| l.files_watched());
+    let running = level.filter(|l| l.state == crate::events::RUNNING);
+    let watching = running.filter(|_| log_read);
+    let files = running.is_some_and(|l| l.files_watched());
     let starts_whole = watching.is_none_or(|l| l.last_day.whole());
     let files_whole = watching.is_none_or(crate::events::Level::files_whole);
     let (judged, note) = match watching {
         None => (
             v1::Judged::None,
-            Some("The event level is not running, so no event is judged now."),
+            Some(match running {
+                Some(_) => "Nothing reads the event log, so no event is judged now.",
+                None => "The event level is not running, so no event is judged now.",
+            }),
         ),
         Some(_) => match (starts_whole, files_whole) {
             (true, true) => (v1::Judged::All, None),
@@ -1695,8 +1742,8 @@ pub(crate) fn rules_now_of(
         },
     };
     // Whether a rule watches now is one predicate (`events::Watching`); the pages read it here.
-    let now = crate::events::Watching::of(level);
-    // While the level runs, a rule evaluated in full that does not watch is named, with why:
+    let now = crate::events::Watching::of(level, log_read);
+    // While the level runs and is read, a rule evaluated in full that does not watch is named, with why:
     // its events are not collected, or what it reads does not arrive because the collector
     // does not keep it, keeps it and never filled it, or no line that would carry it was read.
     let unwatched = |l: &crate::sigma::Loaded| -> Option<(&'static str, Vec<&'static str>)> {
@@ -1750,7 +1797,7 @@ pub(crate) fn rules_now_of(
         watching_rules: level.map(|_| n(watching_rules)),
         file_rules: n(rules.evaluated(Kind::File)),
         watching_file_rules: level.map(|_| n(watching_file_rules)),
-        file_events_collected: watching.map(|_| files),
+        file_events_collected: running.map(|_| files),
         connection_rules: n(rules.evaluated(Kind::Connection)),
         watching_connection_rules: level.map(|_| n(watching_connection_rules)),
         not_watching,
@@ -1778,7 +1825,8 @@ const MATCHED_SHOWN: usize = 10;
 
 /// The class of a reading, from the store's own data: an incomplete reading is classed by its
 /// cause, and one written without a cause, before causes were kept, is `failed`; a full
-/// reading with a note had nothing to read. A full reading without a note is no problem.
+/// reading with a note is `read_nothing`, whatever the note says. A full reading without a note is
+/// no problem.
 pub fn class(
     completeness: &str,
     reason: Option<&str>,

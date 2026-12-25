@@ -13,11 +13,11 @@ fn answers(rules: &Rules, l: Option<&Level>) -> (v1::Rules, v1::RulesNow) {
     let week = l.map_or(&none, |l| &l.matches_last_week);
     let mut m = rules.message(Some((&none, week)));
     m.catalogue = Some(crate::rules_answer::catalogue());
-    (m, crate::status::rules_now_of(rules, l))
+    (m, crate::status::rules_now_of(rules, l, true))
 }
 
 /// An empty context for direct `draw` calls in unit tests.
-fn empty_ctx<'a>(findings: &'a v1::Findings, off: Option<&'a str>) -> Context<'a> {
+fn empty_ctx<'a>(findings: &'a v1::Findings, off: Option<Off<'a>>) -> Context<'a> {
     Context {
         sources: &[],
         rules: &[],
@@ -36,7 +36,7 @@ fn grid_of(
     let (m, r) = answers(rules, l);
     let d = drawn(&m, &r);
     let core = m.catalogue.as_ref().unwrap().rules.clone();
-    grid(attack(), &known(&d, &core, open))
+    grid(attack(), &known(&d, &core, true, open))
 }
 
 /// The states drawn for one technique, a square for each tactic it is drawn in.
@@ -162,7 +162,7 @@ fn only_watched_or_active_techniques_are_drawn_in_mitres_tactic_order() {
     draw(
         &mut empty_page,
         &BTreeMap::new(),
-        &empty_ctx(&empty_findings, Some("not installed")),
+        &empty_ctx(&empty_findings, Some(Off::Events("not installed"))),
     )
     .unwrap();
     let (_, notice) = empty_page.split_once("<p class=\"empty\">").unwrap();
@@ -233,7 +233,7 @@ fn a_square_is_drawn_watched_only_when_a_rule_watching_now_names_its_technique()
         })
         .collect();
     let core_rules = m.catalogue.as_ref().unwrap().rules.clone();
-    let named = grid(attack(), &known(&drawn(&m, &r), &core_rules, &[]));
+    let named = grid(attack(), &known(&drawn(&m, &r), &core_rules, true, &[]));
     assert_eq!(watched(&named), in_matrix(&core));
     // Named alone, a rule watches nothing and every other rule still watches.
     r.not_watching.truncate(1);
@@ -363,10 +363,10 @@ fn a_technique_an_open_finding_names_is_never_drawn_quieter_than_that_finding_s_
             level,
         );
         let open = open(&a);
-        let r = crate::status::rules_now_of(Rules::shipped(), level);
+        let r = crate::status::rules_now_of(Rules::shipped(), level, true);
         let d = drawn(&a.rules, &r);
         let core = a.rules.catalogue.as_ref().unwrap().rules.clone();
-        let g = grid(attack(), &known(&d, &core, &open));
+        let g = grid(attack(), &known(&d, &core, true, &open));
         for (tech, state) in [
             ("T1027", State::Now),
             ("T1037", State::Look),
@@ -393,13 +393,25 @@ fn a_technique_an_open_finding_names_is_never_drawn_quieter_than_that_finding_s_
     }
 }
 
+/// A status under a watcher that watches live, so that the core's own rules watch.
+fn under_a_watcher(rules: v1::RulesNow) -> v1::Status {
+    v1::Status {
+        rules: Some(rules),
+        this_mac: Some(v1::ThisMac {
+            live: true,
+            ..Default::default()
+        }),
+        watching: Some(v1::Watcher::default()),
+        ..Default::default()
+    }
+}
+
 /// The summary's section for this level, the shipped rules and these answers, as the page
 /// writes it.
 fn section_for(l: Option<&Level>, a: &Answers) -> String {
     let r = v1::Status {
-        rules: Some(crate::status::rules_now_of(Rules::shipped(), l)),
         event_level: l.map(|_| v1::EventLevel::default()),
-        ..Default::default()
+        ..under_a_watcher(crate::status::rules_now_of(Rules::shipped(), l, true))
     };
     let mut out = String::new();
     section(&mut out, &r, a).unwrap();
@@ -425,13 +437,11 @@ fn while_no_published_rule_watches_one_line_says_so_in_the_status_s_words_above_
     assert!(!on.contains("class=\"tqo\""), "{on}");
     let watched = |page: &str| page.matches("<span class=\"tq watched\" role").count();
     assert!(watched(&on) > watched(&off));
-    let mut r = v1::Status {
-        rules: Some(crate::status::rules_now_of(
-            Rules::shipped(),
-            Some(&all_arriving()),
-        )),
-        ..Default::default()
-    };
+    let mut r = under_a_watcher(crate::status::rules_now_of(
+        Rules::shipped(),
+        Some(&all_arriving()),
+        true,
+    ));
     let mut no_level = String::new();
     section(&mut no_level, &r, &a).unwrap();
     assert_eq!(watched(&no_level), watched(&off), "{no_level}");
@@ -449,6 +459,31 @@ fn while_no_published_rule_watches_one_line_says_so_in_the_status_s_words_above_
         named.contains("<strong>Events: not installed.</strong>"),
         "{named}"
     );
+}
+
+#[test]
+fn while_no_watcher_runs_no_technique_is_drawn_as_watched_and_an_open_finding_still_is_drawn() {
+    // After `immunity off` nothing runs the core's own rules either: a square of theirs would
+    // read as watched on every page made since. What was found stays.
+    let open = [("f1", "watched.autostart", v1::FindingState::Open, false)];
+    let a = with_findings(open.to_vec(), BTreeMap::new(), None);
+    let drawn = |r: &v1::Status| {
+        let mut out = String::new();
+        section(&mut out, r, &a).unwrap();
+        let count = |class: &str| out.matches(&format!("class=\"tq {class}\" ")).count();
+        // The legend has one of each, without a role.
+        (
+            count("watched") - 1,
+            count("look") - 1,
+            heading_counts(&out)[0],
+        )
+    };
+    let now = crate::status::rules_now_of(Rules::shipped(), None, false);
+    let mut r = under_a_watcher(now);
+    let (watched, look, counted) = drawn(&r);
+    assert!(watched > 0 && look > 0 && counted > Some(0));
+    r.watching = None;
+    assert_eq!(drawn(&r), (0, look, Some(0)));
 }
 
 /// Every square of a section (`<span class="tq ...">` and alert `<a class="tq ...">`): its
@@ -769,7 +804,7 @@ fn a_technique_a_rule_names_and_a_square_s_data_are_printed_through_the_printer(
         off: None,
     };
     let mut out = String::new();
-    draw(&mut out, &known(&d, &[], &[open_finding]), &ctx).unwrap();
+    draw(&mut out, &known(&d, &[], true, &[open_finding]), &ctx).unwrap();
     assert!(
         out.contains("not listed by ATT&amp;CK for macOS: <bdi class=\"src\">T9999&lt;b&gt;x&lt;/b&gt;</bdi>."),
         "{out}"
@@ -953,7 +988,7 @@ fn a_technique_s_panel_lists_exactly_the_rules_its_counts_count_each_once_under_
         ..Default::default()
     }];
     let findings = v1::Findings::default();
-    let k = known(&drawn_rules, &core, &[]);
+    let k = known(&drawn_rules, &core, true, &[]);
     let ctx = Context {
         sources: &sources,
         rules: &drawn_rules,
@@ -1020,7 +1055,7 @@ fn a_technique_s_panel_lists_exactly_the_rules_its_counts_count_each_once_under_
     };
     draw(
         &mut one_set_out,
-        &known(&only_sigma, &[], &[]),
+        &known(&only_sigma, &[], true, &[]),
         &one_set_ctx,
     )
     .unwrap();
@@ -1063,7 +1098,12 @@ fn a_technique_s_panel_lists_exactly_the_rules_its_counts_count_each_once_under_
         findings: &findings,
         off: None,
     };
-    draw(&mut no_src_out, &known(&two_sigma, &[], &[]), &no_src_ctx).unwrap();
+    draw(
+        &mut no_src_out,
+        &known(&two_sigma, &[], true, &[]),
+        &no_src_ctx,
+    )
+    .unwrap();
     let p_no_src = panel_of(&no_src_out, "T1059");
     assert_eq!(
         p_no_src
@@ -1193,7 +1233,11 @@ fn a_technique_seen_this_week_agrees_with_as_it_happens_and_explains_counted_mat
         ..Default::default()
     });
     let r = v1::Status {
-        rules: Some(crate::status::rules_now_of(Rules::shipped(), Some(&l))),
+        rules: Some(crate::status::rules_now_of(
+            Rules::shipped(),
+            Some(&l),
+            true,
+        )),
         event_level: Some(v1::EventLevel::default()),
         ..Default::default()
     };

@@ -1,5 +1,5 @@
 {
-  "answered_at": 1795677917,
+  "answered_at": 1798224624,
   "answered_outside_app": {
     "items": [],
     "total": 0
@@ -13,10 +13,10 @@
     "a Go project is compared by what its go.mod lists: Go's own version is not read, so a vulnerability of Go itself, its standard library or its toolchain, is not judged; a project with no go line or one below 1.17, or with a go.work in it or in a folder above it, is read in part; its vendor folder is not checked against its go.mod; and a record that names a package in place of its module is matched only through another record of the same vulnerability that names the module",
     "software installed by a package manager other than Homebrew and npm is not checked, and Homebrew or Tailscale installed outside the places their installers use by default is not found",
     "an account whose name begins with an underscore, as the accounts macOS makes for its own services are named, is not told as new or gone; network and mobile accounts are not read; an account hidden by a number under 500 or by the login window's own list is not told as hidden; an account made and removed between two checks is not seen; and the guest account turned on by a profile that manages this Mac is not seen",
-    "Apple's own list of trusted certificates and the certificates themselves are not read. A replacement with the same name and settings between checks goes unseen.",
+    "Apple's own list of trusted certificates and the certificates themselves are not read: a certificate replaced by another of the same name and settings is not seen, a setting made and removed between two checks is not seen, and an update of macOS that changes how the settings are printed reads as a change",
     "sharing settings other than Remote Login, Screen Sharing, Remote Management and Remote Apple Events, such as File Sharing, are not read; a switch turned on and off again between two checks is not seen; and what a profile that manages this Mac sets is not seen",
     "a proxy a program sets for itself is not read, only those in the network settings; one set and turned off again between two checks is not seen; and whether this Mac uses the network service a proxy is set on is not judged",
-    "none of the 112 places where code can be set to run by itself was checked on macOS 27, the version this Mac runs: a place Apple moved or dropped in this version may be read where it no longer is, or not read where it now is"
+    "none of the 114 places where code can be set to run by itself was checked on macOS 27, the version this Mac runs: a place Apple moved or dropped in this version may be read where it no longer is, or not read where it now is"
   ],
   "check_stage": null,
   "check_stage_started_at": null,
@@ -32,14 +32,14 @@
       "words": "No watcher runs: changes are seen only at a check you run"
     },
     {
-      "because": "not_covered",
+      "because": "evaluator",
       "course": "standing",
-      "not_covered_id": "servers-not-opened",
-      "reason": "not_read",
-      "recovery": "follow_advice",
+      "not_covered_id": null,
+      "reason": "evaluator_no_watcher",
+      "recovery": "turn_on",
       "said_text": null,
       "since_at": null,
-      "words": "4 servers could not be opened at the last server check"
+      "words": "No watcher runs, so lines written since the latest full check are not read"
     },
     {
       "because": "coverage",
@@ -67,7 +67,7 @@
       "not_covered_id": "vulnerability-list-not-downloaded",
       "reason": "not_read",
       "recovery": null,
-      "said_text": "cannot read none: No such file or directory (os error 2)",
+      "said_text": "cannot read /Users/example/absent: No such file or directory (os error 2)",
       "since_at": null,
       "words": "The list of vulnerabilities attackers are using could not be downloaded since the first check"
     },
@@ -77,9 +77,9 @@
       "not_covered_id": "vulnerability-data-old",
       "reason": "not_read",
       "recovery": null,
-      "said_text": "crates.io: cannot read none: No such file or directory (os error 2); PyPI: cannot read none: No such file or directory (os error 2); Go: cannot read none: No such file or directory (os error 2)",
+      "said_text": "crates.io: cannot read /Users/example/absent: No such file or directory (os error 2); PyPI: cannot read /Users/example/absent: No such file or directory (os error 2); Go: cannot read /Users/example/absent: No such file or directory (os error 2)",
       "since_at": null,
-      "words": "The list of known vulnerabilities could not be updated since 2026-11-26 07:25 UTC"
+      "words": "The list of known vulnerabilities could not be updated since 2026-12-25 18:50 UTC"
     }
   ],
   "coverage": {
@@ -88,7 +88,7 @@
     "implied_by_unreached": 0,
     "no_reader": 0,
     "none": 4,
-    "not_given": 3,
+    "not_given": 1,
     "partial": 2,
     "problems": [
       {
@@ -111,7 +111,7 @@
         ],
         "kind": "programs that launch agents, daemons and login hooks run",
         "reader": "watched-places",
-        "reason_text": "not read in full: startup items that could not be read and whose programs are kept as last read: 1; startup programs named and not there: 2; programs are read at each check and not between checks"
+        "reason_text": "not read in full: startup items that could not be read and whose programs are kept as last read: 1; startup programs named and not there: 3; programs are read at each check and not between checks"
       },
       {
         "class": "not_given",
@@ -122,17 +122,6 @@
         "kind": "checkouts under the home folder",
         "reader": "checkouts",
         "reason_text": "only the given folder was walked"
-      },
-      {
-        "class": "not_given",
-        "count": 2,
-        "examples_text": [
-          "file:machine:mac//etc/sudoers",
-          "file:machine:mac//etc/sudoers.d/example"
-        ],
-        "kind": "content of a watched file",
-        "reader": "watched-places",
-        "reason_text": "its content is closed to this account: a change is seen by its size, mode, owner, group and modification time, which a program running as root can put back"
       },
       {
         "class": "read_nothing",
@@ -152,7 +141,7 @@
         ],
         "kind": "Homebrew kegs",
         "reader": "integrity",
-        "reason_text": "compared by files' metadata between readings, since Homebrew keeps no record of a keg's files to verify against; __pycache__ folders are not compared"
+        "reason_text": "compared between readings by what files hold, since Homebrew keeps no record of a keg's files to verify against; a change of owner, mode or attributes alone is not told, unless a file runs as its owner or group; __pycache__ folders are not compared"
       },
       {
         "class": "read_nothing",
@@ -182,7 +171,7 @@
         ],
         "kind": "global npm packages",
         "reader": "integrity",
-        "reason_text": "none of these places is on this machine; compared by files' metadata between readings, since npm keeps no record of a global package's files to verify against; a global folder set in npm's configuration or by a version manager is not looked for, and a linked package is not read"
+        "reason_text": "none of these places is on this machine; compared between readings by what files hold, since npm keeps no record of a global package's files to verify against; a change of owner, mode or attributes alone is not told, unless a file runs as its owner or group; a global folder set in npm's configuration or by a version manager is not looked for, and a linked package is not read"
       },
       {
         "class": "read_nothing",
@@ -233,6 +222,26 @@
         "kind": ".claude/settings.local.json of each checkout, the part that runs by itself",
         "reader": "watched-places",
         "reason_text": "no checkout's .claude/settings.local.json holds any of the keys read"
+      },
+      {
+        "class": "read_nothing",
+        "count": 1,
+        "examples_text": [
+          "machine:mac"
+        ],
+        "kind": ".codex/config.toml of each checkout, the part that runs by itself",
+        "reader": "watched-places",
+        "reason_text": "no checkout's .codex/config.toml holds any of the keys read"
+      },
+      {
+        "class": "read_nothing",
+        "count": 1,
+        "examples_text": [
+          "machine:mac"
+        ],
+        "kind": ".codex/hooks.json of each checkout, the part that runs by itself",
+        "reader": "watched-places",
+        "reason_text": "no checkout's .codex/hooks.json holds any of the keys read"
       },
       {
         "class": "read_nothing",
@@ -420,6 +429,36 @@
         "examples_text": [
           "machine:mac"
         ],
+        "kind": "proxy settings",
+        "reader": "watched-places",
+        "reason_text": "none of these places is on this machine"
+      },
+      {
+        "class": "read_nothing",
+        "count": 1,
+        "examples_text": [
+          "machine:mac"
+        ],
+        "kind": "remote access settings",
+        "reader": "watched-places",
+        "reason_text": "none of these places is on this machine"
+      },
+      {
+        "class": "read_nothing",
+        "count": 1,
+        "examples_text": [
+          "machine:mac"
+        ],
+        "kind": "the sudo policy",
+        "reader": "watched-places",
+        "reason_text": "none of these places is on this machine"
+      },
+      {
+        "class": "read_nothing",
+        "count": 1,
+        "examples_text": [
+          "machine:mac"
+        ],
         "kind": "~/.claude.json, the part that runs by itself",
         "reader": "watched-places",
         "reason_text": "none of the keys read is in ~/.claude.json"
@@ -433,6 +472,26 @@
         "kind": "~/.claude/settings.json, the part that runs by itself",
         "reader": "watched-places",
         "reason_text": "none of the keys read is in ~/.claude/settings.json"
+      },
+      {
+        "class": "read_nothing",
+        "count": 1,
+        "examples_text": [
+          "machine:mac"
+        ],
+        "kind": "~/.codex/config.toml, the part that runs by itself",
+        "reader": "watched-places",
+        "reason_text": "none of the keys read is in ~/.codex/config.toml"
+      },
+      {
+        "class": "read_nothing",
+        "count": 1,
+        "examples_text": [
+          "machine:mac"
+        ],
+        "kind": "~/.codex/hooks.json, the part that runs by itself",
+        "reader": "watched-places",
+        "reason_text": "none of the keys read is in ~/.codex/hooks.json"
       },
       {
         "class": "read_nothing",
@@ -495,9 +554,9 @@
         "reason_text": "none of the keys read is in ~/Library/Application Support/Claude/claude_desktop_config.json"
       }
     ],
-    "problems_total": 40,
-    "read_nothing": 36,
-    "readings": 73,
+    "problems_total": 46,
+    "read_nothing": 43,
+    "readings": 78,
     "unreached": [],
     "unreached_total": 0
   },
@@ -509,10 +568,10 @@
     "machines_set_aside": 0,
     "other_devices": 0,
     "own_devices": 0,
-    "servers": 1,
-    "servers_checked_in_last_check": 0,
     "server_check_at": null,
     "server_check_oldest_at": null,
+    "servers": 1,
+    "servers_checked_in_last_check": 0,
     "servers_in_last_check": 0,
     "servers_offered": 1,
     "servers_read": 0,
@@ -528,6 +587,11 @@
       "program starts and file events deleted to keep the log under its size cap before they were read: counted, not seen",
       "a program's environment: it is never written"
     ],
+    "connections": {
+      "collected": false,
+      "not_collected_reason": "no program on this Mac gives connections as events",
+      "since_at": null
+    },
     "evaluator_behind": null,
     "evaluator_reason_text": null,
     "evaluator_state": "current",
@@ -558,7 +622,7 @@
         0,
         2
       ],
-      "ends_at": 1795677917,
+      "ends_at": 1798224624,
       "step_seconds": 3600
     },
     "events_by_minute": {
@@ -624,7 +688,7 @@
         0,
         2
       ],
-      "ends_at": 1795677917,
+      "ends_at": 1798224624,
       "step_seconds": 60
     },
     "file_events": {
@@ -699,7 +763,7 @@
     },
     "program_starts": {
       "last_day": 4812337,
-      "since_check": 2
+      "since_check": 1
     },
     "program_starts_by_hour": {
       "counts": [
@@ -728,7 +792,7 @@
         0,
         2
       ],
-      "ends_at": 1795677917,
+      "ends_at": 1798224624,
       "step_seconds": 3600
     },
     "program_starts_by_minute": {
@@ -794,16 +858,16 @@
         0,
         2
       ],
-      "ends_at": 1795677917,
+      "ends_at": 1798224624,
       "step_seconds": 60
     },
-    "read_at": 1795677917,
+    "read_at": 1798224624,
     "reason_text": null,
     "said_by": null,
     "said_text": null,
-    "sensor_delay_at": 1795677917,
-    "sensor_delay_seconds": 1,
-    "silent_after_seconds": 900,
+    "sensor_delay_at": 1798224624,
+    "sensor_delay_seconds": 7152622,
+    "silent_after_seconds": 180,
     "state": "running",
     "unknown_losses": {
       "last_day": 0,
@@ -813,19 +877,14 @@
       "last_day": 0,
       "since_check": 0
     },
-    "written_at": 1795677917,
-    "connections": {
-      "collected": false,
-      "not_collected_reason": "no program on this Mac gives connections as events",
-      "since_at": null
-    }
+    "written_at": 1798224624
   },
   "format": 1,
   "headline": "needs_a_look",
   "headline_because": [],
   "history": {
-    "since": 1795677858,
-    "reset": null
+    "reset": null,
+    "since": 1798224624
   },
   "integrity": {
     "application_code_folders": 0,
@@ -846,12 +905,12 @@
       {
         "completeness": "full",
         "kind": "Homebrew kegs",
-        "reason_text": "compared by files' metadata between readings, since Homebrew keeps no record of a keg's files to verify against; __pycache__ folders are not compared"
+        "reason_text": "compared between readings by what files hold, since Homebrew keeps no record of a keg's files to verify against; a change of owner, mode or attributes alone is not told, unless a file runs as its owner or group; __pycache__ folders are not compared"
       },
       {
         "completeness": "full",
         "kind": "global npm packages",
-        "reason_text": "none of these places is on this machine; compared by files' metadata between readings, since npm keeps no record of a global package's files to verify against; a global folder set in npm's configuration or by a version manager is not looked for, and a linked package is not read"
+        "reason_text": "none of these places is on this machine; compared between readings by what files hold, since npm keeps no record of a global package's files to verify against; a change of owner, mode or attributes alone is not told, unless a file runs as its owner or group; a global folder set in npm's configuration or by a version manager is not looked for, and a linked package is not read"
       },
       {
         "completeness": "full",
@@ -867,12 +926,12 @@
     "seals_carried_forward": 0,
     "seals_verified_this_run": 0
   },
-  "journal_seq": 50,
+  "journal_seq": 461,
   "last_finished_run": {
     "check": {
-      "finished_at": 1795677917,
-      "id": "1795677917-925128000",
-      "started_at": 1795677917,
+      "finished_at": 1798224624,
+      "id": "1798224624-475870000",
+      "started_at": 1798224624,
       "stopped_in": null,
       "stopped_in_since": null
     },
@@ -895,9 +954,9 @@
     ]
   },
   "last_run": {
-    "finished_at": 1795677917,
-    "id": "1795677917-925128000",
-    "started_at": 1795677917,
+    "finished_at": 1798224624,
+    "id": "1798224624-475870000",
+    "started_at": 1798224624,
     "stopped_in": null,
     "stopped_in_since": null
   },
@@ -925,19 +984,19 @@
           "finding": {
             "about_text": "file:machine:mac/.zshrc",
             "confidence": "low",
-            "id": "f2956a69d6b",
+            "id": "fecb44272b8",
             "rule": "watched.shell-profile",
             "severity": "medium",
             "state": "open",
             "urgent": false
           },
-          "first_seen_at": 1795677917,
+          "first_seen_at": 1798224624,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "shell profile",
           "kind_title": "Shell startup file",
-          "last_seen_at": 1795677917,
+          "last_seen_at": 1798224624,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -973,21 +1032,21 @@
           "answer": null,
           "change": "first_read",
           "finding": {
-            "about_text": "check:machine:mac/1795677917-925128000",
+            "about_text": "check:machine:mac/1798224624-475870000",
             "confidence": "low",
-            "id": "fd1fccbf34a",
+            "id": "f18abed6dbf",
             "rule": "watched.first-read",
             "severity": "informational",
             "state": "open",
             "urgent": false
           },
-          "first_seen_at": 1795677917,
+          "first_seen_at": 1798224624,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "places read for the first time",
           "kind_title": "Read for the first time",
-          "last_seen_at": 1795677917,
+          "last_seen_at": 1798224624,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -1040,13 +1099,12 @@
         "backup-01"
       ],
       "fault": true,
-      "watched_kinds": [],
       "holds_on": "this_mac",
       "id": "servers-not-opened",
       "kind": "servers that could not be opened",
       "meaning": "A server that refuses or does not answer cannot be checked; the reason is listed with each one.",
       "scope": "servers",
-      "since_at": 1795677917,
+      "since_at": 1798224624,
       "title": "4 servers could not be opened at the last server check.",
       "value_text": null,
       "who": "you"
@@ -1075,15 +1133,19 @@
         "~/.zprofile"
       ],
       "fault": true,
-      "watched_kinds": [],
       "holds_on": "this_mac",
       "id": "not-permitted",
       "kind": "files their permissions keep closed",
       "meaning": "Their permissions do not let this program open them, so a change in them goes unseen. Where they are and the reason are listed with them.",
       "scope": "this_mac",
-      "since_at": 1795677917,
+      "since_at": 1798224624,
       "title": "4 files could not be opened because of their permissions.",
       "value_text": null,
+      "watched_kinds": [
+        "shell profile",
+        "ssh access file",
+        "autostart item"
+      ],
       "who": "you"
     },
     {
@@ -1093,24 +1155,24 @@
       "examples": [
         {
           "name_text": "mac",
-          "reason_text": "not read in full: startup items that could not be read and whose programs are kept as last read: 1; startup programs named and not there: 2; programs are read at each check and not between checks"
+          "reason_text": "not read in full: startup items that could not be read and whose programs are kept as last read: 1; startup programs named and not there: 3; programs are read at each check and not between checks"
         }
       ],
       "examples_text": [
         "mac"
       ],
       "fault": true,
-      "watched_kinds": [
-        "program a startup item runs"
-      ],
       "holds_on": "this_mac",
       "id": "could-not-read",
       "kind": "things that could not be read",
       "meaning": "Changes in them go unseen until they can be read again. Where they are and the reason are listed with them.",
       "scope": "this_mac",
-      "since_at": 1795677917,
+      "since_at": 1798224624,
       "title": "1 thing could not be read at the last check.",
       "value_text": null,
+      "watched_kinds": [
+        "program a startup item runs"
+      ],
       "who": "nothing"
     },
     {
@@ -1120,15 +1182,15 @@
       "examples": [],
       "examples_text": [],
       "fault": false,
-      "watched_kinds": [],
       "holds_on": "every_mac",
       "id": "project-autorun",
       "kind": "ways a project runs code by itself that are not read",
       "meaning": "None of the others is present in the projects that were looked at. Not every project was looked at, so the projects not looked at may hold some. Why: only the given folder was walked.",
       "scope": "projects",
-      "since_at": 1795677917,
-      "title": "This version reads 19 of the 59 known ways a project can make code run by itself.",
+      "since_at": 1798224624,
+      "title": "This version reads 21 of the 60 known ways a project can make code run by itself.",
       "value_text": null,
+      "watched_kinds": [],
       "who": "nothing"
     },
     {
@@ -1138,15 +1200,15 @@
       "examples": [],
       "examples_text": [],
       "fault": false,
-      "watched_kinds": [],
       "holds_on": "every_mac",
       "id": "home-autorun",
       "kind": "places in the home folder where a tool's settings run code by itself that are not read",
       "meaning": "None of the others is present on this Mac now.",
       "scope": "this_mac",
-      "since_at": 1795677917,
-      "title": "This version reads 8 of the 12 known places where a developer tool's own settings can make code run by itself.",
+      "since_at": 1798224624,
+      "title": "This version reads 10 of the 13 known places where a developer tool's own settings can make code run by itself.",
       "value_text": null,
+      "watched_kinds": [],
       "who": "nothing"
     },
     {
@@ -1156,7 +1218,6 @@
       "examples": [],
       "examples_text": [],
       "fault": true,
-      "watched_kinds": [],
       "holds_on": "this_mac",
       "id": "vulnerability-list-not-downloaded",
       "kind": "vulnerability list not downloaded",
@@ -1164,7 +1225,8 @@
       "scope": "threats",
       "since_at": null,
       "title": "The list of vulnerabilities attackers are using could not be downloaded since the first check.",
-      "value_text": "cannot read none: No such file or directory (os error 2)",
+      "value_text": "cannot read /Users/example/absent: No such file or directory (os error 2)",
+      "watched_kinds": [],
       "who": "nothing"
     },
     {
@@ -1174,15 +1236,15 @@
       "examples": [],
       "examples_text": [],
       "fault": true,
-      "watched_kinds": [],
       "holds_on": "this_mac",
       "id": "vulnerability-data-old",
       "kind": "list of known vulnerabilities not current",
       "meaning": "Why: crates.io: the download failed; what failed is listed with this; npm: its newest record changed 2025-09-12 01:13 UTC, more than 7 days before this check; PyPI: the download failed; what failed is listed with this; Go: the download failed; what failed is listed with this. It is downloaded again at every check. Until it is, a vulnerability published after that date is not known here. The download uses a proxy only when the environment names one; it does not read the macOS proxy settings.",
       "scope": "threats",
-      "since_at": 1795677917,
-      "title": "The list of known vulnerabilities could not be updated since 2026-11-26 07:25 UTC.",
-      "value_text": "crates.io: cannot read none: No such file or directory (os error 2); PyPI: cannot read none: No such file or directory (os error 2); Go: cannot read none: No such file or directory (os error 2)",
+      "since_at": 1798224624,
+      "title": "The list of known vulnerabilities could not be updated since 2026-12-25 18:50 UTC.",
+      "value_text": "crates.io: cannot read /Users/example/absent: No such file or directory (os error 2); PyPI: cannot read /Users/example/absent: No such file or directory (os error 2); Go: cannot read /Users/example/absent: No such file or directory (os error 2)",
+      "watched_kinds": [],
       "who": "nothing"
     },
     {
@@ -1192,7 +1254,6 @@
       "examples": [],
       "examples_text": [],
       "fault": false,
-      "watched_kinds": [],
       "holds_on": "this_mac",
       "id": "vulnerabilities-unknown",
       "kind": "packages whose known vulnerabilities cannot be told",
@@ -1201,24 +1262,25 @@
       "since_at": null,
       "title": "For 1 of the packages the projects found use, this version cannot tell whether a known vulnerability affects them.",
       "value_text": null,
+      "watched_kinds": [],
       "who": "nothing"
     },
     {
       "advice": "Nothing to do. This is a limit of this version.",
       "class": "no_reader",
-      "count": 112,
+      "count": 114,
       "examples": [],
       "examples_text": [],
       "fault": false,
-      "watched_kinds": [],
       "holds_on": "every_mac",
       "id": "autorun-not-checked-on-this-macos",
       "kind": "places where code can be set to run by itself not checked on this version of macOS",
       "meaning": "This Mac runs macOS 27, and no record says these were checked on it. Apple moves and drops such places between versions, so one moved or dropped in this version may be read where it no longer is, or not read where it now is.",
       "scope": "this_mac",
       "since_at": null,
-      "title": "112 places where code can be set to run by itself were not checked on this version of macOS.",
+      "title": "114 places where code can be set to run by itself were not checked on this version of macOS.",
       "value_text": null,
+      "watched_kinds": [],
       "who": "nothing"
     },
     {
@@ -1228,7 +1290,6 @@
       "examples": [],
       "examples_text": [],
       "fault": false,
-      "watched_kinds": [],
       "holds_on": "every_mac",
       "id": "persistence-not-read",
       "kind": "places where something can be set to start by itself that are not read",
@@ -1237,6 +1298,7 @@
       "since_at": null,
       "title": "Some places where something can be set to start by itself on this Mac are not checked.",
       "value_text": null,
+      "watched_kinds": [],
       "who": "nothing"
     },
     {
@@ -1246,7 +1308,6 @@
       "examples": [],
       "examples_text": [],
       "fault": false,
-      "watched_kinds": [],
       "holds_on": "every_mac",
       "id": "closed-files-not-read",
       "kind": "what a closed watched file says",
@@ -1255,6 +1316,7 @@
       "since_at": null,
       "title": "What a watched file that only the administrator can open says is not checked.",
       "value_text": null,
+      "watched_kinds": [],
       "who": "nothing"
     },
     {
@@ -1264,7 +1326,6 @@
       "examples": [],
       "examples_text": [],
       "fault": false,
-      "watched_kinds": [],
       "holds_on": "every_mac",
       "id": "run-in-turn-not-read",
       "kind": "scripts that a file which starts by itself runs in turn",
@@ -1273,6 +1334,7 @@
       "since_at": null,
       "title": "Scripts that a file which starts by itself runs in turn are not checked.",
       "value_text": null,
+      "watched_kinds": [],
       "who": "nothing"
     },
     {
@@ -1282,7 +1344,6 @@
       "examples": [],
       "examples_text": [],
       "fault": false,
-      "watched_kinds": [],
       "holds_on": "every_mac",
       "id": "vulnerabilities-not-compared",
       "kind": "vulnerabilities not yet compared with installed software and servers",
@@ -1291,6 +1352,7 @@
       "since_at": null,
       "title": "Known vulnerabilities are not yet compared with your installed software, your servers or projects of other kinds.",
       "value_text": null,
+      "watched_kinds": [],
       "who": "nothing"
     },
     {
@@ -1318,7 +1380,6 @@
       "examples": [],
       "examples_text": [],
       "fault": false,
-      "watched_kinds": [],
       "holds_on": "every_mac",
       "id": "package-managers-elsewhere-not-found",
       "kind": "software of other package managers, and tools installed at other places",
@@ -1327,6 +1388,7 @@
       "since_at": null,
       "title": "Software installed by a package manager other than Homebrew and npm is not checked.",
       "value_text": null,
+      "watched_kinds": [],
       "who": "nothing"
     },
     {
@@ -1357,10 +1419,10 @@
       "holds_on": "every_mac",
       "id": "certificates-not-read",
       "kind": "Apple's list and certificate contents",
-      "meaning": "The Mac reports names and trust settings without certificate fingerprints.",
+      "meaning": "Apple's own list of trusted certificates and the certificates themselves are not read. A certificate replaced by another of the same name and settings is not seen, and neither is a setting made and removed between two checks.",
       "scope": "this_mac",
       "since_at": null,
-      "title": "Apple's own list of trusted certificates and the certificates themselves are not read. A replacement with the same name and settings between checks goes unseen.",
+      "title": "Some changes to the trusted certificates of this Mac are not told.",
       "value_text": null,
       "watched_kinds": [],
       "who": "nothing"
@@ -1403,12 +1465,13 @@
     }
   ],
   "rules": {
-    "evaluated": 175,
+    "connection_rules": 0,
+    "evaluated": 264,
     "file_events_collected": true,
-    "file_rules": 13,
-    "in_part": 23,
-    "judged": "all",
-    "judged_note": null,
+    "file_rules": 26,
+    "in_part": 25,
+    "judged": "none",
+    "judged_note": "Nothing reads the event log, so no event is judged now.",
     "matched_last_day": [
       {
         "id_text": "95361ce5-c891-4b0a-87ca-e24607884a96",
@@ -1431,58 +1494,14 @@
     ],
     "matched_last_day_total": 1,
     "matches_last_day": 2,
-    "not_evaluated": 340,
-    "not_taken": 340,
-    "not_watching": [
-      {
-        "not_arriving": [
-          "identity"
-        ],
-        "reason": "collector_does_not_keep",
-        "rule": {
-          "author_text": "Sohan G (D4rkCiph3r)",
-          "file": "rules/macos/process_creation/proc_creation_macos_office_susp_child_processes.yml",
-          "id_text": "69483748-1525-4a6c-95ca-90dc8d431b68",
-          "level": "high",
-          "name": "sigma:69483748-1525-4a6c-95ca-90dc8d431b68",
-          "set": "SigmaHQ's rule set",
-          "source": "sigma",
-          "steps": 0,
-          "techniques_text": [
-            "T1059.002",
-            "T1137.002",
-            "T1204.002"
-          ],
-          "title_text": "Suspicious Microsoft Office Child Process - MacOS"
-        }
-      },
-      {
-        "not_arriving": [
-          "identity"
-        ],
-        "reason": "collector_does_not_keep",
-        "rule": {
-          "author_text": null,
-          "file": "macos/persistence_unexpected_child_process_of_macos_screensaver_engine.yml",
-          "id_text": "fba012f6-7aa8-448e-8f59-cdecce2845b5",
-          "level": "not_stated",
-          "name": "elastic-behaviour:fba012f6-7aa8-448e-8f59-cdecce2845b5",
-          "set": "Elastic's behaviour rules",
-          "source": "elastic-behaviour",
-          "steps": 0,
-          "techniques_text": [
-            "T1546.002"
-          ],
-          "title_text": "Unexpected Child Process of macOS Screensaver Engine"
-        }
-      }
-    ],
-    "shipped": 198,
-    "watching": true,
-    "watching_file_rules": 13,
-    "watching_rules": 175,
-    "connection_rules": 0,
-    "watching_connection_rules": 0
+    "not_evaluated": 252,
+    "not_taken": 252,
+    "not_watching": [],
+    "shipped": 289,
+    "watching": false,
+    "watching_connection_rules": 0,
+    "watching_file_rules": 0,
+    "watching_rules": 0
   },
   "running": false,
   "statements_outside_app": {
@@ -1519,9 +1538,9 @@
       }
     ]
   },
-  "store_id": "1d370990d9be8516430a1da15d6fdcbe",
+  "store_id": "ff70b7273c9358bd2154a50b4d236d6c",
   "this_mac": {
-    "checked_at": 1795677917,
+    "checked_at": 1798224624,
     "fresh": true,
     "fresh_for_seconds": 7200,
     "id_text": "machine:mac",
@@ -1640,16 +1659,16 @@
     ]
   },
   "threats": {
-    "checked_at": 1795677917,
+    "checked_at": 1798224624,
+    "compared_ecosystems": [],
     "entries": null,
     "first_reading": null,
     "gone": null,
     "matched": false,
-    "compared_ecosystems": [],
     "new": null,
     "outcome": "failed",
     "read_at": null,
-    "reason_text": "cannot read none: No such file or directory (os error 2)",
+    "reason_text": "cannot read /Users/example/absent: No such file or directory (os error 2)",
     "source": "cisa-kev"
   },
   "turned_off_at": null,
@@ -1663,6 +1682,7 @@
         "name": "malicious"
       }
     ],
+    "affected_exploited": 0,
     "affected_packages": 1,
     "affected_projects": 1,
     "affected_records": 1,
@@ -1686,7 +1706,7 @@
         "ecosystem": "npm",
         "matched": true,
         "not_current_why": "its newest record changed 2025-09-12 01:13 UTC, more than 7 days before this check",
-        "read_at": 1795677917,
+        "read_at": 1798224624,
         "source": "osv-npm"
       },
       {
@@ -1718,7 +1738,6 @@
       "folders_text": [],
       "why": "only the given folder was walked"
     },
-    "affected_exploited": 0,
     "projects_not_read": 0,
     "projects_without_lockfile": 0,
     "unknown": 1,
@@ -1741,14 +1760,14 @@
       {
         "asked_this_run": true,
         "changed_at": null,
-        "checked_at": 1795677917,
+        "checked_at": 1798224624,
         "ecosystem": "crates.io",
         "first_reading": null,
         "malicious_records": null,
         "matched": true,
         "outcome": "failed",
         "read_at": null,
-        "reason_text": "cannot read none: No such file or directory (os error 2)",
+        "reason_text": "cannot read /Users/example/absent: No such file or directory (os error 2)",
         "records": null,
         "since_last_reading": null,
         "source": "osv-crates.io",
@@ -1756,14 +1775,14 @@
       },
       {
         "asked_this_run": true,
-        "changed_at": 1795677917,
-        "checked_at": 1795677917,
+        "changed_at": 1798224624,
+        "checked_at": 1798224624,
         "ecosystem": "npm",
         "first_reading": null,
         "malicious_records": 1,
         "matched": true,
         "outcome": "unchanged",
-        "read_at": 1795677917,
+        "read_at": 1798224624,
         "reason_text": null,
         "records": 1,
         "since_last_reading": null,
@@ -1773,14 +1792,14 @@
       {
         "asked_this_run": true,
         "changed_at": null,
-        "checked_at": 1795677917,
+        "checked_at": 1798224624,
         "ecosystem": "PyPI",
         "first_reading": null,
         "malicious_records": null,
         "matched": true,
         "outcome": "failed",
         "read_at": null,
-        "reason_text": "cannot read none: No such file or directory (os error 2)",
+        "reason_text": "cannot read /Users/example/absent: No such file or directory (os error 2)",
         "records": null,
         "since_last_reading": null,
         "source": "osv-pypi",
@@ -1789,14 +1808,14 @@
       {
         "asked_this_run": true,
         "changed_at": null,
-        "checked_at": 1795677917,
+        "checked_at": 1798224624,
         "ecosystem": "Go",
         "first_reading": null,
         "malicious_records": null,
         "matched": true,
         "outcome": "failed",
         "read_at": null,
-        "reason_text": "cannot read none: No such file or directory (os error 2)",
+        "reason_text": "cannot read /Users/example/absent: No such file or directory (os error 2)",
         "records": null,
         "since_last_reading": null,
         "source": "osv-go",
@@ -1808,164 +1827,96 @@
   "watched": {
     "changes": [
       {
-        "at": 1795677917,
+        "at": 1798224624,
         "change": "changed",
         "kind": "shell profile",
         "path_text": ".zshrc",
-        "run_id": "1795677917-925128000"
+        "run_id": "1798224624-475870000"
       }
     ],
     "changes_total": 1,
-    "content_not_read": 6,
-    "files": 16,
+    "content_not_read": 4,
+    "files": 12,
     "first_reading": false,
     "kinds": [
       {
         "attributes_only": 0,
         "attributes_only_note": null,
         "coverage": "full",
-        "files": 3,
+        "files": 4,
+        "fresh": true,
         "kind": "autostart item",
         "presence_only": 0,
         "presence_only_note": null,
+        "read_at": 1798224624,
         "readings": {
           "full": 1,
           "none": 0,
           "partial": 0
         },
-        "reason_text": null,
-        "read_at": 1795765269,
-        "fresh": true
+        "reason_text": null
       },
       {
         "attributes_only": 0,
         "attributes_only_note": null,
         "coverage": "full",
         "files": 0,
+        "fresh": true,
         "kind": "login or logout hook",
         "presence_only": 0,
         "presence_only_note": null,
+        "read_at": 1798224624,
         "readings": {
           "full": 1,
           "none": 0,
           "partial": 0
         },
-        "reason_text": "none of these places is on this machine",
-        "read_at": 1795765269,
-        "fresh": true
+        "reason_text": "none of these places is on this machine"
       },
       {
         "attributes_only": 0,
         "attributes_only_note": null,
         "coverage": "full",
         "files": 3,
+        "fresh": true,
         "kind": "shell profile",
         "presence_only": 0,
         "presence_only_note": null,
+        "read_at": 1798224624,
         "readings": {
           "full": 1,
           "none": 0,
           "partial": 0
         },
-        "reason_text": null,
-        "read_at": 1795765269,
-        "fresh": true
+        "reason_text": null
       },
       {
         "attributes_only": 0,
         "attributes_only_note": null,
         "coverage": "full",
         "files": 2,
+        "fresh": true,
         "kind": "ssh access file",
         "presence_only": 0,
         "presence_only_note": null,
+        "read_at": 1798224624,
         "readings": {
           "full": 1,
           "none": 0,
           "partial": 0
         },
-        "reason_text": null,
-        "read_at": 1795765269,
-        "fresh": true
+        "reason_text": null
       },
       {
         "attributes_only": 0,
         "attributes_only_note": null,
         "coverage": "full",
         "files": 0,
+        "fresh": true,
         "kind": "authentication module",
         "presence_only": 0,
         "presence_only_note": null,
-        "readings": {
-          "full": 1,
-          "none": 0,
-          "partial": 0
-        },
-        "reason_text": "none of these places is on this machine",
-        "read_at": 1795765269,
-        "fresh": true
-      },
-      {
-        "attributes_only": 2,
-        "attributes_only_note": "its content is closed to this account: a change is seen by its size, mode, owner, group and modification time, which a program running as root can put back",
-        "coverage": "full",
-        "files": 2,
-        "kind": "sudo policy file",
-        "presence_only": 0,
-        "presence_only_note": null,
-        "readings": {
-          "full": 1,
-          "none": 0,
-          "partial": 0
-        },
-        "reason_text": null,
-        "read_at": 1795677917,
-        "fresh": true
-      },
-      {
-        "attributes_only": 0,
-        "attributes_only_note": null,
-        "coverage": "full",
-        "files": 3,
-        "fresh": true,
-        "kind": "remote access setting",
-        "presence_only": 0,
-        "presence_only_note": null,
-        "read_at": 1795677917,
-        "readings": {
-          "full": 1,
-          "none": 0,
-          "partial": 0
-        },
-        "reason_text": null
-      },
-      {
-        "attributes_only": 0,
-        "attributes_only_note": null,
-        "coverage": "full",
-        "files": 1,
-        "fresh": true,
-        "kind": "proxy setting",
-        "presence_only": 0,
-        "presence_only_note": null,
-        "read_at": 1795677917,
-        "readings": {
-          "full": 1,
-          "none": 0,
-          "partial": 0
-        },
-        "reason_text": null
-      },
-      {
-        "attributes_only": 0,
-        "attributes_only_note": null,
-        "coverage": "full",
-        "files": 0,
-        "fresh": true,
-        "kind": "cron table",
-        "presence_only": 0,
-        "presence_only_note": null,
-        "read_at": 1795677917,
+        "read_at": 1798224624,
         "readings": {
           "full": 1,
           "none": 0,
@@ -1978,34 +1929,255 @@
         "attributes_only_note": null,
         "coverage": "full",
         "files": 0,
-        "kind": "git hook",
+        "fresh": true,
+        "kind": "sudo policy file",
         "presence_only": 0,
         "presence_only_note": null,
+        "read_at": 1798224624,
         "readings": {
           "full": 1,
           "none": 0,
           "partial": 0
         },
-        "reason_text": "the checkout has no hooks",
-        "read_at": 1795765269,
-        "fresh": true
+        "reason_text": "none of these places is on this machine"
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "remote access setting",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1798224624,
+        "readings": {
+          "full": 1,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": "none of these places is on this machine"
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "proxy setting",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1798224624,
+        "readings": {
+          "full": 1,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": "none of these places is on this machine"
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "cron table",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1798224624,
+        "readings": {
+          "full": 1,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": "none of these places is on this machine"
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "git hook",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1798224624,
+        "readings": {
+          "full": 1,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": "the checkout has no hooks"
       },
       {
         "attributes_only": 0,
         "attributes_only_note": null,
         "coverage": "partial",
-        "files": 2,
+        "files": 3,
+        "fresh": true,
         "kind": "program a startup item runs",
         "presence_only": 0,
         "presence_only_note": null,
+        "read_at": 1798224624,
         "readings": {
           "full": 0,
           "none": 0,
           "partial": 1
         },
-        "reason_text": "not read in full: startup items that could not be read and whose programs are kept as last read: 1; startup programs named and not there: 2; programs are read at each check and not between checks",
-        "read_at": 1795765269,
-        "fresh": true
+        "reason_text": "not read in full: startup items that could not be read and whose programs are kept as last read: 1; startup programs named and not there: 3; programs are read at each check and not between checks"
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "task run when the project folder is opened",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1798224624,
+        "readings": {
+          "full": 1,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": "no checkout has an editor task set to run when its folder is opened"
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "setting or command an editor runs in a project",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1798224624,
+        "readings": {
+          "full": 3,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": null
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "program or tool a project tells a coding agent to run",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1798224624,
+        "readings": {
+          "full": 9,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": null
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "tool a coding agent may use in a project without asking",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1798224624,
+        "readings": {
+          "full": 1,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": "no checkout's .claude/settings.local.json holds any of the keys read"
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "script run when a project's packages are installed",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1798224624,
+        "readings": {
+          "full": 2,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": null
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "file in a project that git runs code from",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1798224624,
+        "readings": {
+          "full": 4,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": null
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "program or tool a coding agent is set to run",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1798224624,
+        "readings": {
+          "full": 8,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": null
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "file in the home folder that git runs code from",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1798224624,
+        "readings": {
+          "full": 1,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": "there is no ~/.config/husky/init.sh or ~/.huskyrc"
+      },
+      {
+        "attributes_only": 0,
+        "attributes_only_note": null,
+        "coverage": "full",
+        "files": 0,
+        "fresh": true,
+        "kind": "editor extension",
+        "presence_only": 0,
+        "presence_only_note": null,
+        "read_at": 1798224624,
+        "readings": {
+          "full": 1,
+          "none": 0,
+          "partial": 0
+        },
+        "reason_text": "no folder in ~/.vscode/extensions"
       }
     ],
     "since_last_reading": {

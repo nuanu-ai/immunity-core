@@ -118,14 +118,13 @@ pub(crate) fn file_rules_not_collected(r: &v1::RulesNow) -> u64 {
 pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
     let (Some(true), Some(watching_rules)) = (r.watching, r.watching_rules) else {
         // Before any reading of the event level, whether it is on is not known.
-        let state = if r.watching.is_none() {
-            "Whether it is on is not known yet: it has not been read, so none of them is known to be watching."
-        } else {
-            "It is not on, so none of them is watching."
+        return match (r.watching, r.judged_note.as_deref()) {
+            // Why, as the core says it: the level is off, or nothing reads its log.
+            (Some(_), why) => format!("{head} No rule is watching now. {}", why.unwrap_or("")),
+            (None, _) => format!(
+                "{head} Once the event level is on, every program start on this Mac is checked against them. Whether it is on is not known yet: it has not been read, so none of them is known to be watching."
+            ),
         };
-        return format!(
-            "{head} Once the event level is on, every program start on this Mac is checked against them. {state}"
-        );
     };
     let watching_file_rules = r.watching_file_rules.unwrap_or(0);
     let connection_rules = r.watching_connection_rules.unwrap_or(0);

@@ -571,6 +571,18 @@ pub(crate) fn evaluator(
     }
 }
 
+/// Whether anyone reads the event log now, by what `evaluator` says: caught up, or behind and on its
+/// way, as while a check holds the store. Without a watcher, stalled, failed, or in a state this
+/// build does not know, nobody does, and no rule watches whatever is recorded.
+pub(crate) fn log_read(state: v1::EvaluatorState, behind: v1::BehindReason) -> bool {
+    use v1::{BehindReason as Why, EvaluatorState as State};
+    match state {
+        State::Current => true,
+        State::Behind => matches!(behind, Why::CatchingUp | Why::StoreHeld),
+        _ => false,
+    }
+}
+
 /// What became of a match among the findings, and the findings it went to: what the evaluator
 /// recorded with the match, `finding`.
 fn raised(

@@ -232,7 +232,7 @@ fn rules_watching_now_is_the_status_s_number_leaving_out_a_rule_that_reads_what_
             arrivals,
             ..all_arriving()
         };
-        let r = crate::status::rules_now_of(&rules, Some(&l));
+        let r = crate::status::rules_now_of(&rules, Some(&l), true);
         let mut out = String::new();
         watching(&mut out, &r, &crate::events::message(&l)).unwrap();
         (out, r.watching_rules)
@@ -526,6 +526,26 @@ fn a_range_with_no_counts_or_with_losses_is_said_so_and_never_drawn_as_none() {
             && not_yet.contains("Events: not looked for yet. No rule is watching now."),
         "{not_yet}"
     );
+    // A level that runs and is read by nobody is never said as running alone, and its section is
+    // of a state of its own, so the numbers of a later watcher are not drawn as its own.
+    let mut unread = charted(Some(vec![1; 24]), Some(vec![1; 60]), Tally::default());
+    unread.rules.as_mut().unwrap().watching = Some(false);
+    unread.event_level.as_mut().unwrap().state = v1::CollectorState::Running as i32;
+    let mut section = String::new();
+    draw(
+        &mut section,
+        &unread,
+        &v1::Rules::default(),
+        &v1::Findings::default(),
+        0,
+    )
+    .unwrap();
+    assert!(
+        section.contains("data-state=\"unread\"") && !section.contains("data-live=\"watching\""),
+        "{section}"
+    );
+    assert!(!drawn(&unread).contains("data-live=\"lost\""));
+    off.event_level.as_mut().unwrap().state = v1::CollectorState::NotInstalled as i32;
     off.event_level.as_mut().unwrap().in_words = Some(v1::EventLevelWords {
         state: "not installed".to_string(),
         notes: vec!["The collector is not installed.".to_string()],

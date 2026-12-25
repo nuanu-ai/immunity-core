@@ -1068,6 +1068,7 @@ mod tests {
         ));
         let mut r: v1::Status = serde_json::from_str(sample).unwrap();
         r.answered_at = now;
+        r.rules.as_mut().unwrap().watching = Some(true);
         let l = r.event_level.as_mut().unwrap();
         let series = Some(v1::Series {
             ends_at: now,

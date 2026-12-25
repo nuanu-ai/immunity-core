@@ -16390,7 +16390,9 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     // summary says so first, with one named line in place of the numbers, the rules and the grid.
     let text = &page[page.find("<main>").unwrap()..];
     assert!(
-        text.contains("It is not on, so none of them is watching."),
+        text.contains(
+            "No rule is watching now. The event level is not running, so no event is judged now."
+        ),
         "{text}"
     );
     assert_eq!(text.matches("watch").count(), 1, "{text}");
@@ -16409,6 +16411,13 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         "{quiet_summary}"
     );
 
+    /// What `f` gives while a watcher reads the event log.
+    fn read_by_a_watcher<T>(w: &Watch, f: impl FnOnce() -> T) -> T {
+        let watcher = common::hold_as_watcher(w.home(), &w.sys);
+        let got = f();
+        common::release(watcher);
+        got
+    }
     // The event level runs, installed before file events were collected, with 4 program starts:
     // one high match (dd), two medium matches (sw_vers), and one quiet start (git). Rules that
     // read a parent or file events are named as not watching with why, and the matched rules say so.
@@ -16437,7 +16446,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         .join("Library/Application Support/ai.nuanu.immunity.core/event-level/log");
     put(&log_dir, "exec-20261004T00.jsonl", &format!("{log}\n"));
     w.run();
-    let status = status_json_at(&w.store(), &w.sys);
+    let status = read_by_a_watcher(&w, || status_json_at(&w.store(), &w.sys));
     let r = &status["rules"];
     let e = &status["event_level"];
     // Beside the rules for files, the rules that read a program start's parent or a signer, or
@@ -16515,7 +16524,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         "/bin/dd"
     );
 
-    let pages = view_pages_at(&w.store(), &w.sys);
+    let pages = read_by_a_watcher(&w, || view_pages_at(&w.store(), &w.sys));
     let page = &pages
         .iter()
         .find(|(p, _)| p.ends_with("view/rules.html"))
@@ -16633,7 +16642,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         &format!("{log}\n{again}\n"),
     );
     w.run();
-    let pages = view_pages_at(&w.store(), &w.sys);
+    let pages = read_by_a_watcher(&w, || view_pages_at(&w.store(), &w.sys));
     let second = section(&pages[0].1, "as-it-happens").to_string();
     let top = section(&pages[0].1, "this-mac").to_string();
     assert!(
@@ -16662,14 +16671,14 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         &format!("{log}\n{again}\n{kept}\n{created}\n"),
     );
     w.run();
-    let r = status_json_at(&w.store(), &w.sys)["rules"].clone();
+    let r = read_by_a_watcher(&w, || status_json_at(&w.store(), &w.sys))["rules"].clone();
     assert_eq!(
         (&r["watching_rules"], &r["file_events_collected"]),
         (&r["evaluated"], &serde_json::json!(true)),
         "{r}"
     );
     assert_eq!(r["not_watching"], serde_json::json!([]));
-    let pages = view_pages_at(&w.store(), &w.sys);
+    let pages = read_by_a_watcher(&w, || view_pages_at(&w.store(), &w.sys));
     let page = &pages
         .iter()
         .find(|(p, _)| p.ends_with("view/rules.html"))

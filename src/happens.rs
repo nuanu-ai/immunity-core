@@ -170,7 +170,12 @@ pub fn draw(
     writeln!(
         out,
         "<section id=\"{ANCHOR}\" data-state=\"{}\" data-matched=\"{}\" data-shape=\"{LIVE_SHAPE}\" data-made=\"{now}\">\n<div class=\"wsh\"><h2>{TITLE}</h2><span class=\"n\">every event, checked against published rules</span><span class=\"live\" data-live=\"said\">as made, {}</span></div>\n<p class=\"first\" data-live=\"moved\" hidden></p>",
-        known_of(level),
+        // A level that runs unread is not the state a watcher's file gives: once one reads it
+        // again, the script says that the page is as it was made.
+        match (known_of(level), watched(r)) {
+            (events::RUNNING, None) => "unread",
+            (state, _) => state,
+        },
         matched_ids.join(" "),
         crate::view::when(now, now)
     )?;
@@ -423,9 +428,12 @@ pub(crate) fn watched(r: &v1::Status) -> Option<&v1::EventLevel> {
 }
 
 /// What a page says of events while no rule watches them: the level's state and its
-/// notes in the core's words, or that it was not looked for yet.
+/// notes in the core's words, that nothing reads the log of one that runs, or that it was not
+/// looked for yet.
 pub(crate) fn off_words(level: Option<&v1::EventLevel>) -> (&str, String) {
+    let runs = level.is_some_and(|l| l.state == v1::CollectorState::Running as i32);
     match level.and_then(|l| l.in_words.as_ref()) {
+        Some(w) if runs => ("nothing reads the event log", w.notes.join(" ")),
         Some(w) => (w.state.as_str(), w.notes.join(" ")),
         None => (
             "not looked for yet",

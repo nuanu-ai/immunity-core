@@ -3030,6 +3030,8 @@ fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_i
         assert!(reasons.contains(&(why as i32)), "{why:?}");
     }
 
+    // The rules watch while a watcher reads the log.
+    let watcher = common::hold_as_watcher(dir.store().parent().unwrap(), &dir.root());
     let status = dir.report(&["status"]);
     assert_eq!(
         sets_of(array(&status["rules"]["matched_last_day"]), "title_text"),
@@ -3037,6 +3039,7 @@ fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_i
     );
 
     let out = dir.command(&["view", "--no-open"], &[]).output().unwrap();
+    common::release(watcher);
     assert!(
         out.status.success(),
         "{}",

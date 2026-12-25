@@ -242,6 +242,18 @@ pub fn release(lock: std::fs::File) {
     lock.unlock().unwrap();
 }
 
+/// A watcher that holds the store in `folder` and is ready, as its lock file says it, over the
+/// system root `root`: while the file returned stands, `immunity status` and `immunity rules` take
+/// the event log as read. Let go with `release`.
+pub fn hold_as_watcher(folder: &Path, root: &Path) -> std::fs::File {
+    let path = folder.join("watch.lock");
+    let lock = std::fs::File::create(&path).unwrap();
+    lock.lock().unwrap();
+    let text = format!("1791000000\nheartbeat - {}\nready", root.display());
+    std::fs::write(&path, text).unwrap();
+    lock
+}
+
 /// Waits until the clock is in a later second than when this was called. The store keeps
 /// times in whole seconds, so what a test does after it falls in a later second than all it
 /// did before: the guarantee a fixed sleep of 1.1 s gives, at half its cost on average.

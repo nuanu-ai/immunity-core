@@ -15,6 +15,7 @@
 //! only here, around such text. `paint` escapes what it is given once more, which changes
 //! nothing in escaped text, so text from a source can never open or close a style.
 
+use crate::calm::Calm;
 use crate::escaped;
 use crate::figures;
 use std::io::IsTerminal;
@@ -252,6 +253,27 @@ impl Style {
     pub const fn bold(self) -> Style {
         Style { bold: true, ..self }
     }
+}
+
+/// The mark of a calm answer and of a thing done. It stands in this file alone, so that no answer
+/// is printed calm without the leave of `calm::calm`.
+const MARK: &str = "✓";
+
+/// A calm answer: its words behind the green mark, and their style.
+pub fn calm(_: Calm, words: &str) -> (String, Style) {
+    done(words)
+}
+
+/// A thing a command did, such as an answer recorded: the same mark, which claims nothing about
+/// this Mac.
+pub fn done(words: &str) -> (String, Style) {
+    (format!("{MARK} {words}"), GREEN.bold())
+}
+
+/// An answer that speaks only of what was read, while something stands beside it: the mark, never
+/// in the colour of calm.
+pub fn in_part(words: &str) -> (String, Style) {
+    (format!("{MARK} {words}"), YELLOW.bold())
 }
 
 /// The lines of a text, each ended.
@@ -668,6 +690,11 @@ impl Screen {
             }
         }
         out
+    }
+
+    /// The mark before a step that was done.
+    pub fn step_done(&self) -> String {
+        self.paint(GREEN, MARK)
     }
 
     /// A labelled line: the label bold in a column of `label_width` after `indent`, the value in

@@ -119,7 +119,7 @@ fn a_rule_that_reads_what_does_not_arrive_is_named_with_which_and_never_counted_
         (signature(Arrival::Unknown), "not_yet_known"),
         (Arrivals::default(), "not_yet_known"),
     ] {
-        let r = serde_json::to_value(rules_now_of(&rules, Some(&running(arrivals)))).unwrap();
+        let r = serde_json::to_value(rules_now_of(&rules, Some(&running(arrivals)), true)).unwrap();
         assert_eq!(
             (&r["watching_rules"], &r["watching_file_rules"]),
             (&json!(1), &json!(0)),
@@ -153,10 +153,10 @@ fn a_rule_that_reads_what_does_not_arrive_is_named_with_which_and_never_counted_
         Arrival::Kept(Some(1)),
         Arrival::NotKept,
     ]);
-    let r = serde_json::to_value(rules_now_of(&rules, Some(&running(mixed)))).unwrap();
+    let r = serde_json::to_value(rules_now_of(&rules, Some(&running(mixed)), true)).unwrap();
     assert_eq!(r["not_watching"][0]["reason"], "collector_does_not_keep");
     let now = running(signature(Arrival::Kept(Some(1_791_072_003))));
-    let r = serde_json::to_value(rules_now_of(&rules, Some(&now))).unwrap();
+    let r = serde_json::to_value(rules_now_of(&rules, Some(&now), true)).unwrap();
     assert_eq!(
         (
             &r["watching_rules"],
@@ -171,7 +171,7 @@ fn a_rule_that_reads_what_does_not_arrive_is_named_with_which_and_never_counted_
         state: crate::events::SILENT.to_string(),
         ..running(Arrivals::default())
     };
-    let r = serde_json::to_value(rules_now_of(&rules, Some(&silent))).unwrap();
+    let r = serde_json::to_value(rules_now_of(&rules, Some(&silent), true)).unwrap();
     assert_eq!(
         (&r["watching_rules"], &r["not_watching"]),
         (&json!(0), &json!([]))
@@ -864,6 +864,7 @@ fn a_rule_for_a_rare_file_kind_watches_only_when_that_kind_is_collected() {
     let r = rules_now_of(
         &rules,
         Some(&level_with([true, true, false, false, true, true])),
+        true,
     );
     assert_eq!(r.watching_file_rules, Some(1));
     let unwatched: Vec<(&str, i32)> = r
@@ -889,6 +890,7 @@ fn a_rule_for_a_rare_file_kind_watches_only_when_that_kind_is_collected() {
     let r = rules_now_of(
         &rules,
         Some(&level_with([true, true, true, false, true, true])),
+        true,
     );
     assert_eq!(r.watching_file_rules, Some(2));
     assert_eq!(r.not_watching.len(), 1);
@@ -902,7 +904,7 @@ fn a_rule_for_a_rare_file_kind_watches_only_when_that_kind_is_collected() {
     );
 
     // Full collector: all three watch.
-    let r = rules_now_of(&rules, Some(&level_with([true; 6])));
+    let r = rules_now_of(&rules, Some(&level_with([true; 6])), true);
     assert_eq!(r.watching_file_rules, Some(3));
     assert!(r.not_watching.is_empty());
 }
@@ -977,6 +979,10 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
         br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","btm_launch_item_add","openssh_login"]"#,
     )
     .unwrap();
+    // A watcher reads the log.
+    let _watcher = store::lock_watch(&dir).unwrap().unwrap();
+    let lock = format!("{now}\nheartbeat - {}\nready", root.display());
+    std::fs::write(dir.join(store::WATCH_LOCK), lock).unwrap();
     let st = state(&conn, &dir, &root, now).unwrap();
     let msg = message(Some(&conn), Some(&st), false, &store, now).unwrap();
     assert_eq!(
@@ -1030,7 +1036,7 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
         collected: i < 2,
         why: (i >= 2).then(|| crate::events::KIND_NOT_COLLECTED.to_string()),
     });
-    let r_earlier = rules_now_of(Rules::shipped(), Some(&earlier));
+    let r_earlier = rules_now_of(Rules::shipped(), Some(&earlier), true);
     assert!(r_earlier.not_watching.len() > 1);
     assert_eq!(
         crate::text::file_rules_not_collected(&r_earlier),
@@ -1043,7 +1049,7 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
         collected: true,
         why: None,
     });
-    let r_full = rules_now_of(Rules::shipped(), Some(&full));
+    let r_full = rules_now_of(Rules::shipped(), Some(&full), true);
     assert!(r_full.not_watching.is_empty());
     assert_eq!(crate::text::file_rules_not_collected(&r_full), 0);
     assert_eq!(

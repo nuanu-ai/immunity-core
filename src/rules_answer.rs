@@ -4,10 +4,11 @@
 
 use crate::{contract, events, findings, sigma, status, store};
 
-/// The answer of `immunity rules` from the event level as a store's read left it: the pages are
-/// drawn from it too.
+/// The answer of `immunity rules` from the event level as a store's read left it, and whether
+/// anyone reads its log (`matches::log_read`): the pages are drawn from it too.
 pub fn rules_answer(
     level: Option<&events::Level>,
+    log_read: bool,
     store_id: Option<String>,
     store_exists: bool,
     now: i64,
@@ -17,7 +18,7 @@ pub fn rules_answer(
     m.format = 1;
     m.answered_at = now;
     m.store_id = store_id;
-    m.now = Some(status::rules_now(level));
+    m.now = Some(status::rules_now(level, log_read));
     m.matches_last_week = level.map(|l| l.matches_last_week.values().sum::<i64>().max(0) as u64);
     if level.is_none() {
         let reason = if store_exists {

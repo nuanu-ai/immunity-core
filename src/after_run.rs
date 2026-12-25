@@ -16,7 +16,7 @@
 use crate::contract::v1;
 use crate::escaped;
 use crate::overview;
-use crate::screen::{self, BOLD, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW};
+use crate::screen::{self, BOLD, DIM, PLAIN, RED, Screen, Style, YELLOW};
 use crate::secrets::Name;
 use std::io::{IsTerminal, Write};
 
@@ -154,7 +154,7 @@ fn tilde(path: &str, home: Option<&str>) -> String {
 /// style.
 type Step<'a> = (bool, &'a str, &'a str, Style);
 
-/// Steps, each a line: `✓` green before a step done, the label bold, the value beside it in a
+/// Steps, each a line: the green mark before a step done, the label bold, the value beside it in a
 /// column as wide as the widest label.
 fn steps(screen: &Screen, out: &mut Vec<String>, list: &[Step]) {
     let width = list
@@ -197,7 +197,7 @@ fn step(
         screen.labelled(4, width, label, value, style, None, 0)
     };
     if done && let Some(first) = lines.first_mut() {
-        *first = format!("  {} {}", screen.paint(GREEN, "✓"), &first[4..]);
+        *first = format!("  {} {}", screen.step_done(), &first[4..]);
     }
     lines
 }
@@ -339,9 +339,14 @@ pub fn service(m: &v1::Service, screen: &Screen) -> String {
         // The calm mark only when a watcher was seen watching live; a watcher that started and
         // runs its first check is a plain success of turning on; one that never started is a
         // failure; unknown is never said as no.
-        let headline = match (m.loaded, m.started, m.watching) {
-            (true, _, Some(true)) => {
-                screen.headline("✓ Immunity Core is on: watching", GREEN.bold(), None)
+        let live = crate::calm::calm(&crate::calm::Grounds {
+            fresh: m.watching == Some(true),
+            whole: m.loaded,
+        });
+        let headline = match (m.loaded, m.started, live) {
+            (_, _, Some(leave)) => {
+                let (said, style) = screen::calm(leave, "Immunity Core is on: watching");
+                screen.headline(&said, style, None)
             }
             (true, Some(true), _) => screen.headline(
                 "Immunity Core is on: started, the first check is running",
@@ -428,11 +433,8 @@ pub fn service(m: &v1::Service, screen: &Screen) -> String {
             _ => out.push(screen.next("immunity on", "registers the job again")),
         }
     } else if m.replaced {
-        out.extend(screen.headline(
-            "✓ Immunity Core is off for this user of this Mac",
-            GREEN.bold(),
-            None,
-        ));
+        let (said, style) = screen::done("Immunity Core is off for this user of this Mac");
+        out.extend(screen.headline(&said, style, None));
         out.push(String::new());
         let loaded: Step = if m.loaded {
             (false, "Still loaded", &m.label, YELLOW)
@@ -465,19 +467,19 @@ pub fn service(m: &v1::Service, screen: &Screen) -> String {
         use v1::Recording::*;
         let recording = m.recording.map(v1::Recording::try_from);
         let (headline, style) = match recording {
-            Some(Ok(Stopped)) => (
-                "✓ Immunity Core was not on; the event collector's recording was stopped",
-                GREEN.bold(),
+            Some(Ok(Stopped)) => screen::done(
+                "Immunity Core was not on; the event collector's recording was stopped",
             ),
-            None | Some(Ok(NothingRecording | NoCollector | OlderCollector | NotPermitted)) => {
-                ("Immunity Core was not on, so nothing was turned off", BOLD)
-            }
+            None | Some(Ok(NothingRecording | NoCollector | OlderCollector | NotPermitted)) => (
+                "Immunity Core was not on, so nothing was turned off".to_string(),
+                BOLD,
+            ),
             _ => (
-                "Immunity Core was not on: there was no login job to turn off",
+                "Immunity Core was not on: there was no login job to turn off".to_string(),
                 BOLD,
             ),
         };
-        out.extend(screen.headline(headline, style, None));
+        out.extend(screen.headline(&headline, style, None));
         out.push(String::new());
         let mut list: Vec<Step<'_>> = vec![
             (false, "No login job", &m.label, PLAIN),
@@ -501,16 +503,18 @@ pub fn sample(m: &v1::Sample, screen: &Screen) -> String {
     let c = m.connections.unwrap_or_default();
     let count = crate::figures::count;
     let unread = p.unreadable + i.arguments_unreadable + c.unreadable;
-    let (answer, style) = match m.findings_opened {
-        0 if unread > 0 => (
+    // The answer is about this sample alone, taken as it is given.
+    let read = crate::calm::calm(&crate::calm::Grounds {
+        fresh: true,
+        whole: unread == 0,
+    });
+    let (answer, style) = match (m.findings_opened, read) {
+        (0, None) => (
             "No findings opened in what this sample could read".to_string(),
             YELLOW.bold(),
         ),
-        0 => (
-            "✓ No findings opened by this sample".to_string(),
-            GREEN.bold(),
-        ),
-        n => (
+        (0, Some(leave)) => screen::calm(leave, "No findings opened by this sample"),
+        (n, _) => (
             format!(
                 "✗ {} opened by this sample",
                 count(n, "finding", "findings")
@@ -626,7 +630,8 @@ pub fn sample(m: &v1::Sample, screen: &Screen) -> String {
 pub fn reset(m: &v1::Reset, screen: &Screen) -> String {
     let mut out: Vec<String> = Vec::new();
     let when = screen.time(m.at, m.answered_at);
-    out.extend(screen.headline("✓ Started a new store", GREEN.bold(), Some(&when)));
+    let (said, style) = screen::done("Started a new store");
+    out.extend(screen.headline(&said, style, Some(&when)));
     out.push(String::new());
     let refused = match m.cause.as_deref() {
         Some(cause) => format!("{} ({cause})", m.outcome),
@@ -839,6 +844,122 @@ mod tests {
             started: Some(true),
             watching: Some(true),
             ..Default::default()
+        }
+    }
+
+    /// The class of the false calm, over each text that gives the mark: with nothing open it
+    /// stands on both its grounds, and with either missing it is not printed. The pages hold the
+    /// same of "read in full" (`pages::read`), and one vulnerability's text of its own projects.
+    #[test]
+    fn no_text_gives_the_calm_mark_with_nothing_open_while_a_ground_of_it_is_missing() {
+        let pipe = &Screen::pipe();
+        let status = |fresh: bool, whole: bool| {
+            let mut s = crate::headline::tests::calm();
+            s.store = Some(v1::StoreFile {
+                exists: true,
+                ..Default::default()
+            });
+            s.answered_at = 1_800_000_060;
+            s.this_mac.as_mut().unwrap().fresh = fresh;
+            if !whole {
+                s.not_covered = vec![v1::Uncovered {
+                    id: "could-not-read".to_string(),
+                    fault: true,
+                    ..Default::default()
+                }];
+            }
+            // The mark of an answer in part is of another colour, and is no calm one.
+            let in_part = screen::in_part(crate::overview::IN_PART).0;
+            crate::overview::status(&crate::headline::headed(s), pipe, false).replace(&in_part, "")
+        };
+        let known = |fresh: bool, whole: bool| {
+            let mut read = crate::text::test_v1::reading(
+                "lockfile dependencies",
+                [v1::Completeness::Partial, v1::Completeness::Full][usize::from(whole)],
+                None,
+            );
+            if !fresh {
+                read.observed_at = Some(NOW - crate::store::FRESH_FOR - 1);
+            }
+            let k = v1::Known {
+                presence: v1::Presence::Held as i32,
+                answered_at: NOW,
+                coverage: vec![read],
+                ..Default::default()
+            };
+            crate::answers_text::known(&k, pipe)
+        };
+        let vulnerabilities = |fresh: bool, whole: bool| {
+            let m = v1::Vulnerabilities {
+                totals: Some(v1::VulnerabilityTotals {
+                    projects_compared: u64::from(whole),
+                    projects_found: Some(v1::ProjectsFound {
+                        all: true,
+                        ..Default::default()
+                    }),
+                    feeds: vec![v1::FeedFreshness {
+                        matched: true,
+                        current: fresh,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            crate::answers_text::vulnerabilities(&m, false, pipe)
+        };
+        let matches = |fresh: bool, whole: bool| {
+            let m = v1::Matches {
+                evaluated: Some(v1::Evaluated {
+                    state: if fresh {
+                        v1::EvaluatorState::Current as i32
+                    } else {
+                        v1::EvaluatorState::Behind as i32
+                    },
+                    ..Default::default()
+                }),
+                collector: Some(v1::Collector {
+                    state: v1::CollectorState::Running as i32,
+                    file_events_collected: whole,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            crate::lists::matches(&m, false, pipe)
+        };
+        let on = |fresh: bool, whole: bool| {
+            let m = v1::Service {
+                watching: Some(fresh),
+                loaded: whole,
+                ..service_installed()
+            };
+            // The steps below carry marks of their own: what was done, not that all is well.
+            let text = service(&m, pipe);
+            text.lines().next().unwrap().to_string()
+        };
+        type Text<'a> = &'a dyn Fn(bool, bool) -> String;
+        let texts: [(&str, Text); 5] = [
+            ("status", &status),
+            ("known", &known),
+            ("vulnerabilities", &vulnerabilities),
+            ("matches", &matches),
+            ("on", &on),
+        ];
+        for (name, text) in texts {
+            for (fresh, whole) in [(true, true), (true, false), (false, true), (false, false)] {
+                let said = text(fresh, whole);
+                assert_eq!(
+                    said.contains('✓'),
+                    fresh && whole,
+                    "{name}, fresh {fresh}, whole {whole}: {said}"
+                );
+            }
+        }
+        // A sample speaks of itself alone, so it is always of now.
+        for unreadable in [0, 1] {
+            let mut m = sample_msg(9, 0);
+            m.processes.as_mut().unwrap().unreadable = unreadable;
+            assert_eq!(sample(&m, pipe).contains('✓'), unreadable == 0);
         }
     }
 
