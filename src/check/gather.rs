@@ -211,6 +211,9 @@ pub(super) fn session_dir(args: &Args, source: &agent_folders::Source) -> PathBu
 pub(super) enum HeldAgentCheckout {
     Present(PathBuf),
     Absent,
+    /// A link now stands at its own place and no `.git` is found through it: the checkout in
+    /// another form, kept as the walk keeps it (`checkouts::Again::Kept`).
+    Moved,
     Guarded(PathBuf),
     Unknown(std::io::Error),
 }
@@ -226,6 +229,10 @@ pub(super) fn held_agent_checkout(rel: &str, home: &Path, homes: &[&Path]) -> He
     };
     match there {
         Ok(true) => HeldAgentCheckout::Present(path),
+        // No part of the path leads into a guarded folder, so its own place may be looked at.
+        Ok(false) if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) => {
+            HeldAgentCheckout::Moved
+        }
         Ok(false) => HeldAgentCheckout::Absent,
         Err(e) => HeldAgentCheckout::Unknown(e),
     }
