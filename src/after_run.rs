@@ -952,11 +952,23 @@ mod tests {
                 );
             }
         }
-        // A sample speaks of itself alone, so it is always of now.
-        for unreadable in [0, 1] {
+    }
+
+    /// A sample speaks of itself alone, so it is always of now, and whole only when it could read
+    /// everything: processes, the arguments of interpreters and connections, alone or together.
+    #[test]
+    fn a_sample_gives_the_calm_mark_only_when_none_of_its_three_counts_of_unread_is_above_zero() {
+        for unread in [[0, 0, 0], [1, 0, 0], [1, 1, 0], [1, 0, 1], [0, 1, 1]] {
             let mut m = sample_msg(9, 0);
-            m.processes.as_mut().unwrap().unreadable = unreadable;
-            assert_eq!(sample(&m, pipe).contains('✓'), unreadable == 0);
+            m.processes.as_mut().unwrap().unreadable = unread[0];
+            m.interpreters.as_mut().unwrap().arguments_unreadable = unread[1];
+            m.connections.as_mut().unwrap().unreadable = unread[2];
+            let said = sample(&m, &Screen::pipe());
+            assert_eq!(
+                said.contains('✓'),
+                unread == [0, 0, 0],
+                "{unread:?}: {said}"
+            );
         }
     }
 
