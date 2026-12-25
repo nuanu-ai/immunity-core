@@ -23,7 +23,7 @@ Run `immunity help <command>` for all flags. Pass `--json` to get one contract m
 | Command | Returns |
 |---|---|
 | `immunity status --json` | Open findings summary, freshness, conditions, coverage gaps, watcher state |
-| `immunity findings --json` | Every finding in every state (`--whole` or `--id <id>` adds full records) |
+| `immunity findings --json` | Every finding in every state (`--full` or `--id <id>` adds full records) |
 | `immunity finding <id> --json` | One finding whole with evidence, journal entries, verdicts, answer |
 | `immunity rules --json` | Shipped rules, match counts, rule wording under `catalogue` |
 | `immunity owner --json` | Known machines beyond this Mac and standing statements |

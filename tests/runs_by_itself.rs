@@ -2368,7 +2368,7 @@ fn adding_a_codex_hook_after_an_empty_object_is_found_at_home_and_in_a_project()
 /// Each finding's place and the tool it names, the same listed and whole.
 fn tools(e: &Estate) -> Vec<(String, Option<String>)> {
     let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
-    let answer = e.contract(&["findings", "--whole"]);
+    let answer = e.contract(&["findings", "--full"]);
     let of = |list: &str| -> Vec<_> {
         (answer[list].as_array().unwrap().iter())
             .map(|f| (text(&f["where_text"]).unwrap(), text(&f["tool"])))

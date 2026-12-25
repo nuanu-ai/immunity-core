@@ -249,7 +249,7 @@ fn read_everything(mac: &StandMac, to: &Path, tailscale: &Path) -> Vec<String> {
     };
     read(&["status", "--system-root", sys], true);
     read(&["status", "--coverage", "--system-root", sys], true);
-    let findings = read(&["findings", "--all", "--whole"], true);
+    let findings = read(&["findings", "--all", "--full"], true);
     read(&["findings"], true);
     let finding = first(
         &findings["findings"],

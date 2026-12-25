@@ -2757,8 +2757,8 @@ pub struct Findings {
     #[prost(int64, tag = "7")]
     pub journal_seq: i64,
     /// Whole findings in the order of `findings`, each exactly what `immunity finding <id>` answers
-    /// for it at the same moment: every listed finding when `--whole` is given, only those named
-    /// when any `--id` is given (with or without `--whole`, each once), and empty when neither flag
+    /// for it at the same moment: every listed finding when `--full` is given, only those named
+    /// when any `--id` is given (with or without `--full`, each once), and empty when neither flag
     /// is given. `findings` always holds every finding of the store. Since 1.52.0.
     #[prost(message, repeated, tag = "8")]
     pub whole: ::prost::alloc::vec::Vec<Finding>,
@@ -2964,8 +2964,11 @@ pub struct Finding {
     /// `changed_since_read` when, after it, a finding it answers gained a match (of its rule about
     /// the same thing), a newer reading it rests on, a verdict that went to it, raised it or names it, an
     /// answer given or taken back, its clearing, or the end of an `expected` mark that a check
-    /// recorded; for a rule's finding, the same of the `verdict.suspicious` finding of its rule
-    /// about the same thing that it shows in `verdicts`, one raised since included. A match of the
+    /// recorded. For a package a project depends on, a reading of the vulnerability data or of CISA's
+    /// list counts only when it changed what the finding is found for (its exploited CVEs, or its
+    /// malicious releases), and so does a change of the release the lockfiles declare. For a rule's
+    /// finding, the same holds of the `verdict.suspicious` finding of its rule about the same thing
+    /// that it shows in `verdicts`, one raised since included. A match of the
     /// finding's own rule does not refuse `expected`, which already quiets every later match of
     /// the rule about the same thing; it refuses `seen` and `reopen`. One number covers every finding of the store, so
     /// it covers both findings of a pair; when they were read in two answers, pass the smaller of
@@ -3541,6 +3544,13 @@ pub struct VulnerablePackage {
     /// When the core's check found that. Absent when `no_longer_found` is. Since 1.31.0.
     #[prost(int64, optional, tag = "7")]
     pub no_longer_found_at: ::core::option::Option<i64>,
+    /// What this finding was found for that the finding before it (`Finding.earlier`), which the
+    /// person answered, was not: the CVEs of CISA's list, or for a malicious package its releases.
+    /// Empty when the one before was not answered, when nothing is new, as for a package that left
+    /// and came back, and when what either was found for is not known, as for one last found by a
+    /// core before 1.86.0. `releases` and `records` hold the ones already seen too. Since 1.86.0.
+    #[prost(string, repeated, tag = "8")]
+    pub new_since_answer_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]

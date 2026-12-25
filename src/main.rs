@@ -180,9 +180,9 @@ struct VulnerabilityArgs {
 }
 
 /// `immunity findings`: every finding as the contract's message, in the form named; for a person
-/// the open findings, or every one with `--all`. `--whole` fills `Findings.whole` with every
+/// the open findings, or every one with `--all`. `--full` fills `Findings.whole` with every
 /// listed finding; `--id <id>` leaves the list unchanged and puts only those findings in
-/// `Findings.whole` (with or without `--whole`).
+/// `Findings.whole` (with or without `--full`).
 struct FindingsArgs {
     store: PathBuf,
     form: answer::Form,
@@ -477,7 +477,7 @@ fn parse_args_with(
                     all = true;
                     Ok(())
                 }
-                "--whole" => {
+                "--full" => {
                     whole = true;
                     Ok(())
                 }
@@ -3504,7 +3504,7 @@ mod tests {
             "--store",
             "/tmp/s.db",
             "--all",
-            "--whole",
+            "--full",
             "--id",
             "f0000000001",
             "--id",

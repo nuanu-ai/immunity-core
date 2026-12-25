@@ -151,11 +151,6 @@ impl Mac {
         std::fs::write(self.0.join("npm.zip"), cached_npm_zip()).unwrap();
     }
 
-    /// Writes a freshly built npm archive with `modified` set to `modified_secs`.
-    fn records_at(&self, modified_secs: i64) {
-        std::fs::write(self.0.join("npm.zip"), build_npm_zip(modified_secs)).unwrap();
-    }
-
     /// Lays the system root out as the event level's install does.
     fn install(&self) {
         std::fs::create_dir_all(self.log()).unwrap();
@@ -4944,21 +4939,20 @@ fn a_quiet_check_that_finds_a_lockfile_finding_again_on_the_same_data_adds_nothi
 }
 
 #[test]
-fn a_lockfile_finding_found_again_on_newer_data_refuses_an_answer_read_before() {
+fn a_lockfile_finding_whose_package_gained_a_release_refuses_an_answer_read_before() {
     let mac = Mac::new("lockfile-joins");
     mac.package(true);
     mac.run();
     let id = mac.latest(MALICIOUS).unwrap();
     let seq = read(&mac);
-    // The records are due again, as time would make them, and were modified since; the next
-    // check reads them and finds the same package: what the finding rests on is newer than the
-    // read.
-    common::next_second();
-    mac.records_at(now() - 3500);
-    rusqlite::Connection::open(mac.store())
-        .unwrap()
-        .execute("UPDATE feed_reading SET at = at - 30 * 86400", [])
-        .unwrap();
+    // The project declares a harmless release beside the malicious one: what the finding is found
+    // for stays, and the change of the releases it rests on is newer than the read.
+    let lock = json!({ "lockfileVersion": 3, "packages": {
+        "": { "name": "shop" },
+        "node_modules/ansi-regex": { "version": "6.2.1" },
+        "node_modules/strip-ansi/node_modules/ansi-regex": { "version": "6.2.2" } } });
+    let lockfile = mac.home().join("dev/shop/package-lock.json");
+    std::fs::write(lockfile, lock.to_string()).unwrap();
     mac.run();
     assert_eq!(mac.latest(MALICIOUS).unwrap(), id);
     refused_answer(
@@ -4968,7 +4962,7 @@ fn a_lockfile_finding_found_again_on_newer_data_refuses_an_answer_read_before() 
         "changed_since_read",
         Some(id.as_str()),
     );
-    // The newer reading it now rests on is what joined it: a read just before that entry is
+    // That change is what joined it: a read just before that entry is
     // refused, and one that saw it answers.
     let newest: i64 = rusqlite::Connection::open(mac.store())
         .unwrap()

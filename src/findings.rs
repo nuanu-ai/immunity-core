@@ -18,7 +18,7 @@ use crate::{accounts, autorun, indicators, integrity, proxies, sha256, watched};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 // The tables are defined in `store/schema.rs` (`FINDINGS`).
 
@@ -939,24 +939,66 @@ fn exploited_vulnerability() -> Rule {
     }
 }
 
+/// A package a run holds a finding about, and what the rule found in it.
+pub struct Held {
+    pub about: String,
+    /// What the rule found, by short names: the catalogue's CVEs its records are linked to, or
+    /// the malicious releases. An answer of `seen` is about these.
+    pub found: BTreeSet<String>,
+    /// The journal's latest entry of the package's releases.
+    pub release: Option<i64>,
+    /// The latest reading of the vulnerability data, of any feed.
+    pub read: Option<i64>,
+}
+
+/// What each finding about a package was last found for (`Held::found`), by its id, from the
+/// latest `finding_raised` entry that says so. While a finding is `seen` such an entry is written
+/// only when it has none, so for one it is what was seen. A finding only a build that kept none
+/// held is not here: what it was found for is not known.
+pub fn found(conn: &Connection) -> rusqlite::Result<HashMap<String, BTreeSet<String>>> {
+    let mut stmt = conn.prepare(
+        "SELECT subject, text FROM journal
+         WHERE entry = 'finding_raised' AND text LIKE '%\"found\":[%' ORDER BY seq",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut out = HashMap::new();
+    while let Some(r) = rows.next()? {
+        let text: Value = serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default();
+        if let Some(names) = text["found"].as_array() {
+            let names = names.iter().filter_map(Value::as_str).map(str::to_string);
+            out.insert(r.get(0)?, names.collect());
+        }
+    }
+    Ok(out)
+}
+
 /// Holds a rule that finds a state for what a run found now: each thing in `now` has a finding
 /// that stands, raised when none does, with the journal entries it rests on. A finding of the
 /// rule about a thing not in `now` ends only when the run knows the thing's state (`known`), so
 /// the state is over: it is cleared, or for a malicious package its change becomes `gone` once and
 /// it stays (`OPEN_WHEN_GONE`). One the run cannot tell about is left exactly as it was, with its
 /// answer and its occurrence. A finding the owner answered stays answered while the thing stays;
-/// one seen while it was gone is found again as a new occurrence when the thing is back. Returns
-/// how many findings were opened.
+/// one seen while it was gone is found again as a new occurrence when the thing is back, and so is
+/// one seen when the run finds a name in the thing (`Held::found`) that was not there to be seen.
+/// `before` is what each finding was last found for (`found`). Returns how many findings were
+/// opened.
 pub fn hold(
     tx: &Transaction,
     rule: &str,
-    now: &[(String, Vec<i64>)],
+    now: &[Held],
+    before: &HashMap<String, BTreeSet<String>>,
     known: &dyn Fn(&str) -> rusqlite::Result<bool>,
     run_id: &str,
     at: i64,
 ) -> rusqlite::Result<usize> {
     let mut opened = 0;
-    for (about, basis) in now {
+    for Held {
+        about,
+        found,
+        release,
+        read,
+    } in now
+    {
         let latest: Option<(String, i64, String, Option<i64>, bool)> = tx
             .query_row(
                 "SELECT id, occurrence, state, until_at, change IS 'gone' FROM finding
@@ -965,12 +1007,22 @@ pub fn hold(
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
+        let last = latest.as_ref().and_then(|(id, ..)| before.get(id));
+        // Something the person has not seen. What a finding answered before this was kept was
+        // seen for is not known: one name is taken as the one seen, and of several any may be new.
+        let unseen = match last {
+            Some(seen) => !found.is_subset(seen),
+            None => found.len() > 1,
+        };
         match latest {
             // A package back after it left is found again: one the person saw while it was gone
             // is a new occurrence, as after a cleared one.
             Some((id, _, state, until, gone))
-                if state != "cleared" && !(gone && state == "seen") =>
+                if state != "cleared" && !(state == "seen" && (gone || unseen)) =>
             {
+                // What was seen stays as it was answered, so a name that goes and comes back is
+                // not new. A package that is back is found anew, whatever it was found for.
+                let anew = last.is_none() || state != "seen" && (gone || last != Some(found));
                 let ended = state == "expected" && until.is_some_and(|u| u <= at);
                 // A package that left and is back is found as it is now.
                 tx.execute(
@@ -981,9 +1033,14 @@ pub fn hold(
                      WHERE id = ?1",
                     params![id, at, run_id, ended],
                 )?;
-                // What it rests on now and did not before, such as a newer reading of the data,
-                // joins it, so that an answer read before is refused (`unchanged`).
-                for seq in basis {
+                // What it is found for now, in an entry about it, and what it rests on now and
+                // did not before: an answer read before either is refused (`unchanged`). A
+                // reading of the data that changed nothing found joins nothing.
+                if anew {
+                    let text = json!({ "found": found });
+                    journal(tx, at, run_id, "finding_raised", &id, rule, about, text)?;
+                }
+                for seq in release.iter().chain(read.iter().filter(|_| anew)) {
                     tx.execute(
                         "INSERT INTO finding_basis (finding, journal) SELECT ?1, ?2
                          WHERE NOT EXISTS (SELECT 1 FROM finding_basis
@@ -1021,9 +1078,9 @@ pub fn hold(
                     &id,
                     rule,
                     about,
-                    json!({}),
+                    json!({ "found": found }),
                 )?;
-                for seq in basis {
+                for seq in release.iter().chain(read) {
                     tx.execute(
                         "INSERT INTO finding_basis (finding, journal) VALUES (?1, ?2)",
                         params![id, seq],
@@ -1044,7 +1101,7 @@ pub fn hold(
         })?
         .collect::<rusqlite::Result<_>>()?;
     for (id, about, state, change, since) in standing {
-        if now.iter().any(|(a, _)| *a == about) || !known(&about)? {
+        if now.iter().any(|h| h.about == about) || !known(&about)? {
             continue;
         }
         // Why it ended and what it was about, kept in the entry that says so, which it then
@@ -1851,13 +1908,15 @@ pub fn journal_seq(conn: &Connection) -> rusqlite::Result<i64> {
 /// Refuses `act`, read at the journal's entry `seq`, when anything joined one of `ids` after
 /// it, or the responder's finding that one of them shows, naming the first finding that
 /// changed. What joins a finding, after `seq`:
-/// - a journal entry it rests on (`finding_basis`): a newer reading of what it was found on, a
-///   verdict that went to it, a verdict that raised it;
+/// - a journal entry it rests on (`finding_basis`): a newer reading of what it was found on (for
+///   a package, a change of its release, or a reading of the data that changed what the finding
+///   is found for), a verdict that went to it, a verdict that raised it;
 /// - a reading in which its published rule matched (`matched`, one per reading, of which the
 ///   finding rests on the first alone; it is found by the rule alone, so a match about anything
 ///   else would refuse more, never less);
 /// - a `verdict` row that went to it;
-/// - a journal entry about it: an answer given or taken back, its clearing, the end of an
+/// - a journal entry about it: a change of what a package's finding is found for (`Held::found`),
+///   an answer given or taken back, its clearing, the end of an
 ///   `expected` mark once a check records it (never by the clock alone, which journals nothing),
 ///   or a verdict that names it (the verdict's journal entry has the finding it names as its
 ///   subject).
@@ -3516,9 +3575,15 @@ mod tests {
             let tx = conn.transaction().unwrap();
             crate::store::put_entity(&tx, about).unwrap();
             if about == held {
-                let now = [(about.to_string(), Vec::new())];
+                let now = [super::Held {
+                    about: about.to_string(),
+                    found: ["CVE-2099-0001".to_string()].into(),
+                    release: None,
+                    read: None,
+                }];
                 let rule = super::EXPLOITED_VULNERABILITY;
-                super::hold(&tx, rule, &now, &|_| Ok(true), "run", at).unwrap();
+                let before = super::found(&tx).unwrap();
+                super::hold(&tx, rule, &now, &before, &|_| Ok(true), "run", at).unwrap();
             } else {
                 super::occur(&tx, rule, about, "changed", "run", at).unwrap();
             }
