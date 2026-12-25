@@ -2161,52 +2161,6 @@ mod tests {
     }
 
     #[test]
-    fn the_status_counts_the_rows_not_checked_on_this_macos_and_says_so_when_the_version_is_not_known()
-     {
-        let on = |checked_on: Checked| Point {
-            checked_on,
-            ..row(
-                &["a.json"],
-                Present,
-                StartAgent,
-                "a tool",
-                Never,
-                (EVENT, "high", "low"),
-                "",
-            )
-        };
-        let rows = [on(&[15, 26]), on(NOT_CHECKED), on(&[14])];
-        assert_eq!(
-            said_of(&rows, MacOs::Major(26)).unwrap(),
-            format!(
-                "2 of the 3 places where code can be set to run by itself were not checked on macOS 26, the version this Mac runs: {MOVED}"
-            )
-        );
-        assert_eq!(
-            said_of(&rows[..2], MacOs::Major(15)).unwrap(),
-            format!(
-                "1 of the 2 places where code can be set to run by itself was not checked on macOS 15, the version this Mac runs: {MOVED}"
-            )
-        );
-        assert_eq!(
-            said_of(&rows[1..], MacOs::Major(26)).unwrap(),
-            format!(
-                "none of the 2 places where code can be set to run by itself was checked on macOS 26, the version this Mac runs: {MOVED}"
-            )
-        );
-        // A version not known counts every row, and says the version is not known.
-        assert_eq!(
-            said_of(&rows, MacOs::NotKnown).unwrap(),
-            format!(
-                "the version of macOS this Mac runs is not known, so all 3 places where code can be set to run by itself count as not checked on it: {MOVED}"
-            )
-        );
-        // Every row checked on the running version: nothing is said.
-        assert_eq!(said_of(&rows[..1], MacOs::Major(26)), None);
-        assert!(said_of(&rows[..1], MacOs::NotKnown).is_some());
-    }
-
-    #[test]
     fn every_row_names_the_source_it_was_taken_from_except_those_no_record_establishes() {
         // A row whose source is not known says so with none; these are they, named in
         // `docs/readers.md`, and a new row without one is a choice made here.

@@ -180,6 +180,7 @@ mod tests {
     use super::super::summary;
     use super::super::tests::section_of;
     use super::*;
+    use crate::text::test_v1::numbers;
     use crate::view;
 
     /// Each thing that could not be read is told whole, once, under "Could not be read", where
@@ -375,35 +376,34 @@ mod tests {
     /// a cause that counts nothing is one.
     #[test]
     fn a_cause_of_a_hundred_servers_is_counted_as_a_hundred() {
-        let now = 1_800_000_000;
-        let mut r = v1::Status {
-            answered_at: now,
+        let r = v1::Status {
+            not_covered: vec![
+                v1::Uncovered {
+                    id: "servers-not-opened".to_string(),
+                    who: YOU.to_string(),
+                    title: "100 servers could not be opened at the last server check.".to_string(),
+                    fault: true,
+                    count: 100,
+                    ..Default::default()
+                },
+                v1::Uncovered {
+                    id: "counts-nothing".to_string(),
+                    who: "nothing".to_string(),
+                    fault: true,
+                    ..Default::default()
+                },
+            ],
             ..crate::headline::tests::calm()
         };
-        r.not_covered = vec![
-            v1::Uncovered {
-                id: "servers-not-opened".to_string(),
-                who: YOU.to_string(),
-                title: "100 servers could not be opened at the last server check.".to_string(),
-                fault: true,
-                count: 100,
-                ..Default::default()
-            },
-            v1::Uncovered {
-                id: "counts-nothing".to_string(),
-                who: "nothing".to_string(),
-                fault: true,
-                ..Default::default()
-            },
-        ];
-        let page = summary(&r, &view::Answers::none(), now).unwrap();
-        assert!(
-            page.contains(&format!(
-                "<a href=\"#{NOT_READ}\">101 things could not be read, 100 you can fix</a>"
-            )) && section_of(&page, NOT_READ)
-                .contains("<span class=\"n\">101 things · 100 you can fix</span>"),
-            "{page}"
-        );
+        assert_eq!(NotRead::of(&r).len(), 101);
+        // All of them, then those the person can fix.
+        let (_, band) = line(&r, "").unwrap();
+        assert_eq!(numbers(&band), [101, 100], "{band}");
+        let mut told = String::new();
+        section(&mut told, &r).unwrap();
+        let (_, count) = told.split_once("<span class=\"n\">").unwrap();
+        let (count, _) = count.split_once("</span>").unwrap();
+        assert_eq!(numbers(count), [101, 100], "{count}");
     }
 
     /// The page of this Mac says that something could not be read, counted as the band counts it
