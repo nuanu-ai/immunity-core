@@ -45,6 +45,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+const CASE: &str = "queries_on_a_large_store";
+
 const PROFILE: &str = "IMMUNITY_SQL_PROFILE";
 
 /// What the mark in the table means, and nothing more: a whole walk of a table that holds more
@@ -97,8 +99,8 @@ fn queries_on_a_large_store() {
     fs::create_dir_all(&profiles).unwrap();
     let profile = |group: &str| profiles.join(format!("{group}.tsv"));
 
-    let mut figs = Figures::create("queries_on_a_large_store");
-    status_alone(&mac, &profiles, &mut figs);
+    let mut figs = Figures::create(CASE);
+    status_alone(CASE, &mac, &profiles, &mut figs);
 
     let commands = read_everything(&mac, &profile("reads"), &tailscale);
     let live = live_facts(&mac.store());
@@ -120,11 +122,58 @@ fn queries_on_a_large_store() {
     watcher.wait_ready(&mac.store_dir(), limit);
     let _ = watcher.stop(Duration::from_secs(30));
 
+    let conn = Connection::open_with_flags(mac.store(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let found = statements(&conn, &profiles, &GROUPS);
+    let not_explained = found.iter().filter(|s| s.plan.is_err()).count();
+    let marked = found.iter().filter(|s| s.walks_many()).count();
+    figs.write(&json!({
+        "case": CASE,
+        "kind": "summary",
+        "item": "store",
+        "mode": mode_name(),
+        "wall_ms": made_ms,
+        "store_bytes": db,
+        "wal_bytes": wal,
+        "commands": commands,
+        "rows": shape(&conn),
+        "note": format!(
+            "{} statements, {marked} walk a table of over {MANY_ROWS} rows whole, \
+             {not_explained} not explained; history copied {days} days back, live facts {copies} \
+             times; the check ({check_ms} ms on {live} live facts) met {n} hooks and {n} agents \
+             gone and {k} checkouts gone",
+            found.len(),
+            n = gone.files,
+            k = gone.checkouts,
+        ),
+    }));
+    say(CASE, &found, &GROUPS, &mut figs);
+}
+
+/// Writes a case's statements into its figures and prints them as a table.
+pub(crate) fn say(case: &str, found: &[Statement], groups: &[&str], figs: &mut Figures) {
+    for s in found {
+        figs.write(&s.line(case));
+    }
+    // Written to standard output itself, past the test harness's capture of `print!`, so the
+    // table shows when the case passes.
+    let mut out = std::io::stdout().lock();
+    out.write_all(table(case, found, groups).as_bytes())
+        .unwrap();
+    out.flush().unwrap();
+}
+
+/// What the profiles of `groups` under `profiles` hold, the most time first, each statement
+/// explained on the store `conn` reads.
+pub(crate) fn statements(
+    conn: &Connection,
+    profiles: &Path,
+    groups: &[&'static str],
+) -> Vec<Statement> {
     // Every distinct statement, by its text, with its count, time in all and longest time in
     // each group.
     let mut statements: BTreeMap<String, BTreeMap<&str, Tally>> = BTreeMap::new();
-    for group in GROUPS {
-        let text = fs::read_to_string(profile(group)).unwrap_or_default();
+    for &group in groups {
+        let text = fs::read_to_string(profiles.join(format!("{group}.tsv"))).unwrap_or_default();
         let mut lines = 0;
         for line in text.lines() {
             let Some((ns, sql)) = line.split_once('\t') else {
@@ -148,12 +197,11 @@ fn queries_on_a_large_store() {
         );
     }
 
-    let conn = Connection::open_with_flags(mac.store(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let rows = table_rows(&conn);
+    let rows = table_rows(conn);
     let mut found: Vec<Statement> = statements
         .into_iter()
         .map(|(sql, groups)| {
-            let (lines, plan) = match explain(&conn, &sql, &rows) {
+            let (lines, plan) = match explain(conn, &sql, &rows) {
                 Ok((lines, walks)) => (lines, Ok(walks)),
                 Err(why) => (Vec::new(), Err(why)),
             };
@@ -166,47 +214,17 @@ fn queries_on_a_large_store() {
         })
         .collect();
     found.sort_by_key(|s| std::cmp::Reverse(s.total_ns()));
-
-    let not_explained = found.iter().filter(|s| s.plan.is_err()).count();
-    let marked = found.iter().filter(|s| s.walks_many()).count();
-    figs.write(&json!({
-        "case": "queries_on_a_large_store",
-        "kind": "summary",
-        "item": "store",
-        "mode": mode_name(),
-        "wall_ms": made_ms,
-        "store_bytes": db,
-        "wal_bytes": wal,
-        "commands": commands,
-        "rows": shape(&conn),
-        "note": format!(
-            "{} statements, {marked} walk a table of over {MANY_ROWS} rows whole, \
-             {not_explained} not explained; history copied {days} days back, live facts {copies} \
-             times; the check ({check_ms} ms on {live} live facts) met {n} hooks and {n} agents \
-             gone and {k} checkouts gone",
-            found.len(),
-            n = gone.files,
-            k = gone.checkouts,
-        ),
-    }));
-    for s in &found {
-        figs.write(&s.line());
-    }
-    // Written to standard output itself, past the test harness's capture of `print!`, so the
-    // table shows when the case passes.
-    let mut out = std::io::stdout().lock();
-    out.write_all(table(&found).as_bytes()).unwrap();
-    out.flush().unwrap();
+    found
 }
 
 /// The build to compare with, when one is given.
-fn other_build() -> Option<PathBuf> {
+pub(crate) fn other_build() -> Option<PathBuf> {
     std::env::var_os("IMMUNITY_STAND_STATUS_BEFORE").map(PathBuf::from)
 }
 
 /// Runs `immunity status` of this build and of the one to compare with, in turn, cold and warm,
 /// each group with a profile of its own under `profiles`.
-fn status_alone(mac: &StandMac, profiles: &Path, figs: &mut Figures) {
+pub(crate) fn status_alone(case: &str, mac: &StandMac, profiles: &Path, figs: &mut Figures) {
     let this = PathBuf::from(env!("CARGO_BIN_EXE_immunity"));
     let mut builds = vec![("status", this.clone())];
     builds.extend(other_build().map(|b| ("before", b)));
@@ -229,7 +247,7 @@ fn status_alone(mac: &StandMac, profiles: &Path, figs: &mut Figures) {
                 let run = status(mac, binary, &store, "--json", Some((PROFILE, &to)));
                 assert!(run.ok, "{group} failed");
                 figs.write(&json!({
-                    "case": "queries_on_a_large_store",
+                    "case": case,
                     "kind": "summary",
                     "item": group,
                     "mode": mode_name(),
@@ -406,7 +424,7 @@ struct Tally {
     longest_ns: u64,
 }
 
-struct Statement {
+pub(crate) struct Statement {
     sql: String,
     groups: BTreeMap<&'static str, Tally>,
     /// Every line of the plan, as `EXPLAIN QUERY PLAN` words it.
@@ -434,7 +452,7 @@ impl Statement {
             .is_ok_and(|w| w.iter().any(|w| w.rows.is_some_and(|r| r > MANY_ROWS)))
     }
 
-    fn line(&self) -> Value {
+    fn line(&self, case: &str) -> Value {
         let groups: serde_json::Map<String, Value> = (self.groups.iter())
             .map(|(g, t)| {
                 let t = json!({
@@ -451,7 +469,7 @@ impl Statement {
             .map(|w| json!({"detail": w.detail, "table": w.table, "rows": w.rows}))
             .collect();
         json!({
-            "case": "queries_on_a_large_store",
+            "case": case,
             "kind": "statement",
             "mode": mode_name(),
             "sql": self.sql,
@@ -468,7 +486,7 @@ impl Statement {
 
 /// The rows that say what a store is made of: the journal by entry, the facts by layer and
 /// reader, the readings by reader.
-fn shape(conn: &Connection) -> Value {
+pub(crate) fn shape(conn: &Connection) -> Value {
     let by = |what: &str, table: &str| -> BTreeMap<String, i64> {
         conn.prepare(&format!("SELECT {what}, COUNT(*) FROM {table} GROUP BY 1"))
             .unwrap()
@@ -734,11 +752,11 @@ impl Names {
 /// count, time in all and longest time in each group, the tables it walks whole and the other lines
 /// of its plan that read a table by a key. `!` marks a
 /// whole walk of a table of over `MANY_ROWS` rows, `?` a statement not explained.
-fn table(found: &[Statement]) -> String {
+fn table(case: &str, found: &[Statement], groups: &[&str]) -> String {
     let ms = |ns: u64| format!("{:.0}", ns as f64 / 1e6);
-    let mut out = String::from("\nqueries_on_a_large_store: statements by time in all\n");
+    let mut out = format!("\n{case}: statements by time in all\n");
     out.push_str(&format!("{:<1} {:>8}", "", "ALL_MS"));
-    for group in GROUPS {
+    for group in groups {
         out.push_str(&format!("  {:<22}", format!("{group} n/all/max")));
     }
     out.push_str("  STATEMENT / WHOLE WALKS\n");
@@ -755,7 +773,7 @@ fn table(found: &[Statement]) -> String {
         };
         let sql: String = s.sql.split_whitespace().collect::<Vec<_>>().join(" ");
         out.push_str(&format!("{mark:<1} {:>8}", ms(s.total_ns())));
-        for group in GROUPS {
+        for group in groups {
             out.push_str(&format!("  {:<22}", cell(group)));
         }
         out.push_str(&format!("  {sql}\n"));

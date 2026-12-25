@@ -475,28 +475,10 @@ pub(crate) fn grow_history(store: &Path, target: u64, checks: i64, matched: i64)
         ))
         .unwrap();
         for h in 0..checks {
-            // Below every reading there is: the readings of this hour, then their gaps by the
-            // ids they were given.
-            let low: i64 = tx
-                .query_row("SELECT MIN(id) FROM coverage", [], |r| r.get(0))
-                .unwrap();
             let back = back + h * 3600;
+            copy_readings(&tx, &latest, &format!("~{k}.{h}"), back, "1");
             tx.execute_batch(&format!(
-                "CREATE TEMP TABLE hour AS
-                 SELECT id AS was, {low} - 1 - ROW_NUMBER() OVER (ORDER BY id DESC) AS id
-                 FROM coverage WHERE run_id = '{latest}';
-                 INSERT INTO coverage (id, reader, run_id, observed_at, scope, kind, completeness,
-                                       reason, cause)
-                 SELECT h.id, c.reader, c.run_id || '~{k}.{h}', c.observed_at - {back}, c.scope,
-                        c.kind, c.completeness, c.reason, c.cause
-                 FROM temp.hour h JOIN coverage c ON c.id = h.was;
-                 INSERT INTO coverage_lack (coverage, what, name)
-                 SELECT h.id, l.what, l.name FROM temp.hour h JOIN coverage_lack l ON l.coverage = h.was;
-                 INSERT INTO coverage_unread (coverage, path, part, cause, how, errno, said)
-                 SELECT h.id, u.path, u.part, u.cause, u.how, u.errno, u.said
-                 FROM temp.hour h JOIN coverage_unread u ON u.coverage = h.was;
-                 DROP TABLE temp.hour;
-                 WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {an_hour})
+                "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {an_hour})
                  INSERT INTO journal (seq, at, run_id, entry, reader, scope, kind, subject, text)
                  SELECT {after} + n.i, r.at - {back} + n.i, r.run_id || '~{k}', 'matched', 'events',
                         m.id, 'Invented rule ' || (n.i % 20), m.id,
@@ -514,6 +496,32 @@ pub(crate) fn grow_history(store: &Path, target: u64, checks: i64, matched: i64)
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
         .unwrap();
     days
+}
+
+/// Copies the readings of the run `latest` for which `which` holds, a condition on `c`, a row of
+/// `coverage`, below every reading there is, as those of a run `after` names, `back` seconds
+/// earlier: the readings, then their gaps by the ids they were given.
+pub(crate) fn copy_readings(tx: &Connection, latest: &str, after: &str, back: i64, which: &str) {
+    let low: i64 = tx
+        .query_row("SELECT MIN(id) FROM coverage", [], |r| r.get(0))
+        .unwrap();
+    tx.execute_batch(&format!(
+        "CREATE TEMP TABLE hour AS
+         SELECT c.id AS was, {low} - 1 - ROW_NUMBER() OVER (ORDER BY c.id DESC) AS id
+         FROM coverage c WHERE c.run_id = '{latest}' AND {which};
+         INSERT INTO coverage (id, reader, run_id, observed_at, scope, kind, completeness,
+                               reason, cause)
+         SELECT h.id, c.reader, c.run_id || '{after}', c.observed_at - {back}, c.scope,
+                c.kind, c.completeness, c.reason, c.cause
+         FROM temp.hour h JOIN coverage c ON c.id = h.was;
+         INSERT INTO coverage_lack (coverage, what, name)
+         SELECT h.id, l.what, l.name FROM temp.hour h JOIN coverage_lack l ON l.coverage = h.was;
+         INSERT INTO coverage_unread (coverage, path, part, cause, how, errno, said)
+         SELECT h.id, u.path, u.part, u.cause, u.how, u.errno, u.said
+         FROM temp.hour h JOIN coverage_unread u ON u.coverage = h.was;
+         DROP TABLE temp.hour;"
+    ))
+    .unwrap();
 }
 
 /// A check that started after the latest one and never finished: its start in the journal and
