@@ -227,6 +227,53 @@ fn a_published_older_format_with_damaged_shape_starts_over_under_the_lock_withou
 }
 
 #[test]
+fn a_store_that_opens_with_a_damaged_page_is_set_aside_as_damaged_and_a_whole_one_is_not() {
+    // A store with one damaged page opens; a command that reads the page is refused `damaged` and
+    // sends the person here.
+    let dir = crate::common::Scratch::new("reset-damaged-page");
+    let path = dir.join("store.db");
+    let conn = open_or_make(&path).unwrap();
+    conn.execute(
+        "INSERT INTO journal (at, run_id, entry) VALUES (1, 'r1', 'run_started')",
+        [],
+    )
+    .unwrap();
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    let number = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap() as u64;
+    let size = number("PRAGMA page_size");
+    let page = number("SELECT rootpage FROM sqlite_master WHERE name = 'journal'");
+    drop(conn);
+    let readable = |refused| {
+        let done = reset::run_at(&req(&path, refused), T0, &mut |_| true);
+        assert!(matches!(done, Err(Error::StoreReadable)), "{done:?}");
+    };
+    readable("damaged");
+
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    let junk = vec![0xff; size as usize];
+    std::os::unix::fs::FileExt::write_all_at(&file, &junk, (page - 1) * size).unwrap();
+    drop(file);
+    read(&path, |_| Ok(())).unwrap();
+    let count = "SELECT COUNT(*) FROM journal WHERE at > 0";
+    let met = read(&path, |c| {
+        Ok(c.query_row(count, [], |r| r.get::<_, i64>(0))?)
+    })
+    .unwrap_err();
+    assert_eq!(met.code, Code::Damaged);
+
+    // The person was shown `damaged`; another word is still no reason to move a store that opens.
+    readable("older_format");
+    let done = reset::run_at(&req(&path, "damaged"), T0, &mut |_| true).unwrap();
+    assert_eq!(
+        (done.outcome, done.cause),
+        (Code::Damaged, Some(Cause::SqliteCorrupt))
+    );
+    assert!(dir.join(&done.set_aside).exists());
+    assert_eq!(read(&path, |c| Ok(id(c)?)).unwrap(), done.store_id);
+}
+
+#[test]
 fn a_store_whose_refusal_changes_before_the_lock_moves_nothing() {
     let dir = crate::common::Scratch::new("reset-changed-refusal");
     let path = dir.join("store.db");

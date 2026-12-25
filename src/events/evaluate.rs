@@ -24,6 +24,14 @@ enum Stop {
     Schema(String),
 }
 
+/// Why a log file was not read.
+pub(super) enum ReadFailed {
+    /// The system gave no more of it: why, and its error number when it gave one.
+    System(String, Option<i32>),
+    /// It holds a line this version cannot read, which stays so however often it is read.
+    Line(String),
+}
+
 /// A pass that is not written leaves nothing in memory: the memory of processes and the state of
 /// the sequences it fed are let go, and built again from the log at the next reading's place
 /// (`parents::Table::place`). Called wherever what was read is let go unwritten: a reading that
@@ -541,18 +549,18 @@ pub(super) struct NextRead {
 /// `held` says it was read, when it is the same file (`FileAt::goes_on`), else from its start.
 /// `next` is the immediately following file of the same run (`next_of`) with its stored place,
 /// used to join a line cut at the end of an over file. `over` says that its hour is over
-/// (`LogFile::over`). A failure is the reason, in the program's words.
+/// (`LogFile::over`).
 pub(super) fn read_file(
     f: &LogFile,
     held: Option<&FileAt>,
     next: Option<(&LogFile, Option<&FileAt>)>,
     over: bool,
     into: &mut Into,
-) -> Result<FileRead, (String, Option<i32>)> {
+) -> Result<FileRead, ReadFailed> {
     let name = f.name.as_str();
     let failed = |e: &std::io::Error| {
         let why = format!("{name} in the event level's log: {e}");
-        (why, e.raw_os_error())
+        ReadFailed::System(why, e.raw_os_error())
     };
     let file = f.handle().map_err(|e| failed(&e))?;
     let meta = file.metadata().map_err(|e| failed(&e))?;
@@ -570,7 +578,7 @@ pub(super) fn read_file(
     let stop = match read_from(file, from, into) {
         Ok(upto) => Ok(upto),
         Err(Stop::Io(e)) => Err(failed(&e)),
-        Err(Stop::Schema(why)) => Err((why, None)),
+        Err(Stop::Schema(why)) => Err(ReadFailed::Line(why)),
     };
     // A reading that stops is not written.
     let upto = stop.inspect_err(|_| unwritten(into.parents, into.seq))?;
@@ -588,7 +596,7 @@ pub(super) fn read_file(
         if let Some((g, held_next)) = next {
             let g_failed = |e: &std::io::Error| {
                 let why = format!("{} in the event level's log: {e}", g.name);
-                (why, e.raw_os_error())
+                ReadFailed::System(why, e.raw_os_error())
             };
             let next_file = g.handle().map_err(|e| {
                 unwritten(into.parents, into.seq);
@@ -628,7 +636,7 @@ pub(super) fn read_file(
                             unwritten(into.parents, into.seq);
                             return Err(match stop {
                                 Stop::Io(e) => failed(&e),
-                                Stop::Schema(why) => (why, None),
+                                Stop::Schema(why) => ReadFailed::Line(why),
                             });
                         }
                         Some((hlen, tail))

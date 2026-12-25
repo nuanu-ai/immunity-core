@@ -77,7 +77,8 @@ pub(super) fn apply_brew(
 /// Reads application bundles, Homebrew kegs, global npm packages and applications' code under
 /// Application Support, one reading per kind scoped to this machine. A first reading of a kind
 /// is its baseline, which `immunity status` counts as nothing new. Returns what changed while its
-/// version stayed, for the rules.
+/// version stayed, for the rules, and the kept copies this run replaced, for the caller to remove
+/// once the run is committed.
 ///
 /// The kinds were read before the store was taken (`gather::gather_software`), and each is
 /// applied as observed when that gather began. What the reading read of the store then, the last
@@ -92,7 +93,7 @@ pub(super) fn read_integrity(
     run: &mut Run,
     args: &Args,
     gathered: GatheredValue<Option<Software>>,
-) -> Result<Vec<observed::Observed>, Box<dyn Error>> {
+) -> Result<(Vec<observed::Observed>, Vec<PathBuf>), Box<dyn Error>> {
     let (run_id, machine) = (run.run_id.to_string(), run.machine.to_string());
     let roots = integrity::Roots {
         home: &args.home,
@@ -112,8 +113,10 @@ pub(super) fn read_integrity(
     };
     let (raw, lines) = integrity::raw(&kinds);
     let raw_file = run.keep_raw(integrity::READER, integrity::RAW, raw.as_bytes())?;
+    let mut replaced = Vec::new();
     let moved = keep_lists(
         run,
+        &mut replaced,
         kinds.iter_mut().enumerate().flat_map(|(ki, k)| {
             let kind = k.kind;
             k.things
@@ -132,7 +135,7 @@ pub(super) fn read_integrity(
         })
         .collect();
     integrity::ask(&roots, &kinds, &mut changed);
-    keep_changes(run, &changed);
+    keep_changes(run, &mut replaced, &changed);
     for (k, lines) in kinds.iter().zip(&lines) {
         let reading = Reading {
             reader: integrity::READER,
@@ -178,7 +181,7 @@ pub(super) fn read_integrity(
     guarded.sort();
     guarded.dedup();
     not_looked_into_when_met(run, integrity::READER, &guarded, &args.home)?;
-    Ok(integrity::observed(run.tx, &run_id)?)
+    Ok((integrity::observed(run.tx, &run_id)?, replaced))
 }
 
 /// Keeps the list of files of each thing whose list moved, as a raw copy of its own, and returns
@@ -188,6 +191,7 @@ pub(super) fn read_integrity(
 /// kept is skipped, and nothing here fails or holds up the reading.
 fn keep_lists<'a>(
     run: &Run,
+    replaced: &mut Vec<PathBuf>,
     things: impl Iterator<Item = ((usize, usize), &'static str, &'a mut integrity::Thing)>,
 ) -> Vec<((usize, usize), Option<i64>, integrity::Changes)> {
     let mut changed = Vec::new();
@@ -200,7 +204,7 @@ fn keep_lists<'a>(
         let since = integrity::since(run.tx, kind, &input, run.run_id)
             .ok()
             .flatten();
-        replace_raw(run, &input, kept, &list);
+        replace_raw(run, replaced, &input, kept, &list);
         if let Some(changes) = t.changes.take() {
             changed.push((at, since, changes));
         }
@@ -211,31 +215,35 @@ fn keep_lists<'a>(
 /// Keeps what changed in each thing as a raw copy of its own, with who the log says wrote the
 /// files when it could say (`integrity::ask`): a finding of the change reads it
 /// (`integrity::files_changed`). Only the latest is kept, and one that cannot be kept is skipped.
-fn keep_changes(run: &Run, changed: &[integrity::Ask]) {
+fn keep_changes(run: &Run, replaced: &mut Vec<PathBuf>, changed: &[integrity::Ask]) {
     for c in changed {
         let input = integrity::changes_input(&c.thing.subject);
         if let (Ok(kept), Ok(bytes)) = (
             store::last_raw(run.tx, integrity::READER, &input),
             serde_json::to_vec(&c.changes),
         ) {
-            replace_raw(run, &input, kept, &bytes);
+            replace_raw(run, replaced, &input, kept, &bytes);
         }
     }
 }
 
-/// Keeps a raw copy of an input of the integrity reader that no assertion points at, and then
-/// removes the copy kept before, `kept`, once the new one is written and its row set. A copy that
-/// cannot be kept leaves everything as it was. A copy left as it was, equal to the new bytes,
-/// stays, and so does one at a path of another shape than `keep_raw` writes; a removal that
-/// fails is ignored.
-fn replace_raw(run: &Run, input: &str, kept: Option<String>, bytes: &[u8]) {
+/// Keeps a raw copy of an input of the integrity reader that no assertion points at, and names the
+/// copy kept before, `kept`, in `replaced`: until the run is committed the store still names that
+/// one, so it is removed after. A copy that cannot be kept leaves everything as it was. A copy
+/// left as it was, equal to the new bytes, stays, and so does one at a path of another shape than
+/// `keep_raw` writes.
+fn replace_raw(
+    run: &Run,
+    replaced: &mut Vec<PathBuf>,
+    input: &str,
+    kept: Option<String>,
+    bytes: &[u8],
+) {
     let Ok(path) = run.keep_raw(integrity::READER, input, bytes) else {
         return;
     };
     let old = kept.filter(|old| *old != path);
-    if let Some(file) = old.and_then(|old| integrity::kept_file(run.home, &old, input)) {
-        let _ = std::fs::remove_file(file);
-    }
+    replaced.extend(old.and_then(|old| integrity::kept_file(run.home, &old, input)));
 }
 
 /// The package managers on this Mac that no reader reads, named by kind: none read, with
@@ -289,9 +297,43 @@ fn read_managers(run: &mut Run, args: &Args) -> rusqlite::Result<Vec<PathBuf>> {
     Ok(found.guarded)
 }
 
+/// Leaves the reader as on a Mac with no list, when an earlier check met one: no sample goes on
+/// matching the list read last (`processes.rs`), no reading of a list stands, whether it was read
+/// or failed, and the readings of the matching are full with nothing there, which ends each match
+/// as taking its indicator off the list does. With no list met before, nothing is written.
+fn let_go_of_list(run: &mut Run) -> rusqlite::Result<()> {
+    let (run_id, machine) = (run.run_id.to_string(), run.machine.to_string());
+    let met = run.tx.execute(
+        "DELETE FROM coverage WHERE reader = ?1 AND scope = ?2 AND kind = ?3",
+        [indicators::READER, &machine, indicators::LIST_KIND],
+    )?;
+    if met == 0 {
+        return Ok(());
+    }
+    run.tx.execute(
+        "DELETE FROM raw_input WHERE reader = ?1 AND input = ?2",
+        [indicators::READER, indicators::LIST],
+    )?;
+    for kind in [indicators::MATCH_KIND, indicators::UNMATCHED_KIND] {
+        let reading = Reading {
+            reader: indicators::READER,
+            scope: &machine,
+            kind,
+            run_id: &run_id,
+            at: run.at,
+            observed_at: run.at,
+        };
+        let (note, gap) = (Some(indicators::NO_LIST), Gap::default());
+        run.apply(&reading, indicators::BASIS, "full", note, &gap, &[])?;
+    }
+    Ok(())
+}
+
 /// Reads the list of indicators and matches it. The list is the file given, else the one
-/// next to the store; neither there means not applicable, and nothing is written. A list
-/// that cannot be read fails and the one read before is matched. Returns the files that
+/// next to the store. Every check that comes here reads it, one narrowed to some projects too, and
+/// so every such check lets go of a list that is no longer there (`let_go_of_list`). A list that
+/// cannot be read, one given and gone since the start among them, fails and the one read before is
+/// matched. Returns the files that
 /// match an indicator they did not match before, for the rule. `not_told` are the checkouts
 /// the store holds that the walk could not look at.
 pub(super) fn read_indicators(
@@ -306,8 +348,10 @@ pub(super) fn read_indicators(
         .indicators
         .clone()
         .unwrap_or_else(|| run.home.join(indicators::LIST));
-    if matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    if args.indicators.is_none()
+        && matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     {
+        let_go_of_list(run)?;
         return Ok(Vec::new());
     }
     let (run_id, machine, at) = (run.run_id.to_string(), run.machine.to_string(), run.at);
@@ -608,11 +652,53 @@ mod tests {
         let kind = integrity::KEGS;
         keep_lists(
             &run,
+            &mut Vec::new(),
             [((0, 0), kind, &mut blocked), ((0, 1), kind, &mut next)].into_iter(),
         );
 
         let kept = |t| store::last_raw(&tx, integrity::READER, &input(t)).unwrap();
         assert_eq!(kept(&blocked), None);
         assert_eq!(kept(&next), Some(format!("raw/run-1/{}", input(&next))));
+    }
+
+    #[test]
+    fn a_check_cut_short_before_its_commit_leaves_the_kept_list_its_store_names() {
+        // Without the file the next check cannot tell moved change times from changed files.
+        let dir = crate::common::Scratch::new("cut-short-list");
+        let mut conn = store::open_or_make(&dir.join("store.db")).unwrap();
+        let input = integrity::list_input("file:machine:mac//a");
+        let keep = |tx: &rusqlite::Transaction, run_id: &str, list: &[u8]| {
+            let run = Run {
+                tx,
+                home: &dir,
+                run_id,
+                at: 1,
+                machine: "machine:mac",
+                settle: Settle::default(),
+            };
+            let mut thing = integrity::Thing {
+                subject: "file:machine:mac//a".to_string(),
+                shown: String::new(),
+                folder: PathBuf::new(),
+                facts: Vec::new(),
+                how: String::new(),
+                list: Some(list.to_vec()),
+                changes: None,
+            };
+            let mut replaced = Vec::new();
+            let things = [((0, 0), integrity::KEGS, &mut thing)].into_iter();
+            keep_lists(&run, &mut replaced, things);
+            replaced
+        };
+        let tx = conn.transaction().unwrap();
+        assert_eq!(keep(&tx, "1-000000001", b"first"), Vec::<PathBuf>::new());
+        tx.commit().unwrap();
+        let first = dir.join("raw/1-000000001").join(&input);
+
+        let tx = conn.transaction().unwrap();
+        assert_eq!(keep(&tx, "2-000000001", b"second"), [first]);
+        drop(tx);
+        let named = store::last_raw(&conn, integrity::READER, &input).unwrap();
+        assert_eq!(std::fs::read(dir.join(named.unwrap())).unwrap(), b"first");
     }
 }

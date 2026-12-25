@@ -5214,7 +5214,44 @@ fn a_store_folder_that_cannot_be_made_is_named_in_the_error() {
     assert!(!out.status.success());
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let error = &v["errors"][0];
-    assert_eq!(error["code"], "run_failed", "{v:#}");
+    let told = |error: &serde_json::Value| {
+        ["code", "outcome", "cause", "recovery"].map(|f| error[f].as_str().unwrap().to_string())
+    };
+    let folder = [
+        "store_unreadable",
+        "folder",
+        "access_denied",
+        "restore_storage_access",
+    ];
+    assert_eq!(
+        (out.status.code(), told(error)),
+        (Some(3), folder.map(String::from))
+    );
+    // `immunity sample` makes the folder too, and tells the same failure the same way.
+    let sample = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        .env("HOME", &dir.0)
+        .args(["sample", "--json", "--store"])
+        .arg(&store)
+        .output()
+        .unwrap();
+    let sampled: serde_json::Value = serde_json::from_slice(&sample.stdout).unwrap();
+    assert_eq!(
+        (sample.status.code(), told(&sampled["errors"][0])),
+        (Some(3), folder.map(String::from))
+    );
+    // A folder that is there and cannot be written is the store's failure too.
+    let unwritable = dir.0.join("unwritable");
+    std::fs::create_dir_all(&unwritable).unwrap();
+    let _shut = common::Mode::with_restore(unwritable.clone(), 0o555, 0o755);
+    let shut = immunity_run(&dir.0, &unwritable.join("store.db"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    let refused: serde_json::Value = serde_json::from_slice(&shut.stdout).unwrap();
+    assert_eq!(
+        (shut.status.code(), refused["errors"][0]["outcome"].as_str()),
+        (Some(3), Some("not_writable"))
+    );
     // Under a long TMPDIR the folder's path takes the field past its cap, and it ends in "…".
     let detail = error["detail_text"].as_str().unwrap();
     let whole = detail.contains(&said);
@@ -5223,6 +5260,25 @@ fn a_store_folder_that_cannot_be_made_is_named_in_the_error() {
             .is_some_and(|i| said.starts_with(&d[i..]))
     });
     assert!(whole || cut, "{v:#}");
+}
+
+#[test]
+fn a_check_given_a_list_of_indicators_that_is_not_there_is_refused_before_it_starts() {
+    // Ended as usual, a mistyped path reads as "nothing on the list is on this Mac".
+    let dir = Dir::new("no-such-list");
+    let store = dir.store();
+    let out = immunity_run(&dir.0, &store)
+        .arg("--indicators")
+        .arg(dir.0.join("indicatrs.json"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (out.status.code(), v["errors"][0]["code"].as_str()),
+        (Some(2), Some("usage"))
+    );
+    assert!(!store.exists());
 }
 
 #[test]
@@ -11624,6 +11680,64 @@ fn many_formulae(n: usize, version: &str) -> String {
     serde_json::json!({ "formulae": formulae, "casks": [] }).to_string()
 }
 
+/// A `tailscale` command that stops the run asking it, by `SIGSTOP`, and then says so by the file
+/// `waiting` in `gate`. A run asks it inside the run lock with its transaction open, after
+/// Homebrew's packages are written, so the run stands there holding both. A command that only
+/// answers late does not hold a run: the run gives it up after ten seconds and goes on.
+fn stopping_tailscale(gate: &Path) -> PathBuf {
+    std::fs::create_dir_all(gate).unwrap();
+    script(
+        &gate.join("tailscale"),
+        &format!(
+            "[ -e '{g}/waiting' ] || {{ kill -STOP $PPID; : >'{g}/waiting'; }}\n\
+             echo 'not running' >&2\nexit 1",
+            g = gate.display()
+        ),
+    )
+}
+
+/// A run `stopping_tailscale` stopped. It goes on when this is dropped, so a test that fails
+/// leaves no stopped run, or after `STOPPED_AT_MOST`, so what wrongly waits for the run to end
+/// fails the test and does not hang it.
+struct StoppedRun {
+    go: Option<std::sync::mpsc::Sender<()>>,
+    resumer: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Far past what a loaded Mac needs for the commands asked meanwhile.
+const STOPPED_AT_MOST: std::time::Duration = std::time::Duration::from_secs(300);
+
+impl StoppedRun {
+    /// Returns once the run `child` stands stopped.
+    fn wait(child: &std::process::Child, gate: &Path) -> StoppedRun {
+        let pid = child.id() as i32;
+        let (go, gone) = std::sync::mpsc::channel();
+        let resumer = std::thread::spawn(move || {
+            let _ = gone.recv_timeout(STOPPED_AT_MOST);
+            // SAFETY: kill(2) on the run this test started, which is waited for only after this.
+            unsafe { libc::kill(pid, libc::SIGCONT) };
+        });
+        let held = StoppedRun {
+            go: Some(go),
+            resumer: Some(resumer),
+        };
+        let mut waited = 0;
+        while !gate.join("waiting").exists() {
+            assert!(waited < 600, "the run never asked for tailscale");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            waited += 1;
+        }
+        held
+    }
+}
+
+impl Drop for StoppedRun {
+    fn drop(&mut self) {
+        drop(self.go.take());
+        let _ = self.resumer.take().unwrap().join();
+    }
+}
+
 #[test]
 fn status_answers_while_a_run_is_in_progress_and_never_makes_it_fail() {
     // Promise 3: the app and the agent ask while a run writes. `immunity status` answers at once
@@ -11631,20 +11745,8 @@ fn status_answers_while_a_run_is_in_progress_and_never_makes_it_fail() {
     // the run is never failed by a reader; a second run stops cleanly.
     let w = Watch::new("json-during-run");
     let brew = put(w.home(), "many.json", &many_formulae(6000, "1.0"));
-    // A run kept in progress, its transaction open: the tailscale command, which the run asks
-    // inside the run lock after Homebrew's packages are written, says it was asked and answers
-    // only when the test lets it, after every status below has answered, or after a minute.
-    // (The downloads are asked for before the lock and cannot keep a run in progress.)
     let gate = w.home().join("gate");
-    std::fs::create_dir_all(&gate).unwrap();
-    let slow = script(
-        &w.home().join("slow-tailscale"),
-        &format!(
-            "touch '{g}/waiting'\ni=0\nwhile [ ! -f '{g}/go' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n\
-             echo 'not running' >&2\nexit 1",
-            g = gate.display()
-        ),
-    );
+    let stopping = stopping_tailscale(&gate);
     let run = |curl: &Path| {
         let mut cmd = immunity_run_curl(w.home(), &w.store(), curl);
         cmd.arg("--brew-input")
@@ -11672,17 +11774,12 @@ fn status_answers_while_a_run_is_in_progress_and_never_makes_it_fail() {
     put(w.home(), "many.json", &many_formulae(6000, "2.0"));
     let child = run(&quick)
         .arg("--tailscale")
-        .arg(&slow)
+        .arg(&stopping)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut waited = 0;
-    while !gate.join("waiting").exists() {
-        assert!(waited < 600, "the run never asked for tailscale");
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        waited += 1;
-    }
+    let held = StoppedRun::wait(&child, &gate);
     let second_human = run(&quick)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -11697,9 +11794,9 @@ fn status_answers_while_a_run_is_in_progress_and_never_makes_it_fail() {
         })
         .collect();
     // The run is let go and waited for before a status that failed fails the test, so that it
-    // is not left waiting for a folder that is gone.
+    // does not go on in a folder that is gone.
     let joined: Vec<_> = readers.into_iter().map(|t| t.join()).collect();
-    std::fs::write(gate.join("go"), "").unwrap();
+    drop(held);
     let out = child.wait_with_output().unwrap();
     let seen: Vec<_> = joined.into_iter().flat_map(|r| r.unwrap()).collect();
     assert!(
@@ -11718,8 +11815,8 @@ fn status_answers_while_a_run_is_in_progress_and_never_makes_it_fail() {
         String::from_utf8_lossy(&second_said.stderr)
             .contains("another check is running on this store")
     );
-    // Every status answered while the run was held in progress, so none waited for it to end,
-    // with no clock: one that had waited for the run's write would have given up after SQLite's
+    // Every status answered while the run stood stopped, so none waited for it to end, with no
+    // clock: one that had waited for the run's write would have given up after SQLite's
     // busy timeout and failed, as one that had waited for the run lock would have seen the run
     // finished. Each answered with the last finished state, and says so.
     assert_eq!(seen.len(), 24);
@@ -17190,34 +17287,21 @@ fn a_full_check_does_not_hold_the_store_while_reading_homebrew_and_holds_it_once
     assert_eq!(brew_cov(&w.store()), brew_cov(&ungated.store()));
     assert_eq!(brew_raw(&w.store()), brew_raw(&ungated.store()));
 
-    // Second promise: gated on `tailscale` (inside the run lock still), both `status` and
+    // Second promise: stopped at `tailscale` (inside the run lock still), both `status` and
     // `matches` say the store is held (`store_held`).
     arm_waiting(&mut log_text, 3);
     let gate_ts = w.home().join("gate-tailscale");
-    std::fs::create_dir_all(&gate_ts).unwrap();
-    let _open_ts = OpenOnDrop(gate_ts.clone());
-    let slow_ts = script(
-        &w.home().join("slow-tailscale"),
-        &format!(
-            "touch '{g}/waiting'\ni=0\nwhile [ ! -f '{g}/go' ] && [ $i -lt 3000 ]; do sleep 0.02; i=$((i+1)); done\necho 'not running' >&2\nexit 1",
-            g = gate_ts.display()
-        ),
-    );
+    let stopping_ts = stopping_tailscale(&gate_ts);
     let child_ts = base_cmd()
         .arg("--brew-input")
         .arg(&sample_brew)
         .arg("--tailscale")
-        .arg(&slow_ts)
+        .arg(&stopping_ts)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut waited = 0;
-    while !gate_ts.join("waiting").exists() {
-        assert!(waited < 1500, "the check never asked for tailscale");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        waited += 1;
-    }
+    let held_ts = StoppedRun::wait(&child_ts, &gate_ts);
 
     let held_status = status_json_at(&w.store(), &w.sys);
     assert_eq!(held_status["running"], true, "{held_status}");
@@ -17239,7 +17323,7 @@ fn a_full_check_does_not_hold_the_store_while_reading_homebrew_and_holds_it_once
         "{held_matches}"
     );
 
-    std::fs::write(gate_ts.join("go"), "").unwrap();
+    drop(held_ts);
     let out_ts = child_ts.wait_with_output().unwrap();
     assert!(
         out_ts.status.success(),

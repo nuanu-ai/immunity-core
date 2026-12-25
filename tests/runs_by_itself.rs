@@ -6956,8 +6956,8 @@ fn a_row_a_newer_version_reads_first_in_a_clone_found_earlier_is_told_once_and_r
 fn a_file_a_newer_version_could_not_read_at_first_in_a_clone_found_earlier_is_told_once_when_it_reads()
  {
     // The clone was found when it arrived, but the store holds nothing of a row a later
-    // version reads, whose file fails at first. When it reads, nothing shows it is new: it is
-    // told once, not raised.
+    // version reads, whose file fails at first. What was not read is not told as read. When it
+    // reads, nothing shows it is new: it is told once, not raised.
     let e = Estate::new("new-row-fails-old-clone");
     e.checkout("dev/old");
     e.run();
@@ -6969,12 +6969,14 @@ fn a_file_a_newer_version_could_not_read_at_first_in_a_clone_found_earlier_is_to
     );
     e.run();
     e.seen();
-    // As a version that did not read dev container files left the store.
+    // As a version that did not read dev container files left the store: with no mark of the
+    // file that fails either.
     let db = Connection::open(e.store()).unwrap();
     db.execute_batch(
         "DELETE FROM assertion WHERE kind LIKE '.devcontainer/devcontainer.json%';
          DELETE FROM coverage WHERE kind LIKE '.devcontainer/devcontainer.json%';
-         DELETE FROM unit_read WHERE kind LIKE '.devcontainer/devcontainer.json%';",
+         DELETE FROM unit_read WHERE kind LIKE '.devcontainer/devcontainer.json%';
+         DELETE FROM unit_unread WHERE kind LIKE '.devcontainer/devcontainer.json%';",
     )
     .unwrap();
     drop(db);
@@ -6988,6 +6990,45 @@ fn a_file_a_newer_version_could_not_read_at_first_in_a_clone_found_earlier_is_to
     e.run();
     assert_eq!(e.rules(), [FIRST_READ], "{:?}", e.findings(false));
     assert_eq!(e.told(), ["checkout:machine:mac/dev/evil (1)"]);
+}
+
+#[test]
+fn what_cannot_be_read_in_a_project_reached_after_the_first_check_is_told_once_when_it_reads() {
+    // A task file that does not parse, and a hook this account may not read, in a project a run
+    // is pointed at later. The readings say what they did not read, and nothing is told as read
+    // for the first time until it is.
+    let e = Estate::new("reached-later-unread");
+    let app = e.checkout("Documents/code/app");
+    let tasks = app.join(".vscode/tasks.json");
+    put(&tasks, "{ \"tasks\": [ { \"label\": } ] }");
+    let hook = app.join(".git/hooks/pre-commit");
+    put(&hook, "#!/bin/sh\nmake lint\n");
+    e.run();
+    let there = e.home().join("Documents");
+    {
+        let _closed = common::Mode::with_restore(hook, 0o000, 0o755);
+        e.run_in(&there);
+    }
+    assert!(e.rules().is_empty(), "{:?}", e.findings(false));
+    assert!(
+        e.coverage(TASKS_KIND)
+            .starts_with("none|could not be read: Documents/code/app/.vscode/tasks.json ("),
+        "{}",
+        e.coverage(TASKS_KIND)
+    );
+    assert_eq!(
+        e.rows(
+            "SELECT completeness FROM coverage
+             WHERE kind = 'content of a watched file' AND scope LIKE '%/hooks/pre-commit'"
+        ),
+        ["none"]
+    );
+    put(&tasks, ON_OPEN);
+    e.run_in(&there);
+    assert_eq!(e.rules(), [FIRST_READ], "{:?}", e.findings(false));
+    assert_eq!(e.told(), ["checkout:machine:mac/Documents/code/app (2)"]);
+    e.run_in(&there);
+    assert_eq!(e.told().len(), 1);
 }
 
 // Something there that cannot be read is judged by the same three cases, and something read
@@ -9239,6 +9280,34 @@ fn a_program_that_is_also_a_hook_is_judged_by_the_hooks_alone_and_raises_nothing
     let before = e.rows(told);
     e.run_in(&root);
     assert_eq!(e.rows(told), before);
+}
+
+#[test]
+fn a_hook_a_startup_item_also_runs_is_told_once_when_its_project_is_reached_and_it_reads() {
+    // A launch agent names a hook no check reached and nobody could read. Later an agent's
+    // session leads to its project and the hook reads: the hooks read it, the reading of what
+    // startup items run leaves it to them, and it is told as read for the first time.
+    let e = Estate::new("target-hook-reached");
+    let shop = std::fs::canonicalize(&e.0).unwrap().join("work/shop");
+    let hook = shop.join(".git/hooks/pre-commit");
+    put(&shop.join(".git/HEAD"), "ref: refs/heads/main\n");
+    put(&hook, "#!/bin/sh\nexit 0\n");
+    let named = hook.to_str().unwrap();
+    link(named, &e.system().join(&named[1..]));
+    launch_item(&e.agent("hook"), &[named]);
+    {
+        let _closed = common::Mode::with_restore(hook.clone(), 0o000, 0o755);
+        e.run();
+    }
+    assert!(e.rules().is_empty(), "{:?}", e.findings(false));
+    session(&e, "shop", &shop);
+    let sessions = e.0.join("sessions");
+    e.run_with(&e.home(), &sessions);
+    let told = [format!("checkout:machine:mac/{} (1)", shop.display())];
+    assert_eq!(e.rules(), [FIRST_READ], "{:?}", e.findings(false));
+    assert_eq!(e.told(), told);
+    e.run_with(&e.home(), &sessions);
+    assert_eq!(e.told(), told);
 }
 
 #[test]
