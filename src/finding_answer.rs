@@ -458,7 +458,9 @@ fn earlier(
 /// has a page's `ETag`, but for what belongs to one reading (when it was made, and what
 /// `immunity finding` adds after), to the store and not to this finding, or to its verdicts; for
 /// when it was last seen and what the person said of an earlier occurrence; for what the clock
-/// alone changes; and for a new reading of the vulnerability data. `answered` is the journal's
+/// alone changes; for a new reading of the vulnerability data; and for the core's own sentences,
+/// which a new build may reword with nothing new on the Mac: a fact one is chosen by or names is
+/// also in the finding's rule, its evidence or what it rests on. `answered` is the journal's
 /// number of the person's latest answer or of taking it back, so that a finding answered and
 /// opened again is not the one shown before.
 fn tag(m: &v1::Finding, answered: i64) -> String {
@@ -466,6 +468,12 @@ fn tag(m: &v1::Finding, answered: i64) -> String {
         answered_at: 0,
         last_seen_at: 0,
         journal_seq: answered,
+        title: String::new(),
+        meaning: String::new(),
+        advice: String::new(),
+        kind_title: String::new(),
+        short_title: String::new(),
+        answers_note: String::new(),
         ..m.clone()
     };
     if let Some(e) = &mut m.earlier {
@@ -1654,6 +1662,39 @@ mod tests {
             whole.into_iter().map(|f| f.shown_tag.unwrap()).collect()
         };
         assert_eq!(tags(now), tags(now + 400 * 86_400));
+    }
+
+    #[test]
+    fn a_reworded_sentence_keeps_the_tag_of_a_finding_and_a_new_fact_changes_it() {
+        let (_scratch, conn, now) = sample_store_with_kinds("tag-reworded");
+        let shown = super::one(&conn, "f0000000002", &[], false, now)
+            .unwrap()
+            .unwrap();
+        let tag = |change: fn(&mut v1::Finding)| {
+            let mut m = shown.clone();
+            change(&mut m);
+            super::tag(&m, 0)
+        };
+        let before = tag(|_| ());
+        let reworded: [fn(&mut v1::Finding); 6] = [
+            |m| m.title.push('x'),
+            |m| m.meaning.push('x'),
+            |m| m.advice.push('x'),
+            |m| m.kind_title.push('x'),
+            |m| m.short_title.push('x'),
+            |m| m.answers_note.push('x'),
+        ];
+        for (i, change) in reworded.into_iter().enumerate() {
+            assert_eq!(tag(change), before, "sentence {i}");
+        }
+        let facts: [fn(&mut v1::Finding); 3] = [
+            |m| m.where_text.push('x'),
+            |m| m.value_text = Some("x".into()),
+            |m| m.evidence = None,
+        ];
+        for (i, change) in facts.into_iter().enumerate() {
+            assert_ne!(tag(change), before, "fact {i}");
+        }
     }
 
     #[test]
