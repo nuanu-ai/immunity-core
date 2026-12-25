@@ -2,7 +2,7 @@ title: "Potential Reverse Shell Activity via Terminal"
 id: "d0e45f6c-1f83-4d97-a8d9-c8f9eb61c15c"
 status: "test"
 description: "Identifies the execution of a shell process with suspicious arguments which may be indicative of reverse shell activity."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_potential_reverse_shell_activity_via_terminal.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_potential_reverse_shell_activity_via_terminal.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059", "attack.t1071"]
 logsource: {"product": "macos", "category": "process_creation"}

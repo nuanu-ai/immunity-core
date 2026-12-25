@@ -485,12 +485,14 @@ fn levels(mut v: Value, (s, c): (&str, &str)) -> Value {
     v
 }
 
-/// An `exec` line as the collector's filter writes it, with invented content.
+/// An `exec` line as the collector's filter writes it, with invented content, of a process that is
+/// responsible for itself.
 fn start(seq: u64, image: &str, args: &[&str]) -> String {
+    let version = 9_000 + seq;
     let time = format!("{}.000001Z", utc_iso(now()));
     let args = serde_json::to_string(args).unwrap();
     format!(
-        r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"{time}","process":{{"executable":{{"path":"/bin/sh"}}}},"event":{{"exec":{{"args":{args},"cwd":{{"path":"/Users/example/dev/site"}},"target":{{"executable":{{"path":"{image}"}},"audit_token":{{"pid":402,"euid":501}},"ppid":401,"signing_id":"com.example.tool","team_id":null,"is_platform_binary":false}}}}}}}}"#
+        r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"{time}","process":{{"executable":{{"path":"/bin/sh"}}}},"event":{{"exec":{{"args":{args},"cwd":{{"path":"/Users/example/dev/site"}},"target":{{"executable":{{"path":"{image}"}},"audit_token":{{"pid":402,"euid":501,"pidversion":{version}}},"responsible_audit_token":{{"pid":402,"pidversion":{version}}},"ppid":401,"signing_id":"com.example.tool","team_id":null,"is_platform_binary":false}}}}}}}}"#
     ) + "\n"
 }
 
@@ -6462,6 +6464,216 @@ fn an_item_marked_expected_stays_quiet_when_added_again_and_another_item_still_r
     let (two, state) = &found["/Applications/Two.app"];
     assert_eq!(state, "open");
     assert!(mac.shown(&one).is_none() && mac.shown(two).is_some());
+}
+
+const EXAMPLE: &str = "/Applications/Example.app/Contents/MacOS/Example";
+const OTHER: &str = "/Applications/Other.app/Contents/MacOS/Other";
+
+/// The line with this key near its start, as the filter writes it and where the core looks for it.
+fn filtered(mut line: Value) -> String {
+    let n = line
+        .as_object_mut()
+        .unwrap()
+        .remove("global_seq_num")
+        .unwrap();
+    format!("{{\"global_seq_num\":{n},{}\n", &line.to_string()[1..])
+}
+
+/// The start `line` as run in `folder` by the app `by`, whose own start is written before it: two
+/// lines, numbered from `seq`.
+fn run_by(seq: u64, by: &str, folder: &Path, line: fn(u64) -> String) -> String {
+    let app = 300 + by.len() as u64;
+    let token = |pid: u64| json!({ "pid": pid, "euid": 501, "pidversion": 9_000 + seq });
+    let given = |line: String, pid: u64| {
+        let mut line: Value = serde_json::from_str(&line).unwrap();
+        let exec = &mut line["event"]["exec"];
+        exec["cwd"]["path"] = json!(folder);
+        exec["target"]["audit_token"] = token(pid);
+        exec["target"]["responsible_audit_token"] = token(app);
+        exec["target"]["parent_audit_token"] = token(1);
+        filtered(line)
+    };
+    given(start(seq, by, &[by]), app) + &given(line(seq + 1), 402)
+}
+
+/// The findings of `PADDING` by what each is about, with its id and state.
+fn paddings(mac: &Mac) -> std::collections::BTreeMap<String, (String, String)> {
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    (mac.findings()["findings"].as_array().unwrap().iter())
+        .filter(|f| f["finding"]["rule"] == PADDING)
+        .map(|f| {
+            let r = &f["finding"];
+            (text(&r["about_text"]), (text(&r["id"]), text(&r["state"])))
+        })
+        .collect()
+}
+
+#[test]
+fn a_rule_expected_of_one_program_in_one_project_still_raises_for_another_program_or_project() {
+    let mac = Mac::new("groups-expected");
+    std::fs::create_dir_all(mac.home().join("dev/site/.git")).unwrap();
+    // The first check finds the projects.
+    mac.run();
+    let shop = mac.home().join("dev/shop");
+    mac.append(&run_by(1, EXAMPLE, &shop, dd));
+    mac.run();
+    let found = paddings(&mac);
+    let [(about, (one, _))] = &found.iter().collect::<Vec<_>>()[..] else {
+        panic!("{found:?}");
+    };
+    // The finding names the program and the project, and the project names the finding.
+    let project = "checkout:machine:mac/dev/shop";
+    assert_eq!(**about, format!("program:{project}/{EXAMPLE}"));
+    let whole = mac.finding(one);
+    assert!(whole["where_text"].as_str().unwrap().contains(EXAMPLE));
+    assert_eq!(whole["project_text"], project);
+    let of_project = mac.json(&["project", project])["findings"].clone();
+    let listed = of_project.as_array().unwrap();
+    assert!(listed.iter().any(|f| f["id"] == one.as_str()));
+    given(&mac, one, &["expected", "--reason", "invented: my build"]);
+
+    // The same program in the same project, in a folder of it, stays quiet and is counted.
+    mac.append(&run_by(3, EXAMPLE, &shop.join("src"), dd));
+    mac.run();
+    assert_eq!(paddings(&mac).len(), 1);
+    assert_eq!(paddings(&mac)[*about], (one.clone(), "expected".into()));
+    assert!(mac.shown(one).is_none());
+    let counted = &mac.finding(one)["evidence"]["published_rule_matched"]["matches"];
+    assert_eq!(*counted, 2);
+
+    // Another program there, the same one in another project and in each folder outside any
+    // raise their own.
+    let elsewhere = [
+        run_by(5, OTHER, &shop, dd),
+        run_by(7, EXAMPLE, &mac.home().join("dev/site"), dd),
+        run_by(9, EXAMPLE, &mac.home().join("dev"), dd),
+        run_by(11, EXAMPLE, &mac.home().join("dev/notes"), dd),
+    ];
+    for (n, lines) in elsewhere.iter().enumerate() {
+        mac.append(lines);
+        mac.run();
+        let found = paddings(&mac);
+        let open: Vec<_> = found.values().filter(|(_, s)| s == "open").collect();
+        assert_eq!((found.len(), open.len()), (n + 2, n + 1), "{found:?}");
+        assert!(open.iter().all(|(id, _)| mac.shown(id).is_some()));
+        assert_eq!(found[*about].1, "expected");
+    }
+}
+
+#[test]
+fn a_project_gone_from_the_disk_leaves_its_finding_and_answer_and_a_later_match_there_raises() {
+    let mac = Mac::new("groups-gone");
+    mac.run();
+    let shop = mac.home().join("dev/shop");
+    mac.append(&run_by(1, EXAMPLE, &shop, dd));
+    mac.run();
+    let one = paddings(&mac).into_values().next().unwrap().0;
+    given(&mac, &one, &["expected", "--reason", "invented: my build"]);
+    std::fs::remove_dir_all(&shop).unwrap();
+    mac.run();
+    let answered = || {
+        let whole = mac.finding(&one);
+        ["finding", "answer", "evidence", "no_longer_found"].map(|key| whole[key].clone())
+    };
+    let before = answered();
+    assert_eq!(before[3], "project_gone");
+    mac.append(&run_by(3, EXAMPLE, &shop, dd));
+    mac.run();
+    assert_eq!(answered(), before);
+    let found = paddings(&mac);
+    let folder = format!("program:file:machine:mac/dev/shop/{EXAMPLE}");
+    assert_eq!((found.len(), found[&folder].1.as_str()), (2, "open"));
+    assert!(mac.shown(&found[&folder].0).is_some());
+}
+
+#[test]
+fn a_folder_that_becomes_a_project_leaves_a_finding_made_before_as_it_was_and_raises_at_the_next() {
+    let mac = Mac::new("groups-later");
+    mac.run();
+    let new = mac.home().join("dev/new");
+    mac.append(&run_by(1, EXAMPLE, &new, dd));
+    mac.run();
+    let one = paddings(&mac).into_values().next().unwrap().0;
+    let shown = |id: &str| {
+        let whole = mac.finding(id);
+        (whole["where_text"].clone(), whole["project_text"].clone())
+    };
+    let before = shown(&one);
+    assert_eq!(before.1, Value::Null);
+    given(&mac, &one, &["expected", "--reason", "invented: my build"]);
+    std::fs::create_dir_all(new.join(".git")).unwrap();
+    mac.run();
+    assert_eq!(shown(&one), before);
+    mac.append(&run_by(3, EXAMPLE, &new, dd));
+    mac.run();
+    let ids = mac.findings()["findings"].clone();
+    let raised = (ids.as_array().unwrap().iter())
+        .map(|f| &f["finding"])
+        .find(|f| f["rule"] == PADDING && f["id"] != one.as_str())
+        .unwrap();
+    assert_eq!(raised["state"], "open");
+    let project = shown(raised["id"].as_str().unwrap()).1;
+    assert_eq!(project, "checkout:machine:mac/dev/new");
+}
+
+#[test]
+fn a_finding_whose_program_or_folder_is_not_known_is_never_expected_and_may_be_seen() {
+    let mac = Mac::new("groups-not-known");
+    let shop = mac.home().join("dev/shop");
+    // Two starts whose responsible program no line and no process names, then one with no folder.
+    let without = |line: String, key: &str| {
+        let mut line: Value = serde_json::from_str(&line).unwrap();
+        *line.pointer_mut(key).unwrap() = Value::Null;
+        filtered(line)
+    };
+    let last = |lines: String| lines.lines().last().unwrap().to_string();
+    let responsible = "/event/exec/target/responsible_audit_token";
+    mac.append(&without(last(run_by(1, EXAMPLE, &shop, dd)), responsible));
+    mac.run();
+    let not_known = mac.latest(PADDING).unwrap();
+    let expected = ["expected", "--reason", "invented: my build"];
+    refused_answer(&mac, &not_known, &expected, "thing_not_known", None);
+    // The next one is told, and `seen` closes both.
+    mac.append(&without(last(run_by(3, EXAMPLE, &shop, dd)), responsible));
+    mac.run();
+    assert_eq!(mac.latest(PADDING).unwrap(), not_known);
+    assert!(mac.shown(&not_known).is_some());
+    given(&mac, &not_known, &["seen"]);
+
+    let folder = |seq: u64| {
+        let lines = run_by(seq, EXAMPLE, &shop, dd);
+        let app = lines.lines().next().unwrap().to_string();
+        app + "\n" + &without(last(lines), "/event/exec/cwd")
+    };
+    mac.append(&folder(5));
+    mac.run();
+    let mut open = paddings(&mac).into_values().filter(|(_, s)| s == "open");
+    let (nowhere, _) = open.next().unwrap();
+    assert_ne!(nowhere, not_known);
+    refused_answer(&mac, &nowhere, &expected, "thing_not_known", None);
+    assert!(mac.shown(&nowhere).is_some());
+}
+
+#[test]
+fn a_suspicious_verdict_about_a_match_that_raised_nothing_is_about_its_program_and_project() {
+    let mac = Mac::new("groups-verdict");
+    mac.run();
+    let shop = mac.home().join("dev/shop");
+    mac.append(&(run_by(1, EXAMPLE, &shop, sw_vers) + &run_by(3, OTHER, &shop, sw_vers)));
+    mac.run();
+    let matches = mac.matches()["matches"].clone();
+    let raised = |n: usize| {
+        let position = matches[n]["position"].as_str().unwrap();
+        let sent = about_match(&mac.store_id(), position, SW_VERS, "suspicious");
+        mac.send(&sent)["recorded"]["finding"]["id"].clone()
+    };
+    let (one, two) = (raised(0), raised(1));
+    assert_ne!(one, two);
+    for (id, by) in [(one, EXAMPLE), (two, OTHER)] {
+        let whole = mac.finding(id.as_str().unwrap());
+        assert_eq!(whole["project_text"], "checkout:machine:mac/dev/shop");
+        assert!(whole["where_text"].as_str().unwrap().contains(by));
+    }
 }
 
 #[test]

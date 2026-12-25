@@ -2,7 +2,7 @@ title: "Curl Local File Read or Write via Osascript"
 id: "9abe2b65-10a9-4d7e-908b-d841d6c4b360"
 status: "test"
 description: "Detects when Curl is executed via Osascript and reads or writes to a local file. Threat actors will often use Curl to\ndownload or upload files to a local file path on the system. The use of Curl via Osascript elevates the suspiciousness\nof the activity as osascript is a scripting language that can be used to execute AppleScript commands. The combination\nof these two activities is indicative of a threat actor attempting to download or upload a file on the system."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_curl_local_file_read_or_write_via_osascript.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_curl_local_file_read_or_write_via_osascript.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1005", "attack.t1059.002", "attack.t1105"]
 logsource: {"product": "macos", "category": "process_creation"}

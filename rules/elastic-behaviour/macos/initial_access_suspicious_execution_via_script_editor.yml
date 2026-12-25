@@ -2,7 +2,7 @@ title: "Suspicious Execution via Script Editor"
 id: "8713c19e-6167-494b-9dc9-9ad74bc9b0d7"
 status: "test"
 description: "Identifies when the macOS Script Editor utility spawns an unusual child process, this may indicate an attempt to execute\na malicious Apple Script via a malicious applescript URL handler."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/initial_access_suspicious_execution_via_script_editor.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/initial_access_suspicious_execution_via_script_editor.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.002", "attack.t1204.001", "attack.t1553", "attack.t1566.002"]
 logsource: {"product": "macos", "category": "process_creation"}

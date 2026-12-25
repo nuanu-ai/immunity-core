@@ -2,7 +2,7 @@ title: "Suspicious Unload of Elastic Agent via Launchctl"
 id: "4abdbb10-6653-4a3b-8e7a-9c4f9382f03b"
 status: "test"
 description: "Detects the abnormal unload of the Elastic Agent plist via the launchctl system binary. This activity can indicate an\nattempt to disable or destroy the agent's ability to continuously monitor system activity and may indicate a threat\nactors attempt to evade defenses and remain undetected or not be recorded while performing actions on their objective."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_suspicious_unload_of_elastic_agent_via_launchctl.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_suspicious_unload_of_elastic_agent_via_launchctl.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1562.001"]
 logsource: {"product": "macos", "category": "process_creation"}

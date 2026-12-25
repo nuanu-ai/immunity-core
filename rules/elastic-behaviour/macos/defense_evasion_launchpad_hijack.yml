@@ -2,7 +2,7 @@ title: "Launchpad Hijack"
 id: "b64bf1de-5e36-4051-89d6-8b4492bcfdbd"
 status: "test"
 description: "This rule detects when the open command is used to launch the Launchpad application and the parent process is a\nscripting language or the parent process is not signed or does not have a code signature. Threat actors have been seen\nusing the open command to launch the Launchpad application from a scripting language or from an unsigned or untrusted\nprocess to evade detection when attempting to implement a malicious launchpad application."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_launchpad_hijack.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_launchpad_hijack.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1574"]
 logsource: {"product": "macos", "category": "process_creation"}

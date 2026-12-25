@@ -2,7 +2,7 @@ title: "Terminal Window Hidden or Closed via Osascript"
 id: "c109fbb8-ef78-49a5-90b2-1c9ee3b10b09"
 status: "test"
 description: "Detects the use of Osascript to hide or close a Terminal window from the user. The AMOS stealer has utilized this\ntechnique in order to hide its execution from on the system."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_terminal_window_hidden_or_closed_via_osascript.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_terminal_window_hidden_or_closed_via_osascript.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1564.003"]
 logsource: {"product": "macos", "category": "process_creation"}

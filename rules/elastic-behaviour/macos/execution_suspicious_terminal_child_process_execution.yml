@@ -2,7 +2,7 @@ title: "Suspicious Terminal Child Process Execution"
 id: "8e88d216-af7a-4f5c-8155-fa7d2be03987"
 status: "test"
 description: "Detects the execution of a process in a suspicious location by the Terminal application. Terminal will, often times, be\ngranted full disk access by users and administrators who use it. Threat actors are aware of this and will abuse it in\norder to get their payloads to execute with the same context as Terminal, providing their payload full disk access. They\ndo this by modifying shell profiles (e.g .zshrc, bashrc, etc.) that point to and execute their payload then when\nTerminal initiates those profiles the payload gets executed within the same context as Terminal."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_terminal_child_process_execution.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_terminal_child_process_execution.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.004"]
 logsource: {"product": "macos", "category": "process_creation"}

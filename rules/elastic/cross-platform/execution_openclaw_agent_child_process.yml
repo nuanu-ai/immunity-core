@@ -2,7 +2,7 @@ title: "Execution via OpenClaw Agent"
 id: "a7c3e8f2-4b19-4d6a-9e5c-8f1a2b3c4d5e"
 status: "test"
 description: "Detects suspicious child process execution from the OpenClaw, Moltbot, or Clawdbot AI coding agents running via Node.js.\nThese tools can execute arbitrary shell commands through skills or prompt injection attacks. Malicious skills from\npublic registries like ClawHub have been observed executing obfuscated download-and-execute commands targeting\ncryptocurrency wallets and credentials. This rule identifies shells, scripting interpreters, and common LOLBins spawned\nby these AI agents."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/execution_openclaw_agent_child_process.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/execution_openclaw_agent_child_process.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-02-02"

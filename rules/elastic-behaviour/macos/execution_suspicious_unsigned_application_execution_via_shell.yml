@@ -2,7 +2,7 @@ title: "Suspicious Unsigned Application Execution via Shell"
 id: "e9aa04eb-7d71-4c6e-aa86-f1f7c3003b67"
 status: "test"
 description: "Detects when an unsigned binary is executed within the Applications directory via a shell with no command line\narguments. Recent Geacon samples have been observed executing second stage payloads in this way via the .zshrc\npersistence mechanism."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_unsigned_application_execution_via_shell.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_unsigned_application_execution_via_shell.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.004"]
 logsource: {"product": "macos", "category": "process_creation"}

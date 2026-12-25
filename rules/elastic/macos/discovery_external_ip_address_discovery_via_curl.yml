@@ -2,7 +2,7 @@ title: "External IP Address Discovery via Curl"
 id: "3ad362a9-40cb-4536-8f8b-6a8b5cc24d3c"
 status: "test"
 description: "Detects applications making a curl request to a known public IP address lookup web service. Malware commonly \nperforms this action during reconnaissance to assess potential targets and identify the victim's external \nIP address."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/discovery_external_ip_address_discovery_via_curl.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/discovery_external_ip_address_discovery_via_curl.toml"]
 author: "Elastic, Massimo Bertocchi"
 license: "Elastic License v2"
 date: "2026-01-30"
