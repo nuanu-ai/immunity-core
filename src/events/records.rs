@@ -9,11 +9,11 @@ use crate::event_log::types::{FileEvent, ProcessStart};
 use crate::sigma::{Judgement, Meta, Rules, Subject};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map};
 use std::path::Path;
 use std::sync::Arc;
 
-/// A rule, by its id or its name, and what its finding is about: `None` for this Mac.
+/// A rule, by its id, and what its finding is about: `None` for this Mac.
 pub type Of = (&'static str, Option<Thing>);
 
 /// What an event is about when it is not the Mac, so that an answer to one such thing says
@@ -25,28 +25,80 @@ pub enum Thing {
     /// An accepted sign-in over SSH, by its account and the address it came from
     /// (`SshSignIn::who`). A refused one is about the Mac: its name is whatever was typed.
     SignIn(Arc<str>),
+    /// A program start a published rule matched, as it was read: the program macOS holds
+    /// responsible for it, and its working folder as ids name a path. Either is `None` when it is
+    /// not known.
+    Run(Option<Arc<str>>, Option<Arc<str>>),
+    /// The same once the store was asked for the checkout that holds the folder
+    /// (`Matched::grouped`), by its id (`group`).
+    Group(Arc<str>),
 }
 
 impl Thing {
-    fn of(f: &FileEvent) -> Option<Thing> {
-        if f.launch_item.is_some() {
-            return Some(Thing::Item(f.path.as_str().into()));
+    /// What a match of the rule `meta` on `event` is about.
+    fn of(meta: &Meta, event: Subject) -> Option<Thing> {
+        // A sequence is about the Mac, whatever its last event.
+        if meta.steps > 0 {
+            return None;
         }
-        Some(Thing::SignIn(f.ssh_sign_in.as_ref()?.who()?.into()))
+        let s = match event {
+            Subject::Start(s) => s,
+            Subject::File(f) if f.launch_item.is_some() => {
+                return Some(Thing::Item(f.path.as_str().into()));
+            }
+            Subject::File(f) => return Some(Thing::SignIn(f.ssh_sign_in.as_ref()?.who()?.into())),
+        };
+        let (program, folder) = (
+            s.responsible_program.clone(),
+            s.working_directory.as_deref(),
+        );
+        let known = |path: &&str| path.starts_with('/');
+        let folder = (folder.filter(known)).map(|p| in_home(p).as_deref().unwrap_or(p).into());
+        Some(Thing::Run(program.filter(|p| known(&&**p)), folder))
     }
 
-    /// The thing as the store names it.
-    fn id(&self, machine: &str) -> String {
-        match self {
+    /// The thing as the store names it, with the checkouts it knows now.
+    pub fn id(&self, conn: &Connection, machine: &str) -> rusqlite::Result<String> {
+        Ok(match self {
             Thing::Item(path) => item_id(machine, path),
             Thing::SignIn(who) => format!("ssh_sign_in:{machine}/{who}"),
-        }
+            Thing::Group(id) => id.to_string(),
+            Thing::Run(program, folder) => {
+                let place = match folder {
+                    None => format!("{machine}/?"),
+                    Some(f) => match crate::baseline::checkout_holding(conn, machine, f)? {
+                        Some(rel) => format!("checkout:{machine}/{rel}"),
+                        None => format!("file:{machine}/{f}"),
+                    },
+                };
+                format!("program:{place}/{}", program.as_deref().unwrap_or("/"))
+            }
+        })
     }
 
     fn len(&self) -> usize {
-        let (Thing::Item(text) | Thing::SignIn(text)) = self;
-        text.len()
+        match self {
+            Thing::Item(text) | Thing::SignIn(text) | Thing::Group(text) => text.len(),
+            Thing::Run(program, folder) => [program, folder]
+                .into_iter()
+                .flatten()
+                .map(|t| t.len())
+                .sum(),
+        }
     }
+}
+
+/// What the id of a group says (`Thing::Group`): the id of the checkout its starts ran in, or of
+/// their working folder when no checkout held it, and the path of the program responsible, each
+/// `None` when it is not known. `None` for any other id. The id is `program:`, then that id, or the
+/// machine's and `/?`, then `/` and the program's path, `/` alone for one not known. No path macOS
+/// gives holds `//` past its start, so the last one is where the program begins, and two groups
+/// never share an id.
+pub fn group(id: &str) -> Option<(Option<&str>, Option<&str>)> {
+    let place = &id[..id.rfind("//")?];
+    let program = Some(&id[place.len() + 1..]).filter(|p| *p != "/");
+    let place = place.strip_prefix("program:")?;
+    Some((Some(place).filter(|p| !p.starts_with("machine:")), program))
 }
 
 /// What the published rules matched in a reading: per rule, how many events, and for a rule
@@ -168,27 +220,34 @@ pub enum Evidence {
 }
 
 impl Evidence {
-    /// What a finding raised by this event is about, as the store names it: its `Thing`, or the
-    /// Mac.
-    pub fn about(&self, machine: &str) -> String {
-        let thing = match self {
-            Evidence::File(f) => Thing::of(f),
-            Evidence::Start(_) => None,
-        };
-        thing.map_or(machine.to_string(), |t| t.id(machine))
+    /// What a finding of the rule `meta` raised by this event is about: `None` for this Mac.
+    pub fn about(&self, meta: &Meta) -> Option<Thing> {
+        Thing::of(
+            meta,
+            match self {
+                Evidence::File(f) => Subject::File(f),
+                Evidence::Start(s) => Subject::Start(s),
+            },
+        )
     }
 }
 
-/// The file at `path` as ids name one: under the home folder relative to it, by either of the
-/// home folder's names, as macOS gives a path in an event.
-fn item_id(machine: &str, path: &str) -> String {
-    let homes = crate::watched::homes(&crate::store::user_home().unwrap_or_default());
-    let inside = homes
+/// The path as ids name one under the home folder (`checkouts::rel`), by either of the home
+/// folder's names, as macOS gives a path in an event; `None` for a path outside it.
+pub fn in_home(path: &str) -> Option<String> {
+    crate::watched::homes(&crate::store::user_home().unwrap_or_default())
         .iter()
         .filter(|h| !h.as_os_str().is_empty())
-        .find_map(|h| Path::new(path).strip_prefix(h).ok()?.to_str())
-        .filter(|rel| !rel.is_empty());
-    format!("file:{machine}/{}", inside.unwrap_or(path))
+        .find(|h| Path::new(path).starts_with(h))
+        .map(|h| crate::checkouts::rel(h, Path::new(path)))
+}
+
+/// The file at `path` as ids name one: under the home folder relative to it.
+fn item_id(machine: &str, path: &str) -> String {
+    format!(
+        "file:{machine}/{}",
+        in_home(path).as_deref().unwrap_or(path)
+    )
 }
 
 impl Matched {
@@ -245,13 +304,10 @@ impl Matched {
                     .map(|r| (r, Some(why(rules.rules[r].reads())), Vec::new())),
             )
             .filter_map(|(r, nj, steps)| Some((rules.rules[r].meta.as_ref()?, nj, steps)));
-        let thing = match subject {
-            Subject::File(f) => Thing::of(f),
-            Subject::Start(_) => None,
-        };
         for (meta, not_judged, steps) in single.chain(sequences) {
-            // A sequence is about the Mac, whatever its last event.
-            let item = thing.clone().filter(|_| meta.raises() && steps.is_empty());
+            let item = (meta.raises() && not_judged.is_none())
+                .then(|| Thing::of(meta, subject))
+                .flatten();
             let hits = not_judged.is_none().then(|| self.hits(meta, item.clone()));
             if let Some(hits) = hits.filter(|_| meta.raises()) {
                 hits.kept(Occurrence {
@@ -294,6 +350,31 @@ impl Matched {
         hits
     }
 
+    /// Joins the matches read as `Thing::Run` by the group each belongs to, by the checkouts the
+    /// store knows as they are written: folders of one project are one group.
+    pub(super) fn grouped(&mut self, conn: &Connection, machine: &str) -> rusqlite::Result<()> {
+        let mut groups: BTreeMap<Thing, Thing> = BTreeMap::new();
+        for ((rule, item), hits) in std::mem::take(&mut self.rules) {
+            let item = match item {
+                Some(run @ Thing::Run(..)) => {
+                    if !groups.contains_key(&run) {
+                        let id = run.id(conn, machine)?;
+                        groups.insert(run.clone(), Thing::Group(id.into()));
+                    }
+                    groups.get(&run).cloned()
+                }
+                item => item,
+            };
+            join(&mut self.rules, (rule, item), hits);
+        }
+        for j in &mut self.order {
+            if let Some(group) = j.item.as_ref().and_then(|t| groups.get(t)) {
+                j.item = Some(group.clone());
+            }
+        }
+        Ok(())
+    }
+
     /// The file `name` left, or is another file now: the matches read in it and not yet written
     /// are not written against any file. What they raise stays. Whether any was taken out.
     pub(super) fn drop_file(&mut self, name: &str) -> bool {
@@ -310,6 +391,25 @@ impl Matched {
         });
         self.order.len() < before
     }
+}
+
+/// Adds `hits` to what `rules` holds of the same rule and thing: the first of both, and the latest
+/// `EVIDENCE`, in the order of the log.
+fn join(rules: &mut BTreeMap<Of, Hits>, of: Of, hits: Hits) {
+    let held = match rules.entry(of) {
+        btree_map::Entry::Vacant(e) => {
+            e.insert(hits);
+            return;
+        }
+        btree_map::Entry::Occupied(e) => e.into_mut(),
+    };
+    let place = |o: &Occurrence| (key_of(&o.at.file), o.at.offset);
+    held.count += hits.count;
+    held.first = (held.first.take().into_iter().chain(hits.first)).min_by_key(place);
+    held.latest.extend(hits.latest);
+    held.latest.make_contiguous().sort_by_key(place);
+    let over = held.latest.len().saturating_sub(EVIDENCE);
+    held.latest.drain(..over);
 }
 
 /// How many hexadecimal characters of a line's SHA-256 a row of the record keeps: 128 bits. The
@@ -334,89 +434,128 @@ pub(super) struct Write<'a> {
     pub(super) root: &'a Path,
 }
 
-/// Records what the rules matched in a reading: every rule's count by the hour; for a rule that
-/// raises a finding, the finding, its count and its latest occurrences; and a row of the record
-/// for every match, of every rule, in the order it was judged, with the finding it went to.
-/// `files` gives each log file's row by its name. Returns how many findings were opened.
+/// What a reading matched of one rule about one thing: how many events, and for a rule that raises,
+/// the finding they went to and whether this reading opened it.
+pub(super) struct Told {
+    meta: &'static Meta,
+    count: i64,
+    finding: Option<(String, bool)>,
+}
+
+/// What a reading matched, over all its batches.
+pub(super) type AllTold = BTreeMap<Of, Told>;
+
+/// Records what the rules matched in a batch: for a rule that raises a finding, the finding, its
+/// count and its latest occurrences; and a row of the record for every match, of every rule, in the
+/// order it was judged, with the finding it went to. `files` gives each log file's row by its name,
+/// and `told` holds what earlier batches of the reading matched, to which this one is added.
+/// `finish` writes what is written once for the reading.
 pub(super) fn record(
     tx: &Transaction,
     w: &Write,
     matched: &Matched,
     files: &BTreeMap<String, i64>,
-) -> rusqlite::Result<usize> {
-    let (opened, went) = record_rules(tx, w, &matched.rules)?;
-    let mut numbers = BTreeMap::new();
-    insert_order(tx, matched, files, Some(&went), &mut numbers)?;
-    record_evidence(tx, w, &matched.rules, &went, &numbers)?;
-    Ok(opened)
+    told: &mut AllTold,
+) -> rusqlite::Result<()> {
+    for (of, hits) in &matched.rules {
+        let new = || Told {
+            meta: hits.meta,
+            count: 0,
+            finding: None,
+        };
+        told.entry(of.clone()).or_insert_with(new).count += hits.count;
+    }
+    // In the order of the log, so a reading in many batches raises as one in a single batch does;
+    // then what was raised by a file that left before the write.
+    let judged = (matched.order.iter())
+        .filter(|j| j.not_judged.is_none())
+        .map(|j| (j.meta, &j.item));
+    let left = matched.rules.iter().map(|((_, item), h)| (h.meta, item));
+    for (meta, item) in judged.chain(left).filter(|(m, _)| m.raises()) {
+        // One finding per rule and `Thing`, or per rule on this Mac: a repeated match of a rule about
+        // the same thing adds to its finding's count and its examples and raises nothing new.
+        let of = (meta.id.as_str(), item.clone());
+        let told = told.get_mut(&of).expect("every match is counted");
+        if told.finding.is_none() {
+            let about = about(tx, w, item.as_ref())?;
+            crate::store::put_entity(tx, &about)?;
+            let found = crate::findings::occur(tx, &meta.name, &about, "new", w.run_id, w.now)?;
+            told.finding = Some(found);
+        }
+    }
+    let numbers = insert_order(tx, matched, files, told)?;
+    record_evidence(tx, w, &matched.rules, told, &numbers)
 }
 
-/// Writes per-rule hourly counts, raises or updates findings for raising rules, and writes their
-/// journal entries. Returns the number of findings opened and the finding id per raising rule and what
-/// it is about.
-pub(super) fn record_rules(
-    tx: &Transaction,
-    w: &Write,
-    rules: &BTreeMap<Of, Hits>,
-) -> rusqlite::Result<(usize, BTreeMap<Of, String>)> {
-    let (run_id, machine, now) = (w.run_id, w.machine, w.now);
+/// What a finding about `item` is about, as the store names it.
+fn about(tx: &Transaction, w: &Write, item: Option<&Thing>) -> rusqlite::Result<String> {
+    item.map_or(Ok(w.machine.to_string()), |t| t.id(tx, w.machine))
+}
+
+/// Writes what is written once for a reading, however many batches it took (`record`): its hourly
+/// counts per rule, and for each finding its matches went to one journal entry; and lets go of the
+/// occurrences those findings no longer keep. Returns the number of findings opened.
+pub(super) fn finish(tx: &Transaction, w: &Write, told: &AllTold) -> rusqlite::Result<usize> {
     let mut opened = 0;
-    let mut went = BTreeMap::new();
-    for ((id, item), hits) in rules {
+    let mut findings = Vec::new();
+    for (
+        (id, item),
+        Told {
+            meta,
+            count,
+            finding,
+        },
+    ) in told
+    {
         tx.execute(
             "INSERT INTO rule_match (hour, rule, matches) VALUES (?1, ?2, ?3)
              ON CONFLICT (hour, rule) DO UPDATE SET matches = matches + excluded.matches",
-            params![now / HOUR, id, hits.count],
+            params![w.now / HOUR, id, count],
         )?;
-        if !hits.meta.raises() {
+        let rule = meta.name.as_str();
+        let Some((finding, raised)) = finding else {
             continue;
-        }
-        // One finding per rule on this Mac, or per `Thing`: a repeated match of a rule whose finding
-        // stands adds to its count and its examples and raises nothing new.
-        let rule = hits.meta.name.as_str();
-        let about = (item.as_ref()).map_or(machine.to_string(), |t| t.id(machine));
-        crate::store::put_entity(tx, &about)?;
-        let (finding, raised) = crate::findings::occur(tx, rule, &about, "new", run_id, now)?;
+        };
+        findings.push(finding.as_str());
         // A journal entry naming the rule and how many starts matched it, never what they were,
-        // for every reading that matched it, its subject what the finding is about: an answer read before a match joined the finding is
-        // refused by it (`findings::unchanged`). The finding rests on the one that raised it.
+        // for every reading that matched it, its subject what the finding is about: an answer read
+        // before a match joined the finding is refused by it (`findings::unchanged`). The finding
+        // rests on the one that raised it.
         tx.execute(
             "INSERT INTO journal (at, run_id, entry, reader, scope, kind, subject, text)
              VALUES (?1, ?2, 'matched', ?3, ?4, ?5, ?7, ?6)",
             params![
-                now,
-                run_id,
+                w.now,
+                w.run_id,
                 READER,
-                machine,
+                w.machine,
                 rule,
-                json!({ "rule_id": id, "matches": hits.count }).to_string(),
-                about
+                json!({ "rule_id": id, "matches": count }).to_string(),
+                about(tx, w, item.as_ref())?
             ],
         )?;
-        if raised {
+        if *raised {
             tx.execute(
                 "INSERT INTO finding_basis (finding, journal) VALUES (?1, ?2)",
                 params![finding, tx.last_insert_rowid()],
             )?;
             opened += 1;
         }
-        went.insert((rule, item.clone()), finding);
     }
-    Ok((opened, went))
+    let_go(tx, &findings)?;
+    Ok(opened)
 }
 
-/// Inserts every row in `matched.order` into `rule_line` and `rule_step`, recording in `numbers`
-/// the `rule_line.seq` (or a `give_gone` number for an occurrence whose file left before the
-/// write) only for the kept sequence occurrences of raising rules that need one. Without
-/// `went`, returns the number of each match about an item, to be given its finding later.
-pub(super) fn insert_order(
+/// Inserts every row in `matched.order` into `rule_line` and `rule_step`. Returns the
+/// `rule_line.seq` (or a `give_gone` number for an occurrence whose file left before the write)
+/// only for the kept sequence occurrences of raising rules that need one.
+fn insert_order(
     tx: &Transaction,
     matched: &Matched,
     files: &BTreeMap<String, i64>,
-    went: Option<&BTreeMap<Of, String>>,
-    numbers: &mut BTreeMap<(String, u64, &'static str), i64>,
-) -> rusqlite::Result<Vec<(i64, Of)>> {
-    let mut items = Vec::new();
+    told: &AllTold,
+) -> rusqlite::Result<BTreeMap<(String, u64, &'static str), i64>> {
+    let mut numbers = BTreeMap::new();
     // Only kept sequence occurrences of raising rules need a number: at most `EVIDENCE + 1` per
     // raising sequence rule, rather than every row of `matched.order`.
     let mut needed: BTreeSet<(&str, u64, &'static str)> = BTreeSet::new();
@@ -465,9 +604,10 @@ pub(super) fn insert_order(
             return Err(rusqlite::Error::ToSqlConversionFailure(why.into()));
         };
         // A rule that could not judge the line raised nothing by it.
-        let finding = went
-            .and_then(|w| w.get(&(j.meta.name.as_str(), j.item.clone())))
-            .filter(|_| j.not_judged.is_none());
+        let finding = told
+            .get(&(j.meta.id.as_str(), j.item.clone()))
+            .filter(|_| j.not_judged.is_none())
+            .and_then(|t| Some(&t.finding.as_ref()?.0));
         let p = j.parent.as_ref();
         let own = p.and_then(|p| p.at.as_ref());
         row.execute(params![
@@ -486,9 +626,6 @@ pub(super) fn insert_order(
             j.responsible.as_deref(),
         ])?;
         let seq = tx.last_insert_rowid();
-        if went.is_none() && j.item.is_some() && j.not_judged.is_none() {
-            items.push((seq, (j.meta.name.as_str(), j.item.clone())));
-        }
         let key = (j.at.file.as_str(), j.at.offset, j.meta.name.as_str());
         if needed.contains(&key) {
             numbers.insert((j.at.file.clone(), j.at.offset, j.meta.name.as_str()), seq);
@@ -508,19 +645,19 @@ pub(super) fn insert_order(
             )?;
         }
     }
-    Ok(items)
+    Ok(numbers)
 }
 
 /// Writes `rule_finding` counts and kept `rule_evidence` / `rule_file_evidence` occurrences.
-pub(super) fn record_evidence(
+fn record_evidence(
     tx: &Transaction,
     w: &Write,
     rules: &BTreeMap<Of, Hits>,
-    went: &BTreeMap<Of, String>,
+    told: &AllTold,
     numbers: &BTreeMap<(String, u64, &'static str), i64>,
 ) -> rusqlite::Result<()> {
-    for ((_, item), hits) in rules {
-        let Some(finding) = went.get(&(hits.meta.name.as_str(), item.clone())) else {
+    for (of, hits) in rules {
+        let Some((finding, _)) = told.get(of).and_then(|t| t.finding.as_ref()) else {
             continue;
         };
         // The first is kept apart only when the latest no longer hold it.
@@ -539,7 +676,7 @@ pub(super) fn record_evidence(
                 None => Kept::one(o.event.clone()),
             });
         }
-        keep(tx, finding, w.now, hits.count, kept)?;
+        add(tx, finding, w.now, hits.count, kept)?;
     }
     Ok(())
 }
@@ -568,16 +705,16 @@ fn in_step_order(root: &Path, o: &Occurrence) -> rusqlite::Result<Vec<(Option<i6
     Ok(events)
 }
 
-/// What `keep` stores of one occurrence: its events, for a sequence each with its step and the
+/// What `add` stores of one occurrence: its events, for a sequence each with its step and the
 /// occurrence told by its completion's row of the record, a step whose line left absent.
-pub struct Kept {
-    pub occurrence: Option<i64>,
-    pub events: Vec<(Option<i64>, Evidence)>,
+struct Kept {
+    occurrence: Option<i64>,
+    events: Vec<(Option<i64>, Evidence)>,
 }
 
 impl Kept {
     /// An occurrence of one event.
-    pub fn one(event: Evidence) -> Kept {
+    fn one(event: Evidence) -> Kept {
         Kept {
             occurrence: None,
             events: vec![(None, event)],
@@ -585,13 +722,16 @@ impl Kept {
     }
 }
 
-/// Keeps what occurrences of a rule found with its finding: how many matches, and `kept`, oldest
-/// first. Of all the occurrences a finding was given, the first stays, the one that raised it,
-/// and the latest `EVIDENCE` beside it, each whole. An occurrence is told by its row of the record
-/// for a sequence, by its own row here for one event; for a rule over one event that is the rule
-/// it always had. The core's reading keeps a published rule's here, and a verdict keeps the event
-/// it is about (`verdict_command.rs`).
-pub fn keep(
+/// Keeps with a finding the event a verdict is about (`verdict_command.rs`), as a reading keeps a
+/// published rule's (`add`, `let_go`).
+pub fn keep(tx: &Transaction, finding: &str, now: i64, event: Evidence) -> rusqlite::Result<()> {
+    add(tx, finding, now, 1, [Kept::one(event)])?;
+    let_go(tx, &[finding])
+}
+
+/// Adds to a finding what occurrences of its rule found: how many matches, and `kept`, oldest
+/// first.
+fn add(
     tx: &Transaction,
     finding: &str,
     now: i64,
@@ -608,17 +748,32 @@ pub fn keep(
             keep_event(tx, finding, now, (o.occurrence, *step), e)?;
         }
     }
+    Ok(())
+}
+
+/// Lets go of what `findings` no longer keep. Of all the occurrences a finding was given, the
+/// first stays, the one that raised it, and the latest `EVIDENCE`, each whole. An occurrence is
+/// told by its row of the record for a sequence, by its own row here for one event. One pass over
+/// each table for all of them, since neither has an index by finding.
+fn let_go(tx: &Transaction, findings: &[&str]) -> rusqlite::Result<()> {
+    if findings.is_empty() {
+        return Ok(());
+    }
     // An occurrence's key, for a sequence's the same in both tables.
-    let keys = "SELECT IFNULL(occurrence, rowid) AS k FROM rule_evidence WHERE finding = ?1
-                UNION SELECT IFNULL(occurrence, rowid) FROM rule_file_evidence WHERE finding = ?1";
+    let over = "WITH kept AS (
+             SELECT finding, IFNULL(occurrence, rowid) AS k FROM rule_evidence
+             UNION SELECT finding, IFNULL(occurrence, rowid) FROM rule_file_evidence),
+         ranked AS (
+             SELECT finding, k, MIN(k) OVER (PARTITION BY finding) AS first,
+                    ROW_NUMBER() OVER (PARTITION BY finding ORDER BY k DESC) AS nth
+             FROM kept WHERE finding IN (SELECT value FROM json_each(?1)))";
     for table in ["rule_evidence", "rule_file_evidence"] {
         tx.execute(
             &format!(
-                "DELETE FROM {table} WHERE finding = ?1 AND IFNULL(occurrence, rowid) NOT IN
-                         (SELECT k FROM ({keys}) ORDER BY k DESC LIMIT ?2)
-                     AND IFNULL(occurrence, rowid) > (SELECT MIN(k) FROM ({keys}))"
+                "{over} DELETE FROM {table} WHERE (finding, IFNULL(occurrence, rowid)) IN
+                     (SELECT finding, k FROM ranked WHERE nth > ?2 AND k > first)"
             ),
-            params![finding, EVIDENCE as i64],
+            params![json!(findings).to_string(), EVIDENCE as i64],
         )?;
     }
     Ok(())

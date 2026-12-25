@@ -388,7 +388,8 @@ fn a_finding_is_about_the_mac_of_the_store_written_to_also_a_store_put_in_place_
         assert!(t.elapsed() < Duration::from_secs(5), "no finding");
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(about().as_deref(), Some("machine:willow"));
+    let about = about().unwrap();
+    assert!(about.contains("machine:willow"), "{about}");
     e.stop();
     drop(dir);
 }

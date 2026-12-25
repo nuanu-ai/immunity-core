@@ -217,3 +217,209 @@ fn a_sequence_whose_last_event_is_an_item_added_raises_a_finding_about_the_mac()
         .collect();
     assert_eq!(abouts, ["machine:mac"]);
 }
+
+/// A log whose first line starts the invented app, process 300, and a program start for each of
+/// `runs` after it, whether the app is responsible for it and its working folder.
+fn runs(root: &Path, words: &str, runs: &[(bool, Option<&str>)]) {
+    let line = |seq: usize, image: &str, args: &str, by: Option<usize>, folder: Option<&str>| {
+        let token =
+            |pid: usize| serde_json::json!({"pid": pid, "euid": 501, "pidversion": 9_000 + pid});
+        let time = format!("2026-10-04T00:00:{seq:02}.000001Z");
+        let target = serde_json::json!({
+            "executable": {"path": image}, "audit_token": token(299 + seq), "start_time": time,
+            "parent_audit_token": token(1),
+            "responsible_audit_token": by.map(token), "ppid": 1,
+            "signing_id": "com.example.tool", "team_id": null, "is_platform_binary": false,
+        });
+        let args: Vec<&str> = args.split(' ').collect();
+        let cwd = folder.map(|f| serde_json::json!({"path": f}));
+        let rest = serde_json::json!({
+            "schema_version": 1, "version": 10, "seq_num": seq, "time": time,
+            "process": {"executable": {"path": "/bin/zsh"}},
+            "event": {"exec": {"args": args, "cwd": cwd, "target": target}},
+        });
+        // The filter writes this key near the start, where the core looks for it.
+        format!("{{\"global_seq_num\":{seq},{}\n", &rest.to_string()[1..])
+    };
+    let mut text = line(1, APP, "Example", Some(300), Some("/"));
+    for (n, (by_app, folder)) in runs.iter().enumerate() {
+        let by = by_app.then_some(300);
+        text += &line(n + 2, "/usr/bin/grep", words, by, *folder);
+    }
+    let name = "exec-20261004T000013-20261004T000000.jsonl";
+    write_at(root, name, &text, NOW - 100);
+}
+
+const APP: &str = "/Applications/Example.app/Contents/MacOS/Example";
+const SHOP: &str = "checkout:machine:mac//opt/work/shop";
+
+/// A store of this Mac that knows the checkout `SHOP`, in which `rules` read the log under `root`
+/// in pieces of `budget`.
+fn known_project(dir: &Path, root: &Path, rules: &'static Rules, budget: u64) -> Connection {
+    let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO meta (key, value) VALUES ('machine', 'machine:mac'), ('machine_name', 'mac');
+         INSERT INTO entity (id, type) VALUES ('machine:mac', 'machine'), ('{SHOP}', 'checkout');
+         INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind, source_ref,
+                                basis, observed_at, run_id)
+         VALUES ('live', '{SHOP}', 'located_on', 'machine:mac', '{}', 'machine:mac',
+                 'checkouts under the home folder', 'walk', 'observed', 1, 'r0')",
+        crate::checkouts::READER
+    ))
+    .unwrap();
+    let tx = conn.transaction().unwrap();
+    read_with_budget(&tx, "r", "machine:mac", root, NOW, rules, budget, |_| {}).unwrap();
+    tx.commit().unwrap();
+    conn
+}
+
+fn column<T: rusqlite::types::FromSql>(conn: &Connection, sql: &str) -> Vec<T> {
+    let mut q = conn.prepare(sql).unwrap();
+    let rows = q.query_map([], |r| r.get(0)).unwrap();
+    rows.collect::<rusqlite::Result<_>>().unwrap()
+}
+
+#[test]
+fn a_program_s_matches_in_folders_of_one_project_are_one_finding_with_its_evidence_in_log_order() {
+    // The latest matches lie in both folders, and the reading that takes the log in many pieces
+    // comes to what the one that takes it whole does.
+    let folders = ["/opt/work/shop/a", "/opt/work/shop", "/opt/work/shop/b/c"];
+    let root = installed("groups-one-project");
+    let all: Vec<_> = (0..14).map(|n| (true, Some(folders[n % 3]))).collect();
+    runs(&root, "grep -r password .", &all);
+    for budget in [u64::MAX, 1] {
+        let dir = crate::common::Scratch::new(&format!("groups-one-project-{}", budget == 1));
+        let conn = known_project(&dir, &root, Rules::shipped(), budget);
+        let abouts: Vec<String> = column(&conn, "SELECT about FROM finding");
+        assert_eq!(abouts, [format!("program:{SHOP}/{APP}")]);
+        assert_eq!(
+            column::<i64>(&conn, "SELECT matches FROM rule_finding"),
+            [14]
+        );
+        let pids = "SELECT pid FROM rule_evidence ORDER BY rowid";
+        assert_eq!(column::<i64>(&conn, pids), [301, 310, 311, 312, 313, 314]);
+        let lines = "SELECT COUNT(*) FROM rule_line WHERE finding IN (SELECT id FROM finding)";
+        assert_eq!(column::<i64>(&conn, lines), [14]);
+    }
+}
+
+#[test]
+fn a_project_gone_from_inside_another_leaves_its_folder_to_the_one_still_there() {
+    let root = installed("groups-inner-gone");
+    let dir = crate::common::Scratch::new("groups-inner-gone-store");
+    let mut conn = known_project(&dir, &root, Rules::shipped(), u64::MAX);
+    conn.execute_batch(&format!(
+        "INSERT INTO entity (id, type) VALUES ('{SHOP}/inner', 'checkout');
+         INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind, source_ref,
+                                basis, observed_at, run_id, retracted_at)
+         SELECT 'retracted', '{SHOP}/inner', predicate, object, reader, scope, kind, source_ref,
+                basis, observed_at, run_id, 2
+         FROM assertion WHERE subject = '{SHOP}' AND predicate = 'located_on'"
+    ))
+    .unwrap();
+    let inner = Some("/opt/work/shop/inner/src");
+    runs(&root, "grep -r password .", &[(true, inner)]);
+    reading(&mut conn, &root, NOW);
+    let abouts: Vec<String> = column(&conn, "SELECT about FROM finding");
+    assert_eq!(abouts, [format!("program:{SHOP}/{APP}")]);
+}
+
+#[test]
+fn a_program_or_a_folder_not_known_is_a_group_of_its_own_and_never_joined_to_a_known_one() {
+    use crate::events::group;
+    let root = installed("groups-not-known");
+    let shop = Some("/opt/work/shop");
+    let beside = Some("/opt/work/shop-old");
+    let each = [
+        (true, shop),
+        (true, beside),
+        (true, None),
+        (false, shop),
+        (false, beside),
+        (false, None),
+    ];
+    runs(&root, "grep -r password .", &each);
+    let dir = crate::common::Scratch::new("groups-not-known-store");
+    let conn = known_project(&dir, &root, Rules::shipped(), u64::MAX);
+    let abouts: Vec<String> = column(
+        &conn,
+        "SELECT f.about FROM rule_line r JOIN finding f ON f.id = r.finding ORDER BY r.seq",
+    );
+    let said: Vec<_> = abouts.iter().map(|a| group(a).unwrap()).collect();
+    let folder = "file:machine:mac//opt/work/shop-old";
+    let expected = [
+        (Some(SHOP), Some(APP)),
+        (Some(folder), Some(APP)),
+        (None, Some(APP)),
+        (Some(SHOP), None),
+        (Some(folder), None),
+        (None, None),
+    ];
+    assert_eq!(said, expected);
+}
+
+#[test]
+fn a_start_in_the_home_folder_itself_is_grouped_under_the_name_ids_give_that_folder() {
+    let root = installed("groups-home");
+    let home = crate::store::user_home().unwrap();
+    runs(&root, "grep -r password .", &[(true, home.to_str())]);
+    let dir = crate::common::Scratch::new("groups-home-store");
+    let conn = known_project(&dir, &root, Rules::shipped(), u64::MAX);
+    let abouts: Vec<String> = column(&conn, "SELECT about FROM finding");
+    assert_eq!(abouts, [format!("program:file:machine:mac/./{APP}")]);
+}
+
+#[test]
+fn a_published_rule_s_file_event_or_connection_is_about_the_mac() {
+    let meta = crate::findings::published("sigma:e710a880-1f18-4417-b6a0-b5afdf7e3023")
+        .and_then(|l| l.meta.as_ref())
+        .unwrap();
+    let by = |connection| FileEvent {
+        connection,
+        executable: "/usr/bin/curl".into(),
+        ..FileEvent::default()
+    };
+    for f in [by(None), by(Some(Box::default()))] {
+        assert_eq!(Evidence::File(f).about(meta), None);
+    }
+}
+
+#[test]
+fn a_sequence_rule_s_finding_is_about_the_mac_whatever_ran_its_steps_and_where() {
+    use crate::sequences::tests::{invented, rule_file};
+    let rules = invented(&[rule_file("rs", &["alpha", "alpha"], &["host.id"], "30s")]);
+    let root = installed("groups-sequence");
+    let shop = Some("/opt/work/shop");
+    runs(&root, "tool alpha x", &[(true, shop), (true, shop)]);
+    let dir = crate::common::Scratch::new("groups-sequence-store");
+    let conn = known_project(&dir, &root, rules, u64::MAX);
+    let abouts: Vec<String> = column(&conn, "SELECT about FROM finding");
+    assert_eq!(abouts, ["machine:mac"]);
+}
+
+#[test]
+fn a_finding_about_the_whole_mac_answered_expected_by_an_earlier_version_quiets_no_new_match() {
+    let dir = crate::common::Scratch::new("groups-old");
+    let root = installed("groups-old-log");
+    let mut conn = known_project(&dir, &root, Rules::shipped(), u64::MAX);
+    let rule = "sigma:53b1b378-9b06-4992-b972-dde6e423d2b4";
+    let tx = conn.transaction().unwrap();
+    let (old, _) = crate::findings::occur(&tx, rule, "machine:mac", "new", "r0", 1).unwrap();
+    tx.execute(
+        "UPDATE finding SET state = 'expected', answered_at = 2, until_at = ?1",
+        [NOW + 1_000_000],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    runs(
+        &root,
+        "grep -r password .",
+        &[(true, Some("/opt/work/shop"))],
+    );
+    reading(&mut conn, &root, NOW);
+    let state = |id: &str| -> Vec<String> {
+        column(&conn, &format!("SELECT state FROM finding WHERE id {id}"))
+    };
+    assert_eq!(state(&format!("= '{old}'")), ["expected"]);
+    assert_eq!(state(&format!("!= '{old}'")), ["open"]);
+}
