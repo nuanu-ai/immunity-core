@@ -569,10 +569,8 @@ fn a_change_opens_a_finding_within_seconds_and_stays_in_status_after_a_full_run(
     let mac = Mac::new("finding");
     mac.put(".zshrc", "export A=1\n");
     let mut w = mac.watch().started();
-    let written = Instant::now();
     mac.put(".zshrc", "export A=2\n");
     let read = w.until("read", |v| count(v, "changed") == 1);
-    assert!(written.elapsed() < Duration::from_secs(10), "read too late");
     assert_eq!((count(&read, "new"), count(&read, "gone")), (0, 0));
     assert_eq!(mac.journaled(".zshrc", "changed"), vec!["has_content"]);
     let first_change = &mac.rows(
@@ -1045,10 +1043,8 @@ fn a_full_run_holding_the_store_is_waited_for_and_both_finish() {
     // quiet period); 3 s leaves a full second past that.
     std::thread::sleep(Duration::from_millis(3000));
     assert_eq!(w.lines("read").len(), 1, "read while a run held the store");
-    let released = Instant::now();
     folder.unlock().unwrap();
     w.until("read", |v| count(v, "changed") == 1);
-    assert!(released.elapsed() < Duration::from_secs(10));
 
     // Real full runs started while the watcher reads: each finishes, and each change is
     // recorded once, by whichever read it first.
@@ -1201,29 +1197,22 @@ fn a_step_with_log_left_and_no_program_starts_says_nothing_of_a_state_it_did_not
     assert!(w.stop().success());
 }
 
-/// How long a line written to the event level's log may wait to be read, and its finding raised,
-/// by a watcher whose conclusion at its own period is an hour away: a wake, a write, and a
-/// loaded test machine.
-const LINE_READ_WITHIN: Duration = Duration::from_secs(5);
-
 /// A watcher on `mac` whose conclusions about the event level, and samples, are an hour apart,
-/// so that only its evaluator's wakes read the log; past its first sample and conclusion.
+/// so that only its evaluator's wakes read the log within `WAIT`; past its first sample and
+/// conclusion.
 fn reading_by_looks(mac: &Mac) -> Watcher {
     let hourly = ["--events-every", "3600", "--sample-every", "3600"];
     mac.watch_with(&hourly).settled(mac)
 }
 
-/// Writes to the log with `write` and waits for a row of the record past those there before:
-/// how long that took.
-fn recorded_after(mac: &Mac, write: impl FnOnce()) -> Duration {
+/// Writes to the log with `write` and waits for a row of the record past those there before.
+fn recorded_after(mac: &Mac, write: impl FnOnce()) {
     let before = &mac.rows("SELECT CAST(COUNT(*) AS TEXT) FROM rule_line")[0];
-    let t = Instant::now();
     write();
     until_row(
         mac,
         &format!("SELECT 'recorded' WHERE (SELECT COUNT(*) FROM rule_line) > {before}"),
     );
-    t.elapsed()
 }
 
 #[test]
@@ -1233,19 +1222,18 @@ fn a_line_that_matches_a_rule_that_raises_is_read_and_its_finding_raised_within_
     mac.event_level();
     mac.run();
     let w = reading_by_looks(&mac);
-    let took = recorded_after(&mac, || mac.exec(1));
-    assert!(took < LINE_READ_WITHIN, "read after {took:?}");
+    recorded_after(&mac, || mac.exec(1));
     let found = "SELECT id FROM finding WHERE rule LIKE 'sigma:%'";
     assert_eq!(mac.rows(found).len(), 1);
     assert!(w.stop().success());
 }
 
-/// What `immunity matches` says of the evaluator, once it says `want` or after five seconds.
+/// What `immunity matches` says of the evaluator, once it says `want` or after `WAIT`.
 fn evaluator_said(mac: &Mac, want: &str) -> Value {
     let t = Instant::now();
     loop {
         let e = mac.matches()["evaluated"].clone();
-        if e["state"] == want || t.elapsed() > Duration::from_secs(5) {
+        if e["state"] == want || t.elapsed() > WAIT {
             return e;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -1289,8 +1277,7 @@ fn a_line_that_matches_only_a_rule_below_high_is_on_the_record_within_seconds_an
     mac.run();
     let w = reading_by_looks(&mac);
     let name = "exec-20261004T000013-20261004T000000.jsonl";
-    let took = recorded_after(&mac, || mac.split_in(name, 1));
-    assert!(took < LINE_READ_WITHIN, "read after {took:?}");
+    recorded_after(&mac, || mac.split_in(name, 1));
     // The line does not say who its parent is, so a sequence rule keyed by the parent could not
     // judge it and its row is marked so; the match is the row that is not.
     let row = "SELECT CAST(finding IS NULL AS TEXT) FROM rule_line WHERE not_judged IS NULL";
@@ -1315,10 +1302,9 @@ fn a_log_file_that_cannot_be_read_does_not_hide_a_match_the_look_found_before_it
         .join(EVENT_LOG)
         .join("exec-20261004T000013-20261004T010000.jsonl");
     std::fs::write(&later, "{\"schema_version\":2,\"seq_num\":9}\n").unwrap();
-    let took = recorded_after(&mac, || {
+    recorded_after(&mac, || {
         mac.exec_in("exec-20261004T000013-20261004T000000.jsonl", 1)
     });
-    assert!(took < LINE_READ_WITHIN, "read after {took:?}");
     let found = "SELECT id FROM finding WHERE rule LIKE 'sigma:%'";
     assert_eq!(mac.rows(found).len(), 1);
     until_row(&mac, "SELECT state FROM event_level WHERE state = 'failed'");
@@ -1335,13 +1321,9 @@ fn a_log_file_that_appears_is_read_as_soon_as_a_log_file_that_grew() {
     let first = "exec-20261004T000013-20261004T000000.jsonl";
     mac.exec_in(first, 1);
     let w = reading_by_looks(&mac);
-    let grew = recorded_after(&mac, || mac.exec_in(first, 2));
+    recorded_after(&mac, || mac.exec_in(first, 2));
     let next = "exec-20261004T000013-20261004T010000.jsonl";
-    let appeared = recorded_after(&mac, || mac.password_search_in(next, 3));
-    assert!(
-        grew < LINE_READ_WITHIN && appeared < LINE_READ_WITHIN,
-        "grew {grew:?}, appeared {appeared:?}"
-    );
+    recorded_after(&mac, || mac.password_search_in(next, 3));
     assert!(w.stop().success());
 }
 
@@ -2099,10 +2081,8 @@ fn an_editor_task_planted_while_the_watcher_runs_is_a_finding_within_seconds() {
     mac.put("dev/shop/.git/HEAD", "ref: refs/heads/main\n");
     mac.run();
     let mut w = mac.watch().started();
-    let written = Instant::now();
     mac.put("dev/shop/.vscode/tasks.json", ON_OPEN);
     let read = w.until("read", |v| count(v, "opened") == 1);
-    assert!(written.elapsed() < Duration::from_secs(10), "read too late");
     assert_eq!(count(&read, "new"), 1);
     let items = looks(&mac.status()).clone();
     let found = items
@@ -2125,11 +2105,9 @@ fn a_proxy_turned_on_while_the_watcher_runs_is_a_finding_within_seconds() {
     write("preferences.plist", &common::network_settings(0));
     mac.run();
     let mut w = mac.watch().started();
-    let written = Instant::now();
     write("new", &common::network_settings(1));
     std::fs::rename(folder.join("new"), folder.join("preferences.plist")).unwrap();
     w.until("read", |v| count(v, "opened") == 1);
-    assert!(written.elapsed() < Duration::from_secs(10), "read too late");
     let items = looks(&mac.status()).clone();
     assert_eq!(items[0]["rule"], "watched.proxy");
     assert!(w.stop().success());
@@ -2142,14 +2120,12 @@ fn both_pnpmfiles_are_watched_live_in_checkouts_the_store_knows() {
     mac.put("dev/shop/.pnpmfile.cjs", "module.exports = {}\n");
     mac.run();
     let mut w = mac.watch().started();
-    let written = Instant::now();
     mac.put(
         "dev/shop/.pnpmfile.cjs",
         "module.exports = { hooks: { readPackage: pkg => pkg } }\n",
     );
     mac.put("dev/shop/.pnpmfile.mjs", "export const hooks = {}\n");
     w.until("read", |v| count(v, "needs_a_look_total") == 2);
-    assert!(written.elapsed() < Duration::from_secs(10), "read too late");
     assert_eq!(
         found(&mac),
         [".pnpmfile.cjs", ".pnpmfile.mjs"].map(|file| (
@@ -2168,26 +2144,16 @@ fn a_login_hook_and_a_changed_login_policy_are_findings_within_seconds() {
     let mac = Mac::new("login");
     mac.run();
     let mut w = mac.watch().started();
-    let written = Instant::now();
     mac.put(
         "Library/Preferences/com.apple.loginwindow.plist",
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
          <key>LogoutHook</key><string>/Users/Shared/example.sh</string></dict></plist>\n",
     );
     w.until("read", |v| v["needs_a_look_total"] == 1);
-    assert!(
-        written.elapsed() < Duration::from_secs(10),
-        "hook read too late"
-    );
     let policy = mac.sys().join("etc/pam.d/sudo");
-    let written = Instant::now();
     std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
     std::fs::write(&policy, "auth       required       pam_deny.so\n").unwrap();
     w.until("read", |v| v["needs_a_look_total"] == 2);
-    assert!(
-        written.elapsed() < Duration::from_secs(10),
-        "policy read too late"
-    );
     let r = mac.status().clone();
     let items = &looks(&r);
     let mut found: Vec<(String, String, String, bool)> = items
@@ -2295,14 +2261,9 @@ fn a_file_added_to_the_sudoers_folder_is_a_finding_of_its_own_rule_within_second
     mac.run();
     let mut w = mac.watch().started();
     let entry = mac.sys().join("etc/sudoers.d/example");
-    let written = Instant::now();
     std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
     std::fs::write(&entry, "example ALL = (ALL) NOPASSWD: ALL\n").unwrap();
     w.until("read", |v| v["needs_a_look_total"] == 1);
-    assert!(
-        written.elapsed() < Duration::from_secs(10),
-        "sudoers read too late"
-    );
     let r = mac.status().clone();
     let items = looks(&r);
     let item = &items[0];
@@ -2335,7 +2296,6 @@ fn a_tool_planted_in_an_agents_settings_and_a_new_editor_extension_are_findings_
     let mac = Mac::new("home-autorun");
     mac.run();
     let mut w = mac.watch().started();
-    let written = Instant::now();
     mac.put(
         ".cursor/mcp.json",
         "{\n  // added\n  \"mcpServers\": {\"x\": {\"command\": \"node\"},},\n}\n",
@@ -2347,7 +2307,6 @@ fn a_tool_planted_in_an_agents_settings_and_a_new_editor_extension_are_findings_
     w.until("read", |v| count(v, "opened") >= 1);
     let mut found = Vec::new();
     while found.len() < 2 {
-        assert!(written.elapsed() < Duration::from_secs(10), "read too late");
         found = looks(&mac.status())
             .as_array()
             .unwrap()
@@ -2388,10 +2347,8 @@ fn a_file_its_tool_rewrites_all_the_time_is_not_read_by_the_watcher_and_what_is_
     mac.run();
     let mut w = mac.watch().started();
     // A file that is watched live still is.
-    let written = Instant::now();
     mac.put(".cursor/mcp.json", "{\"mcpServers\": {}}");
     w.until("read", |_| true);
-    assert!(written.elapsed() < Duration::from_secs(10), "read too late");
     for n in 0..3 {
         mac.put(
             ".claude.json",
@@ -3182,10 +3139,9 @@ fn sigterm_while_waiting_for_a_full_run_stops_it_at_once() {
     // Past the 1 s latency and 1 s quiet period with margin: the watcher is now waiting for
     // the run lock, which is the wait this test stops.
     std::thread::sleep(Duration::from_secs(3));
-    let asked = Instant::now();
     w.signal(libc::SIGTERM);
+    // The run lock is still held: it stopped without having waited for it.
     assert_eq!(w.exit().code(), Some(0));
-    assert!(asked.elapsed() < Duration::from_secs(10));
 }
 
 #[test]

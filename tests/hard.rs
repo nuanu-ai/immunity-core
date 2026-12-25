@@ -45,7 +45,7 @@ use measure::{
 use rusqlite::{Connection, OpenFlags};
 use sensor::{Launchd, PhaseStats, Recorder, Supervised, mib, round1, second_line, secs};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -432,6 +432,11 @@ fn normalized_vulns(mac: &StandMac) -> Vec<String> {
 
 /// Question: How many events a second does the reader keep up with, and does its memory stop
 /// growing past that?
+///
+/// Judged: once the writing stops the reader reaches the log's end, every match written is on
+/// the record, and every status answered. How late a match is, how long the catching up takes and
+/// the memory are a measure, written and not judged: they depend on the Mac and its load, and
+/// nothing in the core names a bound for them.
 #[test]
 #[ignore]
 fn event_storm() {
@@ -643,6 +648,12 @@ fn event_storm() {
     let total_usage = sampler.finish();
     let _ = watcher.stop(Duration::from_secs(15));
     let (store_bytes, wal_bytes) = store_sizes(&mac.store());
+    // Asked of the store and not of the poller, which may be late to look.
+    let recorded = recorded_offsets(&mac.store());
+    let written: Vec<u64> = (recs.iter())
+        .flat_map(|r| r.sent_matches.iter().map(|&(offset, _)| offset))
+        .collect();
+    let not_recorded = written.iter().filter(|o| !recorded.contains(o)).count();
 
     let seen_map = seen_matches.lock().unwrap();
     let mut figs = Figures::create("event_storm");
@@ -731,6 +742,7 @@ fn event_storm() {
         "capacity_label": cap_label,
         "catchup_ms": catchup_ms,
         "caught_up": caught_up,
+        "matches_not_recorded": not_recorded,
         "all_status_ok": all_status_ok,
         "note": format!(
             "cap={cap_label} catchup={catchup_ms}ms({}) status_all={}",
@@ -743,6 +755,27 @@ fn event_storm() {
         all_status_ok,
         "every immunity status --json call during event_storm must exit 0"
     );
+    assert!(
+        caught_up,
+        "the reader did not reach the end of the log within {catchup_limit:?} of the last line"
+    );
+    assert!(!written.is_empty(), "no match was written");
+    assert_eq!(
+        not_recorded,
+        0,
+        "of {} matches written, these many are not on the record",
+        written.len()
+    );
+}
+
+/// Where in the log the lines on the record of matches begin.
+fn recorded_offsets(store: &Path) -> HashSet<u64> {
+    let conn = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mut stmt = conn.prepare("SELECT offset FROM rule_line").unwrap();
+    stmt.query_map([], |r| r.get::<_, i64>(0))
+        .unwrap()
+        .map(|o| o.unwrap() as u64)
+        .collect()
 }
 
 fn wait_for_log_offset(store: &Path, target_bytes: u64, limit: Duration) -> bool {
@@ -772,6 +805,13 @@ fn wait_for_log_offset(store: &Path, target_bytes: u64, limit: Duration) -> bool
 // ---------------------------------------------------------------------------
 
 /// Question: What does a backlog cost in memory and time, and does the cost grow with it?
+///
+/// Judged: each check and each watcher reads the backlog to its end, and every status asked
+/// meanwhile answered. The memory and its growth are a measure, written and not judged. A check
+/// reads in batches of `events::BATCH_BUDGET`, but what it keeps beside the batch (processes,
+/// open steps of sequences) has no bound that a number here could rest on; and a watcher's first
+/// pass holds what it found until the log's end (`Reader::holds_back`), so it grows with the
+/// backlog as built.
 #[test]
 #[ignore]
 fn log_left_unread() {
@@ -787,6 +827,8 @@ fn log_left_unread() {
     let mut run_peaks: Vec<u64> = Vec::with_capacity(3);
     let mut watch_peaks: Vec<u64> = Vec::with_capacity(3);
     let mut last_store_sizes = (0u64, 0u64);
+    // The runs during which a status failed; what each said is with the run's figures.
+    let mut status_failed: Vec<String> = Vec::new();
     let mut total_usage = Usage::default();
 
     for size_mib in sizes_mib {
@@ -815,6 +857,9 @@ fn log_left_unread() {
             status.success(),
             "immunity run failed on {size_mib} MiB backlog: {status:?}"
         );
+        if !run_status_ok {
+            status_failed.push(format!("run over {size_mib} MiB"));
+        }
 
         let (run_db_bytes, run_wal_bytes) = store_sizes(&store_run);
         let (run_st_med, run_st_max) = median_and_worst(&run_status_times);
@@ -872,6 +917,9 @@ fn log_left_unread() {
             at_end,
             "watcher did not finish reading {size_mib} MiB backlog in {timeout:?}"
         );
+        if !watch_status_ok {
+            status_failed.push(format!("watcher over {size_mib} MiB"));
+        }
 
         let (watch_db_bytes, watch_wal_bytes) = store_sizes(&store_watch);
         last_store_sizes = (watch_db_bytes, watch_wal_bytes);
@@ -938,6 +986,9 @@ fn log_left_unread() {
             status.success(),
             "concluded immunity run failed: {status:?}"
         );
+        if !st_ok {
+            status_failed.push("the check of a concluded store".to_string());
+        }
         let (db_bytes, wal_bytes) = store_sizes(&mac.store());
         let (st_med, st_max) = median_and_worst(&st_times);
         total_usage.accumulate(usage);
@@ -1003,6 +1054,9 @@ fn log_left_unread() {
             status.success(),
             "long-parent immunity run failed: {status:?}"
         );
+        if !st_ok {
+            status_failed.push("the check of long parents".to_string());
+        }
         let conn = Connection::open_with_flags(mac.store(), OpenFlags::SQLITE_OPEN_READ_ONLY)
             .expect("open long-parent store");
         let with_parent_args: i64 = conn
@@ -1089,6 +1143,11 @@ fn log_left_unread() {
             if watch_grows { "yes" } else { "no" },
         ),
     }));
+
+    assert!(
+        status_failed.is_empty(),
+        "a status failed during: {status_failed:?}"
+    );
 }
 
 type StatusPoll = (bool, Vec<u64>, Vec<Value>);
