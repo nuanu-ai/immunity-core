@@ -673,14 +673,28 @@ fn published(p: &v1::PublishedRuleMatched) -> Vec<Row> {
         Some(n) => format!("{} since it was raised", count(n, "time", "times")),
         None => "the store keeps no count of its matches".to_string(),
     };
-    out.push(row("Matched", vec![own(matched)]));
+    let mut matched = vec![own(matched)];
+    // Of a sequence only the completion that raised the finding is shown, so this says when the
+    // latest was.
+    if p.occurrences.len() > 1
+        && let Some(at) = p.events.get(apart(p.events.len())).and_then(happened_at)
+    {
+        matched.extend([own(", last "), Part::At(at)]);
+    }
+    out.push(row("Matched", matched));
     out
 }
 
-/// What a published rule matched, as far as it is kept: for a rule over one event the events, for
-/// a sequence rule its completions, each with its steps in order. The one that raised the finding
-/// comes first and marked when the message holds it beside the latest. Last, how many more there
-/// are.
+/// How many of the kept matches stand before the latest: one, the one that raised the finding, when
+/// the message holds more than the latest, else none (`events::raised_first`).
+fn apart(kept: usize) -> usize {
+    usize::from(kept > crate::events::EVIDENCE)
+}
+
+/// What a published rule matched, as far as it is kept: for a rule over one event the events, the
+/// one that raised the finding first and marked when the message holds it beside the latest, and
+/// last how many more there are; for a sequence rule the completion that raised the finding, each
+/// of its steps in order, and no later one, which the rule's row `Matched` counts.
 fn matches(p: &v1::PublishedRuleMatched) -> Vec<Block> {
     const RAISED: &str = ", the one that raised the finding";
     let strong = |said: String| Part::Own(said.into(), Tone::Strong);
@@ -689,18 +703,16 @@ fn matches(p: &v1::PublishedRuleMatched) -> Vec<Block> {
         step,
         ..Default::default()
     };
-    let apart = |kept: usize| usize::from(kept > crate::events::EVIDENCE);
-    let mut out = Vec::new();
-    for (i, o) in p.occurrences.iter().enumerate() {
-        let raised = if i < apart(p.occurrences.len()) {
-            RAISED
-        } else {
-            ""
-        };
+    let kept = p.occurrences.len();
+    let raising = match apart(kept) {
+        0 => p.occurrences.last(),
+        _ => p.occurrences.first(),
+    };
+    if let Some(o) = raising {
+        let raised = if kept > 1 { RAISED } else { "" };
         let head = strong(format!("Completed sequence{raised}"));
-        out.push(headed(vec![head], false));
         let n = o.steps.len();
-        out.extend((1..).zip(&o.steps).map(|(k, step)| match &step.event {
+        let steps = (1..).zip(&o.steps).map(|(k, step)| match &step.event {
             Some(e) => Block {
                 step: true,
                 ..event(&[e], &format!(", step {k} of {n}"))
@@ -709,13 +721,13 @@ fn matches(p: &v1::PublishedRuleMatched) -> Vec<Block> {
                 let gone = own(" · its line had left the log when the sequence was recorded");
                 headed(vec![strong(format!("Step {k} of {n}")), gone], true)
             }
-        }));
+        });
+        let head = headed(vec![head], false);
+        return std::iter::once(head).chain(steps).collect();
     }
-    if p.occurrences.is_empty() {
-        let (first, latest) = p.events.split_at(apart(p.events.len()));
-        out.extend(first.iter().map(|e| event(&[e], RAISED)));
-        out.extend(events(latest));
-    }
+    let (first, latest) = p.events.split_at(apart(p.events.len()));
+    let mut out: Vec<Block> = first.iter().map(|e| event(&[e], RAISED)).collect();
+    out.extend(events(latest));
     let more = p.matches.unwrap_or_default();
     let more = more.saturating_sub(p.events.len() as u64);
     if more > 0 {
@@ -832,18 +844,22 @@ pub(crate) fn events(events: &[v1::Event]) -> impl Iterator<Item = Block> {
     grouped(events).into_iter().map(|group| event(&group, ""))
 }
 
+fn happened_at(e: &v1::Event) -> Option<i64> {
+    use v1::event::Body;
+    match e.body.as_ref()? {
+        Body::ProgramStart(p) => p.happened_at,
+        Body::FileEvent(f) => f.happened_at,
+        Body::SshSignIn(s) => s.happened_at,
+        Body::Connection(c) => c.happened_at,
+    }
+}
+
 /// A group of events equal but for their times and process ids, as one block: what they are and
 /// when, with how many times and the first and the last when there are more than one, then the
 /// fields of the first and the process ids of all of them. `mark` follows what they are.
 pub(crate) fn event(group: &[&v1::Event], mark: &str) -> Block {
     use v1::event::Body;
-    let times = group.iter().filter_map(|e| match &e.body {
-        Some(Body::ProgramStart(p)) => p.happened_at,
-        Some(Body::FileEvent(f)) => f.happened_at,
-        Some(Body::SshSignIn(s)) => s.happened_at,
-        Some(Body::Connection(c)) => c.happened_at,
-        None => None,
-    });
+    let times = group.iter().filter_map(|e| happened_at(e));
     let when = match (group.len(), times.clone().min(), times.max()) {
         (1, Some(at), _) => vec![Part::At(at)],
         (1, None, _) => vec![own("time not known")],
@@ -893,10 +909,12 @@ fn program_start(p: &v1::ProgramStart) -> Vec<Row> {
     }
     out.extend(named("Script", &p.script_text));
     out.extend(named("Folder", &p.working_directory_text));
-    if let Some(by) = &p.instigator {
-        out.push(row("Started by", vec![name(&by.executable_text)]));
+    let by = p.instigator.as_ref().map(|by| &by.executable_text);
+    out.extend(by.map(|by| row("Started by", vec![name(by)])));
+    // The program macOS holds responsible, unless it is the one that started it.
+    if p.responsible_program_text.as_ref() != by {
+        out.extend(named("Responsible", &p.responsible_program_text));
     }
-    out.extend(named("Responsible", &p.responsible_program_text));
     out.extend(process.and_then(signer_row));
     out
 }
@@ -1441,5 +1459,79 @@ pub(crate) mod tests {
         assert_eq!(labels(place_of(v1::Change::New)), [rule, sure.clone()]);
         let published = Body::PublishedRuleMatched(v1::PublishedRuleMatched::default());
         assert_eq!(labels(published), [sure]);
+    }
+
+    #[test]
+    fn a_sequence_s_finding_shows_the_completion_that_raised_it_and_says_when_the_latest_was() {
+        let start = |at: i64| v1::Event {
+            body: Some(v1::event::Body::ProgramStart(v1::ProgramStart {
+                happened_at: Some(at),
+                ..Default::default()
+            })),
+        };
+        // Completions as the message gives them, each of two steps, its last at the time given.
+        let of = |times: &[i64], matches: u64| {
+            let step = |at: i64| v1::OccurrenceStep {
+                event: Some(start(at)),
+                gone: false,
+            };
+            let occurrences = times.iter().map(|at| v1::Occurrence {
+                steps: vec![step(at - 1), step(*at)],
+            });
+            let matched = v1::PublishedRuleMatched {
+                matches: Some(matches),
+                events: times.iter().map(|at| start(*at)).collect(),
+                occurrences: occurrences.collect(),
+                ..Default::default()
+            };
+            let f = finding(Body::PublishedRuleMatched(matched), Vec::new());
+            let heads = evidence(&f).iter().skip(1).map(|b| seen(&b.head)).collect();
+            (heads, under(&f, "Matched").remove(0))
+        };
+        let shown = |raised: &str, at: i64| -> Vec<String> {
+            vec![
+                format!("Completed sequence{raised}"),
+                format!("Program start, step 1 of 2 · @{}", at - 1),
+                format!("Program start, step 2 of 2 · @{at}"),
+            ]
+        };
+        let raised = ", the one that raised the finding";
+        // More than the latest are kept: the one that raised it is the first.
+        assert_eq!(
+            of(&[10, 90, 80, 70, 60, 50], 9),
+            (
+                shown(raised, 10),
+                "9 times since it was raised, last @90".to_string()
+            )
+        );
+        // No more than the latest, newest first: it is the last.
+        assert_eq!(
+            of(&[30, 20, 10], 3),
+            (
+                shown(raised, 10),
+                "3 times since it was raised, last @30".to_string()
+            )
+        );
+        assert_eq!(
+            of(&[10], 1),
+            (shown("", 10), "1 time since it was raised".to_string())
+        );
+    }
+
+    #[test]
+    fn the_responsible_program_has_a_row_only_when_another_program_started_it() {
+        let labels = |responsible: &str| -> Vec<&'static str> {
+            let rows = program_start(&v1::ProgramStart {
+                instigator: Some(v1::Process {
+                    executable_text: "/opt/tools/agent".to_string(),
+                    ..Default::default()
+                }),
+                responsible_program_text: Some(responsible.to_string()),
+                ..Default::default()
+            });
+            rows[1..].iter().map(|r| r.label).collect()
+        };
+        assert_eq!(labels("/opt/tools/agent"), ["Started by"]);
+        assert_eq!(labels("/opt/tools/other"), ["Started by", "Responsible"]);
     }
 }

@@ -1442,7 +1442,6 @@ mod tests {
                     "Program start, step 1 of 3",
                     "Step 2 of 3 · its line had left the log",
                     "File event, step 3 of 3",
-                    "… 1 more",
                 ],
             ),
             (
@@ -2304,9 +2303,7 @@ mod tests {
     fn a_published_finding_marks_the_one_that_raised_it_once_and_only_beside_the_latest_five() {
         let s = Screen::terminal(80, false);
         let count = |text: &str| text.matches("the one that raised the finding").count();
-        let [(_, published), (_, sequence)] = ["published", "sequence"]
-            .map(|name| (bodies("odd").into_iter().find(|(n, _)| *n == name)).unwrap());
-        let Body::PublishedRuleMatched(mut p) = published else {
+        let Body::PublishedRuleMatched(mut p) = bodies("odd").remove(5).1 else {
             panic!("a published rule's evidence");
         };
         // Two events: none is marked.
@@ -2318,18 +2315,6 @@ mod tests {
         // Exactly the latest five: still none is marked.
         p.events = vec![p.events[0].clone(); crate::events::EVIDENCE];
         let text = finding(&finding_of(Body::PublishedRuleMatched(p), "odd"), &s);
-        assert_eq!(count(&text), 0, "{text}");
-        // Six completions: the first alone is marked.
-        let Body::PublishedRuleMatched(mut q) = sequence else {
-            panic!("a published rule's evidence");
-        };
-        let text = finding(
-            &finding_of(Body::PublishedRuleMatched(q.clone()), "odd"),
-            &s,
-        );
-        assert_eq!(count(&text), 1, "{text}");
-        q.occurrences.truncate(crate::events::EVIDENCE);
-        let text = finding(&finding_of(Body::PublishedRuleMatched(q), "odd"), &s);
         assert_eq!(count(&text), 0, "{text}");
     }
 
