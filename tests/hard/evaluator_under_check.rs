@@ -571,6 +571,8 @@ fn run_part1() -> Part1Result {
 
         // Once during the closed-gate window, answer a finding with a reason on a helper thread
         // so `LOCK_WAIT` does not disturb the 2-second append cadence.
+        // As seen: the stand's events name no responsible program and no folder, and a finding
+        // of a rule over such a start takes no `expected`, which would hide what another does.
         if answer_handle.is_none() && (finding_id.is_some() || line_idx >= 2) {
             let target = finding_id.or_else(|| baseline_open_id.clone());
             if let Some(fid) = target {
@@ -583,7 +585,7 @@ fn run_part1() -> Part1Result {
                         .args([
                             "finding",
                             &fid,
-                            "expected",
+                            "seen",
                             "--reason",
                             ANSWER_REASON,
                             "--json",
@@ -596,7 +598,7 @@ fn run_part1() -> Part1Result {
                         && serde_json::from_slice::<Value>(&out.stdout)
                             .ok()
                             .is_some_and(|v| {
-                                v["answer"]["given"].as_str() == Some("expected")
+                                v["answer"]["given"].as_str() == Some("seen")
                                     && v["answer"]["reason_text"].as_str() == Some(ANSWER_REASON)
                             });
                     (fid, ok)
@@ -653,7 +655,7 @@ fn run_part1() -> Part1Result {
     // Verify the finding answer is still there after the check finished.
     let answer_persisted = answer_finding_id.as_deref().is_some_and(|fid| {
         let v = mac.contract_json(&mac.store(), &["finding", fid]);
-        v["answer"]["given"].as_str() == Some("expected")
+        v["answer"]["given"].as_str() == Some("seen")
             && v["answer"]["reason_text"].as_str() == Some(ANSWER_REASON)
     });
 

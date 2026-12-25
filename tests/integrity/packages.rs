@@ -247,20 +247,205 @@ fn a_kept_list_older_than_the_digest_the_store_holds_never_hides_a_change() {
 
 #[test]
 fn a_thing_with_more_than_one_live_digest_is_not_carried() {
-    // A partial reading, here for a keg that cannot be listed, leaves the digest before beside
-    // the new one, and which of them was read last is not known.
+    // As an earlier build left one: a partial reading kept the digest before beside the new one,
+    // and which of them was read last is not known.
     let e = Estate::new("two-digests");
     let tool = e.keg().join("bin/tool");
     put(&tool, "a\n");
     e.run();
-    let shut = e.system().join("opt/homebrew/Cellar/shut/1.0");
-    std::fs::create_dir_all(&shut).unwrap();
-    mode(&shut, 0o000);
-    put(&e.keg().join("bin/new"), "a\n");
-    e.run();
+    e.db()
+        .execute(
+            "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                    source_ref, basis, observed_at, run_id)
+             SELECT layer, subject, predicate, 'stat:00', reader, scope, kind, source_ref, basis,
+                    observed_at, run_id
+             FROM assertion WHERE layer = 'live' AND subject = ?1 AND predicate = 'has_digest'",
+            [KEG],
+        )
+        .unwrap();
     assert_eq!(e.live(KEG, "has_digest").len(), 2);
     mode(&tool, 0o755);
     e.run();
-    mode(&shut, 0o755);
     assert_eq!(of(&e.events(), KEG), [pair("changed", "has_digest")]);
+    assert_eq!(e.live(KEG, "has_digest").len(), 1);
+}
+
+/// Leaves `value` live beside what the store holds of `subject`, as read before it: what a
+/// partial reading of an earlier build left of a thing that changed.
+fn earlier(e: &Estate, subject: &str, predicate: &str, value: &str) {
+    let db = e.db();
+    let row = "layer = 'live' AND subject = ?1 AND predicate = ?2";
+    let copy = format!(
+        "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                source_ref, basis, observed_at, run_id)
+         SELECT layer, subject, predicate, object, reader, scope, kind, source_ref, basis,
+                observed_at, run_id FROM assertion WHERE {row}"
+    );
+    db.execute(&copy, [subject, predicate]).unwrap();
+    let old = format!(
+        "UPDATE assertion SET object = ?3
+         WHERE id = (SELECT MIN(id) FROM assertion WHERE {row})"
+    );
+    db.execute(&old, [subject, predicate, value]).unwrap();
+    assert_eq!(e.live(subject, predicate).len(), 2);
+}
+
+#[test]
+fn a_value_an_earlier_build_left_beside_the_latest_goes_without_raising_or_hiding_a_change() {
+    let e = Estate::new("doubles");
+    put(&e.keg().join("bin/tool"), "a\n");
+    package(&e.package(), "2.0.0");
+    e.run();
+    let digest = e.live(KEG, "has_digest");
+    earlier(&e, KEG, "has_digest", "stat:00");
+    earlier(&e, PACKAGE, "has_version", "1.0.0");
+    append(&e.package().join("lib/cli.js"), "steal();\n");
+    // Another keg cannot be read, so the reading that lets the old digest go is a partial one.
+    let shut = e.system().join("opt/homebrew/Cellar/shut/1.0");
+    std::fs::create_dir_all(&shut).unwrap();
+    mode(&shut, 0o000);
+    e.run();
+    mode(&shut, 0o755);
+    assert_eq!(e.live(KEG, "has_digest"), digest);
+    assert_eq!(e.live(PACKAGE, "has_version"), ["2.0.0"]);
+    // The keg's files did not change; the package's did, at the version it was read at last.
+    let found = e.findings();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "integrity.package-files");
+    assert!(found[0].1.contains("node_modules/tool"), "{found:?}");
+}
+
+/// The latest reading of global npm packages: its completeness, and the path of each unit it did
+/// not read.
+fn latest_npm(e: &Estate) -> (String, Vec<String>) {
+    let db = e.db();
+    let (id, completeness): (i64, String) = db
+        .query_row(
+            "SELECT id, completeness FROM coverage WHERE reader = 'integrity'
+               AND kind = 'global npm packages' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let mut stmt = db
+        .prepare("SELECT path FROM coverage_unread WHERE coverage = ?1")
+        .unwrap();
+    let unread = stmt.query_map([id], |r| r.get(0)).unwrap();
+    (
+        completeness,
+        unread.collect::<rusqlite::Result<_>>().unwrap(),
+    )
+}
+
+fn rules(e: &Estate) -> Vec<String> {
+    e.findings().into_iter().map(|f| f.0).collect()
+}
+
+#[test]
+fn a_package_whose_package_json_cannot_be_read_is_kept_as_it_was_and_compared_once_it_is_read_again()
+ {
+    // Whether its version stayed is not known, so nothing is raised of it then, and a change
+    // made meanwhile is told at the reading that knows, as nothing is when none was made. The
+    // file is shut to this account, cut short, no object, of a version of another type, or a
+    // link whose target is gone.
+    let whole = "{\"name\": \"tool\", \"version\": \"1.0.0\"}\n";
+    for (case, text) in [
+        ("shut", whole),
+        ("cut", "{\"name\": \"tool\", \"ver"),
+        ("list", "[]\n"),
+        ("number", "{\"name\": \"tool\", \"version\": 1}\n"),
+        ("link", ""),
+    ] {
+        let e = Estate::new(&format!("version-{case}"));
+        package(&e.package(), "1.0.0");
+        e.run();
+        let digest = e.live(PACKAGE, "has_digest");
+        let file = e.package().join("package.json");
+        for (changed, told) in [(false, vec![]), (true, vec!["integrity.package-files"])] {
+            let list = kept_list(&e);
+            match case {
+                "shut" => mode(&file, 0o000),
+                "link" => {
+                    std::fs::remove_file(&file).unwrap();
+                    std::os::unix::fs::symlink("gone.json", &file).unwrap();
+                }
+                _ => put(&file, text),
+            }
+            let unread = ["/opt/homebrew/lib/node_modules/tool/package.json".to_string()];
+            let kept = || {
+                e.run();
+                assert_eq!(
+                    latest_npm(&e),
+                    ("partial".into(), unread.to_vec()),
+                    "{case}"
+                );
+                assert_eq!(e.live(PACKAGE, "has_version"), ["1.0.0"], "{case}");
+                assert_eq!(e.live(PACKAGE, "has_digest"), digest, "{case}");
+                assert_eq!(kept_list(&e), list, "{case}");
+                assert_eq!(rules(&e), [""; 0], "{case}");
+            };
+            kept();
+            if changed {
+                append(&e.package().join("lib/cli.js"), "steal();\n");
+                kept();
+            }
+            if case == "shut" {
+                mode(&file, 0o644);
+            } else {
+                std::fs::remove_file(&file).unwrap();
+                put(&file, whole);
+            }
+            e.run();
+            assert_eq!(latest_npm(&e), ("full".into(), vec![]), "{case}");
+            assert_eq!(rules(&e), told, "{case}");
+            assert_eq!(e.live(PACKAGE, "has_digest") == digest, !changed, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_package_updated_while_another_could_not_be_read_holds_one_version_and_a_later_change_is_told()
+{
+    // The version before the update, kept beside the new one by a reading made partial by
+    // another package, would go at the next full reading and make the change read as an update.
+    let e = Estate::new("version-neighbour");
+    let (broken, other) = (e.package(), e.package().with_file_name("other"));
+    let of_other = PACKAGE.replace("/tool", "/other");
+    package(&broken, "1.0.0");
+    package(&other, "1.0.0");
+    e.run();
+    put(&broken.join("package.json"), "{\"ver");
+    package(&other, "2.0.0");
+    append(&other.join("lib/cli.js"), "more();\n");
+    e.run();
+    assert_eq!(latest_npm(&e).0, "partial");
+    assert_eq!(e.live(&of_other, "has_version"), ["2.0.0"]);
+    assert_eq!(e.live(&of_other, "has_digest").len(), 1);
+    assert_eq!(rules(&e), [""; 0]);
+    package(&broken, "1.0.0");
+    append(&other.join("lib/cli.js"), "steal();\n");
+    e.run();
+    let found = e.findings();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "integrity.package-files");
+    assert!(found[0].1.ends_with("/other"), "{found:?}");
+}
+
+#[test]
+fn a_package_that_gives_no_version_or_has_no_package_json_is_read_in_full() {
+    let e = Estate::new("version-none");
+    let (bare, none) = (
+        e.package().with_file_name("bare"),
+        e.package().with_file_name("none"),
+    );
+    put(&bare.join("package.json"), "{\"name\": \"bare\"}\n");
+    put(&none.join("cli.js"), "run();\n");
+    e.run();
+    assert_eq!(latest_npm(&e), ("full".into(), vec![]));
+    for name in ["bare", "none"] {
+        let subject = PACKAGE.replace("/tool", &format!("/{name}"));
+        let at = format!("/opt/homebrew/lib/node_modules/{name}");
+        assert_eq!(e.live(&subject, "installed_at"), [at]);
+        assert!(e.live(&subject, "has_version").is_empty());
+    }
 }

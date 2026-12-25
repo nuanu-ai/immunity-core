@@ -40,7 +40,7 @@
 
 use crate::codesign;
 use crate::look::{Look, NOT_HERE, Said};
-use crate::store::{Gap, Statement};
+use crate::store::{Event, Gap, Reading, Statement};
 use crate::unit::Unit;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -162,8 +162,8 @@ impl Kind {
 
     /// Completeness, the reason or note, and why it is incomplete, as `look` says them, with
     /// the notes and what the reader cannot judge last. A place that is not there is not a
-    /// failure; a place or thing not recorded makes the reading partial, so nothing of this
-    /// kind is retracted, or none when nothing there was read.
+    /// failure; a place or thing not recorded makes the reading partial, so nothing known of a
+    /// thing it did not read is retracted, or none when nothing there was read.
     pub fn coverage(&self) -> (&'static str, Option<String>, Gap) {
         let notes = self.notes.iter().map(String::as_str);
         let note = notes.chain([self.cannot]).collect::<Vec<_>>().join("; ");
@@ -1143,11 +1143,20 @@ fn kegs(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Kin
     Ok(kind)
 }
 
-/// The version a package's `package.json`, `file`, gives, if it gives one.
-fn package_version(file: &Path) -> Option<String> {
-    let text = crate::open::read(file, crate::open::Reach::Place, crate::open::UNCAPPED).ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&text).ok()?;
-    v.get("version")?.as_str().map(str::to_string)
+/// The version a package's `package.json`, `file`, gives, `None` when it gives none. The error,
+/// with the system's error number when it refused, is a file that is there and cannot be read,
+/// is not a JSON object, or gives a version that is not a string.
+fn package_version(file: &Path) -> Result<Option<String>, (Option<i32>, String)> {
+    let text = crate::open::read(file, crate::open::Reach::Place, crate::open::UNCAPPED)
+        .map_err(|e| (e.errno(), e.to_string()))?;
+    let v: serde_json::Value =
+        serde_json::from_slice(&text).map_err(|e| (None, format!("not JSON: {e}")))?;
+    match v.get("version") {
+        None if !v.is_object() => Err((None, "not a JSON object".to_string())),
+        None => Ok(None),
+        Some(serde_json::Value::String(v)) => Ok(Some(v.clone())),
+        Some(_) => Err((None, "its version is not a string".to_string())),
+    }
 }
 
 fn npm(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Kind> {
@@ -1210,33 +1219,49 @@ fn npm(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Kind
                 }
             };
             names.insert(name);
+            // Its `package.json`, or a folder above it, may be a link: made real, so that the
+            // open, which passes no link, reads what the listing above read, and not followed
+            // into a guarded folder. While it is there and cannot be read, whether the version
+            // stayed is not known: the package is recorded as there, with no digest, and what
+            // was kept of it, its list too, waits for the reading that reads it again. Only an
+            // entry that is not there itself is absent, never a link that leads nowhere.
+            let unit = format!("{here}/package.json");
+            let manifest = path.join("package.json");
+            let version = match crate::guarded::real(&manifest, &[&homes[0], &homes[1]]) {
+                crate::guarded::Real::At(file) => package_version(&file).map_err(Some),
+                crate::guarded::Real::Guarded(g) => {
+                    kind.look.not_into(Unit::whole(&unit), g, roots.home);
+                    Err(None)
+                }
+                // The listing above names every entry of the package but its folders.
+                crate::guarded::Real::Failed(e) => match List::of(&list) {
+                    Some(l) if !l.files.contains_key(&b"/package.json"[..]) => Ok(None),
+                    _ => Err(Some((e.raw_os_error(), e.to_string()))),
+                },
+            };
             let mut facts = vec![
                 ("part_of", machine.to_string()),
                 ("installed_at", here.clone()),
             ];
-            // Its `package.json`, or a folder above it, may be a link: made real, so that the
-            // open, which passes no link, reads what the listing above read, and not followed
-            // into a guarded folder. A version lost to a link would read as an update.
-            match crate::guarded::real(&path.join("package.json"), &[&homes[0], &homes[1]]) {
-                crate::guarded::Real::At(file) => {
-                    facts.extend(package_version(&file).map(|v| ("has_version", v)));
+            let (mut list_now, mut changes) = (None, None);
+            match version {
+                Ok(version) => {
+                    facts.extend(version.map(|v| ("has_version", v)));
+                    let settled = settle(conn, &subject, before.as_ref(), list)?;
+                    facts.push(("has_digest", settled.digest));
+                    (list_now, changes) = (settled.list, settled.changes);
                 }
-                crate::guarded::Real::Guarded(g) => {
-                    let unit = Unit::whole(format!("{here}/package.json"));
-                    kind.look.not_into(unit, g, roots.home);
-                }
-                crate::guarded::Real::Failed(_) => {}
+                Err(Some((errno, why))) => kind.failed(unit, errno, why),
+                Err(None) => {}
             }
-            let settled = settle(conn, &subject, before.as_ref(), list)?;
-            facts.push(("has_digest", settled.digest));
             kind.things.push(Thing {
                 subject,
                 shown: here,
                 folder: path,
                 facts,
                 how: String::new(),
-                list: settled.list,
-                changes: settled.changes,
+                list: list_now,
+                changes,
             });
         }
     }
@@ -1246,22 +1271,38 @@ fn npm(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Kind
 /// One change in place: kind, subject, predicate and the new value.
 pub type InPlace = (String, String, String, Option<String>);
 
+/// Whether the event `e` of the reading `r` only let go of older values: the one it read is the
+/// last the store took of the thing. An earlier build's partial readings left the values before
+/// beside it. When the one read is an older one, which was read last is not known: a change.
+pub fn only_let_go(conn: &Connection, r: &Reading, e: &Event) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT ?5 IN ('has_version', 'has_digest', 'has_seal', 'signed_by') AND COALESCE(
+                (SELECT layer = 'live' AND run_id != ?6 FROM assertion
+                 WHERE reader = ?1 AND scope = ?2 AND kind = ?3 AND subject = ?4
+                   AND predicate = ?5 AND (layer = 'live' OR retracted_by = ?6)
+                 ORDER BY id DESC LIMIT 1), 0)",
+        params![r.reader, r.scope, r.kind, e.subject, e.predicate, r.run_id],
+        |r| r.get(0),
+    )
+}
+
 /// The changes of one run that a finding rule looks for: content that changed while the
 /// version stayed. Each is a `changed` event of this reader on `has_seal` or `signed_by` of a
 /// bundle, or on `has_digest` of a keg, a global package or a folder of code, whose subject has
-/// no `has_version` event in the same run. A first reading has no `changed` events, so it adds
+/// no `has_version` event in the same run; one that `only_let_go` of older values is neither. A first reading has no `changed` events, so it adds
 /// nothing here, and neither does a folder of code read again after it was retracted: it is read
 /// as for the first time. Returns kind, subject, predicate and new value, in the order of the
 /// journal.
 pub fn changed_in_place(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<InPlace>> {
     conn.prepare(
         "SELECT j.kind, j.subject, j.predicate, j.new_value FROM journal j
-         WHERE j.run_id = ?1 AND j.reader = ?2 AND j.entry = 'changed'
+         WHERE j.run_id = ?1 AND j.reader = ?2 AND j.entry = 'changed' AND j.text IS NULL
            AND ((j.kind = ?3 AND j.predicate IN ('has_seal', 'signed_by'))
                 OR (j.kind IN (?4, ?5, ?6) AND j.predicate = 'has_digest'))
            AND NOT EXISTS (SELECT 1 FROM journal v
                            WHERE v.run_id = j.run_id AND v.reader = j.reader
-                             AND v.subject = j.subject AND v.predicate = 'has_version')
+                             AND v.subject = j.subject AND v.predicate = 'has_version'
+                             AND v.text IS NULL)
          ORDER BY j.seq",
     )?
     .query_map(
