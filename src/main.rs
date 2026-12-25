@@ -3083,22 +3083,18 @@ mod tests {
         // A sample fails by the same sorter, with its own code for a failure of the work.
         let (error, exit) = not_sampled(&*work);
         assert_eq!((exit, error.code.as_str()), (1, "sample_failed"));
-        // `immunity view` / `immunity servers` classify a full disk as `disk_full` too.
+        // A file the work could not read says nothing of the store.
+        let (error, exit) = not_run(&std::io::Error::from_raw_os_error(libc::ENOENT));
         assert_eq!(
-            outcome::of_work(&std::io::Error::from_raw_os_error(libc::ENOSPC)).code,
-            Code::DiskFull
+            (exit, error.code.as_str(), error.outcome),
+            (1, "run_failed", None)
         );
+        // An outcome the store's own code made passes whole, one of the kind `Failed` too, as a
+        // migration that did not go through gives.
+        let (error, exit) = not_run(&Outcome::new(Code::Failed, "x"));
         assert_eq!(
-            outcome::of_work(&std::io::Error::from_raw_os_error(libc::EDQUOT)).code,
-            Code::DiskFull
-        );
-        assert_eq!(
-            outcome::of_work(&std::io::Error::from_raw_os_error(libc::EIO)).code,
-            Code::Failed
-        );
-        assert_eq!(
-            outcome::of_work(&Outcome::new(Code::NoStore, "x")).code,
-            Code::NoStore
+            (exit, error.code.as_str(), error.outcome.as_deref()),
+            (1, "command_failed", Some("failed"))
         );
     }
 

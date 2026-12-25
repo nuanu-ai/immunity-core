@@ -630,6 +630,21 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_of_the_work_is_told_of_the_store_only_when_it_was_held_or_its_disk_is_full() {
+        let sqlite = |code| rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        assert_eq!(of_work(&sqlite(ffi::SQLITE_BUSY)).code, Code::StoreBusy);
+        let system = |errno| of_work(&std::io::Error::from_raw_os_error(errno)).code;
+        assert_eq!(system(libc::ENOSPC), Code::DiskFull);
+        assert_eq!(system(libc::EDQUOT), Code::DiskFull);
+        assert_eq!(system(libc::ENOENT), Code::Failed);
+        // An outcome already made is the store's own word.
+        assert_eq!(
+            of_work(&Outcome::new(Code::NoStore, "")).code,
+            Code::NoStore
+        );
+    }
+
+    #[test]
     fn each_word_of_the_closed_list_is_its_own_and_the_source_s_words_are_only_the_detail() {
         use Code::*;
         let all = [
