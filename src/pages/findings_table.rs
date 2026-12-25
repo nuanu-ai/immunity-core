@@ -15,6 +15,7 @@ use super::masthead::GLYPH_FOLDER_GONE;
 use crate::contract::v1;
 use crate::escaped::esc;
 use crate::figures::{capital, counted};
+use crate::finding_evidence::{self as blocks, Block, Part, Row, Tone};
 use crate::secrets::{Name, Said};
 use crate::view::{self, Answers};
 use std::collections::HashMap;
@@ -536,34 +537,30 @@ fn finding_row(
     Ok(())
 }
 
-/// A fact of an opened row: its term and its value, already safe.
-type Fact = (&'static str, String);
+/// A fact of an opened row: its term and its values, already safe.
+type Fact = (&'static str, Vec<String>);
 
-/// What one finding says, but for where it is: its facts, the evidence as `immunity finding <id>`
-/// gives it, then who said what, each voice named: the rule's authors, the responder, the
-/// person's answer, Immunity Core's own words, and what to do.
-fn said(i: Listed, f: Option<&v1::Finding>, now: i64) -> (Vec<Fact>, Vec<Voice>) {
-    let mut facts: Vec<Fact> = Vec::new();
-    // A finding of a rule this build does not have names the rule as the store keeps it: the
-    // one thing beside where it is that says what found it.
-    if i.l.kind == crate::findings::KEPT_KIND {
-        facts.push(("Rule", named(i.r.rule.as_deref().unwrap_or_default())));
+/// What one finding says, but for where it is.
+struct Told {
+    facts: Vec<Fact>,
+    /// The blocks with a head that follow the facts, such as events, drawn.
+    events: String,
+    voices: Vec<Voice>,
+}
+
+/// What one finding says: its facts and events, as `immunity finding <id>` gives them, then who
+/// said what, each voice named: the responder, the person's answer, Immunity Core's own words, and
+/// what to do.
+fn said(i: Listed, f: Option<&v1::Finding>, now: i64) -> Told {
+    let (mut facts, mut events, mut voices) = (Vec::new(), String::new(), Vec::new());
+    if let Some(f) = f {
+        facts.extend(terms(&blocks::belongs(f), now));
+        for b in blocks::evidence(f) {
+            draw(&b, &mut facts, &mut events, now);
+        }
+        answered(f, &mut facts, &mut voices, now);
+        facts.extend(terms(&blocks::found_by(f), now));
     }
-    let (mut evidenced, mut voices) = (Vec::new(), Vec::new());
-    let set_out = f.is_some_and(|f| evidence(f, &mut evidenced, &mut voices, now));
-    // What the source said, as data beside the sentences, cut as it is printed; said once, by the
-    // evidence, where the evidence sets out every part of it.
-    if let Some(value) = f.and_then(|f| f.value_text.as_deref()).filter(|_| !set_out) {
-        let said = Said::of(&crate::contract::unescape(value)).html();
-        facts.push(("Source said", format!("<span class=\"said\">{said}</span>")));
-    }
-    facts.extend(evidenced);
-    if let Some(t) = f.and_then(|f| f.technique_text.as_deref()) {
-        facts.push(("ATT&amp;CK", named(t)));
-    }
-    // A release declared where the finding is, is said once, as where it is.
-    let here = named(&i.l.where_text);
-    facts.retain(|(k, v)| !(*k == "Declared at" && *v == here));
     voices.push(Voice {
         name: "Immunity Core".to_string(),
         said: esc(f.map_or(&i.l.title, |f| &f.title)),
@@ -579,7 +576,11 @@ fn said(i: Listed, f: Option<&v1::Finding>, now: i64) -> (Vec<Fact>, Vec<Voice>)
         detail: String::new(),
         quote: None,
     });
-    (facts, voices)
+    Told {
+        facts,
+        events,
+        voices,
+    }
 }
 
 /// What one finding says in an opened row: on the left where it is, then its facts; on the right
@@ -590,12 +591,13 @@ fn finding_body(
     f: Option<&v1::Finding>,
     now: i64,
 ) -> Result<(), Box<dyn Error>> {
-    let (mut facts, voices) = said(i, f, now);
-    facts.insert(0, ("Where", named(&i.l.where_text)));
+    let mut told = said(i, f, now);
+    (told.facts).insert(0, ("Where", vec![named(&i.l.where_text)]));
     out.push_str("<div>");
-    dl(out, &facts);
+    dl(out, &told.facts);
+    out.push_str(&told.events);
     out.push_str("</div>\n<div><p class=\"wsh2\">Who said what</p>");
-    voices_of(out, voices.iter())?;
+    voices_of(out, told.voices.iter())?;
     out.push_str("</div>\n");
     writeln!(
         out,
@@ -617,14 +619,14 @@ fn group_body(
     wholes: &[Option<v1::Finding>],
     now: i64,
 ) -> Result<(), Box<dyn Error>> {
-    let all: Vec<(Vec<Fact>, Vec<Voice>)> = (members.iter().zip(wholes))
+    let all: Vec<Told> = (members.iter().zip(wholes))
         .map(|(m, f)| said(*m, f.as_ref(), now))
         .collect();
-    let facts: Vec<&Fact> = (all[0].0.iter())
-        .filter(|f| all.iter().all(|(of, _)| of.contains(f)))
+    let facts: Vec<&Fact> = (all[0].facts.iter())
+        .filter(|f| all.iter().all(|of| of.facts.contains(f)))
         .collect();
-    let voices: Vec<&Voice> = (all[0].1.iter())
-        .filter(|v| all.iter().all(|(_, of)| of.contains(v)))
+    let voices: Vec<&Voice> = (all[0].voices.iter())
+        .filter(|v| all.iter().all(|of| of.voices.contains(v)))
         .collect();
     out.push_str("<div>");
     dl(out, facts.iter().copied());
@@ -646,7 +648,7 @@ fn group_body(
     };
     let mut lines: Vec<_> = members.iter().zip(&all).collect();
     lines.sort_by_key(|(m, _)| (place(m), m.r.id.as_str()));
-    for (m, (own_facts, own_voices)) in lines {
+    for (m, own) in lines {
         // The row's own finding is reached by the row's id.
         let id = match m.r.id == members[0].r.id {
             true => String::new(),
@@ -659,13 +661,18 @@ fn group_body(
             Name::given(&place).html(),
             command(&m.r.id)
         )?;
-        let own_facts: Vec<&Fact> = (own_facts.iter()).filter(|f| !facts.contains(f)).collect();
-        let own_voices: Vec<&Voice> = (own_voices.iter())
+        // The line names a place in its project already: the project is a row only once it is gone.
+        let here = !crate::finding_text::project_gone(m.l.no_longer_found);
+        let own_facts: Vec<&Fact> = (own.facts.iter())
+            .filter(|f| !(facts.contains(f) || here && f.0 == "Project"))
+            .collect();
+        let own_voices: Vec<&Voice> = (own.voices.iter())
             .filter(|v| !voices.contains(v))
             .collect();
-        if !own_facts.is_empty() || !own_voices.is_empty() {
+        if !own_facts.is_empty() || !own_voices.is_empty() || !own.events.is_empty() {
             out.push_str("<div class=\"own\">");
             dl(out, own_facts.iter().copied());
+            out.push_str(&own.events);
             if !own_voices.is_empty() {
                 voices_of(out, own_voices.iter().copied())?;
             }
@@ -742,16 +749,6 @@ struct Voice {
     quote: Option<String>,
 }
 
-/// What a source said as data, as a field of the message gives it cut, in an element of its own.
-fn said_data(s: &str) -> String {
-    format!("<span class=\"mono\">{}</span>", Said::given(s).html())
-}
-
-/// A number of the core's as data.
-fn number(n: impl std::fmt::Display) -> String {
-    format!("<span class=\"mono\">{n}</span>")
-}
-
 /// Arguments as they come cut, each apart.
 fn arguments(args: &[String]) -> String {
     let args: Vec<String> = args
@@ -761,357 +758,73 @@ fn arguments(args: &[String]) -> String {
     format!("<span class=\"mono\">{}</span>", args.join(" "))
 }
 
-/// One event a rule matched: for a program start its program, each argument apart, its folder
-/// and the program that started it; for a file event the file, what was done, from where and by
-/// which program. Arguments come cut, as `immunity finding` prints them (`matches::event_cut`).
-fn event_facts(e: &v1::Event, now: i64) -> Vec<(&'static str, String)> {
-    use v1::event::Body;
-    let mut facts = Vec::new();
-    match e.body.as_ref() {
-        Some(Body::ProgramStart(s)) => {
-            if let Some(at) = s.happened_at {
-                facts.push(("When", view::when(at, now)));
+/// The parts of a value: the core's words in an element of their own, and what came from outside
+/// in another, escaped by its own printer.
+fn value(parts: &[Part], now: i64) -> String {
+    (parts.iter())
+        .map(|part| match part {
+            Part::Own(text, tone) => {
+                let class = match tone {
+                    Tone::Plain | Tone::Good => "w",
+                    Tone::Quiet => "w quiet",
+                    Tone::Strong | Tone::Bad => "w strong",
+                };
+                format!("<span class=\"{class}\">{}</span>", esc(text))
             }
-            if let Some(p) = &s.process {
-                facts.push(("Program", named(&p.executable_text)));
-            }
-            if !s.args_text.is_empty() {
-                facts.push(("Arguments", arguments(&s.args_text)));
-            }
-            if let Some(wd) = &s.working_directory_text {
-                facts.push(("Folder", named(wd)));
-            }
-            if let Some(p) = &s.instigator {
-                facts.push(("Started by", named(&p.executable_text)));
-            }
-        }
-        Some(Body::FileEvent(f)) => {
-            if let Some(at) = f.happened_at {
-                facts.push(("When", view::when(at, now)));
-            }
-            if let Some(item) = &f.launch_item {
-                let (what, given) = crate::finding_text::launch_item(item, &f.path_text);
-                facts.push(("What", what.to_string()));
-                facts.extend(given.into_iter().map(|(label, text)| (label, named(text))));
-                return facts;
-            }
-            facts.push(("File", named(&f.path_text)));
-            let action = match v1::FileAction::try_from(f.action) {
-                Ok(v1::FileAction::Create) => "created",
-                Ok(v1::FileAction::Rename) => "renamed",
-                Ok(v1::FileAction::Deleteextattr) => "extended attribute removed",
-                Ok(v1::FileAction::GatekeeperUserOverride) => "Gatekeeper override",
-                _ => "not known",
-            };
-            facts.push(("Done", action.to_string()));
-            if let Some(from) = &f.source_text {
-                facts.push(("From", named(from)));
-            }
-            if let Some(attr) = &f.attribute_text {
-                facts.push(("Attribute", named(attr)));
-            }
-            if let Some(p) = &f.instigator {
-                facts.push(("By", named(&p.executable_text)));
-            }
-        }
-        Some(Body::SshSignIn(s)) => {
-            if let Some(at) = s.happened_at {
-                facts.push(("When", view::when(at, now)));
-            }
-            let (what, given) = crate::finding_text::ssh_sign_in(s);
-            facts.push(("What", what.to_string()));
-            facts.extend(given.map(|(label, text)| (label, named(text))));
-        }
-        Some(Body::Connection(c)) => {
-            if let Some(at) = c.happened_at {
-                facts.push(("When", view::when(at, now)));
-            }
-            let (what, given) = crate::finding_text::connection(c);
-            facts.push(("What", what.to_string()));
-            facts.extend(given.map(|(label, text)| (label, named(&text))));
-        }
-        None => {}
-    }
-    facts
+            Part::Name(n) | Part::Quoted(n) => format!("<span class=\"mono\">{}</span>", n.html()),
+            Part::Said(t) => format!("<span class=\"mono\">{}</span>", t.html()),
+            Part::Args(args) => arguments(args),
+            Part::At(at) => view::when(*at, now),
+        })
+        .collect()
 }
 
-/// Facts as a list of terms and values; each value is already safe.
+/// Rows as facts: a row with no label is one more value of the term before it.
+fn terms(rows: &[Row], now: i64) -> Vec<Fact> {
+    let mut out: Vec<Fact> = Vec::new();
+    for r in rows {
+        let said = value(&r.parts, now);
+        match out.last_mut().filter(|_| r.label.is_empty()) {
+            Some((_, values)) => values.push(said),
+            None => out.push((r.label, vec![said])),
+        }
+    }
+    out
+}
+
+/// One block of what a finding rests on: the rows of one with no head among the facts, and one
+/// with a head as a list of its own under it, a step of a sequence close to the one before.
+fn draw(b: &Block, facts: &mut Vec<Fact>, events: &mut String, now: i64) {
+    let rows = terms(&b.rows, now);
+    if b.head.is_empty() {
+        facts.extend(rows);
+        return;
+    }
+    let class = if b.step { "ev step" } else { "ev" };
+    let head = value(&b.head, now);
+    let _ = writeln!(events, "<p class=\"{class}\">{head}</p>");
+    dl(events, &rows);
+}
+
+/// Facts as a list of terms, each with its values.
 fn dl<'f>(out: &mut String, facts: impl IntoIterator<Item = &'f Fact>) {
     let mut facts = facts.into_iter().peekable();
     if facts.peek().is_none() {
         return;
     }
     out.push_str("<dl class=\"facts\">");
-    for (k, v) in facts {
-        let _ = write!(out, "<dt>{k}</dt><dd>{v}</dd>");
+    for (k, values) in facts {
+        let _ = write!(out, "<dt>{}</dt>", esc(k));
+        for v in values {
+            let _ = write!(out, "<dd>{v}</dd>");
+        }
     }
     out.push_str("</dl>\n");
 }
 
-/// A process a sample saw, as `DetachedProcess` gives it, each fact only where the finding has
-/// it.
-fn process_facts(p: &v1::DetachedProcess, facts: &mut Vec<(&str, String)>, now: i64) {
-    if let Some(pid) = p.pid {
-        facts.push(("Process id", number(pid)));
-    }
-    if let Some(start) = p.start_micros {
-        facts.push(("Started", view::when(start.div_euclid(1_000_000), now)));
-    }
-    if !p.args_text.is_empty() {
-        facts.push(("Arguments", arguments(&p.args_text)));
-    }
-    if let Some(wd) = &p.working_directory_text {
-        facts.push(("Folder", named(wd)));
-    }
-    for (label, l) in [
-        ("Parent", &p.parent),
-        ("Session led by", &p.session_leader),
-        ("Group led by", &p.process_group_leader),
-    ] {
-        if let Some(l) = l {
-            let signed = l
-                .signed_by_text
-                .as_deref()
-                .map_or("signer not known".to_string(), |s| {
-                    format!("signed by {}", named(s))
-                });
-            let said = format!("{}, pid {}, {signed}", named(&l.executable_text), l.pid);
-            facts.push((label, said));
-        }
-    }
-}
-
-/// A finding's evidence as `immunity finding <id>` gives it, from the same message: what it rests
-/// on by its kind as facts, and as voices the rule's authors, the responder's verdicts with
-/// their reasons quoted, and the person's answer with who gave it and why. Every value from the
-/// Mac is escaped and set apart. True when it sets out every word of what the finding's source
-/// said (`Finding.value_text`, `sets_out`).
-fn evidence(
-    f: &v1::Finding,
-    facts: &mut Vec<(&str, String)>,
-    voices: &mut Vec<Voice>,
-    now: i64,
-) -> bool {
-    use v1::evidence::Body;
-    let mut set_out = false;
-    let word = |s: &str| format!("<span class=\"w\">{}</span>", esc(s));
-    match f.evidence.as_ref().and_then(|e| e.body.as_ref()) {
-        Some(Body::PlaceChanged(p)) => {
-            facts.push((
-                "What happened",
-                word(crate::finding_text::change_said(p.change)),
-            ));
-            if let Some(at) = p.read_as_before_at {
-                let (before, after) = crate::finding_text::READ_AS_BEFORE;
-                let said = format!("{} {} {}", word(before), view::when(at, now), word(after));
-                facts.push(("Read back", said));
-            }
-            if let Some(proxy) = &p.proxy {
-                let said = crate::finding_text::proxy_said(proxy).into_iter();
-                facts.extend(said.map(|(label, value)| (label, value.html())));
-            }
-            if let Some(at) = crate::finding_text::became_executable(f) {
-                let said = word(crate::finding_text::NOW_EXECUTABLE);
-                facts.push(("Executable", format!("{said} {}", view::when(at, now))));
-            }
-            if p.presence_only == Some(true) {
-                facts.push((
-                    "Watched",
-                    word(&format!(
-                        "only for presence: {}",
-                        crate::watched::PRESENCE_ONLY
-                    )),
-                ));
-            }
-            if p.attributes_only == Some(true) {
-                facts.push((
-                    "Watched",
-                    word(&format!(
-                        "by attributes alone: {}",
-                        crate::watched::ATTRIBUTES_ONLY
-                    )),
-                ));
-            }
-            if p.change == v1::Change::NotRead as i32 {
-                facts.push((
-                    "Why",
-                    crate::finding_text::unread(f)
-                        .map_or(word("the store gives no reason"), said_data),
-                ));
-            }
-            let runs = p.runs.iter().map(|t| ("Runs", t));
-            for (label, t) in runs.chain(p.started_by.iter().map(|t| ("Run by", t))) {
-                let said = word(crate::finding_text::tie_said(t.state));
-                let when = view::when(t.recorded_at, now);
-                facts.push((label, format!("{} {said} {when}", named(&t.path_text))));
-                if let Some(signer) = &t.signed_by_text {
-                    facts.push(("Signer", said_data(signer)));
-                }
-            }
-            if let Some(b) = crate::finding_text::signer_entry(f) {
-                let (until, from) = crate::finding_text::SIGNER_SAID;
-                let when = view::when(b.recorded_at, now);
-                for (label, said, value) in [
-                    ("Signer before", until, &b.old_value_text),
-                    ("Signer after", from, &b.new_value_text),
-                ] {
-                    if let Some(value) = value {
-                        let value = said_data(value);
-                        facts.push((label, format!("{value} {} {when}", word(said))));
-                    }
-                }
-            }
-            for b in f.rests_on.iter().filter(|b| b.entry == "place_first_read") {
-                if let Some(place) = &b.subject_text {
-                    facts.push(("First read", named(place)));
-                }
-            }
-        }
-        Some(Body::ChangedInPlace(p)) => {
-            match (&p.became_text, &p.files) {
-                (Some(value), _) => facts.push(("It became", named(value))),
-                // The files that changed, as the text names them; where a folder changed whole,
-                // its path is from the Mac and its number of files is Immunity Core's.
-                (None, Some(files)) => {
-                    let (counts, entries) = crate::finding_text::files_said(files);
-                    facts.push(("Files", word(&counts)));
-                    for (label, x) in entries {
-                        let shown = match x.folder {
-                            true => {
-                                let n = i64::try_from(x.files).unwrap_or(i64::MAX);
-                                let n = word(&format!("({})", counted(n, "file", "files")));
-                                format!("{} {n}", named(&format!("{}/", x.path_text)))
-                            }
-                            false => named(&x.path_text),
-                        };
-                        facts.push((label, shown));
-                    }
-                }
-                (None, None) => {
-                    if let Some(b) = f.rests_on.iter().rev().find(|b| {
-                        b.entry == "changed" && b.predicate.as_deref() == Some("has_digest")
-                    }) {
-                        facts.push((
-                            "Digest before",
-                            (b.old_value_text.as_deref()).map_or(word("not known"), named),
-                        ));
-                        facts.push((
-                            "Digest after",
-                            (b.new_value_text.as_deref()).map_or(word("not known"), named),
-                        ));
-                    }
-                }
-            }
-        }
-        Some(Body::IndicatorMatched(p)) => {
-            if let Some(value) = &p.indicators_text {
-                facts.push(("Matched", named(value)));
-            }
-            if let Some(port) = p.port {
-                facts.push(("Port", number(port)));
-            }
-            if let Some(transport) = &p.transport {
-                facts.push(("Transport", word(transport)));
-            }
-            if let Some(p) = &p.process {
-                process_facts(p, facts, now);
-            }
-        }
-        Some(Body::DetachedProcess(p)) => process_facts(p, facts, now),
-        Some(Body::VulnerablePackage(p)) => {
-            for new in crate::finding_text::new_since_answer(f, p) {
-                facts.push(("New since you answered", named(new)));
-            }
-            if let Some(why) = p.no_longer_found {
-                let said = crate::finding_text::no_longer_found_said(why);
-                let as_then = crate::finding_text::as_then(p);
-                facts.push(("No longer found", word(&format!("{said}{as_then}"))));
-                if let Some(at) = p.no_longer_found_at {
-                    facts.push(("Since", view::when(at, now)));
-                }
-            }
-            if let Some(name) = &p.package_text {
-                facts.push(("Package", named(name)));
-            }
-            for r in &p.releases {
-                facts.push(("Version", named(&r.version_text)));
-                facts.push(("Declared at", named(&r.at_text)));
-            }
-            set_out = sets_out(f, p);
-            // Each record's words under its source and its id, so two records keep theirs apart.
-            for r in &p.records {
-                facts.push(("Record", named(&r.id_text)));
-                // Each release with its own first fix, as `immunity finding <id>` says it. Every
-                // fix the record names only where no release's first fix is known, and never as
-                // the fix of a release, since one of them may be below it.
-                if r.release_fixes.is_empty() && !r.fixed_text.is_empty() {
-                    let fixed = super::names(&r.fixed_text);
-                    facts.push((
-                        "Fixes named",
-                        format!("<span class=\"mono\">{fixed}</span>"),
-                    ));
-                }
-                for fix in &r.release_fixes {
-                    let said = crate::finding_text::release_fix_said(fix, named);
-                    facts.push(("Fix", said));
-                }
-                voices.push(Voice {
-                    name: format!("{} · {}", esc(&r.source), Name::given(&r.id_text).html()),
-                    said: r.summary_text.as_deref().map_or(String::new(), said_data),
-                    detail: String::new(),
-                    quote: None,
-                });
-            }
-        }
-        Some(Body::PublishedRuleMatched(p)) => {
-            let empty_rule = Default::default();
-            let rule = p.rule.as_ref().unwrap_or(&empty_rule);
-            if let Some(n) = p.matches {
-                facts.push(("Matched", word(&counted(n as i64, "time", "times"))));
-            }
-            for (i, e) in p.events.iter().enumerate() {
-                // Beside the latest, the first is the event that raised the finding: for a
-                // sequence rule, the last event of the sequence that raised it.
-                if i == 0 && p.events.len() > crate::events::EVIDENCE {
-                    let raised = match rule.steps {
-                        0 => "the event below",
-                        _ => "the event below, the last of the sequence that raised it",
-                    };
-                    facts.push(("Raised by", raised.to_string()));
-                }
-                facts.extend(event_facts(e, now));
-            }
-            voices.push(Voice {
-                name: format!("Published rule · {}", esc(&rule.set)),
-                said: Name::given(&rule.title_text).html(),
-                detail: if rule.level == v1::Level::NotStated as i32 {
-                    String::new()
-                } else {
-                    format!(
-                        "its authors rate it {}",
-                        esc(&crate::text::word::<v1::Level>(rule.level))
-                    )
-                },
-                quote: None,
-            });
-        }
-        Some(Body::AccountChanged(a)) => {
-            facts.push(("Entry", named(&a.entry_text)));
-            if !a.lists.is_empty() {
-                facts.push(("Administrators' lists", word(&a.lists.join(", "))));
-            }
-        }
-        Some(Body::VerdictGiven(v)) => {
-            facts.push((
-                "About the rule",
-                format!("<span class=\"mono\">{}</span>", Name::of(&v.rule).html()),
-            ));
-            for e in &v.events {
-                facts.extend(event_facts(e, now));
-            }
-        }
-        None => {}
-    }
+/// What the responder and the person said of a finding, as voices: each verdict with its reason
+/// quoted, and the person's answer, and the one before, with who gave it and why.
+fn answered(f: &v1::Finding, facts: &mut Vec<Fact>, voices: &mut Vec<Voice>, now: i64) {
     if let Some(v) = &f.verdicts {
         let empty_verdict = v1::Verdict::default();
         for listed in &v.listed {
@@ -1136,7 +849,7 @@ fn evidence(
     // The earlier occurrence by its id, answered or not; the person's answer, then its answer.
     let earlier = (f.earlier.as_ref()).and_then(|e| Some((e.answer.as_ref(), e.finding.as_ref()?)));
     if let Some((_, r)) = earlier {
-        facts.push(("Earlier", esc(&r.id)));
+        facts.push(("Earlier", vec![esc(&r.id)]));
     }
     let then = earlier.and_then(|(a, r)| Some((a?, r)));
     let answers = f.answer.as_ref().map(|a| (a, None));
@@ -1163,32 +876,6 @@ fn evidence(
             quote: a.reason_text.clone(),
         });
     }
-    set_out
-}
-
-/// Whether a vulnerable package's evidence sets out every word of its finding's value: only when
-/// the value is what the evidence's package, releases and records make of it, by the one writer
-/// of it (`vulnerabilities::package_value`), each part drawn as a fact or a voice named by its
-/// record. A value they do not make, such as one kept from when the package was found, stays. The
-/// contract escapes each character on its own (`contract::escape`), so the value as given is what
-/// the parts as given make.
-fn sets_out(f: &v1::Finding, p: &v1::VulnerablePackage) -> bool {
-    use crate::vulnerabilities::{RecordSaid, package_value};
-    let (Some(package), Some(value)) = (&p.package_text, &f.value_text) else {
-        return false;
-    };
-    let records: Vec<RecordSaid> = (p.records.iter())
-        .map(|r| RecordSaid {
-            id: &r.id_text,
-            source: &r.source,
-            summary: r.summary_text.as_deref(),
-            fixed: &r.fixed_text,
-        })
-        .collect();
-    let releases: std::collections::BTreeSet<&str> =
-        p.releases.iter().map(|r| r.version_text.as_str()).collect();
-    let releases: Vec<&str> = releases.into_iter().collect();
-    *value == package_value(package, &releases, &records)
 }
 
 #[cfg(test)]

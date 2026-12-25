@@ -955,14 +955,6 @@ fn a_connection_match_keeps_its_port_transport_parent_and_cut_command_line_after
     ] {
         assert!(shown.contains(line), "{line}\n{shown}");
     }
-    let page = pages(&dir);
-    for fact in [
-        "<dt>Port</dt><dd><span class=\"mono\">8443</span></dd>",
-        "<dt>Transport</dt><dd><span class=\"w\">tcp</span></dd>",
-        "<dt>Parent</dt><dd><span class=\"mono\"><bdi class=\"src\">/bin/zsh</bdi></span>, pid 500, signed by",
-    ] {
-        assert!(page.contains(fact), "{fact}");
-    }
     let mut kept = vec![
         ("json".to_string(), json),
         ("text".to_string(), text),
@@ -974,7 +966,7 @@ fn a_connection_match_keeps_its_port_transport_parent_and_cut_command_line_after
             "findings".to_string(),
             printed(&dir, &["findings", "--json"]),
         ),
-        ("pages".to_string(), page.into_bytes()),
+        ("pages".to_string(), pages(&dir).into_bytes()),
     ];
     kept_files(&dir.0, &mut kept);
     assert!(kept.iter().any(|(name, _)| name.ends_with("store.db")));

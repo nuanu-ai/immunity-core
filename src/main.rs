@@ -36,6 +36,7 @@ mod fault;
 mod figures;
 mod file_url;
 mod finding_answer;
+mod finding_evidence;
 mod finding_text;
 mod findings;
 mod fsevents;

@@ -1,5 +1,4 @@
 use super::*;
-use crate::figures;
 
 #[test]
 fn a_row_prints_names_and_what_a_source_said_as_text_cut_and_its_command_escaped_beside_the_copy_button()
@@ -49,7 +48,7 @@ fn a_row_prints_names_and_what_a_source_said_as_text_cut_and_its_command_escaped
         "{out}"
     );
     assert!(
-        out.contains("<span class=\"said\"><bdi class=\"src\">&lt;script&gt;said&lt;/script&gt; --password=\\cut{"),
+        out.contains("<span class=\"mono\"><bdi class=\"src\">&lt;script&gt;said&lt;/script&gt; --password=\\cut{"),
         "{out}"
     );
     let line = &out[out.find("<div class=\"fxb\">").unwrap()..];
@@ -184,349 +183,9 @@ fn a_row_with_an_open_finding_of_the_responder_in_it_never_says_answered() {
     );
 }
 
-#[test]
-fn a_package_no_longer_found_says_why_first_and_its_kept_names_stay_escaped() {
-    let f = v1::Finding {
-        evidence: Some(v1::Evidence {
-            body: Some(v1::evidence::Body::VulnerablePackage(
-                v1::VulnerablePackage {
-                    package_text: Some("<b>left-pad".to_string()),
-                    no_longer_found: Some(v1::NoLongerFound::ProjectGone as i32),
-                    no_longer_found_at: Some(1_800_000_000 - 3600),
-                    ..Default::default()
-                },
-            )),
-        }),
-        ..Default::default()
-    };
-    let (mut facts, mut voices) = (Vec::new(), Vec::new());
-    evidence(&f, &mut facts, &mut voices, 1_800_000_000);
-    let names: Vec<&str> = facts.iter().map(|(k, _)| *k).collect();
-    assert_eq!(names, ["No longer found", "Since", "Package"]);
-    assert!(
-        facts[0]
-            .1
-            .contains("the project is no longer on this Mac; what follows")
-    );
-    assert!(facts[2].1.contains("&lt;b&gt;left-pad") && !facts[2].1.contains("<b>"));
-}
-
-#[test]
-fn a_finding_with_two_signer_entries_says_the_latest_entry_s_two_values_with_its_time_and_nothing_of_the_first()
- {
-    let (now, first, latest) = (1_800_000_000, 1_800_000_000 - 7200, 1_800_000_000 - 3600);
-    let signed = |at: i64, old: &str, new: &str| v1::JournalEntry {
-        recorded_at: at,
-        entry: "changed".to_string(),
-        predicate: Some("signed_by".to_string()),
-        old_value_text: Some(old.to_string()),
-        new_value_text: Some(new.to_string()),
-        ..Default::default()
-    };
-    let f = v1::Finding {
-        answered_at: now,
-        evidence: Some(v1::Evidence {
-            body: Some(v1::evidence::Body::PlaceChanged(v1::PlaceChanged {
-                change: v1::Change::Changed as i32,
-                ..Default::default()
-            })),
-        }),
-        rests_on: vec![
-            signed(first, "apple", "first signer"),
-            // The mark the core made where it cut a secret stays its own.
-            signed(
-                latest,
-                "second before",
-                "second after \\cut{gitleaks:github-pat 40}",
-            ),
-        ],
-        ..Default::default()
-    };
-    let text = crate::finding_text::finding(&f, &crate::screen::Screen::pipe());
-    for line in [
-        format!(
-            "    Signer       until the reading of {}: \"second before\"\n",
-            figures::utc(latest)
-        ),
-        format!(
-            "                 from the reading of {}: \"second after \\cut{{gitleaks:github-pat 40}}\"\n",
-            figures::utc(latest)
-        ),
-    ] {
-        assert!(text.contains(&line), "{line}\n{text}");
-    }
-    let (mut facts, mut voices) = (Vec::new(), Vec::new());
-    evidence(&f, &mut facts, &mut voices, now);
-    let signers: Vec<(&str, String)> = (facts.iter())
-        .filter(|(k, _)| k.starts_with("Signer"))
-        .map(|(k, v)| (*k, v.clone()))
-        .collect();
-    let at = view::when(latest, now);
-    assert_eq!(
-        signers,
-        [
-            (
-                "Signer before",
-                format!(
-                    "<span class=\"mono\"><bdi class=\"src\">second before</bdi></span> <span class=\"w\">until the reading of</span> {at}"
-                )
-            ),
-            (
-                "Signer after",
-                format!(
-                    "<span class=\"mono\"><bdi class=\"src\">second after \\cut{{gitleaks:github-pat 40}}</bdi></span> <span class=\"w\">from the reading of</span> {at}"
-                )
-            ),
-        ]
-    );
-    for page_or_text in [text, format!("{signers:?}")] {
-        assert!(!page_or_text.contains("first signer") && !page_or_text.contains("apple"));
-        assert!(!page_or_text.contains(&figures::utc(first)));
-    }
-}
-
-#[test]
-fn a_published_rule_s_event_that_raised_its_finding_is_named_so_only_beside_the_latest() {
-    // The message holds the event that raised the finding first only when it holds more
-    // than the latest: then, and only then, the page says which it is.
-    let raised = |n: usize| {
-        let start = v1::Event {
-            body: Some(v1::event::Body::ProgramStart(v1::ProgramStart::default())),
-        };
-        let f = v1::Finding {
-            evidence: Some(v1::Evidence {
-                body: Some(v1::evidence::Body::PublishedRuleMatched(
-                    v1::PublishedRuleMatched {
-                        events: vec![start; n],
-                        ..Default::default()
-                    },
-                )),
-            }),
-            ..Default::default()
-        };
-        (facts_of(&f).iter().enumerate())
-            .filter(|(_, (k, _))| *k == "Raised by")
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(raised(crate::events::EVIDENCE), Vec::<usize>::new());
-    assert_eq!(raised(crate::events::EVIDENCE + 1), [0]);
-}
-
-#[test]
-fn a_finding_of_a_sequence_says_on_the_page_it_rests_on_a_sequence_and_never_on_one_event() {
-    // The page's events of a sequence rule's finding are the last of each completion kept:
-    // the one beside the latest is named as the last event of the sequence that raised it.
-    let said = |steps: u32| {
-        let start = v1::Event {
-            body: Some(v1::event::Body::ProgramStart(v1::ProgramStart::default())),
-        };
-        let f = with_evidence(
-            v1::evidence::Body::PublishedRuleMatched(v1::PublishedRuleMatched {
-                rule: Some(v1::Rule {
-                    steps,
-                    ..Default::default()
-                }),
-                events: vec![start; crate::events::EVIDENCE + 1],
-                ..Default::default()
-            }),
-            Vec::new(),
-        );
-        facts_under(&f, "Raised by")
-    };
-    assert_eq!(said(0), ["the event below"]);
-    assert_eq!(
-        said(2),
-        ["the event below, the last of the sequence that raised it"]
-    );
-}
-
-/// The facts the evidence of `f` gives its opened row.
-fn facts_of(f: &v1::Finding) -> Vec<(&'static str, String)> {
-    let (mut facts, mut voices) = (Vec::new(), Vec::new());
-    evidence(f, &mut facts, &mut voices, 0);
-    facts
-}
-
-/// The values of the facts of `f` under `term`.
-fn facts_under(f: &v1::Finding, term: &str) -> Vec<String> {
-    (facts_of(f).into_iter())
-        .filter(|(k, _)| *k == term)
-        .map(|(_, v)| v)
-        .collect()
-}
-
-/// A finding whose evidence is `body`, resting on `rests_on`.
-fn with_evidence(body: v1::evidence::Body, rests_on: Vec<v1::JournalEntry>) -> v1::Finding {
-    v1::Finding {
-        evidence: Some(v1::Evidence { body: Some(body) }),
-        rests_on,
-        ..Default::default()
-    }
-}
-
-/// A journal entry of the reading `run`: `entry` about `predicate`, from `old` to `new`.
-fn entry(run: &str, entry: &str, predicate: &str, old: &str, new: &str) -> v1::JournalEntry {
-    v1::JournalEntry {
-        run_id: run.to_string(),
-        entry: entry.to_string(),
-        predicate: Some(predicate.to_string()),
-        old_value_text: Some(old.to_string()),
-        new_value_text: Some(new.to_string()),
-        ..Default::default()
-    }
-}
-
-#[test]
-fn a_place_not_read_says_why_by_the_latest_reading_s_own_entry() {
-    // Why a place could not be read is what the latest reading wrote of it, never what an
-    // earlier one wrote, nor another entry of the latest.
-    let place = v1::evidence::Body::PlaceChanged(v1::PlaceChanged {
-        change: v1::Change::NotRead as i32,
-        ..Default::default()
-    });
-    let f = with_evidence(
-        place,
-        vec![
-            entry("run-1", "not_read", "has_content", "", "an earlier reason"),
-            entry("run-2", "not_read", "has_content", "", "the latest reason"),
-            entry("run-2", "changed", "has_content", "", "a change"),
-        ],
-    );
-    assert_eq!(facts_under(&f, "Why"), [said_data("the latest reason")]);
-}
-
-#[test]
-fn a_digest_that_changed_is_read_from_the_latest_change_of_the_digest() {
-    // Of the entries a change in place rests on, only a change of its digest gives the
-    // digests before and after: not a change of its signer, nor another entry of the digest.
-    let changed = v1::evidence::Body::ChangedInPlace(v1::ChangedInPlace::default());
-    let f = with_evidence(
-        changed,
-        vec![
-            entry("run-1", "changed", "has_digest", "aa11", "bb22"),
-            entry("run-1", "changed", "signed_by", "signer one", "signer two"),
-            entry("run-1", "not_read", "has_digest", "cc33", "dd44"),
-        ],
-    );
-    assert_eq!(facts_under(&f, "Digest before"), [named("aa11")]);
-    assert_eq!(facts_under(&f, "Digest after"), [named("bb22")]);
-}
-
-#[test]
-fn a_record_gives_each_release_its_own_first_fix_and_the_fixes_it_names_only_when_none_is_known() {
-    let package = |fixed: &[&str], own: &[(&str, Option<&str>)]| {
-        let body = v1::evidence::Body::VulnerablePackage(v1::VulnerablePackage {
-            records: vec![v1::PackageRecord {
-                id_text: "GHSA-a".to_string(),
-                fixed_text: fixed.iter().map(|s| s.to_string()).collect(),
-                release_fixes: (own.iter())
-                    .map(|(v, fix)| v1::ReleaseFix {
-                        version_text: v.to_string(),
-                        first_fixed_text: fix.map(str::to_string),
-                    })
-                    .collect(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        });
-        let f = with_evidence(body, Vec::new());
-        (facts_under(&f, "Fix"), facts_under(&f, "Fixes named"))
-    };
-    let none = Vec::<String>::new();
-    // The record names no fix and no release's first fix is known: nothing of a fix.
-    assert_eq!(package(&[], &[]), (none.clone(), none.clone()));
-    // No release's first fix known, as in evidence kept by a core before 1.60.0: every fix the
-    // record names, and never as the fix of the release.
-    let all = format!(
-        "<span class=\"mono\">{}</span>",
-        super::super::names(&s(&["1.0.0", "2.0.1"]))
-    );
-    assert_eq!(package(&["1.0.0", "2.0.1"], &[]), (none.clone(), vec![all]));
-    // One fact a release, in the order the evidence gives them, in the words of the text.
-    assert_eq!(
-        package(&["1.0.0"], &[("0.5.0", Some("1.0.0")), ("2.1.0", None)]),
-        (
-            vec![
-                format!("{} for {}", named("1.0.0"), named("0.5.0")),
-                format!("no fix named above {}", named("2.1.0")),
-            ],
-            none
-        )
-    );
-}
-
-#[test]
-fn what_is_new_since_an_answer_is_the_first_fact_of_a_package() {
-    let body = v1::evidence::Body::VulnerablePackage(v1::VulnerablePackage {
-        package_text: Some("lantern".to_string()),
-        new_since_answer_text: s(&["CVE-2099-0002"]),
-        ..Default::default()
-    });
-    let facts = facts_of(&with_evidence(body, Vec::new()));
-    let at = |name: &str| facts.iter().position(|(_, v)| *v == named(name)).unwrap();
-    assert!(at("CVE-2099-0002") < at("lantern"), "{facts:?}");
-}
-
-#[test]
-fn a_lower_release_the_record_names_is_never_shown_as_the_fix_of_a_higher_one() {
-    // The record names 6.0.7 and 7.1.0; the project declares 7.0.6, whose first fix is 7.1.0.
-    let body = v1::evidence::Body::VulnerablePackage(v1::VulnerablePackage {
-        package_text: Some("lantern".to_string()),
-        releases: vec![v1::PackageRelease {
-            version_text: "7.0.6".to_string(),
-            ..Default::default()
-        }],
-        records: vec![v1::PackageRecord {
-            id_text: "GHSA-a".to_string(),
-            fixed_text: s(&["6.0.7", "7.1.0"]),
-            release_fixes: vec![v1::ReleaseFix {
-                version_text: "7.0.6".to_string(),
-                first_fixed_text: Some("7.1.0".to_string()),
-            }],
-            ..Default::default()
-        }],
-        ..Default::default()
-    });
-    let facts = facts_of(&with_evidence(body, Vec::new()));
-    assert!(facts.iter().all(|(_, v)| !v.contains("6.0.7")), "{facts:?}");
-    let fixed: Vec<&String> = (facts.iter())
-        .filter(|(k, _)| *k == "Fix")
-        .map(|(_, v)| v)
-        .collect();
-    assert_eq!(
-        fixed,
-        [&format!("{} for {}", named("7.1.0"), named("7.0.6"))]
-    );
-}
-
 /// Names as owned strings.
 fn s(all: &[&str]) -> Vec<String> {
     all.iter().map(|n| n.to_string()).collect()
-}
-
-#[test]
-fn a_release_is_said_declared_at_only_where_its_row_does_not_say_it_already() {
-    // A release declared where the finding is, is said once, as where it is; one declared
-    // elsewhere is said under its own term.
-    let (cart, shop) = (
-        "~/dev/cart/package-lock.json",
-        "~/dev/shop/package-lock.json",
-    );
-    let release = |at: &str| v1::PackageRelease {
-        version_text: "1.0.0".to_string(),
-        at_text: at.to_string(),
-    };
-    let body = v1::evidence::Body::VulnerablePackage(v1::VulnerablePackage {
-        package_text: Some("left-pad".to_string()),
-        releases: vec![release(cart), release(shop)],
-        ..Default::default()
-    });
-    let wholes = vec![("f1".to_string(), with_evidence(body, Vec::new()))];
-    let page = drawn_with(vec![package("f1", "dev/cart")], wholes);
-    assert_eq!(page.matches("<dt>Declared at</dt>").count(), 1, "{page}");
-    let shop = format!("<dt>Declared at</dt><dd>{}</dd>", named(shop));
-    assert!(page.contains(&shop), "{page}");
 }
 
 /// An open finding of a malicious package in a project, as the list gives it.
@@ -583,69 +242,6 @@ fn rows(page: &str) -> Vec<Vec<String>> {
                 .collect()
         })
         .collect()
-}
-
-/// Two records keep their words apart: each record's summary is under its source and its id.
-/// What a source said is said once: a vulnerable package's value is not drawn beside the
-/// evidence only when every word of it stands there, the package, the release and each record
-/// with its source, summary and fixes, one without a summary too; a value that names what the
-/// evidence does not, such as a record it no longer holds, or with no record at all, stays.
-#[test]
-fn two_records_keep_their_words_apart_and_what_a_source_said_is_drawn_once() {
-    let (a, b) = ("an invented flaw", "GitHub Advisory Database");
-    let value = format!("left-pad 1.0.0; GHSA-a from {b}: {a} (fixed in 1.0.1); GHSA-b from {b}");
-    let whole = |records: &[v1::PackageRecord]| v1::Finding {
-        value_text: Some(value.clone()),
-        evidence: Some(v1::Evidence {
-            body: Some(v1::evidence::Body::VulnerablePackage(
-                v1::VulnerablePackage {
-                    package_text: Some("left-pad".to_string()),
-                    releases: vec![v1::PackageRelease {
-                        version_text: "1.0.0".to_string(),
-                        ..Default::default()
-                    }],
-                    records: records.to_vec(),
-                    ..Default::default()
-                },
-            )),
-        }),
-        ..Default::default()
-    };
-    let record = |id: &str, summary: Option<&str>, fixed: &[&str]| v1::PackageRecord {
-        id_text: id.to_string(),
-        source: b.to_string(),
-        summary_text: summary.map(str::to_string),
-        fixed_text: fixed.iter().map(|s| s.to_string()).collect(),
-        ..Default::default()
-    };
-    let (first, second) = (
-        record("GHSA-a", Some(a), &["1.0.1"]),
-        record("GHSA-b", None, &[]),
-    );
-    for (records, beside) in [
-        (vec![first.clone(), second.clone()], false),
-        (vec![first.clone()], true),
-        (vec![], true),
-    ] {
-        let all = vec![package("f1", "dev/cart"), package("f2", "dev/shop")];
-        let wholes = vec![
-            ("f1".to_string(), whole(&records)),
-            ("f2".to_string(), whole(&records)),
-        ];
-        let page = drawn_with(all, wholes);
-        assert_eq!(page.contains("<dt>Source said</dt>"), beside, "{page}");
-        for r in &records {
-            let heading = format!(
-                "<div class=\"vn\">{b} · {}</div><div class=\"vs\">{}</div>",
-                Name::given(&r.id_text).html(),
-                r.summary_text.as_deref().map_or(String::new(), said_data)
-            );
-            assert_eq!(page.matches(&heading).count(), 1, "{heading}: {page}");
-        }
-        if !beside {
-            assert_eq!(page.matches(a).count(), 1, "{page}");
-        }
-    }
 }
 
 #[test]
@@ -1210,105 +806,74 @@ fn a_row_of_a_gone_project_shows_a_deleted_tag_with_its_label_and_keeps_counts_u
 }
 
 #[test]
-fn an_item_set_to_start_by_itself_is_drawn_with_its_path_and_the_app_that_added_it_escaped() {
-    let process = |path: &str| {
-        Some(v1::Process {
-            executable_text: path.into(),
-            ..Default::default()
-        })
-    };
+fn an_event_is_drawn_under_a_head_of_its_own_and_every_name_in_it_stays_text() {
+    // The names an event gives may have been chosen by whoever made it: each is escaped, stands in
+    // an element of its own, and none can pass for the core's words around it.
+    let odd = "/tmp/<b>\u{202e}";
     let event = v1::Event {
-        body: Some(v1::event::Body::FileEvent(v1::FileEvent {
-            action: v1::FileAction::BtmLaunchItemAdd as i32,
-            path_text: "/Applications/Invented<b>.app".into(),
-            instigator: process("/invented/daemon"),
-            launch_item: Some(v1::LaunchItem {
-                r#type: v1::LaunchItemType::App as i32,
-                instigator: process("/invented/service"),
-                app: process("/invented/app<b>"),
+        body: Some(v1::event::Body::ProgramStart(v1::ProgramStart {
+            process: Some(v1::Process {
+                executable_text: odd.to_string(),
+                signing_id_text: Some(odd.to_string()),
                 ..Default::default()
             }),
+            args_text: s(&["<i>", odd]),
+            script_text: Some(odd.to_string()),
             ..Default::default()
         })),
     };
-    let facts = super::event_facts(&event, 1_791_000_060);
-    let drawn = |text: &str| facts.iter().any(|(_, v)| v.contains(text));
-    assert!(drawn("/Applications/Invented&lt;b&gt;.app"), "{facts:?}");
-    assert!(drawn("/invented/app&lt;b&gt;"), "{facts:?}");
-    assert!(!drawn("/invented/daemon"), "{facts:?}");
-    assert!(!drawn("/invented/service"), "{facts:?}");
+    let (mut facts, mut events) = (Vec::new(), String::new());
+    for b in blocks::events(&[event]) {
+        draw(&b, &mut facts, &mut events, 0);
+    }
+    assert!(facts.is_empty(), "{facts:?}");
+    assert!(events.starts_with("<p class=\"ev\">"), "{events}");
+    for raw in ["<b>", "<i>", "\u{202e}"] {
+        assert!(!events.contains(raw), "{raw}: {events}");
+    }
+    let name = named(odd);
+    assert_eq!(
+        events.matches(&format!("<dd>{name}</dd>")).count(),
+        3,
+        "{events}"
+    );
 }
 
 #[test]
-fn rare_file_event_actions_draw_their_own_words_and_escaped_attribute() {
-    let now = 1_791_000_060;
-    let del_ev = v1::Event {
-        body: Some(v1::event::Body::FileEvent(v1::FileEvent {
-            happened_at: Some(now - 60),
-            happened_nanos: Some(0),
-            action: v1::FileAction::Deleteextattr as i32,
-            path_text: "/Users/example/Downloads/tool.dmg".into(),
-            source_text: None,
-            attribute_text: Some("com.apple.quarantine<b>".into()),
-            instigator: Some(v1::Process {
-                executable_text: "/usr/bin/xattr".into(),
-                ..Default::default()
-            }),
-            ..Default::default()
-        })),
+fn a_line_of_a_row_of_several_says_its_project_only_once_it_is_gone_and_a_record_keeps_its_words() {
+    // Two projects with one package: where each finding is names its project already. A record's
+    // summary stays under its record, also when the other finding's record says the same words.
+    let whole = |project: &str, record: &str| v1::Finding {
+        project_text: Some(format!("checkout:machine:mac/dev/{project}")),
+        evidence: Some(v1::Evidence {
+            body: Some(v1::evidence::Body::VulnerablePackage(
+                v1::VulnerablePackage {
+                    package_text: Some("left-pad".to_string()),
+                    records: vec![v1::PackageRecord {
+                        id_text: record.to_string(),
+                        summary_text: Some("invented words".to_string()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )),
+        }),
+        ..Default::default()
     };
-    let facts = super::event_facts(&del_ev, now);
-    assert!(
-        facts
-            .iter()
-            .any(|(k, v)| *k == "Done" && v == "extended attribute removed"),
-        "{facts:?}"
-    );
-    assert!(
-        facts
-            .iter()
-            .any(|(k, v)| *k == "Attribute" && v.contains("com.apple.quarantine&lt;b&gt;")),
-        "{facts:?}"
-    );
-
-    let gk_ev = v1::Event {
-        body: Some(v1::event::Body::FileEvent(v1::FileEvent {
-            happened_at: Some(now - 60),
-            happened_nanos: Some(0),
-            action: v1::FileAction::GatekeeperUserOverride as i32,
-            path_text: "/Applications/Invented.app".into(),
-            source_text: None,
-            attribute_text: None,
-            instigator: Some(v1::Process {
-                executable_text: "/usr/sbin/spctl".into(),
-                ..Default::default()
-            }),
-            ..Default::default()
-        })),
-    };
-    let facts = super::event_facts(&gk_ev, now);
-    assert!(
-        facts
-            .iter()
-            .any(|(k, v)| *k == "Done" && v == "Gatekeeper override"),
-        "{facts:?}"
-    );
-    assert!(!facts.iter().any(|(k, _)| *k == "Attribute"), "{facts:?}");
-}
-
-#[test]
-fn a_sign_in_over_ssh_is_drawn_with_the_account_and_the_address_escaped() {
-    let event = v1::Event {
-        body: Some(v1::event::Body::SshSignIn(v1::SshSignIn {
-            account_text: Some("invented<b>".into()),
-            source_address_text: Some("192.0.2.10".into()),
-            ..Default::default()
-        })),
-    };
-    let facts = super::event_facts(&event, 1_791_000_060);
-    let drawn = |text: &str| facts.iter().any(|(_, v)| v.contains(text));
-    assert!(
-        drawn("invented&lt;b&gt;") && drawn("192.0.2.10"),
-        "{facts:?}"
-    );
+    let (here, mut gone) = (package("a", "dev/one"), package("b", "dev/two"));
+    let mut deleted = whole("two", "MAL-b");
+    gone.no_longer_found = Some(v1::NoLongerFound::ProjectGone as i32);
+    deleted.no_longer_found = gone.no_longer_found;
+    let wholes = vec![
+        ("a".to_string(), whole("one", "MAL-a")),
+        ("b".to_string(), deleted),
+    ];
+    let page = drawn_with(vec![here, gone], wholes);
+    let lines: Vec<&str> = page.split("<li").skip(1).collect();
+    assert_eq!(lines.len(), 2, "{page}");
+    for (line, (project, record)) in lines.iter().zip([(0, "MAL-a"), (1, "MAL-b")]) {
+        assert_eq!(line.matches("<dt>Project</dt>").count(), project, "{line}");
+        assert!(line.contains(record), "{line}");
+        assert!(line.contains("invented words"), "{line}");
+    }
 }
