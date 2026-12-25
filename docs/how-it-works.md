@@ -173,12 +173,12 @@ Findings have four states (`open`, `expected`, `seen`, `cleared`):
 Findings stay open until answered via `immunity finding <id>`:
 
 - `expected --reason <text>` hides a finding, and later matches of its rule about the same thing and no other, for 30 days (or `--days` 1 to 3650) and reopens it on expiry if a later occurrence was written after the answer (by write order, never timestamps). It is refused with `thing_not_known` for a published rule's finding whose program or folder is not known.
-- `seen` closes it; a later detection opens a new finding.
+- `seen` closes it; a later detection opens a new finding. For a package a project depends on, `seen` is about what the finding named: another exploited CVE or another malicious release of it opens a new one.
 - `reopen` withdraws an answer.
 
 `--with <id>` answers multiple findings atomically, keeping an ordinary answer on each. `seen` and `reopen` accept any findings; `expected` accepts only a core/`verdict.suspicious` pair or one `watched.git-hook` group changed in the same check.
 
-`--journal-seq <n>` works like HTTP `If-Match`: it refuses with `changed_since_read` if a match, reading, verdict, answer or state change joined any target finding (or its paired `verdict.suspicious` finding) after that sequence (own-rule matches do not refuse `expected`). `--journal-seq` is required on `seen` and `expected` with `--with`, `--via agent` or `--via app`.
+`--journal-seq <n>` works like HTTP `If-Match`: it refuses with `changed_since_read` if a match, reading, verdict, answer or state change joined any target finding (or its paired `verdict.suspicious` finding) after that sequence (own-rule matches do not refuse `expected`, and a reading of the vulnerability data or of CISA's list that changed nothing a package's finding was found for refuses nothing). `--journal-seq` is required on `seen` and `expected` with `--with`, `--via agent` or `--via app`.
 
 Answers record `--via app`, `--via agent` or command line; non-app answers in force appear in `answered_outside_app` so the app shows Take back. Agents answer findings or make machine statements only after user agreement in conversation, passing `--via agent` and the agreed reason. Machine statements (`immunity owner`) follow the same audit rules (`statements_outside_app`), excluding retired or not-mine servers from sweeps while resurfacing any machine seen alive afterward (`src/usage.rs`, `contract/immunity/v1/owner.proto`).
 

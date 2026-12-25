@@ -165,6 +165,7 @@ Only malicious packages and exploited vulnerabilities raise findings. Every othe
 - When a check cannot decide (partial lockfile reading, stale or failed feed data, or an `unknown` answer), the finding and the user's answer stay as they were.
 - Neither malicious rule clears automatically, because the package's code may have run at install time. When the checkout is gone, its lockfiles do not declare the release, or the feed does not name it, the finding's change becomes `gone`; only the user's answer ends it.
 - A finding marked seen clears under the same rules, and a package that returns after being seen is a new occurrence.
+- An answer of seen covers what the finding named, kept in its `finding_raised` journal entry: the exploited CVEs, or the malicious releases. While the package still matches, a name outside them is a new occurrence, and `new_since_answer_text` gives it. No finding opens for another record of a seen CVE, for another release still open to it, or for a seen CVE that leaves the list and returns while another still matches.
 - Every cleared finding and every malicious finding marked `gone` keeps the reason along with the records and releases it last matched; `immunity finding <id>` shows them.
 
 ### Commands, status and sources

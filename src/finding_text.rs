@@ -852,13 +852,27 @@ pub fn as_then(p: &v1::VulnerablePackage) -> &'static str {
     }
 }
 
-/// The evidence of a package a project depends on: the package and its releases, where they are
-/// declared when that is not the place the finding names, each record, and the release each is
-/// fixed in, set apart as the thing to do.
+/// What is new since the person answered the earlier finding, while this one waits for an answer
+/// of its own.
+pub(crate) fn new_since_answer<'a>(f: &v1::Finding, p: &'a v1::VulnerablePackage) -> &'a [String] {
+    match state_of(f) {
+        v1::FindingState::Open => &p.new_since_answer_text,
+        _ => &[],
+    }
+}
+
+/// The evidence of a package a project depends on: what is new since an earlier answer, the
+/// package and its releases, where they are declared when that is not the place the finding
+/// names, each record, and the release each is fixed in, set apart as the thing to do.
 fn package_lines(s: &Screen, f: &v1::Finding, p: &v1::VulnerablePackage) -> Vec<String> {
     let e = |label: &str, parts: &[(&str, Style)]| field(s, 4, EVIDENCE_LABEL, label, parts);
     let mut out = Vec::new();
-    // Why it is no longer found, first: what follows is then what the finding was about.
+    let new = new_since_answer(f, p);
+    if !new.is_empty() {
+        let new = crate::text::names(new, ", ");
+        out.extend(e("New since you answered", &[(&new, PLAIN)]));
+    }
+    // Why it is no longer found, before the rest: what follows is then what the finding was about.
     if let Some(why) = p.no_longer_found {
         let label = match state_of(f) {
             v1::FindingState::Cleared => "Cleared",
@@ -2585,6 +2599,24 @@ mod tests {
     }
 
     #[test]
+    fn what_is_new_since_an_answer_comes_first_and_only_while_the_finding_waits_for_its_own() {
+        let body = Body::VulnerablePackage(v1::VulnerablePackage {
+            package_text: Some("quill".to_string()),
+            new_since_answer_text: vec!["CVE-2099-0002".to_string()],
+            ..Default::default()
+        });
+        let mut f = finding_of(body, "");
+        let mut said = |state: v1::FindingState| {
+            f.finding.as_mut().unwrap().state = state as i32;
+            let text = finding(&f, &Screen::pipe());
+            let package = text.find("\"quill\"").unwrap();
+            text.find("CVE-2099-0002").map(|new| new < package)
+        };
+        assert_eq!(said(v1::FindingState::Open), Some(true));
+        assert_eq!(said(v1::FindingState::Seen), None);
+    }
+
+    #[test]
     fn a_package_no_longer_found_says_why_and_that_what_follows_is_what_it_was_about_then() {
         let s = Screen::terminal(200, false);
         let at = "~/dev/shop/package-lock.json#node_modules/left-pad";
@@ -2606,6 +2638,7 @@ mod tests {
                 }],
                 no_longer_found: why,
                 no_longer_found_at: why.map(|_| NOW - 3600),
+                ..Default::default()
             });
             let rule = (findings::rules().into_iter())
                 .find(|r| r.id == findings::MALICIOUS_PACKAGE)

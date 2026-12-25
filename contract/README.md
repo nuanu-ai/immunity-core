@@ -1,6 +1,6 @@
 # immunity-contract
 
-`immunity-contract` (version `1.85.2`, MIT licence) holds the Rust types for Immunity Core's contract, package `immunity.v1`: the messages contract commands print in binary protobuf and in Immunity Core's own JSON.
+`immunity-contract` (version `1.86.0`, MIT licence) holds the Rust types for Immunity Core's contract, package `immunity.v1`: the messages contract commands print in binary protobuf and in Immunity Core's own JSON.
 
 The protobuf schema in [`immunity/v1/`](immunity/v1/) is the source of truth. Every message, field, and enum value is documented in those `.proto` comments, and the generated Rust types in [`src/immunity.v1.rs`](src/immunity.v1.rs) carry the same comments. Because `src/immunity.v1.rs` is committed, builds need no `protoc`. [`samples/`](samples/) holds real answers made on an invented Mac (a status, a process history, and one finding for each kind of evidence, with one more for a proxy) to test client decoding; [`tests/contract_samples.rs`](../tests/contract_samples.rs) regenerates them and fails if they drift.
 
@@ -96,7 +96,7 @@ A program that investigates what the core detects runs four commands in a loop, 
    `RuleMatch.raised` says what the core did with a match (`finding`, `below_high`, `level_not_stated`, or `no_finding`); a rule's `level` never decides whether a finding was raised. `Matches.not_judged` lists starts a rule could not settle because parent or effective-parent fields were unknown. To group matches of one rule under one parent process, compare `Process.instance` and `Identity.instance` for equality (for example, by `rule.name` and `parent.instance`), keeping matches without an `instance` in their own group. Every match of one event carries the same `position`, so rows of one `position` are one event.
 
 2. Read findings with `immunity findings --proto` and `immunity finding <id> --proto`.
-   `Findings` always lists every finding in every state. Pass `--whole` for every full `Finding` in `Findings.whole`, or repeat `--id <id>` for specific full findings in the same read transaction (an unknown id refuses the whole call with `unknown_finding`). Match on `kind`, never on `kind_title`. A finding from a rule absent in this build still appears with `kind` set to `finding of a rule not in this version` and `severity` and `confidence` absent.
+   `Findings` always lists every finding in every state. Pass `--full` for every full `Finding` in `Findings.whole`, or repeat `--id <id>` for specific full findings in the same read transaction (an unknown id refuses the whole call with `unknown_finding`). Match on `kind`, never on `kind_title`. A finding from a rule absent in this build still appears with `kind` set to `finding of a rule not in this version` and `severity` and `confidence` absent.
 
 3. Gather context with `immunity project`, `immunity program`, and `immunity machine`.
    All three return `Known` with `presence`, `thing`, `same_as` aliases (such as a Homebrew formula and its kegs, or an app and its code under `~/Library/Application Support`), one-level `parts`, `facts`, `coverage`, and `findings` at any depth across all aliases. Treat any `coverage` entry whose `completeness` is not `full` as unread.
@@ -127,7 +127,7 @@ It exits without `--store` so it never writes to the default store. Arguments af
 
 ## Versions
 
-The crate version in [`Cargo.toml`](Cargo.toml) (`1.85.2`) follows the contract:
+The crate version in [`Cargo.toml`](Cargo.toml) (`1.86.0`) follows the contract:
 
 - Major version equals `format` (`1` for `immunity.v1`). Renaming, removing, or changing a field's meaning creates package `immunity.v2`, `format` `2`, and major version `2`.
 - Minor version rises on every additive schema change and whenever a field or enum value is retired to `reserved` by number and name.

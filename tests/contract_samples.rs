@@ -497,7 +497,7 @@ esac
 fn a_check_that_finds_nothing_new_leaves_every_finding_of_every_kind_the_tag_it_had() {
     let (mac, _) = every_kind();
     let tags = || -> BTreeMap<String, Value> {
-        let whole = mac.json(&["findings", "--whole"])["whole"].clone();
+        let whole = mac.json(&["findings", "--full"])["whole"].clone();
         (whole.as_array().unwrap().iter())
             .map(|f| {
                 (

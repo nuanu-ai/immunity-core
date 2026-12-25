@@ -3,7 +3,7 @@
 use super::{Args, Run};
 use crate::figures::now_secs;
 use crate::{findings, osv, sha256, threats, vulnerabilities};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
@@ -125,38 +125,44 @@ pub(super) fn read_feeds(run: &Run, args: &Args, got: Vec<osv::Got>) -> Result<(
 /// the findings of what is urgent: a malicious package, or a vulnerability attackers are using.
 /// Every other match is an answer in a list and raises nothing.
 pub(super) fn match_dependencies(run: &Run) -> Result<(), Box<dyn Error>> {
-    let matched = vulnerabilities::match_all_at(run.tx, run.run_id, run.at, now_secs())?;
-    let linked: BTreeSet<String> = {
-        let mut stmt = run
-            .tx
-            .prepare("SELECT DISTINCT advisory FROM vulnerability_linked")?;
-        stmt.query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?
-    };
-    let mut held: BTreeMap<&str, Vec<(String, Vec<i64>)>> = BTreeMap::new();
-    let mut rules: Vec<(&String, &str)> = Vec::new();
-    for (component, records) in &matched.affected {
-        let malicious: Vec<_> = records.iter().filter(|r| r.1 == "malicious").collect();
-        let rule = if !malicious.is_empty() {
-            if malicious.iter().all(|r| r.2) {
-                findings::MALICIOUS_NAME_REMOVED
-            } else {
-                findings::MALICIOUS_PACKAGE
+    let mut matched = vulnerabilities::match_all_at(run.tx, run.run_id, run.at, now_secs())?;
+    // The catalogue's CVEs each record is linked to.
+    let mut linked: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut stmt = (run.tx).prepare("SELECT advisory, cve FROM vulnerability_linked")?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        linked.entry(r.get(0)?).or_default().insert(r.get(1)?);
+    }
+    let mut held: BTreeMap<&str, Vec<findings::Held>> = BTreeMap::new();
+    let mut rules: Vec<(String, &str, BTreeSet<String>)> = Vec::new();
+    for (component, by) in std::mem::take(&mut matched.affected) {
+        // The releases that make a malicious rule fire, or the exploited CVEs.
+        let (rule, found) = match by.malicious {
+            Some(releases) if releases.is_empty() => {
+                let placeholder = [vulnerabilities::PLACEHOLDER.to_string()];
+                (findings::MALICIOUS_NAME_REMOVED, placeholder.into())
             }
-        } else if records.iter().any(|r| linked.contains(&r.0)) {
-            findings::EXPLOITED_VULNERABILITY
-        } else {
-            continue;
+            Some(releases) => (findings::MALICIOUS_PACKAGE, releases),
+            None => {
+                let cves = by.others.iter().filter_map(|id| linked.get(id));
+                let cves: BTreeSet<String> = cves.flatten().cloned().collect();
+                if cves.is_empty() {
+                    continue;
+                }
+                (findings::EXPLOITED_VULNERABILITY, cves)
+            }
         };
-        rules.push((component, rule));
+        rules.push((component, rule, found));
     }
     // What each rests on: the latest journal entry of the component's releases, and the latest
-    // reading of the data, in that order of the journal. One pass over the journal for every
-    // component held, not one per component; the components are looked up here and not given
-    // to the statement, which takes no value larger than SQLite's limit.
-    let mut latest: BTreeMap<&str, i64> = BTreeMap::new();
+    // reading of the data. One pass over the journal for every component held, not one per
+    // component; the components are looked up here and not given to the statement, which takes
+    // no value larger than SQLite's limit.
+    let mut latest: BTreeMap<String, i64> = BTreeMap::new();
+    let mut before = HashMap::new();
     if !rules.is_empty() {
-        let held: BTreeSet<&str> = rules.iter().map(|(c, _)| c.as_str()).collect();
+        before = findings::found(run.tx)?;
+        let held: BTreeSet<&str> = rules.iter().map(|(c, ..)| c.as_str()).collect();
         let mut stmt = run.tx.prepare(
             "SELECT subject, seq FROM journal
              WHERE +entry IN ('added', 'changed') AND predicate = 'has_version'",
@@ -167,7 +173,7 @@ pub(super) fn match_dependencies(run: &Run) -> Result<(), Box<dyn Error>> {
             if let Some(component) = subject.and_then(|s| held.get(s)) {
                 let seq: i64 = row.get(1)?;
                 latest
-                    .entry(component)
+                    .entry(component.to_string())
                     .and_modify(|at| *at = seq.max(*at))
                     .or_insert(seq);
             }
@@ -178,17 +184,13 @@ pub(super) fn match_dependencies(run: &Run) -> Result<(), Box<dyn Error>> {
         [],
         |r| r.get(0),
     )?;
-    for (component, rule) in rules {
-        let mut basis: Vec<i64> = latest
-            .get(component.as_str())
-            .into_iter()
-            .copied()
-            .collect();
-        basis.extend(read);
-        basis.sort_unstable();
-        held.entry(rule)
-            .or_default()
-            .push((component.clone(), basis));
+    for (component, rule, found) in rules {
+        held.entry(rule).or_default().push(findings::Held {
+            release: latest.get(component.as_str()).copied(),
+            about: component,
+            found,
+            read,
+        });
     }
     let known = |about: &str| matched.known(run.tx, about);
     for rule in [
@@ -197,7 +199,7 @@ pub(super) fn match_dependencies(run: &Run) -> Result<(), Box<dyn Error>> {
         findings::EXPLOITED_VULNERABILITY,
     ] {
         let now = held.remove(rule).unwrap_or_default();
-        findings::hold(run.tx, rule, &now, &known, run.run_id, run.at)?;
+        findings::hold(run.tx, rule, &now, &before, &known, run.run_id, run.at)?;
     }
     Ok(())
 }
