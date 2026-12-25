@@ -30,6 +30,9 @@ mod queries_on_a_large_store;
 mod sensor;
 #[path = "hard/status_on_a_large_store.rs"]
 mod status_on_a_large_store;
+#[cfg(feature = "sql-profile")]
+#[path = "hard/status_on_a_watched_store.rs"]
+mod status_on_a_watched_store;
 #[path = "hard/watcher_on_a_large_store.rs"]
 mod watcher_on_a_large_store;
 

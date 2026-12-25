@@ -9,11 +9,13 @@ fn the_baseline_of_a_reading_begins_at_its_first_reading_that_read_something() {
     let dir = crate::common::Scratch::new("status-first-read");
     let mut conn = store::open_or_make(&dir.join("store.db")).unwrap();
     let tx = conn.transaction().unwrap();
-    store::put_entity(&tx, "machine:mac").unwrap();
-    let put = |run: &str, kind: &str, completeness: &str| {
+    for id in ["machine:mac", "machine:other"] {
+        store::put_entity(&tx, id).unwrap();
+    }
+    let put = |run: &str, scope: &str, kind: &str, completeness: &str| {
         let r = store::Reading {
-            reader: watched::READER,
-            scope: "machine:mac",
+            reader: crate::integrity::READER,
+            scope,
             kind,
             run_id: run,
             at: 1,
@@ -30,17 +32,145 @@ fn the_baseline_of_a_reading_begins_at_its_first_reading_that_read_something() {
         .unwrap();
         store::put_coverage(&tx, &r, completeness, reason, &gap).unwrap();
     };
-    put("run-1", "a", "none");
-    put("run-2", "a", "partial");
-    put("run-3", "a", "full");
-    put("run-1", "b", "none");
-    put("run-2", "b", "partial");
-    put("run-1", "c", "none");
+    let (mac, other) = ("machine:mac", "machine:other");
+    put("run-1", mac, "a", "none");
+    put("run-2", mac, "a", "partial");
+    put("run-3", mac, "a", "full");
+    put("run-1", mac, "b", "none");
+    put("run-2", mac, "b", "partial");
+    put("run-1", mac, "c", "none");
+    // The next scope begins at a kind before the last one of this scope, and after it.
+    put("run-4", other, "a", "full");
+    put("run-5", other, "d", "full");
     let first = first_readings(&tx).unwrap();
-    let of = |kind: &str| first.get(&("machine:mac".to_string(), kind.to_string()));
-    assert_eq!(of("a").map(String::as_str), Some("run-2"));
-    assert_eq!(of("b").map(String::as_str), Some("run-2"));
-    assert_eq!(of("c"), None);
+    let of = |scope: &str, kind: &str| {
+        let run = first.get(&(scope.to_string(), kind.to_string()));
+        run.map(String::as_str)
+    };
+    assert_eq!(of(mac, "a"), Some("run-2"));
+    assert_eq!(of(mac, "b"), Some("run-2"));
+    assert_eq!(of(mac, "c"), None);
+    assert_eq!(of(other, "a"), Some("run-4"));
+    assert_eq!(of(other, "d"), Some("run-5"));
+}
+
+#[test]
+fn components_of_every_reader_that_finds_them_are_counted_once_each_while_they_are_there() {
+    let dir = crate::common::Scratch::new("status-components");
+    let mut conn = store::open_or_make(&dir.join("store.db")).unwrap();
+    let tx = conn.transaction().unwrap();
+    store::put_entity(&tx, "machine:mac").unwrap();
+    let put = |layer: &str, reader: &str, name: &str, predicate: &str| {
+        let id = format!("component:machine:mac/{name}");
+        store::put_entity(&tx, &id).unwrap();
+        tx.execute(
+            "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                    source_ref, basis, observed_at, run_id, retracted_at)
+             VALUES (?1, ?2, ?3, 'machine:mac', ?4, 'machine:mac', ?5, 's', 'observed', 1,
+                     'run-1', CASE ?1 WHEN 'retracted' THEN 2 END)",
+            params![layer, id, predicate, reader, crate::checkouts::KIND],
+        )
+        .unwrap();
+    };
+    for reader in [
+        crate::lockfiles::READER,
+        crate::brew::READER,
+        servers::READER,
+        crate::integrity::READER,
+    ] {
+        put("live", reader, reader, "part_of");
+    }
+    // The same one again, one that went, and a fact that makes nothing a component.
+    put("live", crate::lockfiles::READER, "brew", "part_of");
+    put("retracted", crate::brew::READER, "gone", "part_of");
+    put("live", crate::brew::READER, "elsewhere", "located_on");
+    let t = totals(&tx, "run-1", &[], &[]).unwrap();
+    assert_eq!(t.components, 4);
+}
+
+#[test]
+fn a_machine_a_check_read_nothing_of_is_counted_unread_and_a_project_is_not_a_machine() {
+    let dir = crate::common::Scratch::new("status-machines-unread");
+    let mut conn = store::open_or_make(&dir.join("store.db")).unwrap();
+    let tx = conn.transaction().unwrap();
+    for (scope, kind, completeness) in [
+        ("machine:unread", "containers", "none"),
+        ("machine:read", "containers", "none"),
+        ("machine:read", "system packages", "full"),
+        ("checkout:machine:read/work", "containers", "none"),
+        ("trust:machine:read/admin", "containers", "none"),
+    ] {
+        store::put_entity(&tx, scope).unwrap();
+        let r = store::Reading {
+            reader: servers::READER,
+            scope,
+            kind,
+            run_id: "run-1",
+            at: 1,
+            observed_at: 1,
+        };
+        let (reason, gap) = match completeness {
+            "full" => (None, store::Gap::default()),
+            _ => (Some("not read"), store::Gap::of(store::Cause::Failed)),
+        };
+        store::put_coverage(&tx, &r, completeness, reason, &gap).unwrap();
+    }
+    let t = totals(&tx, "run-1", &[], &[]).unwrap();
+    assert_eq!(t.machines_unread, 1);
+}
+
+#[test]
+fn a_changed_file_is_listed_with_the_kind_it_was_last_watched_as_though_it_is_gone_since() {
+    let dir = crate::common::Scratch::new("status-change-kinds");
+    let store = dir.join("store.db");
+    let mut conn = store::open_or_make(&store).unwrap();
+    let now = 1_900_000_000;
+    let tx = conn.transaction().unwrap();
+    store::put_entity(&tx, "machine:mac").unwrap();
+    let r = store::Reading {
+        reader: watched::READER,
+        scope: "machine:mac",
+        kind: watched::AUTOSTART_KIND,
+        run_id: "run-1",
+        at: now,
+        observed_at: now,
+    };
+    store::put_coverage(&tx, &r, "full", None, &store::Gap::default()).unwrap();
+    // One more than the list shows, each watched as two kinds in turn and then no more.
+    for i in 0..=CHANGES_SHOWN {
+        let file = format!("file:machine:mac/changed-{i:02}");
+        store::put_entity(&tx, &file).unwrap();
+        for kind in [watched::PROFILE, watched::AUTOSTART] {
+            tx.execute(
+                "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                        source_ref, basis, observed_at, run_id, retracted_at)
+                 VALUES ('retracted', ?1, 'watched_as', ?2, ?3, 'machine:mac', ?4, 's',
+                         'observed', ?5, 'run-1', ?5)",
+                params![file, kind, watched::READER, watched::AUTOSTART_KIND, now],
+            )
+            .unwrap();
+        }
+        tx.execute(
+            "INSERT INTO journal (at, run_id, entry, reader, scope, kind, subject, predicate,
+                                  old_value, new_value)
+             VALUES (?1, 'run-1', 'changed', ?2, ?3, ?4, ?3, 'has_content', 'a', 'b')",
+            params![now, watched::READER, file, watched::CONTENT],
+        )
+        .unwrap();
+    }
+    store::journal_note(&tx, now, "run-1", "run_started", "").unwrap();
+    store::journal_note(&tx, now, "run-1", "run_finished", "").unwrap();
+    tx.commit().unwrap();
+
+    let st = state(&conn, &dir, &dir, now).unwrap();
+    let msg = message(Some(&conn), Some(&st), false, &store, now).unwrap();
+    let w = msg.watched.unwrap();
+    assert_eq!(w.changes_total as usize, CHANGES_SHOWN + 1);
+    assert_eq!(w.changes.len(), CHANGES_SHOWN);
+    assert!(w.changes[0].path_text.ends_with("changed-50"));
+    for c in &w.changes {
+        assert_eq!(c.kind, watched::AUTOSTART, "{}", c.path_text);
+    }
 }
 
 /// A rule of Elastic's set as the translation writes one, about `category`.

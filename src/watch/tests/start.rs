@@ -262,7 +262,7 @@ fn a_row_of_a_reading_marks_progress_as_it_is_written() {
         observed_at: 1_900_000_000,
     };
     let row = store::Statement {
-        subject: "file:/Users/example/Library/LaunchAgents/org.example.job.plist".to_string(),
+        subject: "file:machine:mac/Library/LaunchAgents/org.example.job.plist".to_string(),
         predicate: "located_on",
         object: "machine:mac".to_string(),
         source_ref: String::new(),

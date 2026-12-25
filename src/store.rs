@@ -125,6 +125,12 @@ pub use runs::{FULL_CHECKS, RunMark, latest_check, latest_finished, latest_run};
 /// The reader of what is installed on servers (`servers::READER`), named here for the store's layer.
 pub const SERVERS_READER: &str = "servers";
 
+/// The readers that say a thing is `part_of` another, each by its own `READER`: the lockfiles,
+/// Homebrew, the servers and installed software. The status counts components through them, so
+/// that it passes over the facts of every other reader, and `put_draft` holds a new one to be
+/// named here.
+pub(crate) const COMPONENT_READERS: [&str; 4] = ["lockfiles", "brew", SERVERS_READER, "integrity"];
+
 const SCHEMA: &str = "
 CREATE TABLE meta (
     key   TEXT PRIMARY KEY,
@@ -1822,6 +1828,11 @@ pub fn put_draft(
     basis: &str,
     s: &Statement,
 ) -> rusqlite::Result<()> {
+    debug_assert!(
+        s.predicate != "part_of" || COMPONENT_READERS.contains(&r.reader),
+        "{} writes part_of and is not in COMPONENT_READERS, so its components would not be counted",
+        r.reader
+    );
     put_entity(tx, &s.subject)?;
     let points_at_entity: bool = tx.query_row(
         "SELECT object_kind = 'entity' FROM predicate WHERE name = ?1",
@@ -1829,6 +1840,18 @@ pub fn put_draft(
         |row| row.get(0),
     )?;
     if points_at_entity {
+        let on = |at: &str| {
+            at.strip_prefix(&s.object)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        debug_assert!(
+            !s.object.starts_with("machine:")
+                || s.predicate == "same_as"
+                || s.subject.split_once(':').is_some_and(|(_, at)| on(at)),
+            "{} points at {} and its id does not say so: `machines_known` would not find it",
+            s.subject,
+            s.object
+        );
         put_entity(tx, &s.object)?;
     }
     tx.execute(
@@ -2140,11 +2163,32 @@ fn machines_known(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
         "SELECT DISTINCT subject FROM assertion
          WHERE +layer = 'live' AND subject >= 'machine:' AND subject < 'machine;'",
     )?);
-    // There is no index by object. Only a machine still missing can need that pass.
-    if !entities.is_subset(&named) {
-        named.extend(column(
-            "SELECT DISTINCT object FROM assertion WHERE layer = 'live' AND object LIKE 'machine:%'",
-        )?);
+    // What is left are machines a live fact only points at, and those whose every trace went:
+    // a host taken out of the SSH settings, a device that left the tailnet. An entity is never
+    // deleted, so a Mac has some for good and asks this at every status. There is no index by
+    // object and none is needed: a fact points at a machine from what is on it, whose id begins
+    // with its own type and the machine's id (`put_draft`), a range of `assertion_subject`. One
+    // that only another name of it points at comes with that link (`resolver::groups`).
+    let missing: Vec<String> = entities.difference(&named).cloned().collect();
+    if !missing.is_empty() {
+        // `+` on the object too: SQLite would else read every fact into an index by object of
+        // its own making, at each machine.
+        let mut pointed_at = conn.prepare(
+            "SELECT EXISTS (SELECT 1 FROM entity_type t CROSS JOIN assertion a
+                            WHERE a.subject >= t.name || ':' || ?1 || '/'
+                              AND a.subject < t.name || ':' || ?1 || '0'
+                              AND +a.layer = 'live' AND +a.object = ?1)",
+        )?;
+        for machine in missing {
+            if pointed_at.query_row([&machine], |r| r.get(0))? {
+                named.insert(machine);
+            }
+        }
+        #[cfg(test)]
+        assert_eq!(
+            pointed_at.get_status(rusqlite::StatementStatus::AutoIndex),
+            0
+        );
     }
     Ok(entities.intersection(&named).cloned().collect())
 }
@@ -3758,6 +3802,43 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(machine_groups(&tx).unwrap(), [[far]]);
+        // One whose id begins another's, one whose every trace went, and one that only another
+        // name of it points at.
+        for (layer, subject, predicate, object) in [
+            (
+                "live",
+                "checkout:machine:lone-2/a",
+                "located_on",
+                "machine:lone-2",
+            ),
+            (
+                "retracted",
+                "checkout:machine:lone/a",
+                "located_on",
+                "machine:lone",
+            ),
+            ("retracted", "machine:went", "known_as", "went.example.com"),
+            ("live", "machine:named", "same_as", "machine:also-named"),
+        ] {
+            for id in [subject, object] {
+                if predicate != "known_as" || id == subject {
+                    put_entity(&tx, id).unwrap();
+                }
+            }
+            tx.execute(
+                "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                        source_ref, basis, observed_at, run_id, retracted_at)
+                 VALUES (?1, ?2, ?3, ?4, 'known-hosts', ?2, 'known hosts', '', 'declared', 1, 'r1',
+                         CASE ?1 WHEN 'retracted' THEN 2 END)",
+                params![layer, subject, predicate, object],
+            )
+            .unwrap();
+        }
+        let known: Vec<String> = machine_groups(&tx).unwrap().concat();
+        assert_eq!(
+            known,
+            ["machine:also-named", "machine:named", far, "machine:lone-2"]
+        );
     }
 
     #[test]

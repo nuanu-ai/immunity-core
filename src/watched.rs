@@ -26,7 +26,7 @@ use crate::guarded::{self, Real};
 use crate::look::{Absent, Look};
 use crate::open::{self, Reach, Refused};
 use crate::unit::Unit;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
@@ -195,30 +195,37 @@ pub struct Counts {
     pub by_kind: BTreeMap<String, i64>,
     pub presence_only: BTreeMap<String, i64>,
     pub attributes_only: BTreeMap<String, i64>,
-    /// For changes in the journal, the latest kind of each file, even one now gone.
-    pub kind_of: HashMap<String, String>,
+}
+
+/// The kind a file was last watched as, also of one now gone.
+pub fn latest_kind(conn: &rusqlite::Connection, file: &str) -> rusqlite::Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT object FROM assertion
+         WHERE subject = ?1 AND predicate = 'watched_as' AND reader = ?2
+           AND +layer IN ('live', 'retracted')
+         ORDER BY id DESC LIMIT 1",
+        rusqlite::params![file, READER],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 pub fn counts(conn: &rusqlite::Connection) -> rusqlite::Result<Counts> {
     // One row per file and kind, even when several checkouts watch the same hook. Count a
-    // file once across kinds and once in each live kind. The last kind by id wins for the
-    // journal. Presence is a fact, but attributes alone must be the latest content reading:
-    // a failed reading leaves the fact live and takes the file out of that count.
-    // Both are asked only of a kind that is live: a store with a long history holds many
-    // more kinds that were withdrawn, which need neither.
+    // file once across kinds and once in each live kind. Presence is a fact, but attributes
+    // alone must be the latest content reading: a failed reading leaves the fact live and takes
+    // the file out of that count. Only live facts are read: a store with a long history holds
+    // many more that were withdrawn.
     let mut stmt = conn.prepare(&format!(
-        "SELECT w.subject, w.object, MAX(w.layer = 'live'),
-                CASE WHEN MAX(w.layer = 'live') THEN
+        "SELECT w.subject, w.object,
                 EXISTS (SELECT 1 FROM assertion c
                         WHERE c.subject = w.subject AND c.predicate = 'has_content'
-                          AND +c.layer = 'live' AND c.reader = ?1 AND substr(c.object, 1, ?2) = ?3)
-                END,
-                CASE WHEN MAX(w.layer = 'live') THEN
+                          AND +c.layer = 'live' AND c.reader = ?1 AND substr(c.object, 1, ?2) = ?3),
                 EXISTS (SELECT 1 FROM coverage c WHERE c.id = {} AND c.reason = ?5)
-                END
          FROM assertion w
-         WHERE w.layer IN ('live', 'retracted') AND w.reader = ?1 AND w.predicate = 'watched_as'
-         GROUP BY w.subject, w.object ORDER BY w.subject, MAX(w.id)",
+         WHERE w.layer = 'live' AND w.reader = ?1 AND w.predicate = 'watched_as'
+         GROUP BY w.subject, w.object ORDER BY w.subject",
         crate::store::latest_id_of("?1", "w.subject", "?4")
     ))?;
     let mut rows = stmt.query(rusqlite::params![
@@ -233,20 +240,17 @@ pub fn counts(conn: &rusqlite::Connection) -> rusqlite::Result<Counts> {
     while let Some(row) = rows.next()? {
         let subject: String = row.get(0)?;
         let kind: String = row.get(1)?;
-        if row.get::<_, bool>(2)? {
-            if last.as_ref() != Some(&subject) {
-                counts.files += 1;
-                last = Some(subject.clone());
-            }
-            *counts.by_kind.entry(kind.clone()).or_default() += 1;
-            if row.get::<_, Option<bool>>(3)? == Some(true) {
-                *counts.presence_only.entry(kind.clone()).or_default() += 1;
-            }
-            if row.get::<_, Option<bool>>(4)? == Some(true) {
-                *counts.attributes_only.entry(kind.clone()).or_default() += 1;
-            }
+        if last.as_ref() != Some(&subject) {
+            counts.files += 1;
+            last = Some(subject);
         }
-        counts.kind_of.insert(subject, kind);
+        if row.get(2)? {
+            *counts.presence_only.entry(kind.clone()).or_default() += 1;
+        }
+        if row.get(3)? {
+            *counts.attributes_only.entry(kind.clone()).or_default() += 1;
+        }
+        *counts.by_kind.entry(kind).or_default() += 1;
     }
     Ok(counts)
 }
@@ -1053,7 +1057,7 @@ mod tests {
             c.by_kind,
             BTreeMap::from([("hook".into(), 1), ("target".into(), 1)])
         );
-        assert_eq!(c.kind_of[file], "agent");
+        assert_eq!(latest_kind(&tx, file).unwrap().as_deref(), Some("agent"));
     }
 
     #[test]

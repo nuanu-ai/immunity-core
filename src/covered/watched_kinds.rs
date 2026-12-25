@@ -159,7 +159,7 @@ pub fn watched_message(
                 at: c.at,
                 run_id: c.run_id.clone(),
                 change: crate::finding_answer::change_of(c.change),
-                kind: c.kind.clone(),
+                kind: c.kind.clone().unwrap_or_default(),
                 path_text: whole(&c.path),
             })
             .collect(),
