@@ -508,7 +508,7 @@ fn record(
     if let Some(earlier) = earlier {
         return answer(tx, earlier, true, sent, seen, now);
     }
-    let (line, went) = of.map_or((None, None), |m| (Some(m.line), m.finding));
+    let (line, went, thing) = of.map_or((None, None, None), |m| (Some(m.line), m.finding, m.thing));
     let (named, position, rule) = sent.named();
     let (reason, case) = sent.kept();
     let verdict_id = sent.verdict_id.as_deref();
@@ -552,14 +552,14 @@ fn record(
                 About::Match { rule, .. } => {
                     // What the core's own finding of the match is about. A match that went to
                     // none is about what its event says, and with no event left, the Mac.
-                    let about = match (&went, &line) {
+                    let about = match (&went, &thing) {
                         (Some(id), _) => {
                             tx.query_row("SELECT about FROM finding WHERE id = ?1", [id], |r| {
                                 r.get(0)
                             })?
                         }
-                        (None, Some(Line::Read(e))) => e.about(&crate::this_machine_or_named(tx)?),
-                        (None, _) => crate::this_machine_or_named(tx)?,
+                        (None, Some(t)) => t.id(tx, &crate::this_machine_or_named(tx)?)?,
+                        (None, None) => crate::this_machine_or_named(tx)?,
                     };
                     store::put_entity(tx, &about)?;
                     (rule.clone(), about)
@@ -581,7 +581,7 @@ fn record(
             }
             // A line no longer in the log gives no event to keep.
             if let Some(Line::Read(e)) = line {
-                events::keep(tx, &finding, now, 1, [events::Kept::one(*e)])?;
+                events::keep(tx, &finding, now, *e)?;
             }
             (Some(finding), raised)
         }
@@ -644,10 +644,12 @@ enum Line {
 }
 
 /// A match a verdict names: what the log gave of it, and the finding its row of the record went
-/// to, when the row is there and its rule raises one.
+/// to, when the row is there and its rule raises one. `thing` is what its event is about, when that
+/// is not the Mac: a `suspicious` verdict about a match that went to no finding is about it.
 struct Match {
     line: Line,
     finding: Option<String>,
+    thing: Option<events::Thing>,
 }
 
 /// A match a verdict names, checked against the record of matches: the rule is one this build
@@ -679,9 +681,9 @@ fn checked_match(
             detail,
         )
     };
-    if rules.by_name(rule).is_none() {
+    let Some(loaded) = rules.by_name(rule) else {
         return Err(no_match(format!("this build ships no rule named {rule}")));
-    }
+    };
     let Some(at) = LineAt::parse(position) else {
         return Err(no_match(format!(
             "{position} is not a position immunity matches printed"
@@ -708,6 +710,7 @@ fn checked_match(
             events::Generation::Went => gone().map(|line| Match {
                 line,
                 finding: None,
+                thing: None,
             }),
             _ => Err(no_match(format!(
                 "the record holds no match of {rule} at {position}"
@@ -730,9 +733,14 @@ fn checked_match(
         Ok(AtLine::Gone | AtLine::NoLine) => gone()?,
         Err(why) => return Err(Refusal::of("log_unreadable", UNREADABLE, why, 1)),
     };
+    let thing = match (&line, &loaded.meta) {
+        (Line::Read(e), Some(meta)) => e.about(meta),
+        _ => None,
+    };
     Ok(Match {
         line,
         finding: row.finding,
+        thing,
     })
 }
 

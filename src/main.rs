@@ -1786,6 +1786,11 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
                 "immunity finding <id> --json names the responder's finding about the same rule and thing in verdicts.verdict_finding, and immunity findings --json gives each finding's group",
                 other(Next::Read),
             ),
+            findings::Refused::NotKnown => (
+                "thing_not_known",
+                "immunity finding <id> seen",
+                other(Next::Read),
+            ),
             findings::Refused::NotAnswered(_) => (
                 "finding_not_answered",
                 "immunity findings --all lists every finding with its state",
