@@ -705,6 +705,74 @@ fn a_failing_store_retries_on_a_growing_delay_despite_arriving_lines_stops_at_on
 }
 
 #[test]
+fn a_log_with_a_line_this_version_cannot_read_is_read_again_on_a_growing_delay_and_is_no_stall() {
+    let (_dir, root, store) = scene("evaluator-unreadable-line");
+    let (mut e, rx) = started(&store, &root);
+    append(&root, r#"{"schema_version":99,"seq_num":1}"#);
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(Said::Marked(Some(_))) => break,
+            Ok(_) => {}
+            Err(_) => panic!("no reading that failed"),
+        }
+    }
+    // The next readings come 1, 3 and 7 seconds after the first, whatever lines arrive meanwhile.
+    let (from, start) = (e.shared.attempts.load(Ordering::SeqCst), Instant::now());
+    let quiet = HIGH.replace("password", "nothing");
+    let mut seq = 2;
+    while start.elapsed() < Duration::from_millis(6700) {
+        append(&root, &with_seq(&quiet, seq));
+        seq += 1;
+        assert!(!e.stalled(Duration::from_secs(1)));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let again = e.shared.attempts.load(Ordering::SeqCst) - from;
+    assert!((1..=2).contains(&again), "{again} readings");
+    let conn = store::open_read_only(&store).unwrap();
+    let level = events::level(&conn, crate::figures::now_secs()).unwrap();
+    assert_eq!(level.unwrap().state, events::FAILED);
+    let t = Instant::now();
+    e.stop();
+    assert!(
+        t.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+#[test]
+fn a_log_that_could_not_be_opened_is_tried_again_at_once_however_long_it_was_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, root, store) = scene("evaluator-closed-log");
+    let (mut e, rx) = started(&store, &root);
+    let mode = |m| {
+        let log = root.join(events::LOG);
+        std::fs::set_permissions(log, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    let marked = |failed: bool| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while let Ok(said) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            if matches!(said, Said::Marked(why) if why.is_some() == failed) {
+                return;
+            }
+        }
+        panic!("no reading that failed: {failed}");
+    };
+    mode(0o000);
+    marked(true);
+    // Five more readings: on a growing delay the fourth alone would come after 15 seconds.
+    let (from, start) = (e.shared.attempts.load(Ordering::SeqCst), Instant::now());
+    while e.shared.attempts.load(Ordering::SeqCst) < from + 5 {
+        assert!(start.elapsed() < Duration::from_secs(14), "it waits longer");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    mode(0o700);
+    marked(false);
+    e.stop();
+}
+
+#[test]
 fn stopping_while_waiting_to_open_a_refused_store_ends_the_wait_at_once() {
     let dir = crate::common::Scratch::new("evaluator-open-stop");
     let root = dir.join("root");

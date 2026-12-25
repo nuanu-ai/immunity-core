@@ -96,7 +96,7 @@ What is kept of a download, next to the store:
 | `advisory` | One OSV record: feed, id, `modified` and `withdrawn` as given, kind (malicious, informational or vulnerability), summary, GitHub's label, CVSS vectors, aliases and CWE ids, when first seen and when it left |
 | `advisory_affects` | One package a record affects in its feed's ecosystem: name as given and as compared, ranges and versions as given |
 | `vulnerability_answer` | One answer per record, checkout and package, with its reason, what it rests on and since when it holds |
-| `vulnerability_answer_past` | An answer that changed or ended, with when it stopped holding |
+| `vulnerability_answer_past` | An "affects me" answer that changed or ended, with when it stopped holding |
 | `vulnerability_place` | One checkout and matched ecosystem: whether its lockfiles were read in full in the latest check, and whether the feed data is current |
 | `vulnerability_linked` | A record linked to a catalogue CVE through its aliases, or through the aliases of a record it names |
 
@@ -149,7 +149,7 @@ The store keeps only the ecosystem of each record's own feed. A project with a l
 - In Go's data one vulnerability has a `GO-` and a `GHSA-` record, which may name the module differently (a package inside it, a fork, another case). Its records that share a name, an id or an alias such as a CVE, directly or through one another, are each compared by what all of them name, so none says "does not affect" where another says "affected" or cannot tell.
 - A range with no `introduced` event, and a record that names no package of the ecosystem, cannot be read: `unknown` with `version_cannot_be_compared`.
 - Withdrawn records, records gone from the feed, and RustSec informational advisories are not answered.
-- Every check computes an answer per record, checkout and package, storing its basis: the lockfile lines with versions, the record's `modified`, the feed reading and when it was made. Changed answers move the previous answer to `vulnerability_answer_past`.
+- Every check computes an answer per record, checkout and package, storing its basis: the lockfile lines with versions, the record's `modified`, the feed reading and when it was made. An "affects me" answer that changes or ends moves to `vulnerability_answer_past`; any other is written over.
 
 ### Findings
 

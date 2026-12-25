@@ -21,6 +21,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 - A project deleted from the disk that only an agent's sessions had led to is let go at the next full check also when some session files could not be read: its findings say the project is no longer on this Mac. Before, one unreadable session file kept it as if it were still there. A project whose folder was replaced by a link that leads nowhere now stays known, as it already did for one found by the walk of the home folder.
 - A failed reading of the event log no longer says the recorder is not recording. `immunity status` gave the condition `collector_not_recording` with `turn_on_events`, which asks to install the recorder again; it now gives `evaluator_failed` with `check_now`. The watcher lifts the failure at the first reading that succeeds, where it could stand for ten seconds more. A recorder that stopped, writes nothing or is refused by macOS is told as before, also when the reading before the look had failed.
 - After the Mac slept for more than three minutes, `immunity status` could say for up to a minute after the wake that Immunity Core is off, with the step to turn it on, while the watcher ran. The watcher writes its heartbeat within a second of the wake, as it did before 0.5.0.
+- `immunity history --path` takes a path as Immunity Core prints it, with a backslash or a hidden character written `\u{…}`. Before, it answered `path_not_in_log` for such a path.
+- An event log with a line this version cannot read is read again after 1, 2, 4 seconds and so on up to a minute, where it was walked from its oldest line about once a second. A log that could not be opened is still tried again within about a second.
+- The store no longer keeps every past vulnerability answer: only an "affects me" that ended is kept, which a finding rests on. The first full check lets go of the others an earlier version kept, and gives the space back when it is a quarter of the store or more.
+- This Mac's page says what "Programs startup items run" are, where it had an empty line.
 
 ## 0.5.1 (2026-12-25)
 

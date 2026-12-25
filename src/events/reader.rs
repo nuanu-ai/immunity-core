@@ -7,7 +7,7 @@ use super::counts::{
     FileTally, Parents, Tally, conclude_level, give_gone, left, put_arrivals, put_cap, put_counts,
     put_failed, put_files, put_level, state,
 };
-use super::evaluate::{Into, Placing, read_file, unwritten};
+use super::evaluate::{Into, Placing, ReadFailed, read_file, unwritten};
 use super::level::KindCollected;
 #[cfg(test)]
 use super::records::Judged;
@@ -205,6 +205,8 @@ pub struct Reader {
     more: bool,
     /// A cut line at the end of an over file still waits for the next file's first newline.
     waiting: bool,
+    /// While `found` is a failure: it was a line this version cannot read.
+    unreadable_line: bool,
     /// The store holds a conclusion on the level, which a write that reads in part leaves
     /// standing; without one, a reader writes only once it has read every whole line
     /// (`holds_back`), so no conclusion rests on part of the log.
@@ -226,13 +228,15 @@ pub struct Reader {
     pub(super) sequences: crate::sequences::State,
 }
 
-/// What a reader wrote, for the caller: the state, the reason when it failed, how many program
+/// What a reader wrote, for the caller: the state, the reason when it failed, whether that was a
+/// line this version cannot read, how many program
 /// starts and matches (leaving out rows a rule could not judge) it took, how many findings the
 /// rules opened, and whether it had read every whole line it listed.
 #[derive(Debug, Default)]
 pub struct Outcome {
     pub state: &'static str,
     pub failed: Option<String>,
+    pub unreadable_line: bool,
     pub starts: i64,
     pub matches: usize,
     pub opened: usize,
@@ -264,6 +268,7 @@ impl Reader {
             writing: None,
             more: false,
             waiting: false,
+            unreadable_line: false,
             concluded: false,
             evaluator: None,
             parents: crate::parents::Table::default(),
@@ -444,8 +449,8 @@ impl Reader {
             let name = self.listed[k].name.clone();
             let over = self.listed[k].over;
             let arrivals = self.writing.as_ref().is_some_and(|(_, n)| *n == name);
-            if let Err((why, errno)) = self.read(&name, over, arrivals, now, limit) {
-                return self.fail(why, errno);
+            if let Err(unread) = self.read(&name, over, arrivals, now, limit) {
+                return self.fail_read(unread);
             }
             if self.more {
                 self.next_file = k;
@@ -498,8 +503,8 @@ impl Reader {
         match self.read(&name, false, true, now, budget) {
             Ok(true) => false,
             Ok(false) => true,
-            Err((why, errno)) => {
-                self.fail(why, errno);
+            Err(unread) => {
+                self.fail_read(unread);
                 false
             }
         }
@@ -546,7 +551,7 @@ impl Reader {
         arrivals: bool,
         now: i64,
         budget: u64,
-    ) -> Result<bool, (String, Option<i32>)> {
+    ) -> Result<bool, ReadFailed> {
         let rules = self.rules;
         let Reader {
             root,
@@ -604,7 +609,19 @@ impl Reader {
     /// A look or a read failed: nothing read since the last write is taken.
     fn fail(&mut self, why: String, errno: Option<i32>) {
         self.found = Found::Failed(why, errno);
+        self.unreadable_line = false;
         self.more = false;
+    }
+
+    /// `fail` for a read, which keeps whether a line was why.
+    fn fail_read(&mut self, unread: ReadFailed) {
+        match unread {
+            ReadFailed::System(why, errno) => self.fail(why, errno),
+            ReadFailed::Line(why) => {
+                self.fail(why, None);
+                self.unreadable_line = true;
+            }
+        }
     }
 
     /// What was read since the last write, written in `tx` as one: every log file gone with its
@@ -681,6 +698,7 @@ impl Reader {
             Found::Failed(why, _) => {
                 out.state = FAILED;
                 out.failed = Some(why.clone());
+                out.unreadable_line = self.unreadable_line;
                 put_failed(tx, now, why)?;
                 if let WriteMode::Finish(d) = &mode {
                     tx.execute(
