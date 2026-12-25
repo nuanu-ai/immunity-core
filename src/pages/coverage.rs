@@ -1,8 +1,8 @@
 //! The page of what was read and how completely, drawn from the coverage summary the status gives
 //! (`CoverageSummary`, what `immunity status --coverage` prints): how many readings there were at
 //! their latest run and how many were full, the machines that could not be reached, and the
-//! readings that were not full, in groups of one class, reader, kind and reason; a reading that
-//! had nothing to read is full, and is counted and not listed, as `--coverage` lists it. A person
+//! readings that were not full, in groups of one class, reader, kind and reason; one that was full
+//! and carries a note is counted among the full ones and not listed. A person
 //! looks here for what was not read, so nothing unread goes quiet: where the message holds fewer
 //! machines or groups than there are, the page says how many more, from the message's own counts.
 //! Names and reasons are printed through `secrets::Name` and `secrets::Said`.
@@ -37,16 +37,15 @@ fn class_words(class: i32) -> &'static str {
     match v1::ReadingClass::try_from(class) {
         Ok(v1::ReadingClass::NoReader) => "no reader in this version",
         Ok(v1::ReadingClass::NotGiven) => "not given by its source",
-        Ok(v1::ReadingClass::ReadNothing) => "nothing to read",
         _ => "failed",
     }
 }
 
 /// Whether the page may say that every reading was full. All of these hold: a full check has
 /// finished; the summary counts at least one reading, none partial and none that read nothing,
-/// and its counts agree: the readings full without a note and those that had nothing to read,
-/// which is a full answer, are every reading; no machine could not be reached and no reading is implied by one; every group
-/// listed is of readings that had nothing to read and none is left unlisted; and the latest
+/// and its counts agree: the readings full with a note or without are every reading; no machine
+/// could not be reached and no reading is implied by one; every group listed is of full readings
+/// with a note and none is left unlisted; and the latest
 /// finished check made again every reading an earlier one made. Anything else, an empty summary
 /// or a class this build does not know among them, is never calm.
 fn all_full(r: &v1::Status, c: &v1::CoverageSummary) -> bool {
@@ -56,7 +55,7 @@ fn all_full(r: &v1::Status, c: &v1::CoverageSummary) -> bool {
         && c.readings > 0
         && c.partial == 0
         && c.none == 0
-        && c.full + c.read_nothing == c.readings
+        && full(c) == c.readings
         && c.unreached_total == 0
         && c.unreached.is_empty()
         && c.implied_by_unreached == 0
@@ -65,15 +64,18 @@ fn all_full(r: &v1::Status, c: &v1::CoverageSummary) -> bool {
         && not_repeated(r) == 0
 }
 
-/// How many readings were not full: the partial and those that read nothing, or, where the
-/// counts disagree, the readings not counted as full or as having nothing to read when they are
-/// more. Where the counts agree the two are the same.
-fn not_full(c: &v1::CoverageSummary) -> u64 {
-    (c.partial + c.none).max(c.readings.saturating_sub(c.full + c.read_nothing))
+/// How many readings were full, with a note or without.
+fn full(c: &v1::CoverageSummary) -> u64 {
+    c.full + c.read_nothing
 }
 
-/// How many readings there were and how they ended: how many were full, with how many of
-/// those had nothing to read; then how many were not, and of what kinds, when the kinds add up
+/// How many readings were not full: the partial and those that read nothing, or, where the
+/// counts disagree, the readings not counted as full when they are more. Where the counts agree the two are the same.
+fn not_full(c: &v1::CoverageSummary) -> u64 {
+    (c.partial + c.none).max(c.readings.saturating_sub(full(c)))
+}
+
+/// How many readings there were and how they ended: how many were full; then how many were not, and of what kinds, when the kinds add up
 /// to that number. A kind with none is left out. Partial readings are each of a kind too, and
 /// the line after this one says how many there were.
 fn counts(c: &v1::CoverageSummary) -> String {
@@ -81,17 +83,10 @@ fn counts(c: &v1::CoverageSummary) -> String {
     let verb =
         |k: u64, one: &str, many: &str| format!("{} {}", n(k), if k == 1 { one } else { many });
     let mut said = format!(
-        "{} at their latest run. {}",
+        "{} at their latest run. {}.",
         counted(c.readings as i64, "reading", "readings"),
-        verb(c.full + c.read_nothing, "was full", "were full"),
+        verb(full(c), "was full", "were full"),
     );
-    if c.read_nothing > 0 {
-        said.push_str(&format!(
-            "; {} of those had nothing to read, which is a full answer",
-            n(c.read_nothing)
-        ));
-    }
-    said.push('.');
     let not = not_full(c);
     if not == 0 {
         return said;
@@ -563,8 +558,8 @@ mod tests {
 
     #[test]
     fn the_counts_say_how_many_were_full_and_how_many_were_not_and_of_what_kinds() {
-        // All, the full, those of them with nothing to read, those not full, then each kind and
-        // the machines not reached.
+        // All, the full, with a note or without, those not full, then each kind and the machines
+        // not reached.
         let mut c = v1::CoverageSummary {
             readings: 192,
             full: 114,
@@ -577,10 +572,10 @@ mod tests {
             unreached_total: 4,
             ..Default::default()
         };
-        assert_eq!(numbers(&counts(&c)), [192, 181, 67, 11, 1, 2, 3, 5, 4]);
+        assert_eq!(numbers(&counts(&c)), [192, 181, 11, 1, 2, 3, 5, 4]);
         // Kinds that do not add up to the readings not full are not given.
         c.failed = 2;
-        assert_eq!(numbers(&counts(&c)), [192, 181, 67, 11]);
+        assert_eq!(numbers(&counts(&c)), [192, 181, 11]);
         // A kind with none is left out.
         let one = v1::CoverageSummary {
             readings: 5,

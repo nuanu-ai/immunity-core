@@ -3740,7 +3740,7 @@ pub(crate) mod tests {
         let per_run = |k: &Kept, run: &str| {
             let groups = machine_groups(&k.conn).unwrap();
             let latest = crate::store::latest_coverage(&k.conn).unwrap();
-            let t = crate::status::totals(&k.conn, run, &groups, &latest).unwrap();
+            let t = crate::status::totals(&k.conn, run, &groups, &latest, &[]).unwrap();
             (t.partial, t.none, t.machines_unread, t.not_repeated)
         };
         let kept: Vec<&String> = runs[runs.len() - RUNS_KEPT as usize..]
@@ -3796,7 +3796,7 @@ pub(crate) mod tests {
         let groups = machine_groups(&k.conn).unwrap();
         let latest = crate::store::latest_coverage(&k.conn).unwrap();
         assert_eq!(
-            crate::status::totals(&k.conn, &run, &groups, &latest)
+            crate::status::totals(&k.conn, &run, &groups, &latest, &[])
                 .unwrap()
                 .not_repeated,
             2

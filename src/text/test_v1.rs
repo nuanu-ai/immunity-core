@@ -224,7 +224,7 @@ pub fn reading(kind: &str, completeness: v1::Completeness, reason: Option<&str>)
         completeness: completeness as i32,
         reason_text: reason.map(str::to_string),
         cause: (completeness != v1::Completeness::Full).then_some(v1::Cause::NoReader as i32),
-        observed_at: Some(1_794_800_000),
+        observed_at: Some(NOW - 180),
         ..Default::default()
     }
 }

@@ -5173,7 +5173,7 @@ mod tests {
         for d in &s.drill {
             assert!(d.raised, "{d:?}");
         }
-        s.now = Some(crate::status::rules_now(None));
+        s.now = Some(crate::status::rules_now(None, true));
         assert!(
             crate::lists::rules(&s, false, &crate::screen::Screen::pipe())
                 .lines()
@@ -6127,7 +6127,7 @@ mod tests {
     #[test]
     fn the_summary_has_stable_names() {
         let mut m = Rules::shipped().message(None);
-        m.now = Some(crate::status::rules_now(None));
+        m.now = Some(crate::status::rules_now(None, true));
         let s = serde_json::to_value(&m).unwrap();
         assert_eq!(s["events"], "process_creation");
         assert_eq!(s["file_events"], "file_event");
@@ -7790,7 +7790,7 @@ mod tests {
                 Some(expected_said),
                 "{file}"
             );
-            let now = crate::status::rules_now_of(&rules, Some(&level));
+            let now = crate::status::rules_now_of(&rules, Some(&level), true);
             assert_eq!(
                 (
                     now.evaluated,
@@ -7843,7 +7843,7 @@ mod tests {
         assert_eq!(msg.evaluated.len(), 1);
         assert!(msg.not_evaluated.is_empty());
         assert_eq!(known.rules[0].file_kinds, crate::events::FILE_DELETEEXTATTR);
-        let now = crate::status::rules_now_of(&known, Some(&level));
+        let now = crate::status::rules_now_of(&known, Some(&level), true);
         assert_eq!(
             (
                 now.evaluated,
@@ -7871,7 +7871,7 @@ mod tests {
             no_kinds.rules[0].file_kinds,
             crate::events::FILE_CREATE_RENAME
         );
-        let now = crate::status::rules_now_of(&no_kinds, Some(&level));
+        let now = crate::status::rules_now_of(&no_kinds, Some(&level), true);
         assert_eq!(
             (
                 now.evaluated,

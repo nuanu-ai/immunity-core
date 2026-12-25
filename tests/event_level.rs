@@ -266,6 +266,14 @@ impl Dir {
         self.contract(&["status"])
     }
 
+    /// What `f` gives while a watcher holds the store, so that the event log is read.
+    fn watched<T>(&self, f: impl FnOnce(&Dir) -> T) -> T {
+        let watcher = common::hold_as_watcher(self.store().parent().unwrap(), &self.root());
+        let got = f(self);
+        common::release(watcher);
+        got
+    }
+
     /// `immunity <args> --store <this store>`: its stdout, after it succeeded. A command that
     /// looks at a system root is given this one, never the Mac's own.
     fn immunity(&self, args: &[&str]) -> String {
@@ -3073,7 +3081,7 @@ fn short_lines_from_letting_go_count_as_unreadable_file_events_with_gaps_and_ope
             .collect::<String>(),
     );
     dir.run();
-    let s1 = dir.status();
+    let s1 = dir.watched(Dir::status);
     let fe1 = &s1["event_level"]["file_events"];
     assert_eq!(
         (
@@ -3120,7 +3128,7 @@ fn short_lines_from_letting_go_count_as_unreadable_file_events_with_gaps_and_ope
         filtered(&[create_at(10, &json!("2026-10-04T00:00:00Z")).into_bytes()])[0].clone();
     dir.append(file, &format!("{whole_create_10}\n"));
     dir.run_apart();
-    let s2 = dir.status();
+    let s2 = dir.watched(Dir::status);
     let fe2 = &s2["event_level"]["file_events"];
     assert_eq!(
         (
@@ -5436,7 +5444,7 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
         looks(&dir.status())[0]["value_text"],
         "Binary Padding - MacOS, by Igor Fits, Mikhail Larin, oscd.community"
     );
-    let r = dir.status();
+    let r = dir.watched(Dir::status);
     let rules = &r["rules"];
     assert_eq!(
         (
@@ -5617,7 +5625,7 @@ fn a_medium_rule_s_match_is_counted_raises_nothing_and_keeps_no_argument() {
         )
         .unwrap();
     // `immunity rules` gives the same counts, in both forms.
-    let rules = dir.contract(&["rules"]);
+    let rules = dir.watched(|d| d.contract(&["rules"]));
     let entry = rules["evaluated"]
         .as_array()
         .unwrap()
@@ -5658,7 +5666,43 @@ fn rules_judge_only_what_was_read_and_say_so_and_none_watches_while_the_level_is
     let h = "exec-20261004T00.jsonl";
     dir.append(h, &(exec(1) + &exec(3)));
     dir.run();
-    let rules = &dir.status()["rules"];
+    // Recorded and read by nobody, no watcher or one that starts and has no evaluator yet: no rule
+    // watches, in both commands alike.
+    let starting = |d: &Dir| {
+        let beat = format!("1791000000\nheartbeat - {}\nready", d.root().display());
+        std::fs::write(d.store().with_file_name("watch.lock"), beat).unwrap();
+        [
+            d.status()["rules"].clone(),
+            d.contract(&["rules"])["now"].clone(),
+        ]
+    };
+    for now in [
+        dir.status()["rules"].clone(),
+        dir.contract(&["rules"])["now"].clone(),
+    ]
+    .iter()
+    .chain(&dir.watched(starting))
+    {
+        assert_eq!(
+            (
+                &now["watching"],
+                &now["watching_rules"],
+                &now["judged"],
+                &now["file_events_collected"]
+            ),
+            (&json!(false), &json!(0), &json!("none"), &json!(true)),
+            "{now:#}"
+        );
+    }
+    let (status, text, same) = dir.watched(|d| {
+        (
+            d.status(),
+            d.immunity(&["rules"]),
+            d.contract(&["rules"])["now"].clone(),
+        )
+    });
+    let rules = &status["rules"];
+    assert_eq!(rules, &same);
     assert_eq!(
         (&rules["watching"], &rules["judged"]),
         (&json!(true), &json!("part")),
@@ -5667,7 +5711,6 @@ fn rules_judge_only_what_was_read_and_say_so_and_none_watches_while_the_level_is
     let note = "Over the last day some program starts were lost, could not be read or were deleted before they were read, so the rules judged only those that were read.";
     assert_eq!(rules["judged_note"], note);
     // The text says it whole on a line of its own, as a value beside its label.
-    let text = dir.immunity(&["rules"]);
     assert!(
         text.lines()
             .any(|l| l.trim_start().starts_with("Lost ") && l.ends_with(&note[1..note.len() - 1])),
@@ -5697,10 +5740,6 @@ fn rules_judge_only_what_was_read_and_say_so_and_none_watches_while_the_level_is
         ),
         (&json!(false), &json!(0), &json!("none")),
         "{rules:#}"
-    );
-    assert!(
-        dir.immunity(&["rules"])
-            .contains("the event level is not on, so no rule is watching")
     );
     // Nor does any reading of file events stand: the coverage of file events this install
     // collected while it ran is gone, so none is counted as full.
@@ -6324,7 +6363,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
     dir.append(h, &exec(1));
     let unproven = |dir: &Dir, class: &str, why: &str, watch: &[&str]| {
         dir.run_apart();
-        let r = dir.status();
+        let r = dir.watched(Dir::status);
         let rules = &r["rules"];
         assert_eq!(
             (
@@ -6451,7 +6490,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
     let created = kept_file_event(1, "create", "/usr/bin/touch", "/Users/example/a.txt", None);
     dir.append("exec-20261004T01.jsonl", &(start + &created));
     dir.run_apart();
-    let r = dir.status();
+    let r = dir.watched(Dir::status);
     let rules = &r["rules"];
     assert_eq!(
         (
@@ -6509,7 +6548,7 @@ fn file_events_lost_or_unreadable_judge_files_in_part_and_leave_program_starts_w
             + &exec(2)),
     );
     dir.run();
-    let r = dir.status();
+    let r = dir.watched(Dir::status);
     let l = &r["event_level"];
     assert_eq!(l["state"], "running", "{l:#}");
     assert_eq!(
@@ -6575,7 +6614,7 @@ fn file_events_lost_or_unreadable_judge_files_in_part_and_leave_program_starts_w
     )
     .unwrap();
     other.run();
-    let r = other.status();
+    let r = other.watched(Dir::status);
     let unread = "log files deleted before this reader read them to their end: 1";
     assert_eq!(
         files_coverage_of(&r).unwrap(),
@@ -8406,7 +8445,7 @@ fn a_collector_that_lost_part_of_what_it_was_to_record_leaves_this_mac_watched_i
             std::fs::write(dir.log().join("removed"), notes).unwrap();
         }
         dir.run();
-        let r = dir.status();
+        let r = dir.watched(Dir::status);
         (r["this_mac"]["state"].clone(), r["rules"]["judged"].clone())
     };
     let when = now_secs() + 1;
@@ -8477,7 +8516,7 @@ fn a_collector_that_lost_part_of_what_it_was_to_record_leaves_this_mac_watched_i
     dir.append(h, &(exec(1) + &exec(2) + &exec(1)));
     dir.run();
     dir.run_apart();
-    let r = dir.status();
+    let r = dir.watched(Dir::status);
     assert_eq!(
         (&r["this_mac"]["state"], &r["rules"]["judged"]),
         (&"watched".into(), &"part".into()),
@@ -8572,7 +8611,7 @@ fn capped(tag: &str, unread: i64) -> Value {
     std::fs::write(dir.log().join("removed"), note).unwrap();
     dir.append(h1, &exec(3));
     dir.run_apart();
-    dir.status()
+    dir.watched(Dir::status)
 }
 
 /// The state of this Mac, what the rules judged, the coverage of program starts, and files the
@@ -8627,7 +8666,7 @@ fn a_log_file_the_cap_deleted_before_it_was_read_to_its_end_is_a_loss() {
 /// The state of this Mac, what the rules judged, and unreadable lines since the latest check
 /// and over the last day.
 fn unreadable_judged(dir: &Dir) -> (String, String, Value) {
-    let r = dir.status();
+    let r = dir.watched(Dir::status);
     (
         r["this_mac"]["state"].as_str().unwrap().to_string(),
         r["rules"]["judged"].as_str().unwrap().to_string(),

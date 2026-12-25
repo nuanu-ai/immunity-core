@@ -360,7 +360,7 @@ mod tests {
         let drawn = |rules: &Rules, l: &Level| {
             let none = BTreeMap::new();
             let m = rules.message(Some((&none, &none)));
-            let r = crate::status::rules_now_of(rules, Some(l));
+            let r = crate::status::rules_now_of(rules, Some(l), true);
             // The last day read 7 program starts and 2 file events; since the check, other counts.
             let span = |since_check, last_day| {
                 Some(v1::Span {
@@ -420,7 +420,7 @@ mod tests {
         );
         assert!(!unknown.contains("No match in the last day"), "{unknown}");
         // The count at the top counts neither among the rules watching file events.
-        let r = crate::status::rules_now_of(&rules, Some(&level(sig(Arrival::NotKept))));
+        let r = crate::status::rules_now_of(&rules, Some(&level(sig(Arrival::NotKept))), true);
         let said_now = crate::text::rules_said("", &r);
         assert!(
             said_now.contains("0 every program start and 0 every file event"),

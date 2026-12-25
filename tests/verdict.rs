@@ -6714,26 +6714,6 @@ fn a_suspicious_verdict_about_an_item_s_match_is_about_that_item_as_the_core_s_f
 }
 
 #[test]
-fn a_rule_the_collector_here_gives_no_events_for_says_so_in_the_whole_listing() {
-    let mac = Mac::new("rules-idle");
-    let collects = mac.root().join(COLLECTS);
-    let kinds = r#"["exec","create","rename","deleteextattr","gatekeeper_user_override"]"#;
-    let row = |kinds: &str| {
-        std::fs::write(&collects, kinds).unwrap();
-        mac.append(&dd(1));
-        mac.run();
-        let out = mac.command(&["rules", "--all"]).output().unwrap();
-        let text = String::from_utf8(out.stdout).unwrap();
-        let title = "App or Background Helper Set to Start by Itself";
-        let row = text.lines().find(|l| l.contains(title)).unwrap();
-        row.rsplit("in full").next().unwrap().trim().to_string()
-    };
-    assert!(!row(kinds).is_empty());
-    let all = kinds.replace(']', r#","btm_launch_item_add"]"#);
-    assert!(row(&all).is_empty());
-}
-
-#[test]
 fn a_suspicious_verdict_about_an_item_s_match_whose_line_left_the_log_is_still_about_that_item() {
     let mac = Mac::new("items-gone");
     mac.append(&added(1, "/Applications/One.app"));

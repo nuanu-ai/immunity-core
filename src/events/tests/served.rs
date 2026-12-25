@@ -134,8 +134,8 @@ fn a_loss_holds_this_mac_in_part_until_a_full_check_read_it_again_whatever_the_c
     // caveats the day says.
     let state = || {
         let l = level(&conn, now).unwrap().unwrap();
-        let part =
-            crate::status::rules_now(Some(&l)).judged == crate::contract::v1::Judged::Part as i32;
+        let part = crate::status::rules_now(Some(&l), true).judged
+            == crate::contract::v1::Judged::Part as i32;
         (l.lost_since_check(), part, words(&l).caveats.len())
     };
     // A restart read more than a day ago, and no full check has finished: the day is whole,

@@ -212,7 +212,7 @@ pub struct Watching {
 }
 
 impl Watching {
-    /// As the level's latest reading left it.
+    /// As the level's latest reading left it: none of a level whose log nobody reads.
     pub fn of(level: Option<&Level>) -> Watching {
         let running = level.filter(|l| l.state == RUNNING);
         Watching {
