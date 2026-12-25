@@ -4905,6 +4905,51 @@ fn reading_sessions_on_from_where_the_last_reading_stopped_leaves_what_reading_e
 }
 
 #[test]
+fn a_checkout_whose_folder_is_gone_is_removed_though_a_session_could_not_be_read() {
+    // A session file that cannot be read says nothing of a folder the disk says is gone.
+    let a = Agents::new("agent-gone-partial");
+    let app = checkout(&a.outside, "app");
+    let kept = checkout(&a.outside, "kept");
+    session(&a.sessions, "s1", &[&app, &kept]);
+    let _locked = lock_mode(session(&a.sessions, "s2", &[&a.outside]));
+    a.run();
+    let (id, kept_id) = (a.outside_id("app"), a.outside_id("kept"));
+    assert!(rows(&a.store(), LIVE).iter().any(|r| r.starts_with(&id)));
+
+    std::fs::remove_dir_all(&app).unwrap();
+    a.run();
+
+    let live = rows(&a.store(), LIVE);
+    assert!(!live.iter().any(|r| r.contains(&id)));
+    assert!(live.iter().any(|r| r.starts_with(&kept_id)));
+    assert_eq!(
+        rows(
+            &a.store(),
+            "SELECT completeness || '|' || cause FROM coverage
+             WHERE reader = 'agent-folders' AND kind = 'checkouts in agent working folders'
+             ORDER BY id DESC LIMIT 1"
+        ),
+        ["partial|failed"]
+    );
+}
+
+#[test]
+fn a_checkout_with_a_link_that_leads_nowhere_in_its_place_is_kept() {
+    // A project moved away may leave a link behind: that is not proof that it is gone.
+    let a = Agents::new("agent-link");
+    let app = checkout(&a.outside, "app");
+    session(&a.sessions, "s1", &[&app]);
+    a.run();
+    let id = a.outside_id("app");
+
+    std::fs::remove_dir_all(&app).unwrap();
+    std::os::unix::fs::symlink(a.outside.join("nowhere"), &app).unwrap();
+    a.run();
+
+    assert!(rows(&a.store(), LIVE).iter().any(|r| r.starts_with(&id)));
+}
+
+#[test]
 fn a_store_whose_positions_were_deleted_reads_every_session_once_and_nothing_changes() {
     // Deleting the rows of `session_file` makes the next run read every session from the first
     // byte, and it finds what it found before: nothing is added, changed or removed.
