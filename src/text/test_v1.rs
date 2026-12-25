@@ -20,6 +20,14 @@ pub fn src(s: &str) -> String {
     crate::escaped::whole(s)
 }
 
+/// The numbers of a text in their order, so that a test holds what is counted and leaves the words
+/// around it free. A thousands separator parts a number in two.
+pub fn numbers(text: &str) -> Vec<u64> {
+    text.split(|c: char| !c.is_ascii_digit())
+        .filter_map(|digits| digits.parse().ok())
+        .collect()
+}
+
 /// Every screen a text is checked on: a pipe, and terminals of widths 20, 40, 80, and 120,
 /// with and without colour.
 pub fn screens() -> Vec<Screen> {

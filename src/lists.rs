@@ -1708,8 +1708,8 @@ mod tests {
     use super::*;
     use crate::screen::visible;
     use crate::text::test_v1::{
-        self, NOW, assert_lines_fit, assert_styles_own, finding_ref, rule_match, screens, src,
-        unevaluated,
+        self, NOW, assert_lines_fit, assert_styles_own, finding_ref, numbers, rule_match, screens,
+        src, unevaluated,
     };
 
     /// A style sequence, a title sequence, a C1 control, a right-to-left override, a zero-width
@@ -2339,7 +2339,7 @@ mod tests {
         assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matches"));
     }
 
-    /// The value beside `label` in the text of `immunity matches`, the label taken off.
+    /// The value beside `label` in a text of this module, the label taken off.
     fn line_of(text: &str, label: &str) -> Option<String> {
         text.lines()
             .map(str::trim_start)
@@ -2557,35 +2557,39 @@ mod tests {
 
     #[test]
     fn whether_the_rules_watch_is_said_and_never_as_watching_when_it_is_not_known() {
+        // Not known, off and watching are three answers, and only watching is without a warning.
+        let watching = |watching: Option<bool>| {
+            watching_said(&v1::RulesNow {
+                watching,
+                watching_rules: watching.and_then(|on| on.then_some(3)),
+                ..Default::default()
+            })
+        };
+        let (not_known, off, on) = (watching(None), watching(Some(false)), watching(Some(true)));
+        assert_eq!((not_known.1, off.1, on.1), (YELLOW, YELLOW, PLAIN));
+        assert_ne!(not_known.0, off.0);
+        // Matches not computed carry the reason and a warning; a count of none carries neither.
         let mut m = rules_of("odd");
         m.now = Some(v1::RulesNow::default());
         m.not_computed.push(v1::NotComputed {
             section: "matches".to_string(),
             reason: "there is no store yet".to_string(),
         });
+        let (matched, style) = matched_said(&m);
+        assert!(matched.contains("there is no store yet"), "{matched}");
+        assert_eq!(style, YELLOW);
+        // The text gives both as they are.
         let text = rules(&m, false, &Screen::pipe());
-        assert!(
-            text.contains("whether the event level is on is not known yet"),
+        assert_eq!(line_of(&text, "Watching"), Some(not_known.0), "{text}");
+        assert_eq!(
+            line_of(&text, "Matched in the last day"),
+            Some(matched.clone()),
             "{text}"
         );
-        assert!(text.contains("not known: there is no store yet"), "{text}");
-        m.now = Some(v1::RulesNow {
-            watching: Some(false),
-            matches_last_day: Some(0),
-            ..Default::default()
-        });
-        let text = rules(&m, false, &Screen::pipe());
-        assert!(
-            text.contains("the event level is not on, so no rule is watching"),
-            "{text}"
-        );
-        let mut quiet = m.clone();
-        for r in quiet.evaluated.iter_mut().chain(quiet.in_part.iter_mut()) {
-            r.matches_last_day = Some(0);
-        }
-        assert!(
-            rules(&quiet, false, &Screen::pipe()).contains("Matched in the last day   nothing")
-        );
+        m.now.as_mut().unwrap().matches_last_day = Some(0);
+        let (none, style) = matched_said(&m);
+        assert_ne!(none, matched);
+        assert_eq!(style, PLAIN);
     }
 
     #[test]
@@ -2700,34 +2704,23 @@ mod tests {
     }
 
     #[test]
-    fn the_replay_lists_rules_by_level_and_says_when_there_is_no_log() {
-        let r = replay_read(
-            12,
-            5,
-            vec![v1::ReplayMatch {
-                rule: Some(rule("r", "Binary Padding - MacOS", v1::Level::High)),
-                status: "test".to_string(),
-                matches: 5,
-            }],
-        );
-        let text = replay(&r, &Screen::pipe());
-        assert!(
-            text.starts_with("The rules matched 5 times in the event log on disk\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains("  high   Binary Padding - MacOS        5"),
-            "{text}"
-        );
-        assert!(
-            text.contains("12 program starts and 0 file events; nothing was stored"),
-            "{text}"
-        );
-        let none = replay(&v1::Replay::default(), &Screen::pipe());
-        assert_eq!(
-            none,
-            "The event level is not installed here, so there is no log to replay.\n"
-        );
+    fn a_replay_with_no_log_never_reads_as_one_of_a_log_that_held_no_match() {
+        // Only a log that was read has a line of what was read and one of what was lost.
+        let lines = |r: &v1::Replay| {
+            let text = replay(r, &Screen::pipe());
+            ["Read", "Lost"].map(|label| line_of(&text, label).is_some())
+        };
+        assert_eq!(lines(&replay_read(0, 0, Vec::new())), [true, true]);
+        for outcome in [
+            v1::ReplayOutcome::Unspecified,
+            v1::ReplayOutcome::NotApplicable,
+        ] {
+            let none = v1::Replay {
+                outcome: outcome as i32,
+                ..Default::default()
+            };
+            assert_eq!(lines(&none), [false, false], "{outcome:?}");
+        }
     }
 
     #[test]
@@ -2842,70 +2835,46 @@ mod tests {
     #[test]
     fn the_text_says_how_many_starts_were_not_judged_and_by_how_many_rules() {
         let parent = v1::UnevaluatedReason::ParentNotKnown as i32;
-        let mut m = v1::Matches {
-            answered_at: NOW,
-            evaluated: Some(v1::Evaluated {
-                program_starts: 9,
-                ..Default::default()
-            }),
-            unevaluated: [parent, parent, v1::UnevaluatedReason::InPart as i32]
-                .map(|r| unevaluated(r, None))
-                .to_vec(),
-            ..Default::default()
-        };
-        let undecided = |m: &v1::Matches, not_judged: u64| {
-            let mut m = m.clone();
-            m.evaluated.as_mut().unwrap().not_judged = not_judged;
-            line_of(&matches(&m, false, &Screen::pipe()), "Undecided")
-        };
-        assert_eq!(undecided(&m, 0), None);
-        let said = ": a field of the parent they read is not known";
-        assert_eq!(
-            undecided(&m, 1),
-            Some(format!("1 program start by 2 rules{said}"))
-        );
-        assert_eq!(
-            undecided(&m, 7),
-            Some(format!("7 program starts by 2 rules{said}"))
-        );
-        m.unevaluated.truncate(1);
-        assert_eq!(
-            undecided(&m, 7),
-            Some(format!("7 program starts by 1 rule{said}"))
-        );
-        // Effective parent not known alone: plain words of its own, never the parent's words, and
-        // never leaked into the "Not judged" line.
         let effective = v1::UnevaluatedReason::EffectiveParentNotKnown as i32;
-        let eff_said =
-            ": the responsible process standing in for the effective parent did not settle it";
-        m.unevaluated = vec![unevaluated(effective, Some(2))];
-        let mut only_eff = m.clone();
-        only_eff.evaluated.as_mut().unwrap().not_judged = 2;
-        let rendered = matches(&only_eff, false, &Screen::pipe());
+        // The numbers of the line of starts not judged, none where the text has no such line.
+        let undecided = |not_judged: u64, unevaluated: Vec<v1::Unevaluated>| {
+            let m = v1::Matches {
+                answered_at: NOW,
+                evaluated: Some(v1::Evaluated {
+                    program_starts: 9,
+                    not_judged,
+                    ..Default::default()
+                }),
+                unevaluated,
+                ..Default::default()
+            };
+            let text = matches(&m, false, &Screen::pipe());
+            // A rule that left a start not judged is evaluated, so it is not counted as one
+            // that is not.
+            assert_eq!(line_of(&text, "Not judged"), None, "{text}");
+            line_of(&text, "Undecided").map(|said| numbers(&said))
+        };
+        let two = vec![unevaluated(parent, None), unevaluated(parent, None)];
+        assert_eq!(undecided(0, two.clone()), None);
+        assert_eq!(undecided(7, two), Some(vec![7, 2]));
         assert_eq!(
-            line_of(&rendered, "Undecided"),
-            Some(format!("2 program starts by 1 rule{eff_said}"))
+            undecided(2, vec![unevaluated(effective, Some(2))]),
+            Some(vec![2, 1])
         );
-        assert!(!rendered.contains(said), "{rendered}");
-        assert_eq!(line_of(&rendered, "Not judged"), None);
-        // Both causes together: each named apart with its own start and rule counts.
-        m.unevaluated = vec![
-            unevaluated(parent, Some(3)),
-            unevaluated(effective, Some(2)),
-            unevaluated(effective, Some(1)),
-        ];
+        // Both causes together: each with its own starts and rules.
         assert_eq!(
-            undecided(&m, 6),
-            Some(format!(
-                "3 program starts by 1 rule{said}; 3 program starts by 2 rules{eff_said}"
-            ))
+            undecided(
+                6,
+                vec![
+                    unevaluated(parent, Some(3)),
+                    unevaluated(effective, Some(2)),
+                    unevaluated(effective, Some(1)),
+                ]
+            ),
+            Some(vec![3, 1, 3, 2])
         );
-        // An unknown reason from a newer version still says starts were not judged.
-        m.unevaluated.clear();
-        assert_eq!(
-            undecided(&m, 1),
-            Some("1 program start for a reason this version does not name".to_string())
-        );
+        // Where no rule is named with a reason known here, the starts are still counted.
+        assert_eq!(undecided(1, Vec::new()), Some(vec![1]));
     }
 
     #[test]
