@@ -2210,6 +2210,21 @@ pub const NONE_FOUND: &str = "none_found";
 /// How the lockfiles of a project were read when the reading of lockfiles did not open it.
 pub const NOT_READ: &str = "not_read";
 
+/// The latest check that looked for projects: the one that wrote the latest reading of lockfiles
+/// or of checkouts, of any kind. The latest reading of each kind is one step in the index on
+/// reader and kind, so the answer costs the same however many readings came before.
+fn latest_run_for_projects(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT run_id FROM coverage WHERE id = (
+             SELECT MAX((SELECT MAX(c.id) FROM coverage c
+                         WHERE c.reader = r.name AND c.kind = k.name))
+             FROM coverage_kind k, (SELECT ?1 AS name UNION ALL SELECT ?2) r)",
+        [crate::lockfiles::READER, crate::checkouts::READER],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 /// The places whose lockfiles were not all read, in order: what cannot be told about every
 /// project, built here alone, so the list, the totals and the answer for one record, held or
 /// not, say the same. A place is a project's lockfiles of one ecosystem, read in part or not in
@@ -2262,13 +2277,7 @@ pub fn unread_places(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Unread
     // no reading opened it then, or where that reading is not fresh now.
     // The latest check that looked for projects: the reading of lockfiles opens what it found
     // in that same check, so a note from an earlier one is not of the latest check.
-    let latest_run: Option<String> = conn
-        .query_row(
-            "SELECT run_id FROM coverage WHERE reader IN (?1, ?2) ORDER BY id DESC LIMIT 1",
-            [crate::lockfiles::READER, crate::checkouts::READER],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let latest_run = latest_run_for_projects(conn)?;
     struct ProjectRow {
         checkout: String,
         reason: Option<String>,
@@ -4217,6 +4226,39 @@ pub(crate) mod tests {
         assert_eq!(msg.affected_records, 2);
         assert_eq!(msg.affected_exploited, 1);
         assert_eq!(msg.unknown_packages, 2);
+    }
+
+    #[test]
+    fn the_latest_check_for_projects_is_of_the_latest_reading_of_checkouts_or_lockfiles_of_any_kind()
+     {
+        let dir = crate::common::Scratch::new("vuln-latest-projects-run");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        crate::store::put_entity(&tx, "machine:mac").unwrap();
+        assert_eq!(latest_run_for_projects(&tx).unwrap(), None);
+        let (lockfiles, checkouts) = (crate::lockfiles::READER, crate::checkouts::READER);
+        for (i, (reader, kind, latest)) in [
+            (lockfiles, crate::lockfiles::KIND, "run-0"),
+            (checkouts, crate::checkouts::KIND, "run-1"),
+            (lockfiles, crate::guarded::KIND, "run-2"),
+            (crate::watched::READER, crate::watched::CONTENT, "run-2"),
+            (lockfiles, crate::lockfiles::KIND, "run-4"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = crate::store::Reading {
+                reader,
+                scope: "machine:mac",
+                kind,
+                run_id: &format!("run-{i}"),
+                at: 1,
+                observed_at: 1,
+            };
+            crate::store::put_coverage(&tx, &r, "full", None, &Default::default()).unwrap();
+            let run = latest_run_for_projects(&tx).unwrap();
+            assert_eq!(run.as_deref(), Some(latest), "{reader} {kind}");
+        }
     }
 
     #[test]

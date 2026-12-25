@@ -137,8 +137,9 @@ pub struct FileChange {
     pub at: i64,
     /// `new`, `changed` or `gone`.
     pub change: &'static str,
-    /// The kind of place, the literal of `watched_as`.
-    pub kind: String,
+    /// The kind of place, the literal of `watched_as`; none where the store has none, and on a
+    /// change of a file older than the `CHANGES_SHOWN` latest, for which it is not looked up.
+    pub kind: Option<String>,
     /// The path as ids name it: text from the machine.
     pub path: String,
 }
@@ -283,7 +284,7 @@ pub(crate) fn summary_with(
     cache: SummaryCache<'_>,
 ) -> Res<Summary> {
     let base = baselines(conn)?;
-    let changes = file_changes(conn, &base, &cache.counts.kind_of)?;
+    let changes = file_changes(conn, &base)?;
     let machine = this_machine(conn, &run.id)?;
     let skip = crate::sweep::skip_list(&home.join("sweep"));
     Ok(Summary {
@@ -326,13 +327,11 @@ fn this_machine(conn: &Connection, run_id: &str) -> rusqlite::Result<String> {
     Ok(scope.unwrap_or_default())
 }
 
-/// Readers whose first reading of a scope and kind is a baseline.
-const BASELINED: [&str; 2] = [watched::READER, crate::integrity::READER];
-
 /// Which differences the journal holds are a baseline, journaled and counted as nothing new.
 struct Baselines {
-    /// For each reading of a reader in `BASELINED`, the run whose reading of it first read
-    /// something. The two readers' kinds differ, so scope and kind name one reading.
+    /// For each reading of installed software, by scope and kind, the run whose reading of it
+    /// first read something. An entry of the watched places says itself whether it was a first
+    /// reading (`journaled`), so none of theirs, one for each watched file, is asked for.
     first: HashMap<(String, String), String>,
 }
 
@@ -344,27 +343,35 @@ fn baselines(conn: &Connection) -> rusqlite::Result<Baselines> {
     })
 }
 
-/// For each reading of a reader in `BASELINED`, the run whose reading of it first read
-/// something.
+/// For each reading of installed software, the run whose reading of it first read something.
 fn first_readings(conn: &Connection) -> rusqlite::Result<HashMap<(String, String), String>> {
-    // The first reading of each that read something, looked up from where its readings
-    // begin, not found by going through every reading. One that never read anything, as the
-    // hooks of a worktree, is told by the index of what readings read before it is walked.
-    let mut stmt = conn.prepare(&format!(
-        "{}
+    // The reader's scopes and kinds are stepped through as `store::LATEST` steps through those
+    // of every reader. The first reading of each that read something is looked up from where its
+    // readings begin. One that never read anything is told by the index of what readings read
+    // before it is walked.
+    let mut stmt = conn.prepare(
+        "WITH RECURSIVE reading (scope, kind) AS (
+             SELECT * FROM (SELECT scope, kind FROM coverage WHERE reader = ?1
+                            ORDER BY scope, kind LIMIT 1)
+             UNION ALL
+             SELECT n.scope, n.kind FROM reading r JOIN coverage n ON n.id = COALESCE(
+                 (SELECT id FROM coverage WHERE reader = ?1 AND scope = r.scope AND kind > r.kind
+                  ORDER BY scope, kind LIMIT 1),
+                 (SELECT id FROM coverage WHERE reader = ?1 AND scope > r.scope
+                  ORDER BY scope, kind LIMIT 1))
+         )
          SELECT r.scope, r.kind,
                 CASE WHEN EXISTS (SELECT 1 FROM coverage f
-                                  WHERE f.reader = r.reader AND f.scope = r.scope
+                                  WHERE f.reader = ?1 AND f.scope = r.scope
                                     AND f.kind = r.kind AND f.completeness IN ('full', 'partial'))
                 THEN (SELECT c.run_id FROM coverage c
-                      WHERE c.reader = r.reader AND c.scope = r.scope AND c.kind = r.kind
+                      WHERE c.reader = ?1 AND c.scope = r.scope AND c.kind = r.kind
                         AND c.completeness != 'none'
                       ORDER BY c.id LIMIT 1)
                 END
-         FROM reading r WHERE r.reader IN (?1, ?2)",
-        store::LATEST
-    ))?;
-    let rows = stmt.query_map(BASELINED, |r| {
+         FROM reading r",
+    )?;
+    let rows = stmt.query_map([crate::integrity::READER], |r| {
         Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?))
     })?;
     let mut out = HashMap::new();
@@ -429,10 +436,9 @@ fn journaled(
             let reader: Option<String> = r.get(3)?;
             let kind: Option<String> = r.get(5)?;
             // A difference a reading journaled as a first reading is not a change; before
-            // readings said so, the first reading of each scope and kind was the baseline.
+            // readings of installed software said so, the first of each scope and kind was the
+            // baseline. A reading of the watched places says it in each entry.
             let marked = r.get::<_, Option<bool>>(11)?.unwrap_or(false);
-            // A reading of the watched places says in each entry whether it was a first reading.
-            let judged = reader.as_deref() == Some(watched::READER);
             let mut e = Journaled {
                 at: r.get(0)?,
                 run_id: r.get(1)?,
@@ -445,8 +451,7 @@ fn journaled(
                 first: marked,
                 hook_still_active: r.get::<_, Option<bool>>(12)?.unwrap_or(false),
             };
-            e.first |= reader.as_deref().is_some_and(|r| BASELINED.contains(&r))
-                && !judged
+            e.first |= reader.as_deref() == Some(crate::integrity::READER)
                 && base.first.get(&(e.scope.clone(), kind.unwrap_or_default())) == Some(&e.run_id);
             Ok(e)
         },
@@ -493,11 +498,7 @@ fn path_of(id: &str) -> &str {
 /// Every change of a watched place, oldest first. A file that appears is new, one that
 /// disappears is gone, and one whose content or link target was replaced, or a hook that became
 /// executable, is changed unless it is new in the same run.
-fn file_changes(
-    conn: &Connection,
-    base: &Baselines,
-    kind_of: &HashMap<String, String>,
-) -> rusqlite::Result<Vec<FileChange>> {
+fn file_changes(conn: &Connection, base: &Baselines) -> rusqlite::Result<Vec<FileChange>> {
     let mut events = journaled(conn, None, Some(watched::READER), base)?;
     events.retain(|e| !e.first && !e.hook_still_active);
     let new: HashSet<(&str, &str)> = events
@@ -507,6 +508,7 @@ fn file_changes(
         .collect();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let mut ids = Vec::new();
     for e in &events {
         let (change, id, kind) = match (e.entry.as_str(), e.predicate.as_str()) {
             ("added", "watched_as") => ("new", &e.subject, e.new.clone()),
@@ -519,14 +521,14 @@ fn file_changes(
             ("added" | "changed", "has_content" | "links_to") | ("removed", "links_to")
                 if !new.contains(&(e.run_id.as_str(), e.scope.as_str())) =>
             {
-                ("changed", &e.scope, kind_of.get(&e.scope).cloned())
+                ("changed", &e.scope, None)
             }
             // The same of a hook that became executable: one that came back in this run is new.
             ("changed", watched::EXECUTABLE)
                 if e.new.as_deref() == Some(watched::YES)
                     && !new.contains(&(e.run_id.as_str(), e.scope.as_str())) =>
             {
-                ("changed", &e.scope, kind_of.get(&e.scope).cloned())
+                ("changed", &e.scope, None)
             }
             _ => continue,
         };
@@ -535,9 +537,18 @@ fn file_changes(
                 run_id: e.run_id.clone(),
                 at: e.at,
                 change,
-                kind: kind.unwrap_or_default(),
+                kind,
                 path: path_of(id).to_string(),
             });
+            ids.push(id.as_str());
+        }
+    }
+    // The entry of a changed file does not say its kind. A look-up for each change the answer
+    // shows costs the same however many files were ever watched.
+    let older = out.len().saturating_sub(CHANGES_SHOWN);
+    for (c, id) in out.iter_mut().zip(ids).skip(older) {
+        if c.change == "changed" {
+            c.kind = watched::latest_kind(conn, id)?;
         }
     }
     Ok(out)

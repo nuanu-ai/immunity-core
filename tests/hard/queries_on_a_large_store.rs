@@ -7,10 +7,18 @@
 //! The store is made as `status_on_a_large_store` makes it (real checks of an invented Mac, then
 //! their history copied into the past) and given live facts as `watcher_on_a_large_store` gives
 //! them, past the history by that case's size. Then, with `IMMUNITY_SQL_PROFILE` naming a file
-//! of each group's own, three groups run on it: every command of `immunity help` that reads the
-//! store, one check, and a watcher's start until it is ready. Every distinct statement is then
+//! of each group's own, five groups run on it: `immunity status` alone on a copy with no page in
+//! the file cache, twice, each on a copy of its own, the same again on the last copy, now cached,
+//! and, when `IMMUNITY_STAND_STATUS_BEFORE` is the path of another build of `immunity`, both of
+//! that build, whose answers are to be the same bytes; every command of `immunity help` that
+//! reads the store, one check, and a watcher's start until it is ready. What a statement takes in
+//! the first group past the second is its reading from the disk. The history holds
+//! `IMMUNITY_STAND_QUERIES_MATCHED` entries of matched rules a day (28,800, one a second through a
+//! working day), the kind of row that was half of a real store's journal. Every distinct statement is then
 //! explained (`EXPLAIN QUERY PLAN`) on the same store. Nothing is read from this Mac, and nothing
 //! here holds a figure to a limit: the table is the result.
+//!
+//! `IMMUNITY_STAND_QUERIES_KEEP`, a folder, keeps the store there to be read again by hand.
 //!
 //! The check meets what went away since the check before, in the two shapes a Mac has: files
 //! gone from places still read, `IMMUNITY_STAND_QUERIES_GONE_FILES` git hooks of one checkout and
@@ -23,7 +31,10 @@
 
 use crate::env::{StandMac, StandWatcher};
 use crate::measure::{Figures, is_small, mode_name, param, store_sizes};
-use crate::status_on_a_large_store::{Size, check_again, checked_mac, grow_history};
+use crate::status_on_a_large_store::{
+    Size, check_again, checked_mac, copy_uncached, first_difference, grow_history, resident_pages,
+    same_second, status,
+};
 use crate::watcher_on_a_large_store::{grow_live, live_facts, target_mib};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
@@ -41,7 +52,15 @@ const PROFILE: &str = "IMMUNITY_SQL_PROFILE";
 const MANY_ROWS: i64 = 10_000;
 
 /// The groups, in the order they run.
-const GROUPS: [&str; 3] = ["reads", "check", "watcher"];
+const GROUPS: [&str; 7] = [
+    "status_cold",
+    "status_warm",
+    "before_cold",
+    "before_warm",
+    "reads",
+    "check",
+    "watcher",
+];
 
 #[test]
 #[ignore]
@@ -62,15 +81,24 @@ fn queries_on_a_large_store() {
     let gone = Gone::make(&mac);
     let t0 = Instant::now();
     let (feeds, tailscale) = checked_mac(&mac, &size);
-    let days = grow_history(&mac.store(), size.target_mib << 20, size.checks);
+    let matched = param("IMMUNITY_STAND_QUERIES_MATCHED", 28_800, 240) as i64;
+    let days = grow_history(&mac.store(), size.target_mib << 20, size.checks, matched);
     let (db, _) = store_sizes(&mac.store());
     let copies = grow_live(&mac.store(), db + (target_mib() << 20));
     let made_ms = t0.elapsed().as_millis() as u64;
     let (db, wal) = store_sizes(&mac.store());
 
+    if let Some(keep) = std::env::var_os("IMMUNITY_STAND_QUERIES_KEEP").map(PathBuf::from) {
+        fs::create_dir_all(&keep).unwrap();
+        fs::copy(mac.store(), keep.join("store.db")).unwrap();
+    }
+
     let profiles = mac.scratch.join("profiles");
     fs::create_dir_all(&profiles).unwrap();
     let profile = |group: &str| profiles.join(format!("{group}.tsv"));
+
+    let mut figs = Figures::create("queries_on_a_large_store");
+    status_alone(&mac, &profiles, &mut figs);
 
     let commands = read_everything(&mac, &profile("reads"), &tailscale);
     let live = live_facts(&mac.store());
@@ -113,7 +141,11 @@ fn queries_on_a_large_store() {
             tally.longest_ns = tally.longest_ns.max(ns);
             lines += 1;
         }
-        assert!(lines > 0, "the profile of {group} holds no statement");
+        let asked = !group.starts_with("before") || other_build().is_some();
+        assert!(
+            lines > 0 || !asked,
+            "the profile of {group} holds no statement"
+        );
     }
 
     let conn = Connection::open_with_flags(mac.store(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
@@ -135,7 +167,6 @@ fn queries_on_a_large_store() {
         .collect();
     found.sort_by_key(|s| std::cmp::Reverse(s.total_ns()));
 
-    let mut figs = Figures::create("queries_on_a_large_store");
     let not_explained = found.iter().filter(|s| s.plan.is_err()).count();
     let marked = found.iter().filter(|s| s.walks_many()).count();
     figs.write(&json!({
@@ -147,6 +178,7 @@ fn queries_on_a_large_store() {
         "store_bytes": db,
         "wal_bytes": wal,
         "commands": commands,
+        "rows": shape(&conn),
         "note": format!(
             "{} statements, {marked} walk a table of over {MANY_ROWS} rows whole, \
              {not_explained} not explained; history copied {days} days back, live facts {copies} \
@@ -165,6 +197,58 @@ fn queries_on_a_large_store() {
     let mut out = std::io::stdout().lock();
     out.write_all(table(&found).as_bytes()).unwrap();
     out.flush().unwrap();
+}
+
+/// The build to compare with, when one is given.
+fn other_build() -> Option<PathBuf> {
+    std::env::var_os("IMMUNITY_STAND_STATUS_BEFORE").map(PathBuf::from)
+}
+
+/// Runs `immunity status` of this build and of the one to compare with, in turn, cold and warm,
+/// each group with a profile of its own under `profiles`.
+fn status_alone(mac: &StandMac, profiles: &Path, figs: &mut Figures) {
+    let this = PathBuf::from(env!("CARGO_BIN_EXE_immunity"));
+    let mut builds = vec![("status", this.clone())];
+    builds.extend(other_build().map(|b| ("before", b)));
+    let folder = mac.scratch.join("cold");
+    for round in 1..=2 {
+        for (name, binary) in &builds {
+            fs::create_dir_all(&folder).unwrap();
+            let store = folder.join("store.db");
+            copy_uncached(&mac.store(), &store);
+            status(mac, binary, &mac.absent(), "--json", None);
+            let temps: &[&str] = if round == 1 {
+                &["cold"]
+            } else {
+                &["cold", "warm"]
+            };
+            for temp in temps {
+                let group = format!("{name}_{temp}");
+                let (cached, pages) = resident_pages(&store);
+                let to = profiles.join(format!("{group}.tsv"));
+                let run = status(mac, binary, &store, "--json", Some((PROFILE, &to)));
+                assert!(run.ok, "{group} failed");
+                figs.write(&json!({
+                    "case": "queries_on_a_large_store",
+                    "kind": "summary",
+                    "item": group,
+                    "mode": mode_name(),
+                    "wall_ms": run.usage.wall_ms,
+                    "user_ms": run.usage.user_ms,
+                    "sys_ms": run.usage.sys_ms,
+                    "disk_read_bytes": run.usage.disk_read_bytes,
+                    "note": format!("{cached} of {pages} pages cached before"),
+                }));
+            }
+            fs::remove_dir_all(&folder).unwrap();
+        }
+    }
+    if let Some(other) = other_build() {
+        for form in ["--json", "--proto"] {
+            let (a, b) = same_second(mac, [&this, &other], &mac.store(), form);
+            assert!(a == b, "{form} differs:\n{}", first_difference(&a, &b));
+        }
+    }
 }
 
 /// What the profiled check meets gone: `files` hooks of one checkout and as many agents, and
@@ -380,6 +464,24 @@ impl Statement {
             "walks_over_many_rows": self.walks_many(),
         })
     }
+}
+
+/// The rows that say what a store is made of: the journal by entry, the facts by layer and
+/// reader, the readings by reader.
+fn shape(conn: &Connection) -> Value {
+    let by = |what: &str, table: &str| -> BTreeMap<String, i64> {
+        conn.prepare(&format!("SELECT {what}, COUNT(*) FROM {table} GROUP BY 1"))
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    json!({
+        "journal": by("entry", "journal"),
+        "assertion": by("layer || ' ' || reader", "assertion"),
+        "coverage": by("reader", "coverage"),
+    })
 }
 
 /// The rows of every table of the store, its schema's own table by both its names too.
@@ -635,15 +737,11 @@ impl Names {
 fn table(found: &[Statement]) -> String {
     let ms = |ns: u64| format!("{:.0}", ns as f64 / 1e6);
     let mut out = String::from("\nqueries_on_a_large_store: statements by time in all\n");
-    out.push_str(&format!(
-        "{:<1} {:>8}  {:<26}  {:<26}  {:<26}  {}\n",
-        "",
-        "ALL_MS",
-        "READS n/all/max ms",
-        "CHECK n/all/max ms",
-        "WATCHER n/all/max ms",
-        "STATEMENT / WHOLE WALKS"
-    ));
+    out.push_str(&format!("{:<1} {:>8}", "", "ALL_MS"));
+    for group in GROUPS {
+        out.push_str(&format!("  {:<22}", format!("{group} n/all/max")));
+    }
+    out.push_str("  STATEMENT / WHOLE WALKS\n");
     for s in found {
         let cell = |g: &str| {
             s.groups.get(g).map_or("-".to_string(), |t| {
@@ -656,26 +754,24 @@ fn table(found: &[Statement]) -> String {
             Ok(_) => "",
         };
         let sql: String = s.sql.split_whitespace().collect::<Vec<_>>().join(" ");
-        out.push_str(&format!(
-            "{mark:<1} {:>8}  {:<26}  {:<26}  {:<26}  {sql}\n",
-            ms(s.total_ns()),
-            cell("reads"),
-            cell("check"),
-            cell("watcher"),
-        ));
+        out.push_str(&format!("{mark:<1} {:>8}", ms(s.total_ns())));
+        for group in GROUPS {
+            out.push_str(&format!("  {:<22}", cell(group)));
+        }
+        out.push_str(&format!("  {sql}\n"));
         match &s.plan {
             Ok(walks) => {
                 for w in walks {
                     let rows = w
                         .rows
                         .map_or("table not known".to_string(), |r| format!("{r} rows"));
-                    out.push_str(&format!("{:>96}  walks: {} ({rows})\n", "", w.detail));
+                    out.push_str(&format!("{:>180}  walks: {} ({rows})\n", "", w.detail));
                 }
                 for line in s.lines.iter().filter(|l| l.starts_with("SEARCH ")) {
-                    out.push_str(&format!("{:>96}  plan: {line}\n", ""));
+                    out.push_str(&format!("{:>180}  plan: {line}\n", ""));
                 }
             }
-            Err(why) => out.push_str(&format!("{:>96}  not explained: {why}\n", "")),
+            Err(why) => out.push_str(&format!("{:>180}  not explained: {why}\n", "")),
         }
     }
     out

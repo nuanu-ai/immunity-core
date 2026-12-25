@@ -149,7 +149,7 @@ fn status_on_a_large_store() {
     let (base, _) = store_sizes(&mac.store());
 
     let t0 = Instant::now();
-    let copies = grow_history(&mac.store(), target_mib << 20, checks);
+    let copies = grow_history(&mac.store(), target_mib << 20, checks, 0);
     let grow_ms = t0.elapsed().as_millis() as u64;
     let (db, wal) = store_sizes(&mac.store());
 
@@ -198,10 +198,10 @@ fn status_on_a_large_store() {
             fs::create_dir_all(&cold).unwrap();
             let cold_store = cold.join("store.db");
             copy_uncached(&store, &cold_store);
-            status(&mac, binary, &mac.absent(), "--json");
+            status(&mac, binary, &mac.absent(), "--json", None);
             let resident = resident_pages(&cold_store);
-            let first = status(&mac, binary, &cold_store, "--json");
-            let warm = status(&mac, binary, &cold_store, "--json");
+            let first = status(&mac, binary, &cold_store, "--json", None);
+            let warm = status(&mac, binary, &cold_store, "--json", None);
             assert!(first.ok && warm.ok, "{variant} {build}: status failed");
             for (temp, run, note) in [
                 (
@@ -241,7 +241,12 @@ fn status_on_a_large_store() {
 
 /// What two builds print for one store, run side by side until both answer in the same second,
 /// so that every byte, the time of the answer too, is to be the same.
-fn same_second(mac: &StandMac, builds: [&Path; 2], store: &Path, form: &str) -> (Vec<u8>, Vec<u8>) {
+pub(crate) fn same_second(
+    mac: &StandMac,
+    builds: [&Path; 2],
+    store: &Path,
+    form: &str,
+) -> (Vec<u8>, Vec<u8>) {
     for _ in 0..20 {
         let [a, b] = builds.map(|binary| {
             let (home, binary, store) = (mac.home(), binary.to_path_buf(), store.to_path_buf());
@@ -286,7 +291,7 @@ fn answered_at(out: &[u8], form: &str) -> i64 {
 }
 
 /// Where two answers first differ, with what each says there.
-fn first_difference(a: &[u8], b: &[u8]) -> String {
+pub(crate) fn first_difference(a: &[u8], b: &[u8]) -> String {
     let at = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let around = |s: &[u8]| {
         String::from_utf8_lossy(&s[at.saturating_sub(200)..(at + 200).min(s.len())]).into_owned()
@@ -408,8 +413,10 @@ fn write_agents(mac: &StandMac, round: usize) {
 /// of its own. Returns how many days were copied. A day holds what the real checks journaled,
 /// the facts they made, retracted, and the vulnerability answers they gave, as past ones, once,
 /// and the readings of the latest real check `checks` times, as the hourly checks of a day leave
-/// the readings that changed.
-pub(crate) fn grow_history(store: &Path, target: u64, checks: i64) -> i64 {
+/// the readings that changed. `matched` is how many entries of matched rules a copied day holds
+/// besides, as the watcher leaves one for each write in which a raising rule matched: they are
+/// written between the readings of the day, so the journal's pages lie apart in the file.
+pub(crate) fn grow_history(store: &Path, target: u64, checks: i64, matched: i64) -> i64 {
     let conn = Connection::open(store).unwrap();
     let span = |table: &str, id: &str| -> i64 {
         let (low, high): (i64, i64) = conn
@@ -421,7 +428,9 @@ pub(crate) fn grow_history(store: &Path, target: u64, checks: i64) -> i64 {
             .unwrap();
         high - low.min(1) + 1
     };
-    let (assertion, journal) = (span("assertion", "id"), span("journal", "seq"));
+    let (assertion, journaled) = (span("assertion", "id"), span("journal", "seq"));
+    let an_hour = matched / checks;
+    let journal = journaled + an_hour * checks;
     let latest: String = conn
         .query_row(
             "SELECT run_id FROM journal WHERE entry = 'run_finished' ORDER BY seq DESC LIMIT 1",
@@ -486,7 +495,17 @@ pub(crate) fn grow_history(store: &Path, target: u64, checks: i64) -> i64 {
                  INSERT INTO coverage_unread (coverage, path, part, cause, how, errno, said)
                  SELECT h.id, u.path, u.part, u.cause, u.how, u.errno, u.said
                  FROM temp.hour h JOIN coverage_unread u ON u.coverage = h.was;
-                 DROP TABLE temp.hour;"
+                 DROP TABLE temp.hour;
+                 WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {an_hour})
+                 INSERT INTO journal (seq, at, run_id, entry, reader, scope, kind, subject, text)
+                 SELECT {after} + n.i, r.at - {back} + n.i, r.run_id || '~{k}', 'matched', 'events',
+                        m.id, 'Invented rule ' || (n.i % 20), m.id,
+                        '{{\"matches\":1,\"rule_id\":\"00000000-0000-4000-8000-000000000001\"}}'
+                 FROM n, (SELECT at, run_id FROM journal WHERE run_id = '{latest}' LIMIT 1) r,
+                      (SELECT scope AS id FROM coverage WHERE run_id = '{latest}'
+                         AND scope LIKE 'machine:%' ORDER BY id LIMIT 1) m
+                 WHERE {an_hour} > 0;",
+                after = journaled - j + h * an_hour,
             ))
             .unwrap();
         }
@@ -543,13 +562,21 @@ fn rows(store: &Path) -> serde_json::Value {
 
 /// One run of `immunity status`: whether it ended with 0 and what it cost, measured from
 /// outside (`measure::Sampler`). What it printed is thrown away.
-struct Run {
-    ok: bool,
-    usage: Usage,
+pub(crate) struct Run {
+    pub ok: bool,
+    pub usage: Usage,
 }
 
-fn status(mac: &StandMac, binary: &Path, store: &Path, form: &str) -> Run {
+/// Runs it with `env` set for it when given.
+pub(crate) fn status(
+    mac: &StandMac,
+    binary: &Path,
+    store: &Path,
+    form: &str,
+    env: Option<(&str, &Path)>,
+) -> Run {
     let mut child = Command::new(binary)
+        .envs(env)
         .args([
             "status",
             "--system-root",
@@ -575,7 +602,7 @@ fn status(mac: &StandMac, binary: &Path, store: &Path, form: &str) -> Run {
 
 /// Copies `from` to `to` with the file cache off on both, so that no page of the copy is
 /// cached: the next read of it is from the disk.
-fn copy_uncached(from: &Path, to: &Path) {
+pub(crate) fn copy_uncached(from: &Path, to: &Path) {
     let mut src = File::open(from).unwrap();
     let mut dst = OpenOptions::new()
         .write(true)
@@ -598,7 +625,7 @@ fn copy_uncached(from: &Path, to: &Path) {
 }
 
 /// How many pages of the file are in the file cache, of how many, as `mincore` says.
-fn resident_pages(path: &Path) -> (usize, usize) {
+pub(crate) fn resident_pages(path: &Path) -> (usize, usize) {
     let file = File::open(path).unwrap();
     let len = file.metadata().unwrap().len() as usize;
     // SAFETY: a read-only private map of an open file, unmapped below; `mincore` only reads
