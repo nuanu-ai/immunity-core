@@ -467,11 +467,10 @@ fn run(
             shared.request_stop();
             std::thread::sleep(HELD_BACK);
         }
-        // A batch read and held back is an advance though nothing is written before the log's end
-        // (`Reader::holds_back`): a first pass over a long log is work that moves, not a stall.
-        if !reader.owed() || last_write.elapsed() < IDLE || reader.holds_back() {
-            shared.advance();
-        }
+        // Every turn that comes here advanced: it wrote, owes nothing, owes what it read less than
+        // `IDLE` ago, or read a batch it holds back (`Reader::holds_back`), which is work that
+        // moves, not a stall. A turn whose write failed does not come here.
+        shared.advance();
         if reader.more() {
             continue;
         }
