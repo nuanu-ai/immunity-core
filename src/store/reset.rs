@@ -204,17 +204,14 @@ fn is_replaceable(word: &str) -> bool {
 /// `-wal`, `-shm` or `-journal` files beside it is accepted for any outcome `reset` takes, so an
 /// interrupted reset finishes when run again with the same command.
 fn inspect(path: &Path, refused: &str, held: bool) -> Result<Outcome, Error> {
-    let read = if held {
-        super::read_held(path, &super::migrate::this())
-    } else {
-        super::read(path, |_| Ok(()))
-    };
-    // Whoever holds the lock here has brought the store to this format above, so this read
-    // migrates nothing and waits for no lock.
-    let read = read.and_then(|()| match refused == Code::Damaged.literal() {
-        true => super::read(path, whole),
+    let look = |conn: &rusqlite::Connection| match refused == Code::Damaged.literal() {
+        true => whole(conn),
         false => Ok(()),
-    });
+    };
+    let read = match held {
+        true => super::read_held(path, look),
+        false => super::read(path, look),
+    };
     match read {
         Ok(()) => Err(Error::StoreReadable),
         Err(o) if o.code == Code::NoStore => {

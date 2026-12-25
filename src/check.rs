@@ -16,7 +16,7 @@ use crate::contract::v1::CheckStage;
 use crate::figures::now_secs;
 #[cfg(debug_assertions)]
 use crate::gate;
-use crate::outcome::{Code, Outcome};
+use crate::outcome::{self, Code, Outcome};
 use crate::store::{Cause, Event, Gap, Reading, Statement, home};
 use crate::unit::Unit;
 use crate::{
@@ -88,6 +88,19 @@ pub(crate) fn store_folder(folder: &Path) -> Result<(), Outcome> {
     })
 }
 
+/// Why the check's own files could not be made in the store's folder: `not_writable` when the
+/// system refused the access, `disk_full`, else a failure of the work, each naming the folder.
+fn cannot_write(home: &Path, e: &std::io::Error) -> Box<dyn Error> {
+    let said = format!("cannot write in the store's folder {}: {e}", home.display());
+    if outcome::Cause::of_io(e).is_some() {
+        return Outcome::new(Code::NotWritable, said).into();
+    }
+    if outcome::is_disk_full(e) {
+        return Outcome::new(Code::DiskFull, said).into();
+    }
+    said.into()
+}
+
 /// The run lock for a full check, waiting up to `wait` for a reading or a command that holds the
 /// store. The check holds the downloads, so whoever still holds the lock after the wait is a
 /// reading or a command: the skip `run_lock_held`, asked again soon.
@@ -147,10 +160,7 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         false => (None, None),
     };
     let _fetching = osv::lock_fetch(&home)
-        .map_err(|e| {
-            let said = format!("cannot write in the store's folder {}: {e}", home.display());
-            Outcome::of_io(Code::NotWritable, &e, said)
-        })?
+        .map_err(|e| cannot_write(&home, &e))?
         .ok_or(Outcome::new(Code::CheckRunning, ""))?;
     let mut check = osv::lock_check(&home, &run_id)?;
     // The check has started, downloads and all: its start is written now, under the run lock
@@ -816,7 +826,7 @@ mod tests {
     use crate::common;
     use crate::lockfiles;
     use crate::not_run;
-    use crate::outcome::{self, EXIT_STORE};
+    use crate::outcome::EXIT_STORE;
 
     #[test]
     fn a_check_waits_out_whoever_holds_the_store_past_two_seconds_and_else_is_the_skip_run_lock_held()
@@ -848,6 +858,26 @@ mod tests {
             assert!(take_store(&store, std::time::Duration::from_secs(10)).is_ok());
         });
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_refused_access_to_the_stores_folder_is_told_as_not_writable() {
+        // The step of `not_writable` is to restore access, which ends no fault of the drive and
+        // no shortage of open files.
+        let told = |errno| {
+            let e = std::io::Error::from_raw_os_error(errno);
+            let (error, exit) = not_run(&*cannot_write(Path::new("/Users/example"), &e));
+            (exit, error.code, error.outcome, error.cause)
+        };
+        let store = |outcome: &str| {
+            let code = "store_unreadable".to_string();
+            (EXIT_STORE, code, Some(outcome.to_string()), None)
+        };
+        assert_eq!(told(libc::EACCES), store("not_writable"));
+        assert_eq!(told(libc::ENOSPC), store("disk_full"));
+        for errno in [libc::EIO, libc::EMFILE] {
+            assert_eq!(told(errno), (1, "run_failed".to_string(), None, None));
+        }
     }
 
     #[test]

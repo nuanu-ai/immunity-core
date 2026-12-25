@@ -277,11 +277,43 @@ fn read_managers(run: &mut Run, args: &Args) -> rusqlite::Result<Vec<PathBuf>> {
     Ok(found.guarded)
 }
 
+/// Leaves the reader as on a Mac with no list, when an earlier check met one: no sample goes on
+/// matching the list read last (`processes.rs`), no reading of a list stands, whether it was read
+/// or failed, and the readings of the matching are full with nothing there, which ends each match
+/// as taking its indicator off the list does. With no list met before, nothing is written.
+fn let_go_of_list(run: &mut Run) -> rusqlite::Result<()> {
+    let (run_id, machine) = (run.run_id.to_string(), run.machine.to_string());
+    let met = run.tx.execute(
+        "DELETE FROM coverage WHERE reader = ?1 AND scope = ?2 AND kind = ?3",
+        [indicators::READER, &machine, indicators::LIST_KIND],
+    )?;
+    if met == 0 {
+        return Ok(());
+    }
+    run.tx.execute(
+        "DELETE FROM raw_input WHERE reader = ?1 AND input = ?2",
+        [indicators::READER, indicators::LIST],
+    )?;
+    for kind in [indicators::MATCH_KIND, indicators::UNMATCHED_KIND] {
+        let reading = Reading {
+            reader: indicators::READER,
+            scope: &machine,
+            kind,
+            run_id: &run_id,
+            at: run.at,
+            observed_at: run.at,
+        };
+        let (note, gap) = (Some(indicators::NO_LIST), Gap::default());
+        run.apply(&reading, indicators::BASIS, "full", note, &gap, &[])?;
+    }
+    Ok(())
+}
+
 /// Reads the list of indicators and matches it. The list is the file given, else the one
-/// next to the store. With none given and none there it is not applicable: no reading is written,
-/// and the list an earlier check read is let go, so that no sample goes on matching it
-/// (`processes.rs`). A list that cannot be read, one given and gone since the start among them,
-/// fails and the one read before is matched. Returns the files that
+/// next to the store. Every check that comes here reads it, one narrowed to some projects too, and
+/// so every such check lets go of a list that is no longer there (`let_go_of_list`). A list that
+/// cannot be read, one given and gone since the start among them, fails and the one read before is
+/// matched. Returns the files that
 /// match an indicator they did not match before, for the rule. `not_told` are the checkouts
 /// the store holds that the walk could not look at.
 pub(super) fn read_indicators(
@@ -299,10 +331,7 @@ pub(super) fn read_indicators(
     if args.indicators.is_none()
         && matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     {
-        run.tx.execute(
-            "DELETE FROM raw_input WHERE reader = ?1 AND input = ?2",
-            [indicators::READER, indicators::LIST],
-        )?;
+        let_go_of_list(run)?;
         return Ok(Vec::new());
     }
     let (run_id, machine, at) = (run.run_id.to_string(), run.machine.to_string(), run.at);

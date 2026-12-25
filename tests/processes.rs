@@ -906,17 +906,78 @@ fn to_listed(pid: i64) -> Value {
 }
 
 #[test]
-fn a_deleted_list_of_indicators_is_matched_by_no_sample_after_the_next_check() {
-    let dir = listed("list-deleted");
-    let tool = process(60, 7, 500, "/opt/tools/bin/agent", &["agent"], false);
-    let matched = |at| {
-        let said = sample_with(&dir, at, std::slice::from_ref(&tool), &[to_listed(60)]);
-        said["connections"]["matched_indicators"].clone()
+fn a_deleted_list_of_indicators_is_let_go_by_the_next_check_whether_it_was_last_read_or_not() {
+    // A check of the whole home folder, and one narrowed to the projects under a folder of it.
+    let check = |dir: &Dir, narrowed: bool| {
+        let mut check = common::check(env!("CARGO_BIN_EXE_immunity"), &dir.0);
+        if narrowed {
+            check.arg("--checkouts-root").arg(dir.0.join("home/dev"));
+        }
+        let out = check.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
     };
-    assert_eq!(matched(T), 1);
-    std::fs::remove_file(dir.0.join("indicators.json")).unwrap();
-    run(&dir);
-    assert_eq!(matched(T + 30), 0);
+    let not_covered = |dir: &Dir| {
+        let status: Value = serde_json::from_slice(&printed(dir, &["status", "--json"])).unwrap();
+        status["not_covered"].to_string()
+    };
+    for (tag, broken, narrowed) in [
+        ("list-deleted", false, false),
+        ("list-deleted-narrowed", false, true),
+        ("list-broken-deleted", true, false),
+    ] {
+        let dir = Dir::new(tag);
+        std::fs::write(dir.0.join("brew.json"), r#"{"formulae": [], "casks": []}"#).unwrap();
+        let shop = dir.0.join("home/dev/shop");
+        std::fs::create_dir_all(shop.join(".git")).unwrap();
+        std::fs::write(shop.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            shop.join("package-lock.json"),
+            r#"{"lockfileVersion": 3, "packages": {"node_modules/left-pad":
+                {"version": "1.3.0", "resolved": "https://evil.example/left-pad-1.3.0.tgz"}}}"#,
+        )
+        .unwrap();
+        let list = dir.0.join("indicators.json");
+        std::fs::write(
+            &list,
+            r#"[{"kind": "ipv4-addr:value", "value": "203.0.113.7"},
+                {"kind": "domain-name:value", "value": "evil.example"}]"#,
+        )
+        .unwrap();
+        let tool = process(60, 7, 500, "/opt/tools/bin/agent", &["agent"], false);
+        let matched = |at| {
+            let said = sample_with(&dir, at, std::slice::from_ref(&tool), &[to_listed(60)]);
+            said["connections"]["matched_indicators"].clone()
+        };
+        let held = "SELECT subject FROM assertion
+                    WHERE layer = 'live' AND predicate = 'matches_indicator'";
+        check(&dir, false);
+        if broken {
+            std::fs::write(&list, "[{").unwrap();
+            check(&dir, false);
+            assert!(not_covered(&dir).contains("indicator"), "{tag}");
+        }
+        assert_eq!((matched(T), rows(&dir, held).len()), (1.into(), 1), "{tag}");
+
+        std::fs::remove_file(&list).unwrap();
+        check(&dir, narrowed);
+        assert_eq!(
+            (matched(T + 30), rows(&dir, held).len()),
+            (0.into(), 0),
+            "{tag}"
+        );
+        let said = not_covered(&dir);
+        assert!(!said.contains("indicator"), "{tag}: {said}");
+        let of_a_list = "SELECT completeness FROM coverage
+                         WHERE kind = 'indicator list given as a file'";
+        assert!(rows(&dir, of_a_list).is_empty(), "{tag}");
+        // Which check let it go, as its own record says.
+        let count = rows(
+            &dir,
+            "SELECT run_id FROM journal WHERE entry = 'run_narrowed'",
+        )
+        .len();
+        assert_eq!(count, usize::from(narrowed), "{tag}");
+    }
 }
 
 /// The lines of a text that begin with `label`.

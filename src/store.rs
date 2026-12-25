@@ -1229,12 +1229,13 @@ fn read_with<T>(
 
 /// Checks whether `path` opens as a store under the folder lock the caller already holds: if the
 /// store is of a published older format, migrates it in place through `migrate::run_held` without
-/// waiting for the lock this process holds.
-fn read_held(path: &Path, plan: &migrate::Plan) -> Result<(), Outcome> {
+/// waiting for the lock this process holds. Then reads it with `f`.
+fn read_held(path: &Path, f: impl FnOnce(&Connection) -> Res<()>) -> Result<(), Outcome> {
     if !exists(path)? {
         return Err(absent(path));
     }
-    read_only_with(path, plan, true, migrate::run_held).map(drop)
+    let conn = read_only_with(path, &migrate::this(), true, migrate::run_held)?;
+    f(&conn).map_err(Outcome::from)
 }
 
 /// One short write of the store, as every command that writes a little writes it: an answer, a
