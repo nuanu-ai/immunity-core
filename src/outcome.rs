@@ -394,6 +394,18 @@ pub fn of(e: &(dyn Error + 'static)) -> Outcome {
     Outcome::new(Code::Failed, e.to_string())
 }
 
+/// The outcome of a failure of a command's work, which reads and writes more than the store. An
+/// `Outcome` already made passes as it is, and a skip and a full disk are what they are wherever
+/// the work met them. Anything else is a failure of the work: a file it could not read says
+/// nothing of the store.
+pub fn of_work(e: &(dyn Error + 'static)) -> Outcome {
+    let o = of(e);
+    if e.is::<Outcome>() || o.kind == Kind::Skip || o.code == Code::DiskFull {
+        return o;
+    }
+    Outcome::new(Code::Failed, e.to_string())
+}
+
 /// By SQLite's extended code where one names the case, else by its primary code, the low 8 bits.
 fn of_sqlite(e: &rusqlite::Error) -> Outcome {
     use rusqlite::ffi;
@@ -615,6 +627,21 @@ mod tests {
             assert_eq!(error.code, contract, "{row}");
             assert_eq!(error.outcome.as_deref(), Some(code.literal()), "{row}");
         }
+    }
+
+    #[test]
+    fn a_failure_of_the_work_is_told_of_the_store_only_when_it_was_held_or_its_disk_is_full() {
+        let sqlite = |code| rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        assert_eq!(of_work(&sqlite(ffi::SQLITE_BUSY)).code, Code::StoreBusy);
+        let system = |errno| of_work(&std::io::Error::from_raw_os_error(errno)).code;
+        assert_eq!(system(libc::ENOSPC), Code::DiskFull);
+        assert_eq!(system(libc::EDQUOT), Code::DiskFull);
+        assert_eq!(system(libc::ENOENT), Code::Failed);
+        // An outcome already made is the store's own word.
+        assert_eq!(
+            of_work(&Outcome::new(Code::NoStore, "")).code,
+            Code::NoStore
+        );
     }
 
     #[test]

@@ -387,8 +387,8 @@ pub fn watch(args: &WatchArgs) -> ExitCode {
         Ok(false) => {}
         Err(o) => return unreadable(o),
     }
-    if let Err(e) = std::fs::create_dir_all(&folder) {
-        return unreadable(Outcome::of_io(Code::Folder, &e, e.to_string()));
+    if let Err(o) = crate::check::store_folder(&folder) {
+        return unreadable(o);
     }
     let started = crate::figures::now_secs();
     let watch_lock = match store::lock_watch(&folder) {

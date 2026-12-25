@@ -1009,7 +1009,7 @@ fn main() -> ExitCode {
             // `immunity servers` and `immunity view` fail in the one form of an error, with the
             // outcome of an access to the store as every command gives it; what the failure
             // repeats of what it was given is cut.
-            let o = top_outcome(&*e);
+            let o = outcome::of_work(&*e);
             let mut error = o.error(op.unwrap_or_default(), "");
             error.detail_text = error
                 .detail_text
@@ -1096,20 +1096,7 @@ fn sample_cmd(args: &SampleArgs) -> ExitCode {
             })
         }
         Err(e) => {
-            // As `not_run`: an outcome the write made itself, and a skip wherever it was met, its
-            // transaction's start and commit included, are said as that outcome.
-            let o = outcome::of(&*e);
-            let (error, exit) = if e.is::<Outcome>() || o.kind == outcome::Kind::Skip {
-                (o.error("sample", "immunity sample --json"), o.exit())
-            } else {
-                let error = outcome::error(
-                    "sample_failed",
-                    "the sample failed and nothing was committed to the store",
-                    "immunity sample --json",
-                    &e.to_string(),
-                );
-                (error, 1)
-            };
+            let (error, exit) = not_sampled(&*e);
             command_output::fail("sample", args.form, error, exit)
         }
     }
@@ -1533,6 +1520,19 @@ fn status_cmd(args: &StatusArgs) -> ExitCode {
 /// (`after_run::run`), with a line on standard error while the check runs. The watcher's check
 /// (`hourly`) prints only a failure: nobody reads its answer, so none is computed.
 fn run_cmd(args: &check::Args, hourly: bool) -> ExitCode {
+    // A list named and not there is a misuse: with nothing to compare, the check would end as one
+    // that found no match.
+    if let Some(list) = &args.indicators
+        && matches!(std::fs::metadata(list), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        let error = outcome::error(
+            "usage",
+            "there is no file at the path given with --indicators; nothing was read",
+            "immunity run --indicators <file> --json",
+            &list.display().to_string(),
+        );
+        return command_output::fail("run", args.form, error, EXIT_USAGE);
+    }
     let text = args.form == answer::Form::Text;
     let running = text.then(|| after_run::Running::start(&screen::Screen::of_stdout()));
     let done = check::run(args);
@@ -1555,36 +1555,34 @@ fn run_cmd(args: &check::Args, hourly: bool) -> ExitCode {
     }
 }
 
-/// Classifies a failure of `immunity servers` or `immunity view`: an `Outcome` already made,
-/// a full disk reported as an `io::Error`, or a general failure of the work.
-fn top_outcome(e: &(dyn Error + 'static)) -> Outcome {
-    if let Some(o) = e.downcast_ref::<Outcome>() {
-        return o.clone();
+/// The failure of `op` whose work did not commit: an outcome the work made itself, a skip or a
+/// full disk (`outcome::of_work`) is said as that outcome with its exit code, so a store held past
+/// the wait is asked again soon and a full disk is named `disk_full`. Anything else is `failed`,
+/// the command's own code and message.
+fn not_done(
+    op: &str,
+    failed: (&str, &str),
+    e: &(dyn Error + 'static),
+) -> (contract::v1::Error, u8) {
+    let example = format!("immunity {op} --json");
+    let o = outcome::of_work(e);
+    if e.is::<Outcome>() || o.kind != outcome::Kind::Failed {
+        return (o.error(op, &example), o.exit());
     }
-    if e.downcast_ref::<std::io::Error>()
-        .is_some_and(outcome::is_disk_full)
-    {
-        return Outcome::new(Code::DiskFull, e.to_string());
-    }
-    Outcome::new(Code::Failed, e.to_string())
+    let (code, message) = failed;
+    (outcome::error(code, message, &example, &o.detail), 1)
 }
 
-/// The failure of `immunity run` whose check did not commit. An outcome the run made itself, a
-/// skip, or a full disk wherever in the run it was met (`outcome::of`), its commit included, are
-/// said as that outcome with its exit code, so a store held past the check's wait is asked again
-/// soon and a full disk is named `disk_full`. Anything else is a failed run.
+/// The failure of `immunity run` whose check did not commit.
 fn not_run(e: &(dyn Error + 'static)) -> (contract::v1::Error, u8) {
-    let o = outcome::of(e);
-    if e.is::<Outcome>() || o.kind == outcome::Kind::Skip || o.code == Code::DiskFull {
-        return (o.error("run", "immunity run --json"), o.exit());
-    }
-    let error = outcome::error(
-        "run_failed",
-        "the run failed and nothing it read was committed to the store",
-        "immunity run --json",
-        &e.to_string(),
-    );
-    (error, 1)
+    let message = "the run failed and nothing it read was committed to the store";
+    not_done("run", ("run_failed", message), e)
+}
+
+/// The failure of `immunity sample` whose sample did not commit.
+fn not_sampled(e: &(dyn Error + 'static)) -> (contract::v1::Error, u8) {
+    let message = "the sample failed and nothing was committed to the store";
+    not_done("sample", ("sample_failed", message), e)
 }
 
 /// The failure of `immunity run` whose check committed and whose answer could not be read back
@@ -3085,34 +3083,34 @@ mod tests {
                 None,
             )),
         ] {
-            let (error, exit) = not_run(&*e);
-            assert_eq!(
-                (
-                    exit,
-                    error.code.as_str(),
-                    error.outcome.as_deref(),
-                    error.recovery.as_deref()
-                ),
-                (3, "store_unreadable", Some("disk_full"), Some("free_space")),
-                "{e}"
-            );
+            for (error, exit) in [not_run(&*e), not_sampled(&*e)] {
+                assert_eq!(
+                    (
+                        exit,
+                        error.code.as_str(),
+                        error.outcome.as_deref(),
+                        error.recovery.as_deref()
+                    ),
+                    (3, "store_unreadable", Some("disk_full"), Some("free_space")),
+                    "{e}"
+                );
+            }
         }
-        // `immunity view` / `immunity servers` classify a full disk as `disk_full` too.
+        // A sample fails by the same sorter, with its own code for a failure of the work.
+        let (error, exit) = not_sampled(&*work);
+        assert_eq!((exit, error.code.as_str()), (1, "sample_failed"));
+        // A file the work could not read says nothing of the store.
+        let (error, exit) = not_run(&std::io::Error::from_raw_os_error(libc::ENOENT));
         assert_eq!(
-            top_outcome(&std::io::Error::from_raw_os_error(libc::ENOSPC)).code,
-            Code::DiskFull
+            (exit, error.code.as_str(), error.outcome),
+            (1, "run_failed", None)
         );
+        // An outcome the store's own code made passes whole, one of the kind `Failed` too, as a
+        // migration that did not go through gives.
+        let (error, exit) = not_run(&Outcome::new(Code::Failed, "x"));
         assert_eq!(
-            top_outcome(&std::io::Error::from_raw_os_error(libc::EDQUOT)).code,
-            Code::DiskFull
-        );
-        assert_eq!(
-            top_outcome(&std::io::Error::from_raw_os_error(libc::EIO)).code,
-            Code::Failed
-        );
-        assert_eq!(
-            top_outcome(&Outcome::new(Code::NoStore, "x")).code,
-            Code::NoStore
+            (exit, error.code.as_str(), error.outcome.as_deref()),
+            (1, "command_failed", Some("failed"))
         );
     }
 
