@@ -2,7 +2,7 @@ title: "Modification of Safari Settings via Defaults Command"
 id: "396e1138-243c-4215-a8ed-be303204710d"
 status: "test"
 description: "Identifies changes to the Safari configuration using the built-in defaults command. Adversaries may attempt to enable or\ndisable certain Safari settings, such as enabling JavaScript from Apple Events to ease the user's browser's hijacking."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_modification_of_safari_settings_via_defaults_command.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_modification_of_safari_settings_via_defaults_command.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1562.001"]
 logsource: {"product": "macos", "category": "process_creation"}

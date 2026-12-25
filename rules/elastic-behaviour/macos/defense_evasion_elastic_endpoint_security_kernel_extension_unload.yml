@@ -2,7 +2,7 @@ title: "Elastic Endpoint Security Kernel Extension Unload"
 id: "a412fd9b-2a06-49ff-a073-8eb313c2d930"
 status: "test"
 description: "Identifies attempts to unload the Elastic Endpoint Security kernel extension via the kextunload command."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_elastic_endpoint_security_kernel_extension_unload.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_elastic_endpoint_security_kernel_extension_unload.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1547.006", "attack.t1562.001"]
 logsource: {"product": "macos", "category": "process_creation"}

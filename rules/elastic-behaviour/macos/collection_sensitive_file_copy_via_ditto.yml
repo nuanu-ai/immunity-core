@@ -2,7 +2,7 @@ title: "Sensitive File Copy via Ditto"
 id: "b1cf09db-d619-49f8-96cf-ff82abaac79f"
 status: "test"
 description: "Detects ditto binary copying sensitive files like keychains, browser data, and shell history. This technique is used by\nmalware for credential harvesting and data collection."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/collection_sensitive_file_copy_via_ditto.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/collection_sensitive_file_copy_via_ditto.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1005"]
 logsource: {"product": "macos", "category": "process_creation"}

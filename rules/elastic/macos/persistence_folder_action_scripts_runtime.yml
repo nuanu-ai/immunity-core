@@ -2,11 +2,11 @@ title: "Persistence via Folder Action Script"
 id: "c292fa52-4115-408a-b897-e14f684b3cb7"
 status: "test"
 description: "Detects modification of a Folder Action script. A Folder Action script is executed when the folder to which it is\nattached has items added or removed, or when its window is opened, closed, moved, or resized. Adversaries may abuse this\nfeature to establish persistence by utilizing a malicious script."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_folder_action_scripts_runtime.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/persistence_folder_action_scripts_runtime.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2020-12-07"
-modified: "2026-09-18"
+modified: "2026-12-11"
 tags: ["attack.t1037", "attack.t1059", "attack.t1546"]
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -18,4 +18,4 @@ detection:
   s6: {"process.args|exists": true}
   condition: "(s1 and (s2 or (s3 and s4)) and (s6 and not s5))"
 level: "medium"
-elastic: {"rule_id": "c292fa52-4115-408a-b897-e14f684b3cb7", "severity": "medium", "risk_score": 47, "query_sha256": "1108cc77f8dc6e2fc1673c3bfc18d17d978713a05d080a08a552c22b3e52a1f0", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["process_started"], "null_sensitive": ["process.args"], "folded_fields": []}
+elastic: {"rule_id": "c292fa52-4115-408a-b897-e14f684b3cb7", "severity": "medium", "risk_score": 47, "query_sha256": "d3451e8274791c5f7f7a300ced56b6e8c461b70611a8f53af542151db3a7c9d8", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.args"], "folded_fields": []}

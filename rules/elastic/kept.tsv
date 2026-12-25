@@ -1,0 +1,2 @@
+rule_id	commit	reason
+a1a0375f-22c2-48c0-81a4-7c2d11cc6856	032ac5ecb0b4035a12b03dd25164e2fbcfae9fad	its publisher rewrote it in ES|QL, which the core does not evaluate

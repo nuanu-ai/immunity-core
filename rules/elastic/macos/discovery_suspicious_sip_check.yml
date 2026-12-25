@@ -2,7 +2,7 @@ title: "Suspicious SIP Check by macOS Application"
 id: "1615230f-beb7-48d8-9b3f-6d10674703bf"
 status: "test"
 description: "Detects the unusual use of csrutil by a macOS application to check System Integrity Protection (SIP) status. \nWhile not malicious in itself, this activity is highly indicative of malware verifying it is not running \nin a virtual machine or protected environment prior to executing its payload."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/discovery_suspicious_sip_check.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/discovery_suspicious_sip_check.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-01-30"

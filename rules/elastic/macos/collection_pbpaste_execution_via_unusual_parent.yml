@@ -2,7 +2,7 @@ title: "Pbpaste Execution via Unusual Parent Process"
 id: "d7182e12-df8f-4ecf-b8f8-7cc0adcec425"
 status: "test"
 description: "Detects when an unusual parent process like Node.js, Python, or osascript executes the pbpaste binary to \naccess clipboard data. This technique has been used by malware like OtterCookie to steal passwords and \nseed phrases from the clipboard."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/collection_pbpaste_execution_via_unusual_parent.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/collection_pbpaste_execution_via_unusual_parent.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-01-30"

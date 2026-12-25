@@ -2,7 +2,7 @@ title: "Suspicious Curl Execution via Automator Workflow, step 1"
 id: "49c9f7e8-7a35-56a2-a541-2c5b3e30cd97"
 status: "test"
 description: "Step 1 of the sequence Suspicious Curl Execution via Automator Workflow."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_curl_execution_via_automator_workflow.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_curl_execution_via_automator_workflow.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -16,7 +16,7 @@ title: "Suspicious Curl Execution via Automator Workflow, step 2"
 id: "dd6ddbbf-0ca8-5c15-9553-65f2eecb31b1"
 status: "test"
 description: "Step 2 of the sequence Suspicious Curl Execution via Automator Workflow."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_curl_execution_via_automator_workflow.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_curl_execution_via_automator_workflow.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -29,7 +29,7 @@ title: "Suspicious Curl Execution via Automator Workflow"
 id: "45d8fbd2-f441-4d0b-a575-613591d45738"
 status: "test"
 description: "Detects Automator spawning shell interpreters to execute curl with file output arguments within 10 seconds. This\nindicates abuse of trusted Automator workflows for malicious file downloads."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_curl_execution_via_automator_workflow.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_curl_execution_via_automator_workflow.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.004", "attack.t1105"]
 correlation:

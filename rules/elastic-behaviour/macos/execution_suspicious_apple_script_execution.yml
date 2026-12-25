@@ -2,7 +2,7 @@ title: "Suspicious Apple Script Execution"
 id: "7b9d544a-5b2a-4f0d-984a-cdc89a7fad25"
 status: "test"
 description: "Identifies the execution of the Apple script interpreter (osascript) process with suspicious command line arguments.\nThis behavior is consistent with an attacker executing malicious scripts for execution or command and control."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_apple_script_execution.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_apple_script_execution.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059", "attack.t1105"]
 logsource: {"product": "macos", "category": "process_creation"}

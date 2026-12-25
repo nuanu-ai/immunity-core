@@ -2,7 +2,7 @@ title: "Nodejs Javascript Execution via Osascript"
 id: "177d5e00-0fb0-4469-9f7d-4f145e31f7cc"
 status: "test"
 description: "Detects when Node.js spawns osascript to execute a JavaScript payload. This technique has been seen being used in npm\ntyposquatting attacks to deploy credential harvesters that steal sensitive information from user systems. Attackers\nabuse the osascript utility to execute malicious JavaScript code that maintains persistence and executes additional\nmalicious payloads."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_nodejs_javascript_execution_via_osascript.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_nodejs_javascript_execution_via_osascript.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.007"]
 logsource: {"product": "macos", "category": "process_creation"}

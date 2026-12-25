@@ -2,7 +2,7 @@ title: "Gatekeeper Override and Execution"
 id: "8154d01d-04d1-4695-bcbb-95a1bb606355"
 status: "test"
 description: "Detects when macOS Gatekeeper is overridden followed by execution of the same binary from a suspicious \nlocation. This behavior indicates an attempt to bypass Apple's security controls and execute potentially \nmalicious software downloaded from the internet."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/defense_evasion_gatekeeper_override_and_execution.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/defense_evasion_gatekeeper_override_and_execution.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-01-30"

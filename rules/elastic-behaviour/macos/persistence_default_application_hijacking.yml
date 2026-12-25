@@ -2,7 +2,7 @@ title: "Default Application Hijacking"
 id: "5d2c3833-a36a-483a-acea-5bf8cf363a81"
 status: "test"
 description: "Detects the abnormal invocation of a system application located in /System/Applications via the open binary. This\nabnormal activity may indicate the use of \"default application hijacking\" to persist and/or execute a malicious payload\nutilizing a bug that currently exists in the way macOS handles default apps and filetypes."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/persistence_default_application_hijacking.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/persistence_default_application_hijacking.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1574"]
 logsource: {"product": "macos", "category": "process_creation"}

@@ -1,0 +1,18 @@
+title: "Tor Process Execution"
+id: "0a943eb9-d2fe-4415-a944-3305be08d09a"
+status: "test"
+description: "Identifies execution of the Tor client on macOS. Tor routes traffic through a series of relays to conceal the\norigin of a connection. Adversaries use the tor process, including copies started from Terminal or via\nosascript, as a multi-hop proxy for command and control."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/command_and_control_tor_process_execution.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-11-17"
+modified: "2026-11-17"
+tags: ["attack.t1090.003"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["tor"]}
+  s2: {"process.Ext.effective_parent.executable|cased": ["/Applications/Tor Browser.app/Contents/MacOS/firefox"]}
+  s3: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(s1 and (s3 and not s2))"
+level: "medium"
+elastic: {"rule_id": "0a943eb9-d2fe-4415-a944-3305be08d09a", "severity": "medium", "risk_score": 47, "query_sha256": "566b1a9e8950fe90a91e05cbe14ed2af9d71a7c46e10a3ed22c0c8c5450cf7f4", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable"], "folded_fields": []}

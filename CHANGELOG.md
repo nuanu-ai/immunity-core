@@ -6,6 +6,15 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Changed
+
+- The published rules are those of their publishers' newest commits: SigmaHQ `7e5653f` (22 December 2026), Elastic's detection rules `ac02ecf` (23 December) and Elastic's behaviour rules `d9ef7f6` (24 December). 290 are shipped, 260 of them evaluated in full and 30 in part.
+  - New of Elastic's detection rules: Third-Party Security Software Unload or Tamper via Launchctl (`elastic:40a17220-c926-4776-b396-c66c12076480`), high and so raising a finding when it matches; Attempt to Establish Microsoft Dev Tunnel, Java HotSpot Fatal Error Log Created, Local Account Creation via Sysadminctl, Suspicious Child Process of Homebrew's Bundled Ruby Interpreter, Tor Process Execution and macOS Guest Account or Guest Access Enabled, medium; SSH Reverse or Dynamic Tunnel on macOS, low. New of its behaviour rules, which state no level: Diagnostic: File hidden via Chflags, and Shell or Suspicious Process Spawned by Ray Worker.
+  - Gone because Elastic deprecated them: Attempt to Unload Elastic Endpoint Security Kernel Extension, Suspicious Child Process of Adobe Acrobat Reader Update Service and TCC Bypass via Mounted APFS Snapshot Access, high, and Suspicious Emond Child Process, medium. Gone from Elastic's behaviour rules, no level: Arbitrary Python Code Execution via Nodejs, and Potential WizardUpdate Malware Infection. A finding one of them raised stays, as `finding of a rule not in this version`.
+  - Two levels changed: Suspicious Browser Child Process is medium, where it was high, so a match of it no longer raises a finding; Kubectl Network Configuration Modification is medium, where it was low. What a rule matches changed in one SigmaHQ rule, 18 detection rules (these two among them) and 10 behaviour rules.
+  - Potential Reverse Shell Activity via Terminal (`elastic:a1a0375f-22c2-48c0-81a4-7c2d11cc6856`), high, is kept as Elastic last published it in EQL, at `032ac5e`: Elastic rewrote it in ES|QL, which the core does not evaluate.
+  - `immunity rules` gives a new reason a rule written in KQL is not taken, `kql_absent` in the detail of `unsupported`: the rule negates a field the event log does not always give, and can match without it. It holds for Shell Evaluated Curl Downloaded Content.
+
 ### Fixed
 
 - The `shown_tag` of a finding no longer covers Immunity Core's own sentences for it (its titles, meaning, advice and the note about answers), so an update that only rewords them leaves a finding judged harmless as it was. A `harmless` verdict given with a tag of an earlier version stops counting once, with this update, until the finding is judged again. Contract 1.85.1, comments alone.

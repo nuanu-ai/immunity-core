@@ -2,7 +2,7 @@ title: "Operating System Security Updates Disabled"
 id: "741ad90d-e8d0-4d29-b91b-3d68108cb789"
 status: "test"
 description: "Identifies changes to the SoftwareUpdate preferences using the built-in defaults command. Adversaries may abuse this in\nan attempt to disable security updates."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_operating_system_security_updates_disabled.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_operating_system_security_updates_disabled.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1562.001"]
 logsource: {"product": "macos", "category": "process_creation"}

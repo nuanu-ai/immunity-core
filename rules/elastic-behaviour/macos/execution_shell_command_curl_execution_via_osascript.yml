@@ -2,7 +2,7 @@ title: "Shell Command Curl Execution via Osascript, step 1"
 id: "bf1a83c8-fa80-584a-b3a2-7fcbc7a4dd5d"
 status: "test"
 description: "Step 1 of the sequence Shell Command Curl Execution via Osascript."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_shell_command_curl_execution_via_osascript.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_shell_command_curl_execution_via_osascript.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -16,7 +16,7 @@ title: "Shell Command Curl Execution via Osascript, step 2"
 id: "d9a1af7f-1551-5c4a-8594-4725dd922880"
 status: "test"
 description: "Step 2 of the sequence Shell Command Curl Execution via Osascript."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_shell_command_curl_execution_via_osascript.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_shell_command_curl_execution_via_osascript.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -28,7 +28,7 @@ title: "Shell Command Curl Execution via Osascript"
 id: "92840250-1d07-4e8b-9a72-d2ed03dc6bc6"
 status: "test"
 description: "Detects osascript spawning shell interpreters to execute curl commands within 15 seconds. This pattern indicates\nmalicious AppleScript workflows used for payload downloads or C2 communication."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_shell_command_curl_execution_via_osascript.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_shell_command_curl_execution_via_osascript.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.002", "attack.t1105"]
 correlation:

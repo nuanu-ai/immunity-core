@@ -2,7 +2,7 @@ title: "Malicious Homebrew Initial Access"
 id: "88cb5440-a3fd-465a-8fbf-3769df14a577"
 status: "test"
 description: "Detects attempts to trick users into installing a malicious version of Homebrew that spoofs the official Homebrew\ninstallation url. This has been observed several times in the wild as a method of gaining initial access by adversaries\nand red teams alike."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_malicious_homebrew_initial_access.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_malicious_homebrew_initial_access.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1105", "attack.t1204"]
 logsource: {"product": "macos", "category": "process_creation"}

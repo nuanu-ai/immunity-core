@@ -2,7 +2,7 @@ title: "Dylib Load via SSH-Keygen"
 id: "53a6460a-a204-42e0-9c92-c3bef161b6c1"
 status: "test"
 description: "Detects when the ssh-keygen binary is executed with the -D argument which can be used to load a malicious dylib into\nmemory."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_dylib_load_via_ssh_keygen.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_dylib_load_via_ssh_keygen.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1574"]
 logsource: {"product": "macos", "category": "process_creation"}

@@ -2,7 +2,7 @@ title: "Suspicious Stop of TCCD via Launchctl"
 id: "ffda6af2-fa65-4ef6-88a4-318b396844fe"
 status: "test"
 description: "Detects the abnormal stop of the TCC daemon via the launchctl system binary. This activity can indicate an attempt to\nrestart the TCC daemon following an exploit and may indicate a threat actors attempt to bypass security controls,\nescalate privileges, evade defenses."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_suspicious_stop_of_tccd_via_launchctl.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_suspicious_stop_of_tccd_via_launchctl.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1553"]
 logsource: {"product": "macos", "category": "process_creation"}

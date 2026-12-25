@@ -2,7 +2,7 @@ title: "MacOS Interactive Shell Spawned via Hidden Process"
 id: "8d6b1c6b-fd51-4a56-bc34-ea91f9921651"
 status: "test"
 description: "Detects when a hidden process spawns an interactive shell. Many different types of malware will create and execute\nhidden binaries in order to avoid suspicion or detection by a user. Sometimes depending on the implementation a payload\nwill open an interactive shell on the target system in order to execute post exploitation commands in real time."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_macos_interactive_shell_spawned_via_hidden_process.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_macos_interactive_shell_spawned_via_hidden_process.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.004"]
 logsource: {"product": "macos", "category": "process_creation"}

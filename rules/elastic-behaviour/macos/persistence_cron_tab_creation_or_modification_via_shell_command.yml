@@ -2,7 +2,7 @@ title: "Cron Tab Creation or Modification via Shell Command, step 1"
 id: "9a066cd3-ad17-556c-966a-7c8c011cabea"
 status: "test"
 description: "Step 1 of the sequence Cron Tab Creation or Modification via Shell Command."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/persistence_cron_tab_creation_or_modification_via_shell_command.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/persistence_cron_tab_creation_or_modification_via_shell_command.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -17,7 +17,7 @@ title: "Cron Tab Creation or Modification via Shell Command, step 2"
 id: "51b1f628-4c92-5140-bbc0-0cc828003db7"
 status: "test"
 description: "Step 2 of the sequence Cron Tab Creation or Modification via Shell Command."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/persistence_cron_tab_creation_or_modification_via_shell_command.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/persistence_cron_tab_creation_or_modification_via_shell_command.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "file_event"}
 detection:
@@ -32,7 +32,7 @@ title: "Cron Tab Creation or Modification via Shell Command"
 id: "e5fc1285-d312-4b45-9e6b-e6c037276c17"
 status: "test"
 description: "Detects the creation or modification of cron tabs by a suspicious or malicious process. Cron is one of the most well\nknown persistence mechanisms for macOS. It is a scheduler that allows a user to create a scheduled execution. Threat\nactors have abused this tool to persist their malware on macOS systems."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/persistence_cron_tab_creation_or_modification_via_shell_command.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/persistence_cron_tab_creation_or_modification_via_shell_command.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1053.003"]
 correlation:
