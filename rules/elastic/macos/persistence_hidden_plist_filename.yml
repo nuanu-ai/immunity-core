@@ -2,7 +2,7 @@ title: "Persistence via a Hidden Plist Filename"
 id: "e3f5a566-df31-40cc-987c-24bc4bb94ba5"
 status: "test"
 description: "Identifies the creation of a hidden launch agent or daemon property list file. An adversary may establish \npersistence by installing a new launch agent or daemon which executes at login. Hidden plist files with \nfilenames starting with a dot are particularly suspicious."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_hidden_plist_filename.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/persistence_hidden_plist_filename.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-01-30"

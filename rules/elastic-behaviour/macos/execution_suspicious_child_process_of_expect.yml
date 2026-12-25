@@ -2,7 +2,7 @@ title: "Suspicious Child Process of Expect"
 id: "e1b837f1-625b-4494-a489-20356b6dedc0"
 status: "test"
 description: "Detects when commonly abused tools on macOS are executed via the Expect binary. The Expect binary on macOS (by default\nand other Unix-like systems) is a powerful scripting tool designed to automate interactive applications. It utilizes the\nTCL (Tool Command Language) for its syntax. An Expect script can be created using the .exp file extension. It can then\nbe executed as either a normal binary or via the Expect binary itself. Expect is ripe for abuse by threat actors that\ncan use it to avoid security controls and traditional defense detections."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_child_process_of_expect.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_child_process_of_expect.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.004"]
 logsource: {"product": "macos", "category": "process_creation"}

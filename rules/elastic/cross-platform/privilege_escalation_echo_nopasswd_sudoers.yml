@@ -2,7 +2,7 @@ title: "Potential Privilege Escalation via Sudoers File Modification"
 id: "76152ca1-71d0-4003-9e37-0983e12832da"
 status: "test"
 description: "A sudoers file specifies the commands users or groups can run and from which terminals. Adversaries can take advantage\nof these configurations to execute commands as other users or spawn processes with higher privileges."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/privilege_escalation_echo_nopasswd_sudoers.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/privilege_escalation_echo_nopasswd_sudoers.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2021-01-26"

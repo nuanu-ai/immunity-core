@@ -255,6 +255,7 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
                 | reason::WATCHER_FAILED
                 | reason::COLLECTOR_REFUSED
                 | reason::COLLECTOR_NOT_RECORDING
+                | reason::EVALUATOR_FAILED
                 | reason::NOT_READ
                 | reason::READING_FAILED
         )
@@ -400,11 +401,11 @@ fn event_conditions<'a>(
         Ok(CollectorState::NotInstalled | CollectorState::Paused) => return None,
         Ok(CollectorState::Running) => {}
         other => {
-            let refused = other == Ok(CollectorState::Refused);
-            let (reason_word, rec) = if refused {
-                (reason::COLLECTOR_REFUSED, recovery::GRANT_ACCESS)
-            } else {
-                (reason::COLLECTOR_NOT_RECORDING, recovery::TURN_ON_EVENTS)
+            let (reason_word, rec) = match other {
+                Ok(CollectorState::Refused) => (reason::COLLECTOR_REFUSED, recovery::GRANT_ACCESS),
+                // The core's own reading failed, which does not say the recorder stopped.
+                Ok(CollectorState::Failed) => (reason::EVALUATOR_FAILED, recovery::CHECK_NOW),
+                _ => (reason::COLLECTOR_NOT_RECORDING, recovery::TURN_ON_EVENTS),
             };
             let cause = failed
                 .iter()

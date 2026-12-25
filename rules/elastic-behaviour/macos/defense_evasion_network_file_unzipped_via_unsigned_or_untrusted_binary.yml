@@ -2,7 +2,7 @@ title: "Network File Unzipped via Unsigned or Untrusted Binary"
 id: "28611239-08e6-47d5-a88b-76136670788c"
 status: "test"
 description: "Detects the decompression of a file into a specified folder directly from a network download using unzip via an unsigned\nor untrusted binary."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_network_file_unzipped_via_unsigned_or_untrusted_binary.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_network_file_unzipped_via_unsigned_or_untrusted_binary.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1027", "attack.t1059.004", "attack.t1140"]
 logsource: {"product": "macos", "category": "process_creation"}

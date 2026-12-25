@@ -2,7 +2,7 @@ title: "Curl or Wget Spawned via Node.js"
 id: "d9af2479-ad13-4471-a312-f586517f1243"
 status: "test"
 description: "This rule detects when Node.js, directly or via a shell, spawns the curl or wget command. This may indicate\ncommand and control behavior. Adversaries may use Node.js to download additional tools or payloads onto\nthe system."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/command_and_control_curl_wget_spawn_via_nodejs_parent.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/command_and_control_curl_wget_spawn_via_nodejs_parent.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2025-09-18"

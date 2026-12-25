@@ -2,7 +2,7 @@ title: "Suspicious Java Class File Created in PaperCut Server Library"
 id: "a2d4508e-e9c2-41f6-9466-0c3aed8cc2c9"
 status: "test"
 description: "Detects creation of Java .class files within the PaperCut NG/MF Application Server library directory. During active\nexploitation of CVE-2026-82078 (chained with CVE-2026-81578), attackers deliver hex-encoded malicious .class payloads\ninto the PaperCut server/lib path (observed examples include Udydn.class and Moo97.class) so arbitrary bytecode executes\ninside the PaperCut JVM / Application Server process."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/initial_access_papercut_java_class_file.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/initial_access_papercut_java_class_file.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-08-28"

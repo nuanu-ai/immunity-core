@@ -2,7 +2,7 @@ title: "Potential Impersonation Attempt via Kubectl"
 id: "3c6685eb-9eaa-43a4-be1b-a7f9f1f5e63d"
 status: "test"
 description: "This rule detects potential impersonation attempts via the \"kubectl\" command in Linux and macOS environments. It identifies\nprocess events where \"kubectl\" is executed with arguments that suggest an attempt to impersonate another user or\ngroup, such as using \"--kubeconfig\", \"--token\", \"--as\", or \"--as-group\". This could indicate an adversary trying\nto gain unauthorized access or escalate privileges within a Kubernetes cluster. If this rule is triggered, in\nconjunction with rules related to secret access or kubeconfig file discovery, it may indicate a potential\nimpersonation attempt."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_potential_kubectl_impersonation.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/defense_evasion_potential_kubectl_impersonation.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2025-06-19"

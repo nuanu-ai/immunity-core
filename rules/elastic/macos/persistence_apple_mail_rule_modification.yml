@@ -2,7 +2,7 @@ title: "Suspicious Apple Mail Rule Plist Modification"
 id: "d7b57cbd-de03-4c3b-8278-daa1ee4a6772"
 status: "test"
 description: "Detects suspicious creation or modification of the Apple Mail SyncedRules plist file by a non-Mail application. \nAn adversary could establish persistence by creating or modifying an Apple Mail rule to point to a script file \non disk, which will execute when an email matching the trigger is received."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_apple_mail_rule_modification.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/persistence_apple_mail_rule_modification.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-01-30"

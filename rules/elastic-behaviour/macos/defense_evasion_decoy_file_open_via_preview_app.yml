@@ -2,7 +2,7 @@ title: "Decoy file Open via Preview App"
 id: "87bbe441-6b10-47b8-bd1b-0732cb4bb7c8"
 status: "test"
 description: "Detects the use of the Open binary to open a file from a suspicious location via the Apple Preview application. Threat\nactors commonly display decoy files or images to appear legitimate and distract users from malicious activities running\nin the background, often as part of Gatekeeper bypass or initial infection chains."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_decoy_file_open_via_preview_app.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_decoy_file_open_via_preview_app.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1036", "attack.t1204.002"]
 logsource: {"product": "macos", "category": "process_creation"}

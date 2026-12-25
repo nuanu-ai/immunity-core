@@ -2,7 +2,7 @@ title: "Tccutil Reset via Suspicious Binary"
 id: "addfc3f1-4b1c-4005-9133-f64de1aabe6e"
 status: "test"
 description: "Detects when Tccutils is used to reset the TCC database decisions for a specific service via a suspicious binary."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_tccutil_reset_via_suspicious_binary.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_tccutil_reset_via_suspicious_binary.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1548.006"]
 logsource: {"product": "macos", "category": "process_creation"}

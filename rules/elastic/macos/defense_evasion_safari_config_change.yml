@@ -2,11 +2,11 @@ title: "Modification of Safari Settings via Defaults Command"
 id: "6482255d-f468-45ea-a5b3-d3a7de1331ae"
 status: "test"
 description: "Identifies changes to the Safari configuration using the built-in defaults command. Adversaries may attempt to enable or\ndisable certain Safari settings, such as enabling JavaScript from Apple Events to ease in the hijacking of the users\nbrowser."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/defense_evasion_safari_config_change.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/defense_evasion_safari_config_change.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2021-01-14"
-modified: "2026-09-18"
+modified: "2026-12-11"
 tags: ["attack.t1562.001", "attack.t1647"]
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -16,4 +16,4 @@ detection:
   s4: {"process.command_line": ["*IncludeDevelopMenu*", "*JavaScript*"]}
   condition: "(s1 and s2 and s3 and s4)"
 level: "medium"
-elastic: {"rule_id": "6482255d-f468-45ea-a5b3-d3a7de1331ae", "severity": "medium", "risk_score": 47, "query_sha256": "5ba9e47e2fc0e9275334b9e4ac55d8605d8e368f0ac1b124fa04576440992ca8", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["process_started"], "null_sensitive": [], "folded_fields": []}
+elastic: {"rule_id": "6482255d-f468-45ea-a5b3-d3a7de1331ae", "severity": "medium", "risk_score": 47, "query_sha256": "527ee59271ce558a414838afb14032ece58fe8f5c92afd684622d687de3ed252", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}

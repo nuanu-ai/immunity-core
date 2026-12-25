@@ -2,11 +2,11 @@ title: "Potential Persistence via Login Hook"
 id: "ac412404-57a5-476f-858f-4e8fbb4f48d8"
 status: "test"
 description: "Identifies the creation or modification of the login window property list (plist). Adversaries may modify plist files to\nrun a program during system boot or user login for persistence."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_loginwindow_plist_modification.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/persistence_loginwindow_plist_modification.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2021-01-21"
-modified: "2026-10-26"
+modified: "2026-12-11"
 tags: ["attack.t1037.002", "attack.t1547", "attack.t1647"]
 logsource: {"product": "macos", "category": "file_event"}
 detection:

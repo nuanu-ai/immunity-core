@@ -2,7 +2,7 @@ title: "Suspicious Curl to OAST Domain"
 id: "f0d4b092-8bc7-4625-9290-5f4a530a167f"
 status: "test"
 description: "Detects when curl is used to make an outbound network connection to a .oast domain. Threat actors have been recently\nseen using .oast domains in order to exfiltrate sensitive data from infected systems."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_suspicious_curl_to_oast_domain.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_suspicious_curl_to_oast_domain.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1105"]
 logsource: {"product": "macos", "category": "process_creation"}

@@ -2,7 +2,7 @@ title: "Suspicious StartupItem Plist Creation"
 id: "15606250-449d-46a8-aaff-4043e42aefb9"
 status: "test"
 description: "Detects the creation or modification of a StartupParameters.plist file, indicating the presence of a \nStartupItem on the system. StartupItems have been deprecated on modern macOS systems (post Mavericks) \nin favor of Launch Daemons but still function. Creation of a StartupItem should be highly suspicious \nas legitimate applications no longer use this method for persistence."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_startup_item_plist_creation.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/persistence_startup_item_plist_creation.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-01-30"

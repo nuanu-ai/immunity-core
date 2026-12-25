@@ -4723,6 +4723,29 @@ fn an_unknown_schema_version_fails_the_reading_and_nothing_is_taken_as_read() {
 }
 
 #[test]
+fn a_reading_that_failed_while_the_recorder_records_asks_nobody_to_turn_it_on_again() {
+    // The files say the recorder runs, while the core's latest reading of them failed.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("failed-reading");
+    dir.install();
+    dir.append("exec-20261004T00.jsonl", &exec(1));
+    dir.run();
+    let mode = |m| std::fs::set_permissions(dir.log(), std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    dir.run();
+    mode(0o700);
+    let r = dir.status();
+    assert_eq!(r["event_level"]["state"], "failed", "{r:#}");
+    let conditions = r["conditions"].as_array().unwrap();
+    let given = |reason: &str| conditions.iter().find(|c| c["reason"] == reason);
+    assert!(given("collector_not_recording").is_none(), "{r:#}");
+    assert!(conditions.iter().all(|c| c["recovery"] != "turn_on_events"));
+    let told = given("evaluator_failed").expect("the failed reading is told");
+    assert_eq!(told["course"], "standing");
+    assert_eq!(told["recovery"], "check_now");
+}
+
+#[test]
 fn a_refusal_is_served_with_what_eslogger_said_as_data_and_a_quiet_level_as_silent_and_this_mac_is_watched_in_part()
  {
     // A collector that ran and then was refused, failed or fell silent sees nothing: this Mac
@@ -5416,11 +5439,11 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
             &rules["watching_rules"],
             &rules["judged"]
         ),
-        // 238 for program starts and 26 for file events, which this install collects, less the
-        // 130 that wait for a line that keeps who each process is or its signer: the rules that
+        // 236 for program starts and 27 for file events, which this install collects, less the
+        // 131 that wait for a line that keeps who each process is or its signer: the rules that
         // read a parent, the responsible process or a signer, and the sequences keyed by who a
         // process is.
-        (&json!(true), &json!(264 - 130), &json!("all")),
+        (&json!(true), &json!(263 - 131), &json!("all")),
         "{rules:#}"
     );
     common::assert_one_match(
@@ -5791,16 +5814,20 @@ const AXIOS: &str = "2db0458c-05c9-4069-a26f-77becd9c8c13";
 const AMOS: &str = "e710a880-1f18-4417-b6a0-b5afdf7e3023";
 /// "Python Path Configuration File Creation - MacOS", medium.
 const PTH: &str = "4f394635-13ef-4599-b677-3353e0f84f55";
-/// The rules for file events SigmaHQ ships for macOS, all five evaluated in full, and the nine
+/// "Java HotSpot Fatal Error Log Created", Elastic's, medium: the one rule evaluated in full that
+/// reads files created and no other kind.
+const HOTSPOT: &str = "7829cfa6-2378-4f6a-bd29-5dde4549f45e";
+/// The rules for file events SigmaHQ ships for macOS, all five evaluated in full, and the ten
 /// of Elastic's translated detection rules and five of its behaviour rules for file events
 /// evaluated in full.
-const FILE_RULES: [&str; 19] = [
+const FILE_RULES: [&str; 20] = [
     "23c43900-e732-45a4-8354-63e4a6c187ce",
     AXIOS,
     PTH,
     "dfe8b941-4e54-4242-b674-6b613d521962",
     AMOS,
     "530178da-92ea-43ce-94c2-8877a826783d",
+    HOTSPOT,
     "8154d01d-04d1-4695-bcbb-95a1bb606355",
     "931e25a5-0f5e-4ae0-ba0d-9e94eff7e3a4",
     "d7b57cbd-de03-4c3b-8278-daa1ee4a6772",
@@ -6284,12 +6311,13 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
     // the launch daemon installed. Until then each is named as not watching, with why, file
     // events not recorded by the collector installed are a fault the owner can end by
     // installing again, which keeps the answer from calm, and program starts are judged as
-    // before. A record that is there and cannot be read is a failed reading.
+    // before. A record that is there and cannot be read is a failed reading. A rule that reads
+    // files created alone watches once the record names that kind.
     let dir = Dir::new("files-unproven");
     dir.install_before_file_events();
     let h = "exec-20261004T00.jsonl";
     dir.append(h, &exec(1));
-    let unproven = |dir: &Dir, class: &str, why: &str| {
+    let unproven = |dir: &Dir, class: &str, why: &str, watch: &[&str]| {
         dir.run_apart();
         let r = dir.status();
         let rules = &r["rules"];
@@ -6302,10 +6330,10 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             ),
             // The rules that read a parent, the responsible process or a signer, and the sequences
             // keyed by who a process is, wait for a line that keeps who each process is and its
-            // signer: 122 of the 238 for program starts.
+            // signer: 123 of the 236 for program starts.
             (
                 &json!(true),
-                &json!(238 - 122),
+                &json!(236 - 123 + watch.len()),
                 &json!(false),
                 &json!("all")
             ),
@@ -6323,6 +6351,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
         named.sort();
         let mut all = [FILE_RULES.as_slice(), FILE_SEQUENCES.as_slice()].concat();
         all.extend(OWN_FILE_RULES);
+        all.retain(|id| !watch.contains(id));
         all.sort();
         assert_eq!(named, all);
         // A rule of a set that states no level is named with none.
@@ -6371,20 +6400,21 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
         assert_eq!(l["program_starts"]["last_day"], 1);
     };
     let starts_only = "the collector installed here records program starts only; installing the event level again adds files created and renamed";
-    unproven(&dir, "not_given", starts_only);
+    unproven(&dir, "not_given", starts_only, &[]);
     let collects = dir.root().join(COLLECTS);
-    for kinds in [
-        r#"["/usr/bin/eslogger","exec"]"#,
-        r#"["/usr/bin/eslogger","exec","create"]"#,
+    for (kinds, watch) in [
+        (r#"["/usr/bin/eslogger","exec"]"#, &[][..]),
+        (r#"["/usr/bin/eslogger","exec","create"]"#, &[HOTSPOT][..]),
     ] {
         std::fs::write(&collects, kinds).unwrap();
-        unproven(&dir, "not_given", starts_only);
+        unproven(&dir, "not_given", starts_only, watch);
     }
     std::fs::write(&collects, "exec create rename").unwrap();
     unproven(
         &dir,
         "failed",
         "what the collector records could not be read: it is not a JSON list",
+        &[],
     );
     // A record from an install the launch daemon was replaced after, as an earlier version of
     // the install would replace it without writing a record.
@@ -6403,6 +6433,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
         &dir,
         "not_given",
         "the collector's launch daemon was replaced after the record of what it collects was written, so file events are not counted as collected; installing the event level again settles it",
+        &[],
     );
 
     // Installed again: every rule checked in full watches and nothing is named as not; the
@@ -6423,7 +6454,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             &rules["file_events_collected"],
             &rules["not_watching"]
         ),
-        (&json!(264), &json!(true), &json!([])),
+        (&json!(263), &json!(true), &json!([])),
         "{rules:#}"
     );
     let l = &r["event_level"];
@@ -6500,7 +6531,7 @@ fn file_events_lost_or_unreadable_judge_files_in_part_and_leave_program_starts_w
             // The rules that read a parent, the responsible process or a signer, and the
             // sequences keyed by who a process is, wait for a line that keeps who each process is
             // and its signer.
-            &json!(264 - 130),
+            &json!(263 - 131),
             &json!("part"),
             &json!(
                 "Over the last day some file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read."
