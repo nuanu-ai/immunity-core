@@ -122,7 +122,7 @@ Everything that keeps this Mac from being watched whole, apart from the limits o
 Assertions move through `draft`, `live` and `retracted`:
 
 - Runs write into `draft`. At commit, `full` scopes diff `draft` against `live`, promoting new rows, retracting absent ones (kept for investigation) and logging one `added`, `changed` or `removed` entry per subject and predicate.
-- Under `partial`, new rows promote and nothing retracts; under `none`, nothing changes.
+- Under `partial`, new rows promote and nothing retracts, except where the reader says which things it did read: installed software read in a partial reading is compared as in a full one; under `none`, nothing changes.
 - When a checkout or container disappears (decided once after the last reader), its contents retract as one `removed` event. Open findings in a deleted checkout stay open unchanged, tagged with when it was found gone. Startup targets read after other watched places so another kind reading the same path owns it.
 - When a version drops a kind or autorun point, the next full reading closes its facts as `retired` (never removed) and reports it once on the next run.
 - Entity presence (`known::presence`) is `gone` only when every latest reading that held it was `full` and its latest retraction was not `retired`.

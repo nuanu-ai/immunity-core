@@ -14369,14 +14369,36 @@ fn an_account_given_an_administrator_s_identifier_is_a_new_administrator() {
     dscl_users(&w, &[(PEOPLE[0], ROOT_ID), (OTHER, A)]);
     w.run();
     assert_eq!(open_of(&w, "accounts.administrator"), [OTHER.0]);
-    // Nor when a new account shares it with the administrator that stays.
-    let w = Watch::new("accounts-admin-shared");
-    administrators_by_identifier(&w);
-    let twin = ("example-twin", "503", false);
-    let users = [(PEOPLE[0], ROOT_ID), (PEOPLE[1], A), (OTHER, B), (twin, A)];
-    dscl_users(&w, &users);
-    w.run();
-    assert_eq!(open_of(&w, "accounts.administrator"), [twin.0]);
+}
+
+#[test]
+fn each_account_that_shares_an_administrator_s_identifier_is_an_administrator_whatever_its_name() {
+    // The group names the one that stays by its identifier alone, or by its name too. The new
+    // account comes before it by name, or after it: both hold the rights, and only the new one
+    // is told.
+    let named = [&["root"][..], &ADMINS];
+    let twins = ["example-a-twin", "example-z-twin"];
+    for (admins, name) in named.iter().flat_map(|n| twins.map(|t| (n, t))) {
+        let w = Watch::new("accounts-admin-twins");
+        let mut users = vec![(PEOPLE[0], ROOT_ID), (PEOPLE[1], A), (OTHER, B)];
+        dscl_users(&w, &users);
+        admin_group(&w, admins, &[ROOT_ID, A]);
+        dscl_record_of(&w, "root", &[("Password", &["*"])]);
+        dscl_answers(&w, "");
+        w.run();
+        users.push(((name, "503", false), A));
+        dscl_users(&w, &users);
+        w.run();
+        assert_eq!(open_of(&w, "accounts.administrator"), [name]);
+        let held = rows(
+            &w.store(),
+            "SELECT subject FROM assertion WHERE layer = 'live' AND reader = 'accounts'
+               AND object = 'GroupMembers' ORDER BY subject",
+        );
+        let mut names = ["root", PEOPLE[1].0, name];
+        names.sort();
+        assert_eq!(held, names.map(|n| format!("account:machine:mac/{n}")));
+    }
 }
 
 #[test]

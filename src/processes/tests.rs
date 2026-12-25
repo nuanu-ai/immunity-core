@@ -74,6 +74,7 @@ fn a_detached_process_is_one_whose_parent_is_launchd_or_gone_and_only_its_comman
         start: 1,
         parent,
         executable: Some(format!("/x/{}", args[0])),
+        gone: false,
         name: String::new(),
         terminal: false,
         args: Some(strings(args)),
@@ -174,6 +175,7 @@ fn a_process_connected_to_a_listed_address_keeps_its_command_line_cut_and_a_pare
         start: 1,
         parent,
         executable: Some(format!("/x/{pid}")),
+        gone: false,
         name: String::new(),
         terminal: false,
         args: args.map(strings),
@@ -230,6 +232,7 @@ fn a_process_that_started_after_the_child_bears_a_pid_used_again_and_is_not_its_
         start,
         parent,
         executable: Some(format!("/x/{pid}")),
+        gone: false,
         name: String::new(),
         terminal: false,
         args: None,
@@ -436,6 +439,7 @@ fn the_reading_of_the_system_sees_this_process_its_child_with_code_and_its_conne
     let parent = Leader {
         pid: me,
         executable: exe.to_str().unwrap().to_string(),
+        gone: false,
     };
     assert_eq!(kid.parent, Some(parent));
     child.kill().unwrap();
@@ -455,6 +459,67 @@ fn an_interpreter_whose_file_is_gone_is_known_by_the_path_it_was_started_by() {
     );
     assert_eq!(where_from(None, s("/opt/b/node")), Some(s("/opt/b/node")));
     assert_eq!(where_from(None, s("node")), None);
+}
+
+/// A program started by a path relative to its folder, which then left that folder and removed
+/// its own file, is named by where the file was. A program built here stands in, since macOS
+/// stops a copied platform binary.
+#[test]
+fn a_program_whose_file_is_gone_is_named_by_where_it_was_however_it_was_started() {
+    use std::io::BufRead;
+    let dir = crate::common::Scratch::new("processes-gone");
+    let source = "#include <stdio.h>\n#include <unistd.h>\nint main(void) { chdir(\"/\"); \
+                  puts(\"up\"); fflush(stdout); return getchar(); }\n";
+    std::fs::write(dir.join("agent.c"), source).unwrap();
+    let built = Command::new("/usr/bin/cc")
+        .args(["-o", "agent", "agent.c"])
+        .current_dir(&*dir)
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "exec ./agent"])
+        .current_dir(&*dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut up = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut up)
+        .unwrap();
+    let agent = std::fs::canonicalize(dir.join("agent")).unwrap();
+    let pid = child.id() as i32;
+    let there = path(pid);
+    let before = leader(1, pid).unwrap();
+    std::fs::remove_file(&agent).unwrap();
+    let r = read_system(1);
+    // Another file takes its place: the kernel gives the path again.
+    std::fs::write(&agent, "an update").unwrap();
+    let after = leader(1, pid).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(there.as_deref(), agent.to_str());
+    let seen = r.processes.iter().find(|p| p.pid == pid).unwrap();
+    assert_eq!(seen.executable.as_deref(), agent.to_str());
+    assert!(seen.gone);
+    assert_eq!((before.gone, after.gone), (false, true));
+    assert_eq!(before.executable, after.executable);
+}
+
+#[test]
+fn a_removed_file_is_a_process_s_own_only_when_it_bears_the_kernel_s_name_of_it() {
+    for (path, name, own) in [
+        ("/opt/tools/agent", "agent", true),
+        ("/opt/tools/agent-2", "agent", false),
+        ("/opt/tools/lib.dylib", "agent", false),
+        // The kernel's name is cut at 15 bytes.
+        ("/opt/a-program-with-a-long-name", "a-program-with-", true),
+        ("/opt/a-program-without", "a-program-with-", false),
+        ("/opt/tools/agent", "", false),
+    ] {
+        assert_eq!(named(path, name), own, "{path} {name}");
+    }
 }
 
 /// A shell that its parent left behind is detached: its parent is launchd now.
@@ -548,7 +613,8 @@ fn a_leader_is_named_only_when_it_is_another_process_than_launchd_and_runs() {
         leader(1, me),
         Some(Leader {
             pid: me,
-            executable: exe.to_str().unwrap().to_string()
+            executable: exe.to_str().unwrap().to_string(),
+            gone: false,
         })
     );
 }

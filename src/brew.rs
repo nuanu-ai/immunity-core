@@ -128,27 +128,11 @@ fn run(brew: &Path) -> Result<String, (String, Option<i32>)> {
 /// a lookup error such as an unsearchable parent fails the reading.
 fn find(at: Option<&Path>, home: &Path) -> Result<Option<PathBuf>, (String, Option<i32>)> {
     if let Some(path) = at {
-        return match std::fs::metadata(path) {
-            Ok(m) if m.is_file() => Ok(Some(path.to_path_buf())),
-            Ok(_) => Ok(None),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err((
-                format!("cannot look at {}: {e}", path.display()),
-                e.raw_os_error(),
-            )),
-        };
+        return crate::tools::given(path);
     }
     let standard: Vec<PathBuf> = STANDARD.iter().map(PathBuf::from).collect();
     let homes = crate::watched::homes(home);
-    let homes = [homes[0].as_path(), homes[1].as_path()];
-    let found = crate::tools::find(&standard, &homes);
-    if let Some(at) = found.at {
-        return Ok(Some(at));
-    }
-    if let Some((path, why, errno)) = found.failed.into_iter().next() {
-        return Err((format!("cannot look at {}: {why}", path.display()), errno));
-    }
-    Ok(None)
+    crate::tools::find(&standard, &[&homes[0], &homes[1]]).told()
 }
 
 /// The raw copy made from brew's answer, in its order. Anything out of the shape

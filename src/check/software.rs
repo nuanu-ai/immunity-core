@@ -144,14 +144,31 @@ pub(super) fn read_integrity(
         };
         let (completeness, reason, gap) = k.coverage();
         let statements = k.statements(&raw_file, lines);
-        run.apply(
-            &reading,
-            integrity::BASIS,
+        let with_basis: Vec<(&str, &Statement)> =
+            (statements.iter().map(|s| (integrity::BASIS, s))).collect();
+        // Each thing was read whole or is not in the reading, so one that is there is compared
+        // whole whatever else could not be read: a version or a digest it had before, kept
+        // beside the new one, would read as a change of version once it went. Of a thing not in
+        // a partial reading everything is kept.
+        let read: BTreeSet<&str> = k.things.iter().map(|t| t.subject.as_str()).collect();
+        let applied = Applied {
             completeness,
-            reason.as_deref(),
-            &gap,
-            &statements,
-        )?;
+            reason: reason.as_deref(),
+            gap: &gap,
+            compared: if completeness == "none" {
+                "none"
+            } else {
+                "full"
+            },
+        };
+        let may_go = |subject: &str| completeness == "full" || read.contains(subject);
+        let tx = run.tx;
+        run.apply_judged(&reading, &applied, &with_basis, &may_go, &mut |e| {
+            Ok(match integrity::only_let_go(tx, &reading, e)? {
+                true => Verdict::Baseline,
+                false => Verdict::Change,
+            })
+        })?;
     }
     let mut guarded: Vec<PathBuf> = kinds.iter().flat_map(|k| k.look.guarded.clone()).collect();
     guarded.extend(read_managers(run, args)?);
