@@ -1,17 +1,22 @@
 title: "Trap Signals Execution"
 id: "cf6995ec-32a9-4b2d-9340-f8e61acf3f4e"
 status: "test"
-description: "Identify activity related where adversaries can include a trap command which then allows programs and shells to specify\ncommands that will be executed upon receiving interrupt signals."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/privilege_escalation_trap_execution.toml"]
+description: "Identifies trap signal handlers and Bash DEBUG traps that capture commands. Adversaries may use trap handlers for\ntriggered execution or record Bash commands to collect credentials and other sensitive input."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/privilege_escalation_trap_execution.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2023-08-24"
-modified: "2026-09-18"
-tags: ["attack.t1546.005"]
+modified: "2026-12-07"
+tags: ["attack.t1056", "attack.t1546.005"]
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
   s1: {"process.name|cased": ["trap"]}
-  s2: {"process.args|contains": ["\u0000SIG"]}
-  condition: "(s1 and s2)"
+  s2: {"process.args|contains|cased": ["\u0000SIG"]}
+  s3: {"process.name|cased": ["bash"]}
+  s4: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s5: {"process.args|re": ["(?s)\\x00[^\\x00]*trap[^\\x00]*DEBUG[^\\x00]*\\x00"]}
+  s6: {"process.args|contains|cased": ["BASH_COMMAND"]}
+  s7: {"process.args|contains|cased": [">", "tee "]}
+  condition: "((s1 and s2) or (s3 and s4 and s5 and s6 and s7))"
 level: "low"
-elastic: {"rule_id": "cf6995ec-32a9-4b2d-9340-f8e61acf3f4e", "severity": "low", "risk_score": 21, "query_sha256": "9550306b47b46524f4dce1d712390f4c2bb5e5af7180a01fcc057dc8264dfefc", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["exec_event", "executed", "process_started"], "null_sensitive": [], "folded_fields": []}
+elastic: {"rule_id": "cf6995ec-32a9-4b2d-9340-f8e61acf3f4e", "severity": "low", "risk_score": 21, "query_sha256": "b2b4796cb997cdf188ac45822cd32cc6a22d2f88ed0bb6162453c99bc0103138", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["exec_event", "executed", "process_started"], "null_sensitive": [], "folded_fields": []}

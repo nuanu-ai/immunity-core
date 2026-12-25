@@ -1,0 +1,32 @@
+title: "Suspicious Child Process of Homebrew's Bundled Ruby Interpreter"
+id: "5e07cb07-acdb-49e5-958c-53841e79a1ae"
+status: "test"
+description: "Detects a suspicious child process spawned by Homebrew's bundled Ruby interpreter (\"vendor/portable-ruby\") during a\n\"brew install\", \"reinstall\" or \"upgrade\". Cask \"preflight\" and \"postflight\" blocks run arbitrary Ruby at install time,\nincluding shelling out through \"system_command\", so a malicious cask from a third-party tap, or a compromised or\ntyposquatted one, can use them to execute code with the installing user's privileges. The rule looks for what such a\nhook would plausibly run: network and scripting tools, \"osascript\" prompts or shell-outs, \"launchctl\" persistence,\nkeychain and directory-service credential access, shells running download, decode or persistence commands, binaries\nexecuted from temporary or shared directories, and untrusted or unsigned binaries."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/execution_homebrew_cask_suspicious_hook_child_process.toml"]
+author: "clivoa"
+license: "Elastic License v2"
+date: "2026-08-07"
+modified: "2026-08-07"
+tags: ["attack.t1059", "attack.t1195.002"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.executable": ["*/Homebrew/vendor/portable-ruby/*"]}
+  s2: {"process.parent.args|contains|cased": ["\u0000install\u0000", "\u0000reinstall\u0000", "\u0000upgrade\u0000"]}
+  s3: {"process.name|cased": ["nc", "ncat", "perl", "node", "sqlite3"]}
+  s4: {"process.name": ["python*"]}
+  s5: {"process.name|cased": ["osascript"]}
+  s6: {"process.command_line": ["*do shell script*", "*display dialog*", "*hidden answer*"]}
+  s7: {"process.name|cased": ["launchctl"]}
+  s8: {"process.args|contains|cased": ["\u0000load\u0000", "\u0000bootstrap\u0000", "\u0000submit\u0000", "\u0000enable\u0000"]}
+  s9: {"process.name|cased": ["security"]}
+  s10: {"process.args|contains|cased": ["\u0000find-generic-password\u0000", "\u0000find-internet-password\u0000", "\u0000dump-keychain\u0000", "\u0000export\u0000"]}
+  s11: {"process.name|cased": ["dscl"]}
+  s12: {"process.args|contains|cased": ["\u0000-authonly\u0000"]}
+  s13: {"process.executable": ["/tmp/*", "/private/tmp/*", "/var/folders/*", "/private/var/folders/*", "/Users/Shared/*"]}
+  s14: {"process.code_signature.trusted": false}
+  s15: {"process.code_signature.exists": false}
+  s16: {"process.executable": ["*/Homebrew/vendor/portable-ruby/*/bin/ruby"]}
+  condition: "(s1 and s2 and (s3 or s4 or (s5 and s6) or (s7 and s8) or (s9 and s10) or (s11 and s12) or s13 or ((s14 or s15) and not s16)))"
+level: "medium"
+elastic: {"rule_id": "5e07cb07-acdb-49e5-958c-53841e79a1ae", "severity": "medium", "risk_score": 47, "query_sha256": "b0781365cacd9ef7309556fba00e7b78d2336f8a8a0ab294c3411be4ed7c1ddc", "kinds": ["start"], "in_part_missing_fields": ["regex match(process.args, \"-[a-zA-Z]*c[a-zA-Z]*\")"], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}
+falsepositives: ["    A cask whose own install step legitimately runs one of the listed tools will match, for example a vendor helper\n    that is unsigned or ad-hoc signed, a `launchctl load` of the vendor's agent, or a vendor script run through\n    `python3`. Verify the cask and its tap, then scope an exception to that cask's executable path.\n    ", "    Homebrew's own nested `ruby` processes are ad-hoc signed and are excluded by their executable path\n    (`vendor/portable-ruby/<version>/bin/ruby`). A Homebrew release that starts\n    running a different unsigned helper of its own during installs would match. Compare against a clean install on\n    the same Homebrew version before excluding it.\n    "]

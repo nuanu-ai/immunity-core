@@ -2,7 +2,7 @@ title: "Suspicious Curl to Jamf Endpoint"
 id: "a8256685-9736-465b-b159-f25a172d08e8"
 status: "test"
 description: "Detects curl requests to JAMF Pro endpoints from suspicious processes like unsigned binaries or scripting \ninterpreters. This indicates potential abuse of stolen JAMF credentials for lateral movement in enterprise \nmacOS environments."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/lateral_movement_suspicious_curl_to_jamf_endpoint.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/lateral_movement_suspicious_curl_to_jamf_endpoint.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-01-30"

@@ -2,7 +2,7 @@ title: "Suspicious Elevated Command Execution"
 id: "2f7b4008-99c6-46e9-9d93-97a4b801ac91"
 status: "test"
 description: "Detects potential malicious elevated command executions on macOS by monitoring processes spawned by authtrampoline,\nwhich handles macOS privilege escalation. It flags processes with untrusted or missing code signatures, commonly abused\nprocess names like osascript, curl, and dscl, as well as shell executions with suspicious arguments. The aim is to\nswiftly identify and respond to abnormal elevated activities on a macOS system."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_elevated_command_execution.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_elevated_command_execution.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.004"]
 logsource: {"product": "macos", "category": "process_creation"}

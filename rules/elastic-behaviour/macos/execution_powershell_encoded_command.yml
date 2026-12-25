@@ -2,7 +2,7 @@ title: "Powershell Encoded Command"
 id: "4abb4f46-2066-4769-b073-dca491067e1b"
 status: "test"
 description: "Detects process events where the process is Powershell (pwsh) or a shell interpreter (sh, bash, zsh) with the encoded\ncommand flag set in the process arguments. Powershell usage on macOS is extremely rare but usage of Powershell with the\nencoded command flag, used for executing base64 encoded command strings, is almost always inherently malicious."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_powershell_encoded_command.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_powershell_encoded_command.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.001"]
 logsource: {"product": "macos", "category": "process_creation"}

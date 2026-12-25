@@ -2,7 +2,7 @@ title: "Potential Kubectl Masquerading via Unexpected Process"
 id: "2388c687-cb2c-4b7b-be8f-6864a2385048"
 status: "test"
 description: "This rule detects potential kubectl masquerading activity by monitoring for process events where the process name\nis not \"kubectl\" but the command line arguments include kubectl-related commands. This could indicate an adversary\nattempting to masquerade as legitimate kubectl activity to evade detection. This rule covers evasion gaps\nintroduced by renaming the kubectl binary, or placing it in an unusual directory."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_potential_kubectl_masquerading.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/defense_evasion_potential_kubectl_masquerading.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2025-06-19"

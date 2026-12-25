@@ -2,7 +2,7 @@ title: "Curl Execution via Shell Profile, step 1"
 id: "2d75c12d-256a-53db-80b3-415c69de7e9b"
 status: "test"
 description: "Step 1 of the sequence Curl Execution via Shell Profile."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_curl_execution_via_shell_profile.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/persistence_curl_execution_via_shell_profile.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -17,7 +17,7 @@ title: "Curl Execution via Shell Profile, step 2"
 id: "00b14344-acdc-5690-a705-55803283c3c1"
 status: "test"
 description: "Step 2 of the sequence Curl Execution via Shell Profile."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_curl_execution_via_shell_profile.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/persistence_curl_execution_via_shell_profile.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -32,7 +32,7 @@ title: "Curl Execution via Shell Profile"
 id: "afdca1e0-0f8a-4fcf-9e1e-95e09791e3cd"
 status: "test"
 description: "Detects when curl is executed via a shell profile upon login. This indicates a curl command was added to the \nuser's shell profile (like .zshrc or .bashrc) and is executed automatically at login, which could be used for \npersistence and payload delivery."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_curl_execution_via_shell_profile.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/persistence_curl_execution_via_shell_profile.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-01-30"

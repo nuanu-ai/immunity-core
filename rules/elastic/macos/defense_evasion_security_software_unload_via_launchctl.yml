@@ -1,0 +1,33 @@
+title: "Third-Party Security Software Unload or Tamper via Launchctl"
+id: "40a17220-c926-4776-b396-c66c12076480"
+status: "test"
+description: "Identifies attempts to unload, boot out or disable the launch daemons and agents of third-party endpoint\ndetection and response (EDR) software, consumer antivirus and endpoint telemetry or device-control tools\nvia launchctl, or to disable protection through a vendor command-line utility (mdatp, falconctl, sentinelctl).\nAdversaries disable these tools prior to deploying payloads or performing actions on objective in order to\navoid detection and prevention."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/defense_evasion_security_software_unload_via_launchctl.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-11-10"
+modified: "2026-12-11"
+tags: ["attack.t1562.001"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["launchctl"]}
+  s2: {"process.args|contains|cased": ["\u0000unload\u0000", "\u0000bootout\u0000", "\u0000remove\u0000", "\u0000disable\u0000"]}
+  s3: {"process.command_line": ["*com.crowdstrike.*", "*com.carbonblack.*", "*com.vmware.carbonblack.*", "*com.microsoft.fresno*", "*com.microsoft.wdav*", "*com.sentinelone.*", "*com.jamf.protect*", "*com.paloaltonetworks.cortex*", "*com.trendmicro.*", "*com.sophos.*", "*com.eset.*", "*com.kaspersky.*", "*com.bitdefender.*", "*com.malwarebytes.*", "*com.cylance.*", "*com.mcafee.*", "*com.trellix.*", "*com.symantec.*", "*com.fortinet.fortiedr*", "*com.checkpoint.*", "*com.cybereason.*", "*com.huntress.*", "*com.withsecure.*", "*com.f-secure.*", "*com.avast.*", "*com.avg.*", "*com.norton.*", "*com.webroot.*", "*com.objective-see.*", "*com.facebook.osquery*", "*io.kolide.*", "*com.fleetdm.*", "*com.absolute.*", "*at.obdev.*", "*com.opendns.*"]}
+  s4: {"process.name|cased": ["mdatp"]}
+  s5: {"process.args|contains|cased": ["\u0000config\u0000"]}
+  s6: {"process.args|contains|cased": ["\u0000real-time-protection\u0000"]}
+  s7: {"process.args|contains|cased": ["\u0000disabled\u0000"]}
+  s8: {"process.name|cased": ["falconctl"]}
+  s9: {"process.args|contains|cased": ["\u0000unload\u0000", "\u0000uninstall\u0000"]}
+  s10: {"process.name|cased": ["sentinelctl"]}
+  s11: {"process.args|contains|cased": ["\u0000unload\u0000", "\u0000unprotect\u0000", "\u0000uninstall\u0000"]}
+  s12: {"process.parent.executable": ["/Library/PrivilegedHelperTools/*"]}
+  s13: {"process.parent.executable|exists": true}
+  s14: {"process.parent.code_signature.trusted": true}
+  s15: {"process.parent.code_signature.trusted|exists": true}
+  s16: {"process.parent.executable": ["/usr/local/jamf/bin/jamf"]}
+  s17: {"process.Ext.effective_parent.executable": ["/usr/local/jamf/bin/jamf", "/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfManagementService.app/Contents/MacOS/JamfManagementService", "/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon", "/Library/Application Support/Mosyle/MosyleMDM.app/Contents/MacOS/MosyleMDM", "/Library/Intune/Microsoft Intune Agent.app/Contents/MacOS/IntuneMdmDaemon", "/Applications/NinjaRMMAgent/programfiles/ninjarmm-macagent", "/opt/jc/bin/jumpcloud-agent", "/Library/Addigy/go-agent", "/Library/Addigy/auditor", "/Library/Kandji/Kandji Agent.app/Contents/Helpers/Kandji Library Manager.app/Contents/MacOS/kandji-library-manager", "/Library/Iru/Iru Agent.app/Contents/Helpers/Iru Library Manager.app/Contents/MacOS/kandji-library-manager", "/usr/local/sbin/FileWave.app/Contents/MacOS/fwcld", "/Library/Tanium/TaniumClient/TaniumClient"]}
+  s18: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(((s1 and s2 and s3) or (s4 and s5 and s6 and s7) or (s8 and s9) or (s10 and s11)) and ((s13 and not s12) or (s15 and not s14)) and (s13 and not s16) and (s18 and not s17))"
+level: "high"
+elastic: {"rule_id": "40a17220-c926-4776-b396-c66c12076480", "severity": "high", "risk_score": 73, "query_sha256": "38a443a8978f013128d62cabcfc7b400860915a1be568e6604c91754dd189edf", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable", "process.parent.code_signature.trusted", "process.parent.executable"], "folded_fields": []}

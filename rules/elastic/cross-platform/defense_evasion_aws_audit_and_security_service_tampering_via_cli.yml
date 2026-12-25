@@ -2,7 +2,7 @@ title: "AWS Audit or Security Service Tampering via CLI"
 id: "a495b1a1-69f1-423d-836b-08f13175eb49"
 status: "test"
 description: "Identifies use of the AWS CLI to disable, delete, or blind AWS audit logging and security monitoring services,\nincluding CloudTrail trails and event data stores, GuardDuty detectors, AWS Config recorders, Security Hub, Access\nAnalyzer, Macie, and Inspector. Adversaries disable these controls early in a cloud intrusion so that subsequent\ncredential abuse, data theft, and destruction go unrecorded. Because the endpoint sees the command as it is issued, \nthis fires even when subsequent CloudTrail visibility is lost."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_aws_audit_and_security_service_tampering_via_cli.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/defense_evasion_aws_audit_and_security_service_tampering_via_cli.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-09-14"

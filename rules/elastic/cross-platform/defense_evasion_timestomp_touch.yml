@@ -2,7 +2,7 @@ title: "Timestomping using Touch Command"
 id: "b0046934-486e-462f-9487-0d4cf9e429c6"
 status: "test"
 description: "Timestomping is an anti-forensics technique which is used to modify the timestamps of a file, often to mimic files that\nare in the same folder."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_timestomp_touch.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/defense_evasion_timestomp_touch.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2020-11-03"

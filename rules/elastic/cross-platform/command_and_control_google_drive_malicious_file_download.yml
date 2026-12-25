@@ -2,7 +2,7 @@ title: "Suspicious File Downloaded from Google Drive"
 id: "a8afdce2-0ec1-11ee-b843-f661ea17fbcd"
 status: "test"
 description: "Identifies suspicious file download activity from a Google Drive URL. This could indicate an attempt to deliver phishing\npayloads via a trusted webservice."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/command_and_control_google_drive_malicious_file_download.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/command_and_control_google_drive_malicious_file_download.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2023-06-19"

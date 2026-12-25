@@ -1,0 +1,31 @@
+title: "macOS Guest Account or Guest Access Enabled"
+id: "127d103c-464a-4a16-89e6-1cedf074bac4"
+status: "test"
+description: "Identifies attempts to enable the macOS built-in Guest account, or unauthenticated guest access to SMB or AFP file\nshares, via the sysadminctl or defaults command-line utilities. The Guest account does not require a password, and\nguest file sharing allows unauthenticated network access to shared folders. Adversaries may enable these default\naccounts to maintain access to a host or to stage and collect data without valid credentials."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/persistence_guest_account_enabled_via_command_line.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-11-16"
+modified: "2026-11-16"
+tags: ["attack.t1078.001"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["sysadminctl"]}
+  s2: {"process.args|contains": ["\u0000-guestAccount\u0000", "\u0000-smbGuestAccess\u0000", "\u0000-afpGuestAccess\u0000"]}
+  s3: {"process.args|contains": ["\u0000on\u0000"]}
+  s4: {"process.name|cased": ["defaults"]}
+  s5: {"process.args|contains": ["\u0000write\u0000"]}
+  s6: {"process.args|contains": ["com.apple.loginwindow"]}
+  s7: {"process.args|contains": ["\u0000GuestEnabled\u0000"]}
+  s8: {"process.args|contains": ["\u0000true\u0000", "\u0000yes\u0000", "\u00001\u0000", "<true/>"]}
+  s9: {"process.args|contains": ["com.apple.smb.server", "com.apple.AppleFileServer"]}
+  s10: {"process.args|contains": ["\u0000AllowGuestAccess\u0000", "\u0000guestAccess\u0000"]}
+  s11: {"process.args|contains": ["com.apple.MCX"]}
+  s12: {"process.args|contains": ["\u0000EnableGuestAccount\u0000"]}
+  s13: {"process.args|contains": ["\u0000DisableGuestAccount\u0000"]}
+  s14: {"process.args|contains": ["\u0000false\u0000", "\u0000no\u0000", "\u00000\u0000", "<false/>"]}
+  s15: {"process.Ext.effective_parent.executable|cased": ["/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon", "/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfManagementService.app/Contents/MacOS/JamfManagementService", "/usr/local/jamf/bin/jamf", "/opt/jc/bin/jumpcloud-agent", "/Library/Addigy/go-agent", "/Library/Addigy/auditor", "/Library/Intune/Microsoft Intune Agent.app/Contents/MacOS/IntuneMdmDaemon", "/Library/Application Support/Mosyle/MosyleMDM.app/Contents/MacOS/MosyleMDM", "/Library/Kandji/Kandji Agent.app/Contents/Helpers/Kandji Library Manager.app/Contents/MacOS/kandji-library-manager", "/Library/Iru/Iru Agent.app/Contents/Helpers/Iru Library Manager.app/Contents/MacOS/kandji-library-manager", "/usr/local/sbin/FileWave.app/Contents/MacOS/fwcld", "/Applications/NinjaRMMAgent/programfiles/ninjarmm-macagent", "/Library/Tanium/TaniumClient/TaniumClient", "/Library/PrivilegedHelperTools/com.jigsaw24.Elevate24Helper.app/Contents/MacOS/com.jigsaw24.Elevate24Helper"]}
+  s16: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(((s1 and s2 and s3) or (s4 and s5 and ((s6 and s7 and s8) or (s9 and s10 and s8) or (s11 and ((s12 and s8) or (s13 and s14)))))) and (s16 and not s15))"
+level: "medium"
+elastic: {"rule_id": "127d103c-464a-4a16-89e6-1cedf074bac4", "severity": "medium", "risk_score": 47, "query_sha256": "b7d9cc8de5c05f07997991fc65e1459920e6399d3ec615d5486e2190bc557cdb", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable"], "folded_fields": []}

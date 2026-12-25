@@ -2,7 +2,7 @@ title: "Suspicious VSCode Extension Child Process"
 id: "9718bd56-a611-4c1e-a934-5145d5377656"
 status: "test"
 description: "Detects when a vscode extension spawns an abnormal or suspicious child process. This activity can indicate that a\nmalicious extension has been installed and is attempting to perform malicious actions on a user's system for initial\naccess, data stealing, etc."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_suspicious_vscode_extension_child_process.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_suspicious_vscode_extension_child_process.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1105"]
 logsource: {"product": "macos", "category": "process_creation"}

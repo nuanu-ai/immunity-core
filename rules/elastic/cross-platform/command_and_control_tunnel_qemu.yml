@@ -2,7 +2,7 @@ title: "Potential Traffic Tunneling using QEMU"
 id: "b29b7652-219f-468b-aa1f-5da7bcc24b03"
 status: "test"
 description: "Identifies the use of the QEMU hardware emulator to potentially tunnel network traffic between Virtual machines. This\ncan be used by attackers to enable routing of network packets that would otherwise not reach their intended destination."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/command_and_control_tunnel_qemu.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/command_and_control_tunnel_qemu.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-02-09"

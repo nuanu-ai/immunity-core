@@ -2,7 +2,7 @@ title: "Potential Prompt Injection Coercing Shell Execution"
 id: "30cb6dea-ce4d-4685-bd6c-9ff5b1904781"
 status: "test"
 description: "Detects shells or scripting interpreters launched from a parent command line that contains common LLM prompt-injection\nor jailbreak language. Attackers (or malicious content ingested by an agent) use instruction-override, DAN/developer-\nmode, system-prompt extraction, and safety-filter bypass phrasing to coerce GenAI coding agents and automation wrappers\ninto running attacker-chosen commands. When that injected text reaches a child shell or interpreter, it is a strong\nsignal that untrusted prompt content is crossing into local code execution, enabling credential theft, data\nexfiltration, persistence, or further tool abuse under the user's privileges."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/execution_prompt_injection_coercing_shell_execution.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/execution_prompt_injection_coercing_shell_execution.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-10-09"

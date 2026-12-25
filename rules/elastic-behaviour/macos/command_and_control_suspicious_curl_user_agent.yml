@@ -2,7 +2,7 @@ title: "Suspicious Curl User Agent"
 id: "e26e47b7-ec35-4060-8b35-32d01fae159e"
 status: "test"
 description: "Detects curl commands using the \"cur1\" user agent string, associated with BlueNoroff/Lazarus Group campaigns. This\ndeliberate misspelling is a reliable indicator of nation-state attacks targeting cryptocurrency sectors."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_suspicious_curl_user_agent.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_suspicious_curl_user_agent.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1105"]
 logsource: {"product": "macos", "category": "process_creation"}

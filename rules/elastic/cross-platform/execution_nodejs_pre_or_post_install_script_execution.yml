@@ -2,7 +2,7 @@ title: "Node.js Pre or Post-Install Script Execution, step 1"
 id: "82e68b2e-e117-5a23-90e5-926fa34c5193"
 status: "test"
 description: "Step 1 of the sequence Node.js Pre or Post-Install Script Execution."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/execution_nodejs_pre_or_post_install_script_execution.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/execution_nodejs_pre_or_post_install_script_execution.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -15,7 +15,7 @@ title: "Node.js Pre or Post-Install Script Execution, step 2"
 id: "a08e6e05-cafa-52d0-b0aa-e1cf0df401f7"
 status: "test"
 description: "Step 2 of the sequence Node.js Pre or Post-Install Script Execution."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/execution_nodejs_pre_or_post_install_script_execution.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/execution_nodejs_pre_or_post_install_script_execution.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -27,7 +27,7 @@ title: "Node.js Pre or Post-Install Script Execution"
 id: "0871a5d8-6b5f-4a12-a568-fd7bc05bd8db"
 status: "test"
 description: "This rule detects the execution of Node.js pre or post-install scripts. These scripts are executed\nby the Node.js package manager (npm) during the installation of packages. Adversaries may abuse\nthis technique to execute arbitrary commands on the system and establish persistence. This activity\nwas observed in the wild as part of the Shai-Hulud worm."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/execution_nodejs_pre_or_post_install_script_execution.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/execution_nodejs_pre_or_post_install_script_execution.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2025-09-18"
