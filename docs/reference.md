@@ -12,7 +12,7 @@ A finding is what Immunity Core decides a person should look at, listed by [`imm
 
 ## What is watched
 
-Immunity Core watches persistence places, the programs startup items run, installed software for in-place changes, files that make developer tools run code by themselves, project lockfiles against OSV and CISA KEV, this user's running programs and internet connections, user-supplied indicators, and, with the optional collector, program starts and file events against 286 published macOS rules and three of its own (264 evaluated in full, 25 in part). See [readers.md](readers.md) for what each reader inspects, when it runs, what it records, and what it leaves out.
+Immunity Core watches persistence places, the programs startup items run, installed software for in-place changes, files that make developer tools run code by themselves, project lockfiles against OSV and CISA KEV, this user's running programs and internet connections, user-supplied indicators, and, with the optional collector, program starts and file events against 290 published macOS rules and three of its own (263 evaluated in full, 30 in part). See [readers.md](readers.md) for what each reader inspects, when it runs, what it records, and what it leaves out.
 
 ## Commands
 
@@ -58,7 +58,7 @@ Details that `immunity help <command>` does not print:
 - `immunity owner`: `retired` and `not-mine` require a non-blank `--reason`; `withdraw` takes no reason. For `sweep/sweep.sh` locking behavior, see [readers.md](readers.md#readers-about-servers).
 - `immunity view`: builds all pages in one read transaction from contract answers (`status`, `findings`, `finding`, `rules`, `machine`, `vulnerabilities`, `owner`). Writes each HTML page, `view/happens.js`, and `view/made.json` (last) to temporary files in the same folder and renames them into place, preserving replaced permissions and removing stray temporary files on the next run. After a full write, removes any `view/<name>.html` listed in the previous `view/made.json` that this write omitted (plain file names only, never following links). Prints written paths before calling `open`, so paths still print if `open` fails. `--if-stale` also rewrites when the underlying full check is stale.
 - `immunity on` and `immunity off`: refuse `--store`. A `Service` answer exits 0 whatever its `recording` holds, so a caller reads `recording` (`busy`, `failed` and `not_known` mean the recording is not as asked or not known). For Login Items (`AssociatedBundleIdentifiers`), `immunity on` takes `CFBundleIdentifier` from the outermost enclosing `.app` if it is 1 to 155 ASCII letters, digits, dots, or hyphens, falling back to `ai.nuanu.immunity.core`. See [core-service.md](core-service.md).
-- `immunity reset`: takes a store refused as `not_a_store`, `older_format`, `newer_format`, `unknown_format` or `damaged`, when `--refused` names that outcome. It moves the store file first, then `-wal`, `-shm`, and `-journal` if present, by hard-linking each to `<name>.aside-<YYYYMMDDTHHMMSSZ>` in the same folder and unlinking the old name. Refuses if any target name exists, never moves a directory, and handles orphan `-wal`, `-shm`, or `-journal` files when no store file is present.
+- `immunity reset`: takes a store refused as `not_a_store`, `older_format`, `newer_format`, `unknown_format` or `damaged`, when `--refused` names that outcome. A store that opens is refused as `store_readable`; for `--refused damaged` it is first read whole with SQLite's `integrity_check`, since a damaged page is met only by whoever reads it. It moves the store file first, then `-wal`, `-shm`, and `-journal` if present, by hard-linking each to `<name>.aside-<YYYYMMDDTHHMMSSZ>` in the same folder and unlinking the old name. Refuses if any target name exists, never moves a directory, and handles orphan `-wal`, `-shm`, or `-journal` files when no store file is present.
 
 ### Store locking and exit codes
 
@@ -71,11 +71,11 @@ Short write commands (finding answers, `verdict`, `owner` statements, `off`'s jo
 | 0 | Answered |
 | 1 | Event log unreadable (`matches`, `history`, `rules --over-log`, `verdict`); `on` or `off` refused or incomplete; store work failed (`command_failed`); `run` committed its check but could not read its answer back (`answer_unreadable`) |
 | 2 | Command-line misuse, unknown ID, ambiguous query, or refused answer, verdict, or reset |
-| 3 | Unreadable or refused store (`store_unreadable`), or full disk during `run`, `view`, or `servers` |
+| 3 | Unreadable or refused store, or a store's folder that cannot be made (`store_unreadable`), or full disk during `run`, `sample`, `view`, or `servers` |
 | 4 | Another check or writer holds the store or run lock (`run_in_progress`); retry |
 | 5 | Another watcher holds the store (`watch_in_progress`, `immunity watch` only) |
 
-Store failures populate `Error.outcome`, `Error.cause`, and `Error.recovery` in `Failure` (every word is defined in `contract/immunity/v1/common.proto`). Command-specific codes: `immunity owner` uses `no_store` when absent; `immunity sample` and `immunity run` use `sample_failed` and `run_failed` for work failures; a full disk (`SQLITE_FULL`, `ENOSPC`, `EDQUOT`) during `run`, `view`, or `servers` exits 3 with `code = store_unreadable`, `outcome = disk_full`, and `recovery = free_space`.
+Store failures populate `Error.outcome`, `Error.cause`, and `Error.recovery` in `Failure` (every word is defined in `contract/immunity/v1/common.proto`). Command-specific codes: `immunity owner` uses `no_store` when absent; `immunity sample` and `immunity run` use `sample_failed` and `run_failed` for work failures; a full disk (`SQLITE_FULL`, `ENOSPC`, `EDQUOT`) during `run`, `sample`, `view`, or `servers` exits 3 with `code = store_unreadable`, `outcome = disk_full`, and `recovery = free_space`.
 
 ### Terminal text and error formatting
 
@@ -161,6 +161,7 @@ Refusal codes for finding answers (nothing is recorded on refusal; `detail_text`
 | `not_one_group` | 2 | `expected` with several `--with` mixing pairs, ungrouped findings, or groups |
 | `unknown_finding` | 2 | Named ID absent from store |
 | `finding_closed` | 2 | `seen` or `expected` on a finding neither `open` nor `expected` |
+| `thing_not_known` | 2 | `expected` on a published rule's finding whose program or folder is not known |
 | `finding_not_answered` | 2 | `reopen` on an unanswered finding |
 | `changed_since_read` | 2 | Named finding or linked `verdict.suspicious` finding changed after `--journal-seq` (a match of the finding's own rule does not refuse `expected`) |
 | `journal_seq_ahead` | 2 | `--journal-seq` exceeds the store's latest journal sequence |
@@ -174,7 +175,7 @@ Every field of `Matches`, `Evaluated`, `Collector`, and `Unevaluated` is documen
 - Pass `continue_after` back whole as `--after`; tokens from another store, ahead of the store, or from an incompatible format fail with exit 2 (restart without `--after`).
 - Each call stops at `--limit` matches (default 1,000) or 4 MiB of matched log lines, whichever comes first; keep polling while `more` is true.
 - An empty page is quiet only when every quiet condition in `matches.proto` holds; without a watcher, `evaluated.state` is `behind` (`no_watcher`) and never quiet.
-- Group matches under one parent by `(rule.name, parent.instance)`, keeping rows without `parent.instance` separate.
+- To fold many matches: every match of one event has the same `position`, so rows of one `position` are one event. Group program starts by `rule.name`, `responsible_program_text` and `working_directory_checkout_id_text`, or `working_directory_text` where there is no checkout; a field that is absent is a group of its own. In a group keep each distinct `args_text` once, with its count and its first and last `happened_at`, and cut long text only in what you show. Never fold a match with `raised: finding`, or a row of `not_judged`.
 - Exits 0 with `collector.state == not_installed` when no collector is installed, or `paused` when it was stopped with `uninstall --keep-log`, 3 (`store_unreadable`) without a store, and 1 (`log_unreadable`) if the log cannot be read.
 
 ### `immunity history`
@@ -182,7 +183,7 @@ Every field of `Matches`, `Evaluated`, `Collector`, and `Unevaluated` is documen
 Every field of `History`, `HistoryGap`, `HistoryNotRecorded`, `HistoryCut`, and `HistoryEmpty` is documented in `contract/immunity/v1/history.proto`, and event fields in `contract/immunity/v1/event.proto`. Cross-field rules:
 
 - Name the process by `--instance <word>` (`Process.instance` from an event) or by `--pid <n> --started <microseconds>` (`DetachedProcess.pid` and `DetachedProcess.start_micros` of `immunity finding <id>`). Never opens the store and refuses `--store`.
-- For a finding that names a path and no process, `--path <path>` lists the file events about that path or beneath it, each with the process that did it, whose tree `--instance` then gives. The path is absolute and compared as text with the log's, with `/etc`, `/tmp` and `/var` taken as the same as `/private/etc`, `/private/tmp` and `/private/var`; other links are not followed, and `~` is not expanded. It reads the whole log across collector restarts, newest file first, so a cut answer keeps the latest events. The rules below about passes, segments and descendants are for a process.
+- For a finding that names a path and no process, `--path <path>` lists the file events about that path or beneath it, each with the process that did it, whose tree `--instance` then gives. The path is absolute and compared as text with the log's, with `/etc`, `/tmp` and `/var` taken as the same as `/private/etc`, `/private/tmp` and `/private/var`; other links are not followed, and `~` is not expanded. A path is taken as the core prints it, with a backslash or a hidden character written `\u{…}`. It reads the whole log across collector restarts, newest file first, so a cut answer keeps the latest events. The rules below about passes, segments and descendants are for a process.
 - Two passes over the collector's segment from the process's first recorded image: the first reads program starts only to settle tree membership (including the pre-`exec` instigator of each member joined by its parent); the second reads every line to where the first ended and lists descendant starts, in-tree file events and [connections](event-level.md#connections) in log order.
 - Stops at the end of the segment, at 1,000 events, at 4 MiB of raw log lines (checked before the next event or later image, matching `immunity matches`), or at 10 seconds from the start (checked between lines and files while the log is read), setting `cut` (`limit` or `time_limit`). To read further into a large tree, ask for the history of a listed descendant by its `Process.instance`.
 - Records never cross a collector restart (`collector_restarted`). `gaps` names reasons something inside what the second pass read is known to be lost or could not be placed; an empty list does not mean the answer is all the tree did (a `fork` that never calls `exec` has no line in the log).
@@ -296,7 +297,7 @@ To remove Immunity Core:
 - Files modified in place, opened, closed, or removed: the collector records `create` and `rename`, plus `deleteextattr`, `gatekeeper_user_override`, `btm_launch_item_add` and `openssh_login` where macOS gives them.
 - What already starts by itself outside the launch folders: an app opened at login or a helper an app registered from its own bundle is told when it is added while the collector records, never listed, and its removal is not told.
 - `fork` and `exit` events: the collector does not record them; rules that upstream evaluates on `fork` run here on `exec` alone.
-- Partial and excluded published rules: of 286 shipped published rules, 25 evaluate in part (1 SigmaHQ, 12 Elastic detection, 12 Elastic behaviour), while 89 Elastic detection rules and 163 Elastic behaviour rules are not evaluated at all. Run `immunity rules` or see [event-level.md](event-level.md#what-published-rules-need-that-the-level-does-not-give).
+- Partial and excluded published rules: of 290 shipped published rules, 30 evaluate in part (1 SigmaHQ, 17 Elastic detection, 12 Elastic behaviour), while 96 Elastic detection rules and 163 Elastic behaviour rules are not evaluated at all. Run `immunity rules` or see [event-level.md](event-level.md#what-published-rules-need-that-the-level-does-not-give).
 - Program starts and file creators without the collector: command lines at start, parent processes, file creators, and all published rules require the collector.
 - Parent start times and deleted log-file line counts: `eslogger` omits parent start time in `exec`, and `evaluated.gone` in `immunity matches` reports only that lines were lost.
 - Which process modified a watched file in place.

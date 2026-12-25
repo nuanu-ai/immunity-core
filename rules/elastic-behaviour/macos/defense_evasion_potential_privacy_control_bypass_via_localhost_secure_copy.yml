@@ -2,7 +2,7 @@ title: "Potential Privacy Control Bypass via Localhost Secure Copy"
 id: "55df8e91-fd3c-4cc1-b36f-f01ded8c6da3"
 status: "test"
 description: "Identifies use of the Secure Copy Protocol (SCP) to copy files locally by abusing the auto addition of the Secure Shell\nDaemon (sshd) to the authorized application list for Full Disk Access. This may indicate attempts to bypass macOS\nprivacy controls to access sensitive files."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_potential_privacy_control_bypass_via_localhost_secure_copy.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_potential_privacy_control_bypass_via_localhost_secure_copy.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1548.006"]
 logsource: {"product": "macos", "category": "process_creation"}

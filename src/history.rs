@@ -16,7 +16,7 @@
 //!    established, in the order of the log.
 
 use crate::ancestors::{self, Cause, Locate, Query};
-use crate::contract::{v1, value_of};
+use crate::contract::{unescape, v1, value_of};
 use crate::event_log::decode::{self, Line};
 use crate::event_log::files::{self, Ended, Joined, LogFile, Presence};
 use crate::event_log::types::{FileEvent, Identity, ProcessStart};
@@ -103,7 +103,8 @@ pub fn parse(
     }
     let target = match (instance, pid, started) {
         (None, None, None) if path.is_some() => {
-            let absolute = path.filter(|p| p.starts_with('/'));
+            // As the core prints it, a hidden character and a backslash are written `\u{…}`.
+            let absolute = path.map(|p| unescape(&p)).filter(|p| p.starts_with('/'));
             Target::Path(absolute.ok_or("--path takes an absolute path")?)
         }
         _ if path.is_some() => Err("give --path without --instance, --pid or --started")?,

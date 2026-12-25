@@ -315,7 +315,10 @@ fn a_busy_mac_s_starts_are_each_read_and_matched_and_only_the_latest_evidence_ke
         ]
     );
     // However many starts a high rule matched, a reading holds only the latest few.
-    let credentials = &log.matched.rules[&("53b1b378-9b06-4992-b972-dde6e423d2b4", None)];
+    let credentials = (log.matched.rules.iter())
+        .find(|((id, _), _)| *id == "53b1b378-9b06-4992-b972-dde6e423d2b4")
+        .unwrap()
+        .1;
     assert_eq!(credentials.latest.len(), EVIDENCE);
     assert_eq!(
         log.matched.rules[&("5de06a6f-673a-4fc0-8d48-bcfe3837b033", None)]

@@ -2,7 +2,7 @@ title: "Suspicious Crypto Wallet Process Termination"
 id: "f0b29612-c189-405b-bf73-88bcc4f35bab"
 status: "test"
 description: "Detects when the Killall or Pkill binary are used to terminate the Ledger Live or Trezor Suite process. The vast\nmajority of users will not terminate a process in this way. Threat actors who are attempting to hijack or backdoor an\nexisting installation will need to terminate any existing or running processes for the application in order to modify\nits source files."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_suspicious_crypto_wallet_process_termination.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_suspicious_crypto_wallet_process_termination.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1562.001"]
 logsource: {"product": "macos", "category": "process_creation"}

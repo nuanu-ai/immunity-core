@@ -2,7 +2,7 @@ title: "Data Encrypted and Archived, step 1"
 id: "a8f0ebac-ec5f-5b67-9de4-00023cca8a25"
 status: "test"
 description: "Step 1 of the sequence Data Encrypted and Archived."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/collection_data_encrypted_and_archived.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/collection_data_encrypted_and_archived.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -15,7 +15,7 @@ title: "Data Encrypted and Archived, step 2"
 id: "b731c4a0-6347-56f3-bc4b-1e254e38b0ca"
 status: "test"
 description: "Step 2 of the sequence Data Encrypted and Archived."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/collection_data_encrypted_and_archived.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/collection_data_encrypted_and_archived.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -43,7 +43,7 @@ title: "Data Encrypted and Archived"
 id: "2454d6fc-1ff8-4a59-8bcf-d6e8c4bb2c09"
 status: "test"
 description: "Identifies when data is encrypted and archived using common compression and encryption tools. This activity can indicate\nan attempt to collect sensitive data and stage it for exfiltration."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/collection_data_encrypted_and_archived.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/collection_data_encrypted_and_archived.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1027.013", "attack.t1074.001"]
 correlation:

@@ -2,7 +2,7 @@ title: "Potential TCC Bypass via Electron Web Inspector API"
 id: "f150809c-5f4b-4715-b4a6-4bc8b9929d65"
 status: "test"
 description: "Adversaries can abuse Electron default configuration which allows executing code in the context of those Electron apps\nand thus inherit their TCC permissions. It\u2019s a technique that doesn\u2019t touch files of those apps so it also bypasses the\nnew macOS Ventura App Protection mechanism."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_potential_tcc_bypass_via_electron_web_inspector_api.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_potential_tcc_bypass_via_electron_web_inspector_api.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1218"]
 logsource: {"product": "macos", "category": "process_creation"}

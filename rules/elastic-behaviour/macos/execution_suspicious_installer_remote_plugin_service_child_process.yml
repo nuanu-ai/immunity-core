@@ -2,7 +2,7 @@ title: "Suspicious Installer Remote Plugin Service Child Process"
 id: "a67b556a-daa0-46c6-ba11-d03336442337"
 status: "test"
 description: "Detects when the macOS installer application remote plugin service invokes a suspicious process. This activity is highly\nsuspicious and could indicate a malicious installer package attempting to gain initial access via XPC."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_installer_remote_plugin_service_child_process.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_installer_remote_plugin_service_child_process.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1559.003"]
 logsource: {"product": "macos", "category": "process_creation"}

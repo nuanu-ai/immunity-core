@@ -1743,7 +1743,7 @@ mod tests {
             name: set.to_lowercase(),
             set: src(set),
             states_levels: levels,
-            commit: "d7c9da10c170aa".into(),
+            commit: "7e5653f48a85fd".into(),
             totals: Some(v1::RuleTotals {
                 shipped: e + p,
                 evaluated: e,

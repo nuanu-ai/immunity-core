@@ -1403,7 +1403,8 @@ pub struct Found {
     /// The checkout the store knows or ever knew for `about`, by its checkout id: for a component,
     /// the checkout it is `part_of` as the lockfiles reader wrote it (`component_checkout`); for a
     /// file, the deepest checkout on the same machine that holds it
-    /// (`baseline::deepest_checkout`). `None` when `about` belongs to no known checkout.
+    /// (`baseline::deepest_checkout`); for a published rule's group, its project
+    /// (`events::group`). `None` when `about` belongs to no known checkout.
     pub checkout: Option<String>,
     /// When the core's check found `checkout` gone (`store::gone_at`); `None` while the checkout
     /// is held or when `checkout` is `None`.
@@ -1512,10 +1513,13 @@ pub(crate) fn all_with(
             (r.get(3)?, r.get(9)?, r.get(11)?, r.get(7)?);
         let again = r.get::<_, Option<bool>>(17)?.unwrap_or(false);
         let about: String = r.get(2)?;
-        let checkout = crate::unit::place_of(&about).and_then(|(machine, unit)| {
-            crate::baseline::deepest_checkout(&checkouts, machine, unit)
-                .map(|rel| format!("checkout:{machine}/{rel}"))
-        });
+        let checkout = match crate::events::group(&about) {
+            Some((at, _)) => at.filter(|at| at.starts_with("checkout:")).map(str::to_string),
+            _ => crate::unit::place_of(&about).and_then(|(machine, unit)| {
+                crate::baseline::deepest_checkout(&checkouts, machine, unit)
+                    .map(|rel| format!("checkout:{machine}/{rel}"))
+            }),
+        };
         let hook: bool = r.get(18)?;
         let tool = crate::unit::place_of(&about).and_then(|(machine, unit)| {
             autorun::tool_of(unit, hook, |rel| {
@@ -1773,6 +1777,8 @@ pub enum Refused {
     With(String, Box<Refused>),
     /// Something joined this finding, by its id, after the read the answer names (`unchanged`).
     ChangedSinceRead(String),
+    /// The answer is `expected`, and the program or the folder the finding is about is not known.
+    NotKnown,
     /// The answer names a read further on in the journal than the store has come: it was not
     /// read from this store.
     ReadAhead,
@@ -1938,6 +1944,12 @@ pub fn answer(
     if f.state != "open" && f.state != "expected" {
         return Err(Box::new(RefusedError(Refused::Closed(f.state.clone()))));
     }
+    // What is not known is no ground to hide what comes later.
+    if let (Answer::Expected { .. }, Some((None, _) | (_, None))) =
+        (a, crate::events::group(&f.about))
+    {
+        return Err(refused(Refused::NotKnown));
+    }
     let via = via.literal();
     // The reason is the person's decision and is taken whatever it holds, cut as a source's
     // text is, in its row and its journal entry (`secrets::Kept::AnswerReason`).
@@ -2056,6 +2068,10 @@ impl std::fmt::Display for Refused {
             Refused::ChangedSinceRead(_) => write!(
                 f,
                 "something joined the finding after the read the answer names: read it again, show the person what is new, and answer with the new journal_seq"
+            ),
+            Refused::NotKnown => write!(
+                f,
+                "the program responsible or the folder it ran in is not known, so expected would also hide what another program does; seen closes this finding and hides nothing later"
             ),
             Refused::ReadAhead => write!(
                 f,
@@ -2179,8 +2195,8 @@ impl This {
 /// folder as `~/…`, a path outside it as it is, a switch of remote access by its name in System
 /// Settings (`autorun::remote_switch`), a machine by its name, this Mac by its name
 /// now, a container with its machine, an account by its name, an account signed in to over SSH with
-/// the address it was from, and the machine first for a file,
-/// checkout or account on a machine other than `this`. Anything else is shown as its id.
+/// the address it was from, a program published rules matched with the project or folder it ran in, and the
+/// machine first for a file, checkout, program or account on a machine other than `this`. Anything else is shown as its id.
 pub fn place(id: &str, this: Option<&This>) -> String {
     // A check is shown by the machine it read.
     if let Some((machine, _run)) = id
@@ -2233,6 +2249,17 @@ pub fn place(id: &str, this: Option<&This>) -> String {
             true => format!("{}: {account} from {from}", place(machine, this)),
             false => format!("{account} from {from}"),
         };
+    }
+    if let Some((at, program)) = crate::events::group(id) {
+        let program = match program {
+            Some(p) => crate::events::in_home(p).map_or(p.to_string(), |rel| format!("~/{rel}")),
+            None => "a program not known".to_string(),
+        };
+        let at = at.map_or("a folder not known".to_string(), |at| {
+            // The home folder itself is `.` in an id.
+            place(at, this).trim_end_matches("/.").to_string()
+        });
+        return format!("{program} in {at}");
     }
     let Some((machine, path)) = ["file:", "checkout:"]
         .iter()

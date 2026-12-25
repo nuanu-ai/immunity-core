@@ -143,6 +143,9 @@ pub const STREAM_CAP: u64 = 1024 * 1024 * 1024;
 pub const RECORD_CAP: usize = 4 * 1024 * 1024;
 /// The unpacker macOS ships. No other is looked for.
 const BSDTAR: &str = "/usr/bin/bsdtar";
+/// The longest wait for bsdtar's next byte, listing an archive or unpacking it. A wait and not
+/// the whole time: on a slow disk under load either goes on for as long as it moves.
+const UNPACK_WAIT: Duration = Duration::from_secs(120);
 /// The most bytes of the archive's listing read: 6 MB for npm in 2026.
 const LISTING_CAP: u64 = 64 * 1024 * 1024;
 /// What curl or bsdtar may say on stderr before it is cut.
@@ -161,6 +164,17 @@ pub fn remove_kept(home: &Path, feed: &Feed) {
 /// be looked into and a server that says it has not changed since is not asked again.
 fn kept_failed(feed: &Feed) -> String {
     format!("{FOLDER}/{}.failed.zip", feed.source)
+}
+
+/// Removes the kept archive of each feed whose latest reading did not fail. Called once the run is
+/// committed: a run cut short before that leaves the store naming the archive, and the next one
+/// reads it again when the server says it has not changed.
+pub fn let_go_failed(conn: &Connection, home: &Path) {
+    for feed in &FEEDS {
+        if matches!(last_failure(conn, feed.source), Ok(None)) {
+            let _ = std::fs::remove_file(home.join(kept_failed(feed)));
+        }
+    }
 }
 
 /// The most that is kept across all feeds prepared before the store is taken, counted as the
@@ -751,7 +765,8 @@ fn finish_read(
 }
 
 /// Records what was got for a feed, in the run's transaction. A reading that failed changes
-/// no advisory. A downloaded archive that was read whole is removed.
+/// no advisory. A downloaded archive that was read whole is removed at once, before the run
+/// commits: a run cut short downloads it again either way (`get`).
 pub fn record(
     tx: &Transaction,
     run_id: &str,
@@ -830,7 +845,6 @@ pub fn record(
                 }
             }
             let _ = std::fs::remove_file(&path);
-            let _ = std::fs::remove_file(&failed_path);
             finish_read(tx, run_id, at, feed, etag, prepared.sha256.clone(), &counts)?;
             return Ok(());
         }
@@ -889,7 +903,6 @@ pub fn record(
             if downloaded {
                 let _ = std::fs::remove_file(&path);
             }
-            let _ = std::fs::remove_file(&failed_path);
             finish_read(tx, run_id, at, feed, etag, sha, &counts)?;
             Ok(())
         }
@@ -1208,8 +1221,8 @@ pub fn normalized(ecosystem: &str, name: &str) -> String {
 
 /// bsdtar with an empty environment, so that nothing such as `TAR_READER_OPTIONS` changes how
 /// it reads, and nothing to read on stdin.
-fn bsdtar(args: &[&str], archive: &Path, limit: Duration) -> Run {
-    let mut run = Run::new(BSDTAR, limit);
+fn bsdtar(program: &str, args: &[&str], archive: &Path, wait: Duration) -> Run {
+    let mut run = Run::new(program, wait);
     run.env_clear()
         .args(args)
         .arg("-f")
@@ -1225,27 +1238,37 @@ fn finished(status: ExitStatus, said: &[u8]) -> Result<(), String> {
     match (status.success(), first) {
         (true, None) => Ok(()),
         (_, Some(line)) => Err(format!("bsdtar said: {}", cut(line))),
-        (false, None) => Err(format!("bsdtar failed, {status}")),
+        (false, None) => Err(format!("{}bsdtar failed, {status}", threats::UNPACKING)),
     }
 }
 
+/// Why bsdtar gave no answer. More output than a cap allows is the archive's doing, and every
+/// other failure is this Mac's (`threats::UNPACKING`).
 fn bsdtar_failed(err: Failed) -> String {
-    match err {
+    let here = match err {
         Failed::Start(e) => format!("cannot run {BSDTAR}: {e}"),
         Failed::TimedOut {
             limit,
             output_held_open: false,
-        } => format!("bsdtar did not finish in {} seconds", limit.as_secs()),
+        } => format!("bsdtar gave nothing for {} seconds", limit.as_secs()),
         Failed::TimedOut { .. } | Failed::Signaled(_) => format!("bsdtar {err}"),
         Failed::Over { stream, cap } => {
             let what = match stream {
                 Stream::Stdout => "the archive's listing",
                 Stream::Stderr => "bsdtar's error output",
             };
-            format!("{what} is larger than the cap of {cap} bytes")
+            return format!("{what} is larger than the cap of {cap} bytes");
         }
         Failed::Io(e) => format!("bsdtar did not finish: {e}"),
-    }
+    };
+    format!("{}{here}", threats::UNPACKING)
+}
+
+fn not_read(e: &std::io::Error) -> String {
+    format!(
+        "{}bsdtar's output could not be read: {e}",
+        threats::UNPACKING
+    )
 }
 
 /// Text from the feed or a tool, cut to a length that fits a reason.
@@ -1268,18 +1291,39 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b":_.-".contains(&b))
 }
 
-/// The archive's own listing, under `LISTING_CAP` bytes.
-fn listing(archive: &Path) -> Result<Vec<u8>, String> {
-    // Reading the central directory of a local zip up to 512 MiB takes seconds; 30 s covers a
-    // busy disk inside the 240 s check-reader budget. Stdout is capped at `LISTING_CAP` (64 MiB),
-    // stderr at `SAID_CAP` (64 KiB). Never run by the watcher.
-    const LISTING_LIMIT: Duration = Duration::from_secs(30);
-    let out = bsdtar(&["-t"], archive, LISTING_LIMIT)
+/// The archive's own listing, under `LISTING_CAP` bytes, by `program`, stopped only when it gives
+/// nothing for `wait`. Never run by the watcher.
+fn listing(program: &str, archive: &Path, wait: Duration) -> Result<Vec<u8>, String> {
+    let out = bsdtar(program, &["-t"], archive, wait)
         .stdout(LISTING_CAP)
-        .output()
-        .map_err(bsdtar_failed)?;
+        .stream(|mut from| {
+            let (mut raw, mut piece) = (Vec::new(), vec![0u8; 64 * 1024]);
+            loop {
+                match read_some(&mut from, &mut piece)? {
+                    0 => return Ok(raw),
+                    n => raw.extend_from_slice(&piece[..n]),
+                }
+            }
+        })
+        .map_err(|e| match e {
+            StreamFailed::Tool(f) => bsdtar_failed(f),
+            StreamFailed::Consumer(e) => not_read(&e),
+        })?;
     finished(out.status, &out.stderr)?;
-    Ok(out.stdout)
+    Ok(out.value)
+}
+
+/// One read of what bsdtar gives, marked as progress.
+fn read_some(from: &mut impl Read, into: &mut [u8]) -> std::io::Result<usize> {
+    loop {
+        match from.read(into) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            read => {
+                crate::progress::mark(crate::progress::Place::Step);
+                return read;
+            }
+        }
+    }
 }
 
 /// Calls `each` with every record of the archive, its text and its parsed form, one record in
@@ -1292,7 +1336,7 @@ pub fn each_record(
     record_cap: usize,
     mut each: impl FnMut(&[u8], Record) -> Result<(), Stop>,
 ) -> Result<usize, Stop> {
-    let raw = listing(archive)?;
+    let raw = listing(BSDTAR, archive, UNPACK_WAIT)?;
     let text = String::from_utf8_lossy(&raw);
     let mut ids: HashMap<&str, bool> = HashMap::new();
     for name in text.split_terminator('\n') {
@@ -1311,12 +1355,11 @@ pub fn each_record(
     if ids.is_empty() {
         return Err(Stop::Feed("the archive holds no records".to_string()));
     }
-    // Per-wait limit on `bsdtar -x` delivering the next byte (consumer JSON parsing and SQLite
-    // writes between reads are not counted). Total work is bounded by `stream_cap` (1 GiB,
+    // `UNPACK_WAIT` bounds one wait for the next byte (consumer JSON parsing and SQLite writes
+    // between reads are not counted). Total work is bounded by `stream_cap` (1 GiB,
     // 391 MB for npm in 2026) and `record_cap` (4 MiB); stderr by `SAID_CAP` (64 KiB). Never run
     // by the watcher.
-    const EXTRACT_LIMIT: Duration = Duration::from_secs(120);
-    let streamed = bsdtar(&["-x", "-O"], archive, EXTRACT_LIMIT)
+    let streamed = bsdtar(BSDTAR, &["-x", "-O"], archive, UNPACK_WAIT)
         .stream(|stdout| {
             let mut seen = 0usize;
             stream(stdout, stream_cap, record_cap, |text, value| {
@@ -1393,13 +1436,7 @@ fn stream(
         start = 0;
         let filled = buf.len();
         buf.resize(filled + CHUNK, 0);
-        let n = loop {
-            match from.read(&mut buf[filled..]) {
-                Ok(n) => break n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(Stop::Feed(format!("the archive could not be read: {e}"))),
-            }
-        };
+        let n = read_some(&mut from, &mut buf[filled..]).map_err(|e| Stop::Feed(not_read(&e)))?;
         buf.truncate(filled + n);
         total += n as u64;
         if total > stream_cap {

@@ -2,11 +2,11 @@ title: "Apple Scripting Execution with Administrator Privileges"
 id: "827f8d8f-4117-4ae4-b551-f56d54b9da6b"
 status: "test"
 description: "Identifies execution of the Apple script interpreter (osascript) without a password prompt and with administrator\nprivileges."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/privilege_escalation_applescript_with_admin_privs.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/privilege_escalation_applescript_with_admin_privs.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2020-12-27"
-modified: "2026-09-18"
+modified: "2026-12-11"
 tags: ["attack.t1059.002", "attack.t1078", "attack.t1548.004"]
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -16,4 +16,4 @@ detection:
   s4: {"process.parent.code_signature.exists": false}
   condition: "(s1 and s2 and (s3 or s4))"
 level: "medium"
-elastic: {"rule_id": "827f8d8f-4117-4ae4-b551-f56d54b9da6b", "severity": "medium", "risk_score": 47, "query_sha256": "d7b5cf36c3f990d5bba9d8b6abe32965e2c7737641f398730cd8c91289e13491", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.Ext.effective_parent.executable"], "also_asks_events": ["process_started"], "null_sensitive": [], "folded_fields": []}
+elastic: {"rule_id": "827f8d8f-4117-4ae4-b551-f56d54b9da6b", "severity": "medium", "risk_score": 47, "query_sha256": "3b63731b6e901fa1c2b6c941dcfbb5f1bdeffa93a935b94c0925a1bd3a9c9570", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.Ext.effective_parent.executable"], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}

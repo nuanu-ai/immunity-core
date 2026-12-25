@@ -2,7 +2,7 @@ title: "Curl Execution via Env Binary, step 1"
 id: "7687c039-9340-57cd-9806-dd989af52b09"
 status: "test"
 description: "Step 1 of the sequence Curl Execution via Env Binary."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_curl_execution_via_env_binary.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_curl_execution_via_env_binary.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -16,7 +16,7 @@ title: "Curl Execution via Env Binary, step 2"
 id: "9193a211-f158-59d9-8718-ab527789b692"
 status: "test"
 description: "Step 2 of the sequence Curl Execution via Env Binary."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_curl_execution_via_env_binary.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_curl_execution_via_env_binary.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -30,21 +30,23 @@ title: "Curl Execution via Env Binary, step 3"
 id: "4c9851f0-5906-5c70-87ce-07c38de3aab4"
 status: "test"
 description: "Step 3 of the sequence Curl Execution via Env Binary."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_curl_execution_via_env_binary.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_curl_execution_via_env_binary.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
   s1: {"process.name|cased": ["curl", "nscurl"]}
   s2: {"process.parent.executable|cased": ["/Library/Developer/*", "/opt/homebrew/Cellar/*", "/Applications/Xcode.app/Contents/Developer/usr/bin/make"]}
   s3: {"process.parent.executable|exists": true}
-  condition: "(s1 and (s3 and not s2))"
-elastic: {"rule_id": "4c9851f0-5906-5c70-87ce-07c38de3aab4", "query_sha256": "66337f555565cbf1fef7c50876a379e8849cd5805046628cc821207fb002d6ad", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.parent.executable"], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+  s4: {"process.args|contains|cased": ["\u0000--version\u0000"]}
+  s5: {"process.args|exists": true}
+  condition: "(s1 and (s3 and not s2) and (s5 and not s4))"
+elastic: {"rule_id": "4c9851f0-5906-5c70-87ce-07c38de3aab4", "query_sha256": "dedbcdec0ca11f81a97e448f24d8539d036e4c3364f960baff05075773d6497e", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.args", "process.parent.executable"], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
 ---
 title: "Curl Execution via Env Binary"
 id: "6fbfa489-517a-4b1a-ada6-e88da2012e7b"
 status: "test"
 description: "Detects when curl is executed via the env binary. This is a common technique used by adversaries to avoid standard curl\nfocused detections."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_curl_execution_via_env_binary.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_curl_execution_via_env_binary.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1105"]
 correlation:
@@ -52,4 +54,4 @@ correlation:
   rules: ["7687c039-9340-57cd-9806-dd989af52b09", "9193a211-f158-59d9-8718-ab527789b692", "4c9851f0-5906-5c70-87ce-07c38de3aab4"]
   group-by: ["process.parent.entity_id"]
   timespan: "30s"
-elastic: {"rule_id": "6fbfa489-517a-4b1a-ada6-e88da2012e7b", "severity": null, "risk_score": null, "query_sha256": "89066131f0abf21c78ccf375604bd92d161ce6297e8a26f349ccfb9e9330f2d7", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 30000, "in_part_missing_fields": [], "version": "1.0.8", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}
+elastic: {"rule_id": "6fbfa489-517a-4b1a-ada6-e88da2012e7b", "severity": null, "risk_score": null, "query_sha256": "ccc52da7d2f4cfab7d134957bf7ab74b4b25b020aa0b4bd63fcf0f6534a3282c", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 30000, "in_part_missing_fields": [], "version": "1.0.9", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

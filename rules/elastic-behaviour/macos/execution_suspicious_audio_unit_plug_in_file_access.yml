@@ -2,7 +2,7 @@ title: "Suspicious Audio Unit Plug-in File Access"
 id: "ced79436-2518-4aac-8939-c775b4b4ccd5"
 status: "test"
 description: "Detects when an audio component or plug-in is created or accessed by a suspicious process. Applications such as\nGarageBand 10, Logic Pro X, Audacity, etc., use audio unit plug-ins to create sound effects and virtual instruments.\nSoftware developers and sound engineers can create either audio components or virtual studio technology (VST) plug-ins.\nThreat actors can also create audio components or plug-ins and load them to execute unsigned code via the native auval\nor auvaltool binaries."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_audio_unit_plug_in_file_access.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_audio_unit_plug_in_file_access.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.004"]
 logsource: {"product": "macos", "category": "file_event"}

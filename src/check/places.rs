@@ -609,20 +609,31 @@ fn read_watched(
                         worktrees::journal(run.tx, &reading, &e.subject, content, &ids.0, &ids.1)?;
                         continue;
                     }
-                    *first_reads.entry(group(unit)).or_default() += 1;
+                    // Of an entry whose content could not be read only that it is there is
+                    // known: it is told by the reading that reads it, below. By this reading's own
+                    // entry: `read` holds one entry of a file two kinds know, and that of the
+                    // programs startup items run says of another kind's file that it read nothing.
+                    let own = p.look.entries.iter().find(|e| &e.unit == unit);
+                    let unread = own.is_some_and(|e| {
+                        watched::content_coverage(&e.content, e.link.is_some()).0 == "none"
+                    });
+                    if !unread {
+                        *first_reads.entry(group(unit)).or_default() += 1;
+                    }
                 }
                 _ => {}
             }
         }
-        // What is there and could not be read, or leads where it is not looked into, is judged
-        // by the same three cases as what was read, once while it stays so. Losing sight of a
-        // unit read before is a change, and so is a thing new to a listing or in a new
-        // checkout: found by the rule of its kind, with why. What was known of it is kept, so
-        // reading it again later brings what changed meanwhile as changes. Hooks no longer
-        // where they were are lost sight of when they were read there before; a new worktree's
-        // hooks were never here. A worktree made where a watcher saw one removed meets a unit
-        // read before as well: the watcher found no `.git/hooks` there, and an absent folder is
-        // read in full. So where `.git` is a file, sight is lost only of a checkout whose hook
+        // What is there and could not be read, or leads where it is not looked into, is judged by
+        // the same three cases as what was read, once while it stays so. Losing sight of a unit
+        // read before is a change, and so is a thing new to a listing or in a new checkout: found
+        // by the rule of its kind, with why. Anything else unread raises nothing: the reading says
+        // it was not read and why, and the first reading that reads it tells it. What was known of
+        // it is kept, so reading it again later brings what changed meanwhile as changes. Hooks no
+        // longer where they were are lost sight of when they were read there before; a new
+        // worktree's hooks were never here. A worktree made where a watcher saw one removed meets a
+        // unit read before as well: the watcher found no `.git/hooks` there, and an absent folder
+        // is read in full. So where `.git` is a file, sight is lost only of a checkout whose hook
         // the store still holds, in `.git/hooks` or in the folder its configuration named.
         let holds_hook = || -> rusqlite::Result<bool> {
             tx.query_row(
@@ -656,10 +667,7 @@ fn read_watched(
                     lost_sight(run.tx, &reading, &id, why)?;
                     observe(findings::NOT_READ, p.watched_as, &id);
                 }
-                Verdict::FirstRead => {
-                    *first_reads.entry(group(unit)).or_default() += 1;
-                }
-                Verdict::Baseline => {}
+                Verdict::FirstRead | Verdict::Baseline => {}
             }
         }
         // The units a failure said as a whole names are marked with it and raise nothing.

@@ -2,7 +2,7 @@ title: "Potential Persistence via Emond"
 id: "1cd247d8-00e8-4c62-b9ee-90cd1811460b"
 status: "test"
 description: "Identifies the execution of a suspicious child process of the Event Monitor Daemon (emond). Adversaries may abuse this\nservice by writing a rule to execute commands when a defined event occurs, such as system start up or user\nauthentication."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/persistence_potential_persistence_via_emond.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/persistence_potential_persistence_via_emond.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1546.014"]
 logsource: {"product": "macos", "category": "process_creation"}

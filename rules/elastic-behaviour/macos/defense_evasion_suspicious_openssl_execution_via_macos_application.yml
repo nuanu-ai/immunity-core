@@ -2,7 +2,7 @@ title: "Suspicious OpenSSL Execution via macOS Application, step 1"
 id: "9f0aef9e-6a6c-5b73-9407-48e99956dcd7"
 status: "test"
 description: "Step 1 of the sequence Suspicious OpenSSL Execution via macOS Application."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_suspicious_openssl_execution_via_macos_application.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_suspicious_openssl_execution_via_macos_application.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -18,7 +18,7 @@ title: "Suspicious OpenSSL Execution via macOS Application, step 2"
 id: "59a0c87d-7e29-513b-8e0d-c68ebc80012b"
 status: "test"
 description: "Step 2 of the sequence Suspicious OpenSSL Execution via macOS Application."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_suspicious_openssl_execution_via_macos_application.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_suspicious_openssl_execution_via_macos_application.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -34,7 +34,7 @@ title: "Suspicious OpenSSL Execution via macOS Application"
 id: "8f00ad1b-d04a-466e-819b-39cd2a80b877"
 status: "test"
 description: "Detects a suspicious sequence of events where a shell (bash, sh, or zsh) is used to launch an application from the\n/Applications directory, followed by the execution of the 'openssl' command. This pattern could indicate potential\nmalicious activity, such as a shell script attempting to use openssl to perform encryption or decryption operations,\nexfiltrating sensitive data, or interacting with command and control servers. Monitoring for such sequences can help\nidentify potentially compromised systems or unauthorized activities. This rule alerts on Shlayer malware activity."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_suspicious_openssl_execution_via_macos_application.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_suspicious_openssl_execution_via_macos_application.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1027", "attack.t1059.004", "attack.t1140", "attack.t1204.002"]
 correlation:

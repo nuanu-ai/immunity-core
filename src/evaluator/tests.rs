@@ -388,7 +388,8 @@ fn a_finding_is_about_the_mac_of_the_store_written_to_also_a_store_put_in_place_
         assert!(t.elapsed() < Duration::from_secs(5), "no finding");
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(about().as_deref(), Some("machine:willow"));
+    let about = about().unwrap();
+    assert!(about.contains("machine:willow"), "{about}");
     e.stop();
     drop(dir);
 }
@@ -461,6 +462,72 @@ fn an_evaluator_that_has_not_advanced_for_three_conclusions_or_waited_past_a_che
     let waiting = |s: u64| Some(Duration::from_secs(4000 - s));
     assert!(!of(start, Duration::ZERO, waiting(limit - 60)).stalled(every));
     assert!(of(start, Duration::ZERO, waiting(limit + 60)).stalled(every));
+}
+
+/// Waits until `done`, for as long as a Mac under load may need.
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let t = Instant::now();
+    while !done() {
+        assert!(t.elapsed() < Duration::from_secs(60), "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn an_evaluator_with_nothing_left_to_write_is_not_stalled_however_long_ago_it_last_wrote() {
+    let (dir, root, store) = scene("evaluator-idle-advances");
+    let (tx, rx) = mpsc::channel();
+    // No conclusion comes due after the first, so no write marks it as advanced meanwhile.
+    let mut e = Evaluator::start(
+        store.clone(),
+        store_id_of(&store),
+        root,
+        Duration::from_secs(3600),
+        move |said| tx.send(said).is_ok(),
+    )
+    .unwrap();
+    while !matches!(
+        rx.recv_timeout(Duration::from_secs(60)).unwrap(),
+        Said::CaughtUp
+    ) {}
+    let (wrote, caught_up) = (e.shared.attempts.load(Ordering::SeqCst), Instant::now());
+    // Past three conclusions of a second, and the second after a write.
+    wait_until("time", || caught_up.elapsed() > Duration::from_millis(4200));
+    let turns = e.shared.turns.load(Ordering::SeqCst);
+    wait_until("no turn", || e.shared.turns.load(Ordering::SeqCst) > turns);
+    assert!(!e.stalled(Duration::from_secs(1)));
+    assert_eq!(e.shared.attempts.load(Ordering::SeqCst), wrote);
+    e.stop();
+    drop(dir);
+}
+
+#[test]
+fn an_evaluator_that_cannot_write_what_it_read_is_stalled_after_three_conclusions_not_before() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, root, store) = scene("evaluator-owes-stalled");
+    let (mut e, rx) = started(&store, &root);
+    let set_mode = |m| {
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    set_mode(0o444);
+    append(&root, HIGH);
+    while !matches!(
+        rx.recv_timeout(Duration::from_secs(60)).unwrap(),
+        Said::Marked(Some(_))
+    ) {}
+    let tried = e.shared.attempts.load(Ordering::SeqCst);
+    let advanced = e.shared.advanced.load(Ordering::SeqCst);
+    assert!(!e.stalled(Duration::from_secs(20)));
+    // Two more tries, one and three seconds after the first: a try that fails is no advance.
+    // While a try is under way `stalled` asks how long it waits for the run lock instead.
+    wait_until("no further tries", || {
+        e.shared.attempts.load(Ordering::SeqCst) >= tried + 2
+    });
+    wait_until("not stalled", || e.stalled(Duration::from_millis(900)));
+    assert_eq!(e.shared.advanced.load(Ordering::SeqCst), advanced);
+    e.stop();
+    set_mode(0o644);
+    drop(dir);
 }
 
 #[test]
@@ -702,6 +769,74 @@ fn a_failing_store_retries_on_a_growing_delay_despite_arriving_lines_stops_at_on
     );
     set_mode(0o644);
     drop(dir);
+}
+
+#[test]
+fn a_log_with_a_line_this_version_cannot_read_is_read_again_on_a_growing_delay_and_is_no_stall() {
+    let (_dir, root, store) = scene("evaluator-unreadable-line");
+    let (mut e, rx) = started(&store, &root);
+    append(&root, r#"{"schema_version":99,"seq_num":1}"#);
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(Said::Marked(Some(_))) => break,
+            Ok(_) => {}
+            Err(_) => panic!("no reading that failed"),
+        }
+    }
+    // The next readings come 1, 3 and 7 seconds after the first, whatever lines arrive meanwhile.
+    let (from, start) = (e.shared.attempts.load(Ordering::SeqCst), Instant::now());
+    let quiet = HIGH.replace("password", "nothing");
+    let mut seq = 2;
+    while start.elapsed() < Duration::from_millis(6700) {
+        append(&root, &with_seq(&quiet, seq));
+        seq += 1;
+        assert!(!e.stalled(Duration::from_secs(1)));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let again = e.shared.attempts.load(Ordering::SeqCst) - from;
+    assert!((1..=2).contains(&again), "{again} readings");
+    let conn = store::open_read_only(&store).unwrap();
+    let level = events::level(&conn, crate::figures::now_secs()).unwrap();
+    assert_eq!(level.unwrap().state, events::FAILED);
+    let t = Instant::now();
+    e.stop();
+    assert!(
+        t.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+#[test]
+fn a_log_that_could_not_be_opened_is_tried_again_at_once_however_long_it_was_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, root, store) = scene("evaluator-closed-log");
+    let (mut e, rx) = started(&store, &root);
+    let mode = |m| {
+        let log = root.join(events::LOG);
+        std::fs::set_permissions(log, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    let marked = |failed: bool| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while let Ok(said) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            if matches!(said, Said::Marked(why) if why.is_some() == failed) {
+                return;
+            }
+        }
+        panic!("no reading that failed: {failed}");
+    };
+    mode(0o000);
+    marked(true);
+    // Five more readings: on a growing delay the fourth alone would come after 15 seconds.
+    let (from, start) = (e.shared.attempts.load(Ordering::SeqCst), Instant::now());
+    while e.shared.attempts.load(Ordering::SeqCst) < from + 5 {
+        assert!(start.elapsed() < Duration::from_secs(14), "it waits longer");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    mode(0o700);
+    marked(false);
+    e.stop();
 }
 
 #[test]

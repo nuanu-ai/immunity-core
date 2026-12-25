@@ -2,7 +2,7 @@ title: "Potential Decoy Document via Open"
 id: "3f2c51ce-5da8-4c9b-8a39-17677ed08eb9"
 status: "test"
 description: "Detects when the native system binary 'open' is used to open a .doc or .pdf file in a temporary directory or via an\nunsigned or untrusted process. Decoy documents are often used to trick users into believing a file or executable is\nharmless and distract them from what the malware is doing behind the scenes."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_potential_decoy_document_via_open.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_potential_decoy_document_via_open.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1204.002"]
 logsource: {"product": "macos", "category": "process_creation"}

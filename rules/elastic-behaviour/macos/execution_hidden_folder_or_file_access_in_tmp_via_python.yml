@@ -2,7 +2,7 @@ title: "Hidden Folder or File Access in Tmp via Python"
 id: "7f165456-b724-4a83-b006-002c902ccee7"
 status: "test"
 description: "Detects possible Python based malware that stage their files in a hidden directory or file that sits within the tmp\ndirectory. This rule looks for Python executions where the process arguments include references to hidden folders or\nfiles in the tmp directory."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_hidden_folder_or_file_access_in_tmp_via_python.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_hidden_folder_or_file_access_in_tmp_via_python.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.004", "attack.t1059.006"]
 logsource: {"product": "macos", "category": "process_creation"}
