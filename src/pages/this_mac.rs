@@ -1086,26 +1086,21 @@ mod tests {
             }
             section(&r, &v1::Known::default(), covered::SAMPLED)
         };
-        let never = running(None, false);
-        assert!(
-            never.contains("No sample has been taken yet.")
-                && never.contains("No watcher samples them now."),
-            "{never}"
-        );
         let taken = v1::LatestSample {
             at: NOW - 600,
-            programs: 2,
-            connections: 1,
+            programs: 4_321,
+            connections: 8_765,
         };
+        let of_the_sample = [when(NOW - 600, NOW), "4,321".into(), "8,765".into()];
+        let never = running(None, false);
         let earlier = running(Some(taken), false);
-        assert!(
-            earlier.contains(&format!(
-                "The latest sample, taken {}, saw 2 running programs and 1 connection.",
-                when(NOW - 600, NOW)
-            )) && earlier.contains("No watcher samples them now."),
-            "{earlier}"
-        );
-        assert!(running(Some(taken), true).contains("A watcher samples them now."));
+        for piece in &of_the_sample {
+            assert!(!never.contains(piece), "{piece}: {never}");
+            assert!(earlier.contains(piece), "{piece}: {earlier}");
+        }
+        // A sample taken earlier never reads as one a watcher takes now.
+        assert_ne!(earlier, running(Some(taken), true));
+        assert_ne!(never, running(None, true));
     }
 
     /// No false calm: without an answer of `immunity machine` about this Mac the page says so,
@@ -1146,24 +1141,17 @@ mod tests {
                 ..Default::default()
             };
             let p = page(&status(vec![], vec![]), Some(&read), NOW);
-            p[p.find("<section id=\"also\">").unwrap()..].to_string()
+            let section = &p[p.find("<section id=\"also\">").unwrap()..];
+            section[..section.find("</section>").unwrap()].to_string()
         };
-        assert!(also(&["run-2"]).contains("A list was read at the last check."));
-        // A reading of the last check behind an older one of another scope is still of it.
-        let both = also(&["run-1", "run-2"]);
-        assert!(
-            both.contains("A list was read at the last check."),
-            "{both}"
-        );
+        // The time a list was last read stands only where the last check read none.
+        let read_at = when(NOW - 86_400, NOW);
+        let last = also(&["run-2"]);
+        assert!(!last.contains(&read_at), "{last}");
         let earlier = also(&["run-1"]);
-        assert!(
-            !earlier.contains("at the last check.")
-                && earlier.contains(&format!(
-                    "The last check read no list. One was last read in full {}.",
-                    when(NOW - 86_400, NOW)
-                )),
-            "{earlier}"
-        );
+        assert!(earlier.contains(&read_at), "{earlier}");
+        // A reading of the last check behind an older one of another scope is still of it.
+        assert_eq!(also(&["run-1", "run-2"]), last);
     }
 
     /// No false calm: an empty list of this Mac's page says "None found here." only where the

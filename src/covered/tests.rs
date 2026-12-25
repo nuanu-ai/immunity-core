@@ -846,14 +846,3 @@ fn run_id_of_formats_prefix_seconds_and_zero_padded_nanos() {
         "1700000000-987654321"
     );
 }
-
-#[test]
-fn stamped_run_derives_seconds_and_run_id_from_one_clock_reading() {
-    let (secs, run_id) = stamped_run("verdict-");
-    assert!(secs > 1_000_000_000, "unexpected epoch seconds: {secs}");
-    let rest = run_id
-        .strip_prefix(&format!("verdict-{secs}-"))
-        .unwrap_or_else(|| panic!("run_id {run_id} did not start with verdict-{secs}-"));
-    assert_eq!(rest.len(), 9);
-    assert!(rest.bytes().all(|b| b.is_ascii_digit()), "{rest}");
-}

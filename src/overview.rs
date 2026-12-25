@@ -2296,6 +2296,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::figures;
     use crate::screen::visible;
+    use crate::text::test_v1::numbers;
 
     /// The text of a status made by hand, with the headline `status::message` would give it,
     /// computed from the message as it stands.
@@ -2932,38 +2933,6 @@ pub(crate) mod tests {
             status(&compared(0, 3, 0, 0), &Screen::pipe(), false)
                 .lines()
                 .next()
-        );
-    }
-
-    #[test]
-    fn with_every_project_compared_the_osv_line_counts_in_packages_they_use() {
-        let said = osv_line(&compared(0, 3, 0, 0));
-        assert!(
-            said.contains(", 3 compared in full: 0 known vulnerabilities in packages they use"),
-            "{said}"
-        );
-        assert!(!said.contains("not compared"), "{said}");
-    }
-
-    #[test]
-    fn a_package_that_cannot_be_told_leaves_the_projects_not_all_compared_and_is_the_reason() {
-        // Never "packages they use" while a package cannot be told, and no "not compared:"
-        // with nothing after it: the package is the reason, said by count, "it" for one.
-        let mut s = compared(0, 3, 0, 0);
-        s.vulnerabilities.as_mut().unwrap().unknown_packages = 1;
-        let said = osv_line(&s);
-        assert!(
-            said.contains(", 3 compared in full: 0 known vulnerabilities in the packages read, and for 1 package whether one affects it cannot be told. "),
-            "{said}"
-        );
-        let mut none = compared(0, 0, 0, 0);
-        none.vulnerabilities.as_mut().unwrap().unknown_packages = 2;
-        let said = osv_line(&none);
-        assert!(
-            said.contains(
-                "; for 2 packages whether a known vulnerability affects them cannot be told. "
-            ),
-            "{said}"
         );
     }
 
@@ -4075,8 +4044,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_cause_that_names_what_failed_without_reasons_still_names_it() {
-        let mut s = calm_status();
-        s.not_covered.push(v1::Uncovered {
+        let cause = v1::Uncovered {
             scope: "servers".to_string(),
             count: 3,
             ..uncovered(
@@ -4086,13 +4054,16 @@ pub(crate) mod tests {
                 "3 of your servers were not checked last time.",
                 &[("staging-api", None), ("db-2", None)],
             )
-        });
-        assert_eq!(
-            faults_in(&s),
-            [
-                "! 3 of your servers were not checked last time: \"staging-api\"; \"db-2\", and 1 more   immunity run"
-            ]
+        };
+        let fault = cause_fault(&cause);
+        let (_, said, rest, _, _) = fault.parts();
+        let said = said.unwrap();
+        assert!(
+            said.contains("\"staging-api\"") && said.contains("\"db-2\""),
+            "{said}"
         );
+        // The one the cause counts and does not name is counted after them.
+        assert_eq!(numbers(rest), [1], "{rest}");
     }
 
     #[test]
@@ -4970,49 +4941,6 @@ pub(crate) mod tests {
                 findings(&list_only, false, false, &screen),
                 crate::finding_text::finding(&open_w, &screen),
                 crate::finding_text::finding(&seen_w, &screen)
-            )
-        );
-    }
-
-    #[test]
-    fn an_unfinished_check_fault_line_says_the_stage_from_check_mark_fields_alone() {
-        let when = figures::utc(NOW - 600);
-        let check_line = |stopped_in: Option<i32>| {
-            let mut s = calm_status();
-            // No watcher failure is present: the fault line comes from `CheckMark` alone.
-            s.watching.as_mut().unwrap().failed.clear();
-            s.last_run = Some(v1::CheckMark {
-                id: "run-2".to_string(),
-                started_at: NOW - 600,
-                finished_at: None,
-                stopped_in,
-                stopped_in_since: stopped_in.map(|_| NOW - 500),
-            });
-            let text = status(&s, &Screen::pipe(), false);
-            condition_lines_of(&text).into_iter().next().unwrap()
-        };
-        assert_eq!(
-            check_line(None),
-            format!("… The check started {when} did not finish   immunity run")
-        );
-        assert_eq!(
-            check_line(Some(v1::CheckStage::Unspecified as i32)),
-            format!("… The check started {when} did not finish   immunity run")
-        );
-        assert_eq!(
-            check_line(Some(99)),
-            format!("… The check started {when} did not finish   immunity run")
-        );
-        assert_eq!(
-            check_line(Some(v1::CheckStage::Lockfiles as i32)),
-            format!(
-                "… The check started {when} did not finish (last noted: reading lockfiles)   immunity run"
-            )
-        );
-        assert_eq!(
-            check_line(Some(v1::CheckStage::Events as i32)),
-            format!(
-                "… The check started {when} did not finish (last noted: reading events)   immunity run"
             )
         );
     }

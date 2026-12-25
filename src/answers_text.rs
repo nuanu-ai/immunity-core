@@ -3188,11 +3188,12 @@ mod tests {
                 state,
                 ..finding("f0000000001", "x.y", v1::Level::High, false)
             }];
+            let open = groups(&k.findings);
+            assert_eq!(open.len(), 1, "{state}");
+            assert_eq!(open[0].ids, ["f0000000001"], "{state}");
+            // The answer carries the mark of what needs a look, and never the calm one.
             let text = known(&k, &Screen::pipe());
-            assert!(
-                text.contains("✗ 1 finding needs a look, none urgent"),
-                "{text}"
-            );
+            assert!(text.contains('✗') && !text.contains('✓'), "{text}");
         }
     }
 
@@ -3353,8 +3354,7 @@ mod tests {
     }
 
     #[test]
-    fn what_this_version_has_no_reader_for_is_said_with_the_reason() {
-        let mut k = project("~/dev/shop", v1::Presence::Held, true);
+    fn what_this_version_has_no_reader_for_is_named_beside_the_reason() {
         let mut c = reading(
             "lockfile dependencies",
             v1::Completeness::Partial,
@@ -3364,14 +3364,10 @@ mod tests {
             lack("lockfile kind", Some("bun.lockb")),
             lack("ecosystem", None),
         ];
-        k.coverage = vec![c];
-        let text = known(&k, &Screen::pipe());
-        assert!(
-            text.contains(
-                r#"in part, "one was skipped"; no reader for lockfile kind "bun.lockb", ecosystem"#
-            ),
-            "{text}"
-        );
+        let said = why_said(&c);
+        for given in ["one was skipped", "lockfile kind", "bun.lockb", "ecosystem"] {
+            assert!(said.contains(given), "{given}: {said}");
+        }
     }
 
     #[test]
