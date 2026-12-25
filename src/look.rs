@@ -574,12 +574,6 @@ impl Look {
         Cause::worst(self.causes())
     }
 
-    /// Whether anything the reading did not read has a cause other than `cause`, whichever
-    /// cause is the worst: a folder not given beside one with no reader is still not given.
-    pub fn short_of_other_than(&self, cause: Cause) -> bool {
-        self.causes().any(|c| c != cause)
-    }
-
     fn causes(&self) -> impl Iterator<Item = Cause> + '_ {
         let units = self.unread.iter().map(|u| u.cause);
         units.chain(self.short.iter().map(|(cause, ..)| *cause))

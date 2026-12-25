@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- A project deleted from the disk that only an agent's sessions had led to is let go at the next full check also when some session files could not be read: its findings say the project is no longer on this Mac. Before, one unreadable session file kept it as if it were still there. A project whose folder was replaced by a link that leads nowhere now stays known, as it already did for one found by the walk of the home folder.
+
 ## 0.5.1 (2026-12-25)
 
 `main` at `fe76122`. Contract 1.85.0, store format 15.

@@ -307,8 +307,6 @@ pub(super) fn read_agent_folders(
         agent_folders::keep(run.tx, &s.held)?;
     }
     // What this version has no reader for: sessions of other agents, named only by the agent.
-    // A checkout is dropped only when it is gone from disk, so these alone leave what was
-    // found compared in full.
     let unread = agent_folders::unread_here(&args.home, &homes);
     if !unread.is_empty() {
         let why = format!("sessions of {} are not read", figures::listed(&unread));
@@ -342,7 +340,8 @@ pub(super) fn read_agent_folders(
         }
     }
     let prefix = format!("checkout:{machine}/");
-    // Held checkouts in a guarded folder: kept as they were, nothing inside them read.
+    // Held checkouts not found and not known to be gone: kept as they were, nothing inside
+    // them read.
     let mut carried = BTreeSet::new();
     for id in store::live_subjects(run.tx, agent_folders::READER)? {
         let Some(rel) = id.strip_prefix(&prefix) else {
@@ -356,15 +355,18 @@ pub(super) fn read_agent_folders(
                 found.insert(rel.to_string(), path);
             }
             HeldAgentCheckout::Absent => {}
+            HeldAgentCheckout::Moved => {
+                carried.insert(rel.to_string());
+            }
             HeldAgentCheckout::Guarded(g) => {
                 look.met(g);
                 carried.insert(rel.to_string());
             }
-            // Not known to be gone: the reading is partial, so it stays as it was.
             HeldAgentCheckout::Unknown(e) => {
                 let why = "the disk could not say whether it is there".to_string();
                 let unit = Unit::whole(rel);
                 look.unread_as(unit, look::Said::Checkout, e.raw_os_error(), why);
+                carried.insert(rel.to_string());
             }
         }
     }
@@ -393,18 +395,13 @@ pub(super) fn read_agent_folders(
         .collect();
     let (completeness, reason) = look.completeness_here(agent_folders::NOT_HERE, None);
     let gap = look.gap();
-    // A checkout is dropped only when it is gone from disk: what this version has no reader
-    // for hides none, so a reading short only of that compares what it found in full.
-    let compared = match completeness {
-        "none" => "none",
-        _ if look.short_of_other_than(Cause::NoReader) => "partial",
-        _ => "full",
-    };
+    // Every checkout this reader holds is in the statements or was looked for on the disk and
+    // is gone, so the reading is compared whole, whatever its coverage says.
     let applied = Applied {
         completeness,
         reason: reason.as_deref(),
         gap: &gap,
-        compared,
+        compared: "full",
     };
     run.apply_found(&reading, agent_folders::BASIS, &applied, &statements)?;
     Ok(found
@@ -550,6 +547,138 @@ mod tests {
     use crate::{answer, contract, covered, guarded};
     use std::time::UNIX_EPOCH;
 
+    /// Makes the store hold checkouts at `rels`, found by the reader of agents' folders.
+    fn hold(tx: &rusqlite::Transaction, rels: &[&str]) {
+        for rel in rels {
+            let id = format!("checkout:machine:mac/{rel}");
+            store::put_entity(tx, &id).unwrap();
+            tx.execute(
+                "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                        source_ref, basis, observed_at, run_id)
+                 VALUES ('live', ?1, 'located_on', 'machine:mac', ?2, 'machine:mac', ?3, 'x:1',
+                         'observed', 1, 'run-1')",
+                rusqlite::params![id, agent_folders::READER, agent_folders::KIND],
+            )
+            .unwrap();
+        }
+    }
+
+    /// The latest reading of agents' folders: its completeness, its cause and the checkouts
+    /// held after it.
+    fn said(tx: &rusqlite::Transaction) -> (String, String, Vec<String>) {
+        let (completeness, cause) = tx
+            .query_row(
+                "SELECT completeness, COALESCE(cause, '') FROM coverage
+                 WHERE reader = ?1 AND kind = ?2 ORDER BY id DESC LIMIT 1",
+                [agent_folders::READER, agent_folders::KIND],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let held = store::live_subjects(tx, agent_folders::READER).unwrap();
+        let rel = |id: String| id.replace("checkout:machine:mac/", "");
+        (completeness, cause, held.into_iter().map(rel).collect())
+    }
+
+    /// Reads agents' folders once in an invented home in `dir` that `make` fills, given the home
+    /// and its folder of sessions, with the checkouts at `rels` held before; what `said` says.
+    fn read_holding(
+        dir: &std::path::Path,
+        rels: &[&str],
+        make: impl FnOnce(&std::path::Path, &std::path::Path),
+    ) -> (String, String, Vec<String>) {
+        let home = std::fs::canonicalize(dir).unwrap().join("home");
+        let sessions = home.join(agent_folders::SESSIONS).join("-invented-project");
+        std::fs::create_dir_all(&sessions).unwrap();
+        make(&home, &sessions);
+        let args = Args {
+            store: dir.join("store.db"),
+            machine: "mac".to_string(),
+            brew: None,
+            brew_input: None,
+            servers_input: None,
+            home,
+            checkouts_root: None,
+            sessions_root: None,
+            tailscale: None,
+            dscl: Some(PathBuf::from(crate::common::DSCL)),
+            crontab: Some(PathBuf::from(crate::common::CRONTAB)),
+            security: Some(PathBuf::from(crate::common::SECURITY)),
+            threats_input: None,
+            osv_crates_input: None,
+            osv_npm_input: None,
+            osv_pypi_input: None,
+            osv_go_input: None,
+            curl: None,
+            system_root: dir.join("no-system"),
+            indicators: None,
+            form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
+        };
+        let mut conn = store::open_or_make(&args.store).unwrap();
+        let tx = conn.transaction().unwrap();
+        store::put_entity(&tx, "machine:mac").unwrap();
+        hold(&tx, rels);
+        let mut run = Run {
+            tx: &tx,
+            home: dir,
+            run_id: "run-2",
+            at: 2,
+            machine: "machine:mac",
+            settle: Settle::default(),
+        };
+        read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT, BTreeMap::new()).unwrap();
+        said(&tx)
+    }
+
+    #[test]
+    fn a_project_gone_from_the_disk_is_let_go_though_a_session_file_could_not_be_read() {
+        // A link in the place of a session file is not opened: that file is not read.
+        let dir = crate::common::Scratch::new("gone-unread-session");
+        let read = read_holding(&dir, &["dev/gone", "dev/here"], |home, sessions| {
+            std::fs::create_dir_all(home.join("dev/here/.git")).unwrap();
+            std::fs::write(sessions.join("s1.jsonl"), "{\"type\":\"user\"}\n").unwrap();
+            std::os::unix::fs::symlink(home.join("else"), sessions.join("s2.jsonl")).unwrap();
+        });
+        assert_eq!(
+            read,
+            ("partial".into(), "failed".into(), vec!["dev/here".into()])
+        );
+    }
+
+    #[test]
+    fn a_project_the_disk_could_not_tell_of_stays_held() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |dir: &std::path::Path, mode| {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let mut shut = PathBuf::new();
+        let dir = crate::common::Scratch::new("untold-project");
+        let read = read_holding(&dir, &["shut/proj"], |home, _| {
+            shut = home.join("shut");
+            std::fs::create_dir_all(shut.join("proj/.git")).unwrap();
+            mode(&shut, 0o000);
+        });
+        mode(&shut, 0o755);
+        assert_eq!(
+            read,
+            ("partial".into(), "failed".into(), vec!["shut/proj".into()])
+        );
+    }
+
+    #[test]
+    fn a_project_with_a_link_that_leads_nowhere_in_its_place_stays_held() {
+        let dir = crate::common::Scratch::new("linked-project");
+        let read = read_holding(&dir, &["dev/proj"], |home, _| {
+            std::fs::create_dir_all(home.join("dev")).unwrap();
+            std::os::unix::fs::symlink(home.join("nowhere"), home.join("dev/proj")).unwrap();
+        });
+        assert_eq!(
+            read,
+            ("full".into(), String::new(), vec!["dev/proj".into()])
+        );
+    }
+
     #[test]
     fn where_sessions_were_read_up_to_is_committed_with_the_run_or_not_at_all() {
         // A position kept apart from the facts read before it would, after a run that failed,
@@ -625,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn a_walk_of_sessions_that_reached_its_budget_or_did_not_enter_a_folder_is_partial_and_lets_go_of_nothing()
+    fn a_walk_of_sessions_that_reached_its_budget_or_did_not_enter_a_folder_is_partial_and_lets_go_only_of_what_is_gone()
      {
         // Folders past the budget were not listed: what sessions they hold is not known, so
         // the reading never says every project an agent worked in was found.
@@ -687,41 +816,23 @@ mod tests {
         assert_eq!(lack, agent_folders::NOT_LOOKED);
         assert!(reason.split_whitespace().any(|w| w == "2"), "{reason}");
 
-        // A folder of sessions not entered, for macOS asks permission for it, may name what
-        // became of a checkout: one held stays held, gone from disk or not, and the reading
-        // says it was not given, not that it failed.
+        // Beside a folder of sessions not entered, for macOS asks permission for it, a held
+        // checkout gone from the disk is let go and one in a folder not entered stays held, and
+        // the reading says it was not given, not that it failed.
         let home = dir.join("home");
         std::fs::create_dir_all(home.join("Documents/kept/sessions")).unwrap();
         std::os::unix::fs::symlink(home.join("Documents/kept"), home.join(".codex")).unwrap();
-        let held = "checkout:machine:mac/dev/gone";
-        store::put_entity(&tx, held).unwrap();
-        tx.execute(
-            "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
-                                    source_ref, basis, observed_at, run_id)
-             VALUES ('live', ?1, 'located_on', 'machine:mac', ?2, 'machine:mac', ?3, 'x:1',
-                     'observed', 1, 'run-1')",
-            rusqlite::params![held, agent_folders::READER, agent_folders::KIND],
-        )
-        .unwrap();
-        let said = |tx: &rusqlite::Transaction| -> (String, String, i64) {
-            tx.query_row(
-                "SELECT completeness, cause, (SELECT COUNT(*) FROM assertion
-                                              WHERE layer = 'live' AND subject = ?2)
-                 FROM coverage WHERE reader = ?1 ORDER BY id DESC LIMIT 1",
-                [agent_folders::READER, held],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .unwrap()
-        };
+        hold(&tx, &["Documents/proj", "dev/gone"]);
+        let kept = || vec!["Documents/proj".to_string()];
         run.run_id = "run-2";
         read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT, BTreeMap::new()).unwrap();
-        assert_eq!(said(&tx), ("partial".into(), "not_given".into(), 1));
-        // Beside another agent's sessions, which have no reader and are the worse cause, the
-        // folder not entered still keeps what it may name.
+        assert_eq!(said(&tx), ("partial".into(), "not_given".into(), kept()));
+        // The same beside another agent's sessions, which have no reader and are the worse cause.
+        hold(&tx, &["dev/gone"]);
         std::fs::create_dir_all(home.join(".gemini/tmp")).unwrap();
         run.run_id = "run-2b";
         read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT, BTreeMap::new()).unwrap();
-        assert_eq!(said(&tx), ("partial".into(), "no_reader".into(), 1));
+        assert_eq!(said(&tx), ("partial".into(), "no_reader".into(), kept()));
 
         // With no folder of sessions entered, nothing was read: the folders alone are named, as
         // the rows of folders macOS asks permission for name them.

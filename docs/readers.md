@@ -56,7 +56,7 @@ Finds checkouts outside the home-folder walk (temporary directories, hidden work
 - Codex CLI: `~/.codex/sessions/<year>/<month>/<day>/*.jsonl`, `~/.codex/archived_sessions/*.jsonl`, and `.jsonl.zst` files (zstd-compressed after 7 days unchanged), reading only `payload.cwd`. Missing `cwd` on `session_meta` or `turn_context` lines counts as unparsed.
 - Gemini CLI (`~/.gemini/tmp`), Continue (`~/.continue/sessions`), and GitHub Copilot CLI (`~/.copilot/session-state`): checked for presence only; if present, partial (`no_reader`) naming the agent (`src/agent_folders.rs`).
 
-For each `cwd`, the nearest ancestor containing `.git` becomes a checkout.
+For each `cwd`, the nearest ancestor containing `.git` becomes a checkout. When any session folder could be read, a known checkout is let go once its path or `.git` is absent, whatever else the reading missed; it is kept if a link now stands in its place, it is inside an unentered protected folder or the disk could not say.
 
 Incremental state lives in `session_file`: byte offset of the last complete line, SHA-256 of prior bytes, extracted working folders (never printed), inode, and change time. Bounds are 64 folders per file, 1,024 bytes per folder, and 4 MiB across all files (files past these bounds re-read from byte 0). A file resumes only when its inode matches and either its change time has not moved since a reading at least 1 second after its last change (APFS and HFS+ via `statfs`) or the prefix hashes to the stored digest (always hashed on FAT, exFAT, SMB, NFS, FUSE, and other volumes). Deleting `session_file` rows forces a full re-read.
 
