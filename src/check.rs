@@ -81,9 +81,11 @@ pub(crate) struct Args {
 
 /// Makes the store's folder, or says which folder could not be made: the error alone names
 /// no path.
-pub(crate) fn store_folder(folder: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(folder)
-        .map_err(|e| format!("cannot make the store's folder {}: {e}", folder.display()))
+pub(crate) fn store_folder(folder: &Path) -> Result<(), Outcome> {
+    std::fs::create_dir_all(folder).map_err(|e| {
+        let said = format!("cannot make the store's folder {}: {e}", folder.display());
+        Outcome::of_io(Code::Folder, &e, said)
+    })
 }
 
 /// The run lock for a full check, waiting up to `wait` for a reading or a command that holds the
@@ -145,7 +147,10 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         false => (None, None),
     };
     let _fetching = osv::lock_fetch(&home)
-        .map_err(|e| format!("cannot write in the store's folder {}: {e}", home.display()))?
+        .map_err(|e| {
+            let said = format!("cannot write in the store's folder {}: {e}", home.display());
+            Outcome::of_io(Code::NotWritable, &e, said)
+        })?
         .ok_or(Outcome::new(Code::CheckRunning, ""))?;
     let mut check = osv::lock_check(&home, &run_id)?;
     // The check has started, downloads and all: its start is written now, under the run lock
@@ -226,7 +231,7 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     )?;
     read_other_autoruns(&mut run, &args.home, &found, walk_failure)?;
     check.stage(CheckStage::Software, now_secs());
-    let mut changed = read_integrity(&mut run, args, gathered.software)?;
+    let (mut changed, replaced) = read_integrity(&mut run, args, gathered.software)?;
     changed.extend(read_indicators(
         &mut run,
         args,
@@ -260,6 +265,12 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     // The time the run finished, so that its start and its end are both in the journal.
     store::journal_note(&tx, now_secs(), &run_id, "run_finished", "")?;
     tx.commit()?;
+    // Files the store no longer names go only now: a check cut short before its commit leaves the
+    // store naming them, and the next one compares with them.
+    for file in replaced {
+        let _ = std::fs::remove_file(file);
+    }
+    osv::let_go_failed(&conn, &home);
     // The readings no page or answer asks for one by one any more are folded, under the run
     // lock still held; what the run did is committed, whatever comes of that.
     store::tidy(&conn);

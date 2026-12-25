@@ -905,6 +905,20 @@ fn to_listed(pid: i64) -> Value {
     json!({ "pid": pid, "start": 7, "transport": "tcp", "address": "203.0.113.7", "port": 8443 })
 }
 
+#[test]
+fn a_deleted_list_of_indicators_is_matched_by_no_sample_after_the_next_check() {
+    let dir = listed("list-deleted");
+    let tool = process(60, 7, 500, "/opt/tools/bin/agent", &["agent"], false);
+    let matched = |at| {
+        let said = sample_with(&dir, at, std::slice::from_ref(&tool), &[to_listed(60)]);
+        said["connections"]["matched_indicators"].clone()
+    };
+    assert_eq!(matched(T), 1);
+    std::fs::remove_file(dir.0.join("indicators.json")).unwrap();
+    run(&dir);
+    assert_eq!(matched(T + 30), 0);
+}
+
 /// The lines of a text that begin with `label`.
 fn lines_of(text: &str, label: &str) -> usize {
     text.lines().filter(|l| l.starts_with(label)).count()

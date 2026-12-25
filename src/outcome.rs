@@ -394,6 +394,18 @@ pub fn of(e: &(dyn Error + 'static)) -> Outcome {
     Outcome::new(Code::Failed, e.to_string())
 }
 
+/// The outcome of a failure of a command's work, which reads and writes more than the store. An
+/// `Outcome` already made passes as it is, and a skip and a full disk are what they are wherever
+/// the work met them. Anything else is a failure of the work: a file it could not read says
+/// nothing of the store.
+pub fn of_work(e: &(dyn Error + 'static)) -> Outcome {
+    let o = of(e);
+    if e.is::<Outcome>() || o.kind == Kind::Skip || o.code == Code::DiskFull {
+        return o;
+    }
+    Outcome::new(Code::Failed, e.to_string())
+}
+
 /// By SQLite's extended code where one names the case, else by its primary code, the low 8 bits.
 fn of_sqlite(e: &rusqlite::Error) -> Outcome {
     use rusqlite::ffi;
