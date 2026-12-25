@@ -2,7 +2,7 @@ title: "Potential Tunneling via Tailscaled"
 id: "482a5584-4ce4-4838-b806-0839a39b004f"
 status: "test"
 description: "Identifies the use of Tailscaled to potentially tunnel network traffic. This can be used by attackers to enable\nrouting of network packets that would otherwise not reach their intended destination, or to bypass network restrictions\nand/or hide traffic from network monitoring."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/command_and_control_tunneling_via_tailscaled.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/command_and_control_tunneling_via_tailscaled.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-07-29"

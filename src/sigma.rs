@@ -26,8 +26,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Where SigmaHQ's rules come from, and the commit they were copied at.
 pub const SOURCE: &str = "https://github.com/SigmaHQ/sigma";
-pub const COMMIT: &str = "d7c9da10c170a6988d68ebdf2c9f7bd8782b7c55";
-pub const COMMIT_DATE: &str = "2026-11-10";
+pub const COMMIT: &str = "7e5653f48a85fd2e12f79f2ead7451776e49dce0";
+pub const COMMIT_DATE: &str = "2026-12-22";
 pub const LICENCE: &str = "DRL-1.1";
 /// The folder they are in, relative to the repository; a rule's `file` is relative to it.
 pub const FOLDER: &str = "rules/sigma";
@@ -125,6 +125,7 @@ pub const SHIPPED: &[(&str, &str)] = shipped![
 pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "rules/elastic";
     "cross-platform/command_and_control_curl_wget_spawn_via_nodejs_parent.yml",
+    "cross-platform/command_and_control_devtunnel_host_execution.yml",
     "cross-platform/command_and_control_google_drive_malicious_file_download.yml",
     "cross-platform/command_and_control_kubectl_networking_modification.yml",
     "cross-platform/command_and_control_tunnel_qemu.yml",
@@ -158,6 +159,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "cross-platform/execution_revershell_via_shell_cmd.yml",
     "cross-platform/execution_suspicious_process_execution_by_zoom.yml",
     "cross-platform/initial_access_execution_susp_react_serv_child.yml",
+    "cross-platform/initial_access_java_hotspot_error_log_creation.yml",
     "cross-platform/initial_access_papercut_java_class_file.yml",
     "cross-platform/privilege_escalation_echo_nopasswd_sudoers.yml",
     "cross-platform/privilege_escalation_setuid_setgid_bit_set_via_chmod.yml",
@@ -165,6 +167,8 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "cross-platform/privilege_escalation_trap_execution.yml",
     "macos/collection_pbpaste_execution_via_unusual_parent.yml",
     "macos/command_and_control_etherhiding_c2_via_blockchain_rpc_request.yml",
+    "macos/command_and_control_ssh_reverse_or_dynamic_tunnel.yml",
+    "macos/command_and_control_tor_process_execution.yml",
     "macos/credential_access_credentials_keychains.yml",
     "macos/credential_access_dumping_hashes_bi_cmds.yml",
     "macos/credential_access_dumping_keychain_security.yml",
@@ -184,12 +188,12 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/defense_evasion_privilege_escalation_privacy_pref_sshd_fulldiskaccess.yml",
     "macos/defense_evasion_safari_config_change.yml",
     "macos/defense_evasion_sandboxed_office_app_suspicious_zip_file.yml",
-    "macos/defense_evasion_tcc_bypass_mounted_apfs_access.yml",
-    "macos/defense_evasion_unload_endpointsecurity_kext.yml",
+    "macos/defense_evasion_security_software_unload_via_launchctl.yml",
     "macos/discovery_external_ip_address_discovery_via_curl.yml",
     "macos/discovery_suspicious_sip_check.yml",
     "macos/discovery_users_domain_built_in_commands.yml",
     "macos/execution_defense_evasion_electron_app_childproc_node_js.yml",
+    "macos/execution_homebrew_cask_suspicious_hook_child_process.yml",
     "macos/execution_initial_access_suspicious_browser_childproc.yml",
     "macos/execution_shell_execution_via_apple_scripting.yml",
     "macos/initial_access_suspicious_mac_ms_office_child_process.yml",
@@ -204,11 +208,12 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/persistence_crontab_creation.yml",
     "macos/persistence_curl_execution_via_shell_profile.yml",
     "macos/persistence_defense_evasion_hidden_launch_agent_deamon_logonitem_process.yml",
-    "macos/persistence_emond_rules_process_execution.yml",
     "macos/persistence_enable_root_account.yml",
     "macos/persistence_finder_sync_plugin_pluginkit.yml",
     "macos/persistence_folder_action_scripts_runtime.yml",
+    "macos/persistence_guest_account_enabled_via_command_line.yml",
     "macos/persistence_hidden_plist_filename.yml",
+    "macos/persistence_local_account_creation_via_sysadminctl.yml",
     "macos/persistence_login_logout_hooks_defaults.yml",
     "macos/persistence_loginwindow_plist_modification.yml",
     "macos/persistence_manual_chromium_extension_loading.yml",
@@ -218,7 +223,6 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/persistence_suspicious_launch_agent_or_launch_daemon.yml",
     "macos/privilege_escalation_applescript_with_admin_privs.yml",
     "macos/privilege_escalation_explicit_creds_via_scripting.yml",
-    "macos/privilege_escalation_exploit_adobe_acrobat_updater.yml",
     "macos/privilege_escalation_local_user_added_to_admin.yml",
 ];
 
@@ -237,7 +241,6 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/command_and_control_curl_local_file_read_or_write_via_osascript.yml",
     "macos/command_and_control_malicious_homebrew_initial_access.yml",
     "macos/command_and_control_potential_payload_download_via_applescript_applet.yml",
-    "macos/command_and_control_potential_wizardupdate_malware_infection.yml",
     "macos/command_and_control_potential_xcsset_malware_infection.yml",
     "macos/command_and_control_shlayer_malware_infection.yml",
     "macos/command_and_control_suspicious_curl_to_oast_domain.yml",
@@ -258,6 +261,7 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/defense_evasion_applescript_decoded_via_base64.yml",
     "macos/defense_evasion_decoded_or_decrypted_payload_written_to_suspicious_directory.yml",
     "macos/defense_evasion_decoy_file_open_via_preview_app.yml",
+    "macos/defense_evasion_diagnostic:_file_hidden_via_chflags.yml",
     "macos/defense_evasion_dylib_load_via_ssh_keygen.yml",
     "macos/defense_evasion_elastic_endpoint_security_kernel_extension_unload.yml",
     "macos/defense_evasion_execution_of_a_file_dropped_by_openssl.yml",
@@ -286,7 +290,6 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/defense_evasion_tccutil_reset_via_suspicious_binary.yml",
     "macos/defense_evasion_terminal_closed_with_pkill_or_killall.yml",
     "macos/defense_evasion_terminal_window_hidden_or_closed_via_osascript.yml",
-    "macos/execution_arbitrary_python_code_execution_via_nodejs.yml",
     "macos/execution_background_process_execution_via_shell.yml",
     "macos/execution_cocoa_applet_binary_execution.yml",
     "macos/execution_command_execution_via_screen_session.yml",
@@ -330,6 +333,7 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/exfiltration_user_keychain_exfiltration_via_curl.yml",
     "macos/initial_access_bun_runtime_dropped_and_executed_via_node.js.yml",
     "macos/initial_access_potential_execution_via_vs_code_tasks.yml",
+    "macos/initial_access_shell_or_suspicious_process_spawned_by_ray_worker.yml",
     "macos/initial_access_suspicious_execution_via_script_editor.yml",
     "macos/lateral_movement_potential_kerberos_attack_via_bifrost.yml",
     "macos/persistence_at_job_creation_or_modification_via_shell_command.yml",
@@ -566,7 +570,7 @@ pub static ELASTIC: Source = Source {
     publisher: "Elastic",
     set: "Elastic's detection rules",
     url: "https://github.com/elastic/detection-rules",
-    commit: "032ac5ecb0b4035a12b03dd25164e2fbcfae9fad",
+    commit: "ac02ecf0d4129ee9aacb4d547982ae06c8d5435a",
     commit_date: None,
     licence: "Elastic-2.0",
     licence_name: "Elastic License 2.0",
@@ -619,7 +623,7 @@ pub static ELASTIC_BEHAVIOUR: Source = Source {
     publisher: "Elastic",
     set: "Elastic's behaviour rules",
     url: "https://github.com/elastic/protections-artifacts",
-    commit: "a87715d87a2babd51b37ff6c55f104fe7e567911",
+    commit: "d9ef7f6763e0ce52015f7b8ec398fd4e31697000",
     commit_date: None,
     licence: "Elastic-2.0",
     licence_name: "Elastic License 2.0",
@@ -3780,7 +3784,7 @@ mod tests {
         );
         // The shipped categories below pin the evaluated counts independently of the
         // reported totals. In-part placements must also remain visible.
-        assert_eq!(s.in_part.len(), 25);
+        assert_eq!(s.in_part.len(), 30);
         let ids = |key: &str, source: &str, events: &str| -> Vec<String> {
             let list = match key {
                 "evaluated" => &s.evaluated,
@@ -3800,8 +3804,8 @@ mod tests {
         // The five rules for file events, each evaluated in full over files created or renamed.
         assert_eq!(ids("evaluated", "sigma", FILE_CATEGORY), FILE_RULES);
         // A sequence with a step over file events is listed with the rules for file events.
-        assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 74);
-        assert_eq!(ids("evaluated", "elastic", FILE_CATEGORY).len(), 10);
+        assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 72);
+        assert_eq!(ids("evaluated", "elastic", FILE_CATEGORY).len(), 11);
         assert_eq!(ids("evaluated", "elastic-behaviour", CATEGORY).len(), 95);
         assert_eq!(
             ids("evaluated", "elastic-behaviour", FILE_CATEGORY).len(),
@@ -3810,7 +3814,7 @@ mod tests {
         assert_eq!(
             // Three more over file events: Immunity Core's own.
             (rules.evaluated(Kind::Process), rules.evaluated(Kind::File)),
-            (69 + 74 + 95, 5 + 10 + 8 + 3)
+            (69 + 72 + 95, 5 + 11 + 8 + 3)
         );
         // No two rules share an id: the store counts matches by a rule's id.
         let all: Vec<&str> = rules
@@ -3827,7 +3831,8 @@ mod tests {
     /// sha256 is the one its folder's `SHA256SUMS` records (`rules/sigma/` as SigmaHQ published
     /// them, `rules/elastic/` and `rules/elastic-behaviour/` as the translator wrote them), and
     /// the manifest names every file and no other. A translated set's list of the upstream rules
-    /// it did not take, `not-taken.tsv`, is recorded with its files. A set without a manifest
+    /// it did not take, `not-taken.tsv`, is recorded with its files, and so is its list of the
+    /// rules kept from an earlier commit, `kept.tsv`, where it has one. A set without a manifest
     /// fails here. Immunity Core's own rules are written in this repository, not taken from another,
     /// and have none: git records them.
     #[test]
@@ -3844,11 +3849,13 @@ mod tests {
                 })
                 .collect();
             let not_taken = source.not_taken.map(|text| ("not-taken.tsv", text));
+            let kept = kept(source);
             let shipped: BTreeMap<&str, String> = source
                 .files
                 .iter()
                 .copied()
                 .chain(not_taken)
+                .chain(kept.as_deref().map(|text| ("kept.tsv", text)))
                 .map(|(path, text)| (path, crate::sha256::hex(text.as_bytes())))
                 .collect();
             assert_eq!(
@@ -3860,6 +3867,41 @@ mod tests {
             for (path, hash) in &shipped {
                 assert_eq!(recorded[path], hash, "{path} differs from the manifest");
             }
+        }
+    }
+
+    /// A set's list of the rules kept from an earlier commit than its own, where it has one.
+    fn kept(source: &Source) -> Option<String> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(source.folder);
+        match std::fs::read_to_string(root.join("kept.tsv")) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => panic!("{}: {e}", source.name),
+        }
+    }
+
+    /// Every rule of a translated set links to its publisher's file at the commit it was taken
+    /// from: its set's commit, or the one `kept.tsv` names for a rule kept from an earlier one.
+    #[test]
+    fn every_translated_rule_links_to_the_commit_it_was_taken_from() {
+        for source in SOURCES.iter().filter(|s| s.not_taken.is_some()) {
+            let list = kept(source).unwrap_or_default();
+            let mut kept: BTreeMap<&str, &str> = (list.lines().skip(1))
+                .map(|l| {
+                    let mut columns = l.split('\t');
+                    (columns.next().unwrap(), columns.next().unwrap())
+                })
+                .collect();
+            for (path, text) in source.files {
+                let docs = documents(text);
+                let id = docs.last().unwrap()["id"].as_str().unwrap();
+                let commit = kept.remove(id).unwrap_or(source.commit);
+                for doc in &docs {
+                    let link = doc["references"][0].as_str().unwrap();
+                    assert!(link.contains(&format!("/blob/{commit}/")), "{path}: {link}");
+                }
+            }
+            assert!(kept.is_empty(), "kept and not shipped: {kept:?}");
         }
     }
 
@@ -3955,9 +3997,9 @@ mod tests {
         let starts = samples_match_as_the_reference_said(
             &ELASTIC,
             include_str!("../tests/elastic/samples.jsonl"),
-            89,
+            93,
         );
-        assert_eq!(starts, (510, 12, 116));
+        assert_eq!(starts, (621, 15, 264));
     }
 
     #[test]
@@ -3970,7 +4012,7 @@ mod tests {
             include_str!("../tests/elastic-behaviour/samples.jsonl"),
             95,
         );
-        assert_eq!(starts, (568, 15, 158));
+        assert_eq!(starts, (612, 17, 207));
     }
 
     #[test]
@@ -6116,7 +6158,7 @@ mod tests {
             (
                 &json!("elastic-behaviour"),
                 &json!("https://github.com/elastic/protections-artifacts"),
-                &json!("a87715d87a2babd51b37ff6c55f104fe7e567911")
+                &json!("d9ef7f6763e0ce52015f7b8ec398fd4e31697000")
             )
         );
         // Each set says in words what it is and whether its rules state levels.

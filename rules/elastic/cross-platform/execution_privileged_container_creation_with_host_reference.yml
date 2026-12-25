@@ -2,7 +2,7 @@ title: "Privileged Container Creation with Host Directory Mount"
 id: "d1f310cb-5921-4d37-bbdf-cfdab7a6df9c"
 status: "test"
 description: "This rule detects the creation of privileged containers that mount host directories into the container's filesystem.\nSuch configurations can be exploited by attackers to escape the container isolation and gain access to the host system,\npotentially leading to privilege escalation and lateral movement within the environment."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/execution_privileged_container_creation_with_host_reference.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/execution_privileged_container_creation_with_host_reference.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2025-11-27"

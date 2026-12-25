@@ -2,7 +2,7 @@ title: "Kubernetes Direct API Request via Curl or Wget"
 id: "b53f1d73-150d-484d-8f02-222abeb5d5fa"
 status: "test"
 description: "This rule monitors for the execution of curl or wget commands that directly access Kubernetes API endpoints,\nwhich may indicate an attempt to interact with Kubernetes resources in a potentially unauthorized manner. This\ntechnique is often used by adversaries to gather information about the Kubernetes environment, such as secrets,\nconfig maps, and other sensitive data, without using the official Kubernetes client tools such as \"kubectl\"."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/execution_kubernetes_direct_api_request_via_curl_or_wget.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/execution_kubernetes_direct_api_request_via_curl_or_wget.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2025-06-23"

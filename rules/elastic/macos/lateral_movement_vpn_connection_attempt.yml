@@ -2,11 +2,11 @@ title: "Virtual Private Network Connection Attempt"
 id: "15dacaa0-5b90-466b-acab-63435a59701a"
 status: "test"
 description: "Identifies the execution of macOS built-in commands to connect to an existing Virtual Private Network (VPN). Adversaries\nmay use VPN connections to laterally move and control remote systems on a network."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/lateral_movement_vpn_connection_attempt.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/lateral_movement_vpn_connection_attempt.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2020-01-25"
-modified: "2026-09-18"
+modified: "2026-12-11"
 tags: ["attack.t1021", "attack.t1133"]
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -19,4 +19,4 @@ detection:
   s7: {"process.command_line": ["osascript*set VPN to service*"]}
   condition: "((s1 and s2) or (s3 and s4 and s5) or (s6 and s7))"
 level: "low"
-elastic: {"rule_id": "15dacaa0-5b90-466b-acab-63435a59701a", "severity": "low", "risk_score": 21, "query_sha256": "40e6056c6e40d8714255d2151161cb78a1e8e3e9755da698bae4cc14c235e371", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["process_started"], "null_sensitive": [], "folded_fields": []}
+elastic: {"rule_id": "15dacaa0-5b90-466b-acab-63435a59701a", "severity": "low", "risk_score": 21, "query_sha256": "439534479b93b6014c9b6b09de29cac0158b2a1b336e72969c5bdc96e4f1442e", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}

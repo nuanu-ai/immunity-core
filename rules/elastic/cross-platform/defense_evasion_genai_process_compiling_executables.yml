@@ -2,7 +2,7 @@ title: "GenAI Process Compiling or Generating Executables"
 id: "b2c3d4e5-f6a7-8901-bcde-f123456789ab"
 status: "test"
 description: "Detects when GenAI tools spawn compilers or packaging tools to generate executables. Attackers leverage local LLMs to\nautonomously generate and compile malware, droppers, or implants. Python packaging tools (pyinstaller, nuitka, pyarmor)\nare particularly high-risk as they create standalone executables that can be deployed without dependencies. This rule\nfocuses on compilation activity that produces output binaries, filtering out inspection-only operations."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_genai_process_compiling_executables.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/defense_evasion_genai_process_compiling_executables.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2025-12-04"

@@ -2,7 +2,7 @@ title: "Background Process Execution via Shell"
 id: "603ac59e-9cca-4c48-9750-e38399079043"
 status: "test"
 description: "Detects when a binary located in a suspicious location gets executed by a shell interpreter and put in the background\nvia the & operator. Malwares may execute their payloads in the background in an effort to remain hidden."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_background_process_execution_via_shell.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_background_process_execution_via_shell.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.004"]
 logsource: {"product": "macos", "category": "process_creation"}

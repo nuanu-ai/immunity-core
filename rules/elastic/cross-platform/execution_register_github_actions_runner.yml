@@ -2,7 +2,7 @@ title: "Remote GitHub Actions Runner Registration"
 id: "57e118c1-19eb-4c20-93a6-8a6c30a5b48b"
 status: "test"
 description: "This rule detects the configuration of a GitHub Actions self-hosted runner using the Runner.Listener binary.\nWhen a machine is registered to a remote repository, its owner gains the ability to execute arbitrary workflow commands on that host.\nUnexpected or unauthorized runner registration may indicate adversarial activity aimed at establishing remote code execution\nvia malicious GitHub workflows."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/execution_register_github_actions_runner.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/execution_register_github_actions_runner.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2025-11-26"

@@ -2,11 +2,11 @@ title: "Remote SSH Login Enabled via systemsetup Command"
 id: "5ae4e6f8-d1bf-40fa-96ba-e29645e1e4dc"
 status: "test"
 description: "Detects use of the systemsetup command to enable remote SSH Login."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/lateral_movement_remote_ssh_login_enabled.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/lateral_movement_remote_ssh_login_enabled.toml"]
 author: "Elastic, Massimo Bertocchi"
 license: "Elastic License v2"
 date: "2020-08-18"
-modified: "2026-09-18"
+modified: "2026-12-11"
 tags: ["attack.t1021.004", "attack.t1133"]
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -18,7 +18,9 @@ detection:
   s6: {"process.command_line": ["*/System/Library/LaunchDaemons/ssh.plist*"]}
   s7: {"process.command_line": ["*com.openssh.sshd*"]}
   s8: {"process.parent.executable|exists": true}
-  s9: {"process.parent.executable|cased": ["/usr/local/jamf/bin/jamf", "/usr/libexec/xpcproxy", "/usr/bin/sudo"]}
-  condition: "(((s1 and s2 and s3) or (s4 and s5 and (s6 or s7))) and s8 and (s8 and not s9))"
+  s9: {"process.parent.executable|cased": ["/usr/local/jamf/bin/jamf", "/usr/libexec/xpcproxy"]}
+  s10: {"process.Ext.effective_parent.executable|cased": ["/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon", "/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfManagementService.app/Contents/MacOS/JamfManagementService", "/Library/Addigy/go-agent", "/Library/Addigy/auditor", "/Library/Intune/Microsoft Intune Agent.app/Contents/MacOS/IntuneMdmDaemon", "/Library/Application Support/Mosyle/MosyleMDM.app/Contents/MacOS/MosyleMDM", "/Library/Kandji/Kandji Agent.app/Contents/Helpers/Kandji Library Manager.app/Contents/MacOS/kandji-library-manager", "/Library/Iru/Iru Agent.app/Contents/Helpers/Iru Library Manager.app/Contents/MacOS/kandji-library-manager", "/Applications/NinjaRMMAgent/programfiles/ninjarmm-macagent", "/Library/Tanium/TaniumClient/TaniumClient"]}
+  s11: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(((s1 and s2 and s3) or (s4 and s5 and (s6 or s7))) and s8 and (s8 and not s9) and (s11 and not s10))"
 level: "medium"
-elastic: {"rule_id": "5ae4e6f8-d1bf-40fa-96ba-e29645e1e4dc", "severity": "medium", "risk_score": 47, "query_sha256": "2143237bae21f7ab3e9e241d3c486cc84823cfe803859eb02b0374dfe85d5970", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["process_started"], "null_sensitive": ["process.parent.executable"], "folded_fields": []}
+elastic: {"rule_id": "5ae4e6f8-d1bf-40fa-96ba-e29645e1e4dc", "severity": "medium", "risk_score": 47, "query_sha256": "b87742dc71a0c408e12975468d6fd4b76efc10ca93d17a151f4562cd8035eb43", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable", "process.parent.executable"], "folded_fields": []}

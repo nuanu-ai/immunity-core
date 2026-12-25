@@ -2,7 +2,7 @@ title: "Kubectl Permission Discovery"
 id: "1600f9e2-5be6-4742-8593-1ba50cd94069"
 status: "test"
 description: "This rule detects the use of the \"kubectl auth --can-i\" command, which is used to check permissions in Kubernetes clusters.\nAttackers may use this command to enumerate permissions and discover potential misconfigurations in the cluster, allowing\nthem to gain unauthorized access or escalate privileges."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/discovery_kubectl_permission_discovery.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/discovery_kubectl_permission_discovery.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2025-06-17"
