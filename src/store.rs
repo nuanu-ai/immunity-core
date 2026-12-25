@@ -2068,9 +2068,9 @@ const PAST_AT_ONCE: i64 = 10_000;
 /// Takes out the past answers that are not "affects me", which earlier builds kept and nothing
 /// reads (`vulnerabilities::ended` reads the others), in transactions of `PAST_AT_ONCE` rows as
 /// `fold` does. One cut short is gone on with by the next run. A store with none left is only
-/// read. Returns how many were taken out.
-pub fn let_go_past_answers(conn: &Connection) -> rusqlite::Result<usize> {
-    let (mut after, mut removed) = (i64::MIN, 0);
+/// read.
+pub fn let_go_past_answers(conn: &Connection) -> rusqlite::Result<()> {
+    let mut after = i64::MIN;
     loop {
         let upto: Option<i64> = conn.query_row(
             "SELECT MAX(rowid) FROM (SELECT rowid FROM vulnerability_answer_past
@@ -2079,9 +2079,9 @@ pub fn let_go_past_answers(conn: &Connection) -> rusqlite::Result<usize> {
             |r| r.get(0),
         )?;
         let Some(upto) = upto else {
-            return Ok(removed);
+            return Ok(());
         };
-        removed += conn.execute(
+        conn.execute(
             "DELETE FROM vulnerability_answer_past
              WHERE rowid > ?1 AND rowid <= ?2 AND answer <> 'affected'",
             [after, upto],
