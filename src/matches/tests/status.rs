@@ -305,7 +305,7 @@ fn an_evaluator_silent_for_less_than_the_watchers_own_stall_is_behind_and_asks_f
     // no step for the person until its watcher would take it as stalled.
     let (dir, root, store, _w, quiet_log) = calm_scene("status-short-silence");
     log_file(&root, NAME, &(quiet_log + &dd(2, "kept")), 0);
-    let turn_on = Some(crate::headline::recovery::TURN_ON.to_string());
+    let turn_on = Some("turn_on".to_string());
     for (silent, headline, why, recovery) in [
         (
             LATE + 1,
@@ -426,7 +426,7 @@ fn a_silent_evaluator_while_another_writer_holds_the_run_lock_asks_for_no_turn_o
     let not_advancing = (
         crate::headline::reason::EVALUATOR_NOT_ADVANCING.to_string(),
         v1::Course::Standing as i32,
-        Some(crate::headline::recovery::TURN_ON.to_string()),
+        Some("turn_on".to_string()),
     );
     let untouched = NOW + crate::watcher::UNTOUCHED.as_secs() as i64;
     let catching_up = crate::headline::reason::EVALUATOR_CATCHING_UP;

@@ -9,6 +9,7 @@ use crate::contract::v1::{
     self, BehindReason, CollectorState, Condition, Course, EvaluatorState, FeedOutcome, Headline,
     HeadlineBecause as B, Status, ThisMacState,
 };
+use crate::step::{Facts, Step, recovery};
 use std::collections::BTreeSet;
 
 /// Stable reason words for `Condition.reason`, in the order a person acts on them.
@@ -52,24 +53,6 @@ pub(crate) mod reason {
         NOT_READ,
         DOWNLOAD_FAILED,
         READING_FAILED,
-    ];
-}
-
-/// Stable recovery words for `Condition.recovery`.
-pub(crate) mod recovery {
-    pub const CHECK_NOW: &str = "check_now";
-    pub const TURN_ON: &str = "turn_on";
-    pub const GRANT_ACCESS: &str = "grant_access";
-    pub const TURN_ON_EVENTS: &str = "turn_on_events";
-    pub const FOLLOW_ADVICE: &str = "follow_advice";
-
-    #[cfg(test)]
-    pub const ALL: [&str; 5] = [
-        CHECK_NOW,
-        TURN_ON,
-        GRANT_ACCESS,
-        TURN_ON_EVENTS,
-        FOLLOW_ADVICE,
     ];
 }
 
@@ -147,11 +130,23 @@ pub(crate) fn headline_of(s: &Status, conds: &[Condition]) -> (Headline, Vec<B>)
     (headline, set.into_iter().collect())
 }
 
+/// What the message holds that can make a step useless now.
+pub(crate) fn facts(s: &Status) -> Facts {
+    let mut failed = s.watching.iter().flat_map(|w| &w.failed);
+    Facts {
+        check_runs: s.running,
+        watcher_checks: s.running && s.watching.is_some(),
+        store_refuses: failed.any(|f| f.what == crate::watcher::STORE),
+        log_full: (s.event_level.as_ref()).is_some_and(|l| l.log_free_bytes.is_some()),
+    }
+}
+
 /// Everything that stands between this Mac and watched whole, in the order a person acts on them,
 /// computed from the message alone. Filled whatever `headline` is, also while a finding is open or
 /// the answer is not fresh. A limit of this version is never a condition.
 pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
     let mut out = Vec::new();
+    let facts = &facts(s);
 
     let watch_case = crate::watcher::case(s);
     if let Some(l) = s
@@ -176,18 +171,18 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
                 Course::Standing as i32
             },
             since_at: Some(l.started_at),
-            recovery: Some(recovery::CHECK_NOW.to_string()),
+            recovery: recovery(Some(Step::CheckNow), facts),
             words: "The latest check did not finish".to_string(),
             said_text: None,
             not_covered_id: None,
         });
     }
 
-    watcher_conditions(s, watch_case, &mut out);
+    watcher_conditions(s, watch_case, facts, &mut out);
 
     let failed: Vec<&v1::Uncovered> = s.not_covered.iter().filter(|u| u.fault).collect();
     let handled_event_cause = match &s.event_level {
-        Some(l) => event_conditions(l, watch_case, &failed, &mut out),
+        Some(l) => event_conditions(l, watch_case, &failed, facts, &mut out),
         None => None,
     };
 
@@ -199,16 +194,16 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
         }
         let because = cause_because(u, cov_failed, cov_unreached);
         let rec = (u.who == crate::covered::YOU).then_some(if !u.advice.is_empty() {
-            recovery::FOLLOW_ADVICE
+            Step::FollowAdvice
         } else {
-            recovery::CHECK_NOW
+            Step::CheckNow
         });
         out.push(Condition {
             because: because as i32,
             reason: reason::NOT_READ.to_string(),
             course: Course::Standing as i32,
             since_at: None,
-            recovery: rec.map(str::to_string),
+            recovery: recovery(rec, facts),
             words: crate::figures::unstopped(&u.title).to_string(),
             said_text: non_empty(u.value_text.as_deref()),
             not_covered_id: Some(u.id.clone()),
@@ -242,7 +237,7 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
             reason: reason::READING_FAILED.to_string(),
             course: Course::Standing as i32,
             since_at: None,
-            recovery: Some(recovery::CHECK_NOW.to_string()),
+            recovery: recovery(Some(Step::CheckNow), facts),
             words: words.to_string(),
             said_text: None,
             not_covered_id: None,
@@ -270,44 +265,35 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
             reason: reason::READING_FAILED.to_string(),
             course: Course::Standing as i32,
             since_at: None,
-            recovery: Some(recovery::CHECK_NOW.to_string()),
+            recovery: recovery(Some(Step::CheckNow), facts),
             words: "Something on this Mac was not read in full".to_string(),
             said_text: None,
             not_covered_id: None,
         });
     }
-
-    // Restarting the watcher would also stop its check, and does not make a store that refuses
-    // writes take what the evaluator read.
-    let checks = s.running && s.watching.is_some();
-    let mut failed = s.watching.iter().flat_map(|w| &w.failed);
-    let refused = failed.any(|f| f.what == crate::watcher::STORE);
-    for c in &mut out {
-        let stalled = c.reason == reason::EVALUATOR_NOT_ADVANCING;
-        if (checks || refused && stalled) && c.recovery.as_deref() == Some(recovery::TURN_ON) {
-            c.recovery = None;
-        }
-    }
     out
 }
 
 /// Conditions for the watcher: each standing failure, or why no watcher watches live.
-fn watcher_conditions(s: &Status, watch_case: crate::watcher::Case, out: &mut Vec<Condition>) {
+fn watcher_conditions(
+    s: &Status,
+    watch_case: crate::watcher::Case,
+    facts: &Facts,
+    out: &mut Vec<Condition>,
+) {
     for f in s.watching.iter().flat_map(|w| &w.failed) {
         // Passing for a failed full check because the watcher starts the next check, and when
         // checks stop finishing the status stops being fresh and the headline is stale.
         let (course, rec) = match f.what.as_str() {
-            crate::watcher::FULL_CHECK => (Course::Passing, Some(recovery::CHECK_NOW)),
-            // A new watcher writes to the same store, so turning on again does not end it.
-            crate::watcher::STORE => (Course::Standing, None),
-            _ => (Course::Standing, Some(recovery::TURN_ON)),
+            crate::watcher::FULL_CHECK => (Course::Passing, Some(Step::CheckNow)),
+            _ => (Course::Standing, Some(Step::TurnOn)),
         };
         out.push(Condition {
             because: B::Watcher as i32,
             reason: reason::WATCHER_FAILED.to_string(),
             course: course as i32,
             since_at: Some(f.at),
-            recovery: rec.map(str::to_string),
+            recovery: recovery(rec, facts),
             words: format!(
                 "The watcher's latest {} failed",
                 crate::watcher::failed_words(&f.what)
@@ -344,7 +330,7 @@ fn watcher_conditions(s: &Status, watch_case: crate::watcher::Case, out: &mut Ve
             reason: reason::WATCHER_OFF.to_string(),
             course: Course::Standing as i32,
             since_at: None,
-            recovery: Some(recovery::TURN_ON.to_string()),
+            recovery: recovery(Some(Step::TurnOn), facts),
             words: match job {
                 Some(false) => {
                     "Immunity Core is off: its job is gone, and immunity off did not turn it off"
@@ -363,7 +349,7 @@ fn watcher_conditions(s: &Status, watch_case: crate::watcher::Case, out: &mut Ve
             reason: reason::TURNED_OFF.to_string(),
             course: Course::Standing as i32,
             since_at: Some(off),
-            recovery: Some(recovery::TURN_ON.to_string()),
+            recovery: recovery(Some(Step::TurnOn), facts),
             words: "Immunity Core is off: turned off with immunity off".to_string(),
             said_text: None,
             not_covered_id: None,
@@ -373,7 +359,7 @@ fn watcher_conditions(s: &Status, watch_case: crate::watcher::Case, out: &mut Ve
             reason: reason::WATCHER_OFF.to_string(),
             course: Course::Standing as i32,
             since_at: None,
-            recovery: Some(recovery::TURN_ON.to_string()),
+            recovery: recovery(Some(Step::TurnOn), facts),
             words: "The watcher is not running: its login job is in place".to_string(),
             said_text: None,
             not_covered_id: None,
@@ -383,7 +369,7 @@ fn watcher_conditions(s: &Status, watch_case: crate::watcher::Case, out: &mut Ve
             reason: reason::WATCHER_OFF.to_string(),
             course: Course::Standing as i32,
             since_at: None,
-            recovery: Some(recovery::TURN_ON.to_string()),
+            recovery: recovery(Some(Step::TurnOn), facts),
             words: "No watcher runs: changes are seen only at a check you run".to_string(),
             said_text: None,
             not_covered_id: None,
@@ -398,6 +384,7 @@ fn event_conditions<'a>(
     l: &v1::EventLevel,
     watch_case: crate::watcher::Case,
     failed: &[&'a v1::Uncovered],
+    facts: &Facts,
     out: &mut Vec<Condition>,
 ) -> Option<&'a str> {
     match CollectorState::try_from(l.state) {
@@ -406,13 +393,11 @@ fn event_conditions<'a>(
         Ok(CollectorState::Running) => {}
         other => {
             let (reason_word, rec) = match other {
-                Ok(CollectorState::Refused) => (reason::COLLECTOR_REFUSED, recovery::GRANT_ACCESS),
+                Ok(CollectorState::Refused) => (reason::COLLECTOR_REFUSED, Step::GrantAccess),
                 // The core's own reading failed, which does not say the recorder stopped.
-                Ok(CollectorState::Failed) => (reason::EVALUATOR_FAILED, recovery::CHECK_NOW),
-                _ => (reason::COLLECTOR_NOT_RECORDING, recovery::TURN_ON_EVENTS),
+                Ok(CollectorState::Failed) => (reason::EVALUATOR_FAILED, Step::CheckNow),
+                _ => (reason::COLLECTOR_NOT_RECORDING, Step::TurnOnEvents),
             };
-            // A recorder installed again cannot write to a full volume either.
-            let rec = l.log_free_bytes.is_none().then(|| rec.to_string());
             let cause = failed
                 .iter()
                 .copied()
@@ -449,7 +434,7 @@ fn event_conditions<'a>(
                 reason: reason_word.to_string(),
                 course: Course::Standing as i32,
                 since_at: None,
-                recovery: rec,
+                recovery: recovery(Some(rec), facts),
                 words,
                 said_text,
                 not_covered_id,
@@ -470,14 +455,14 @@ fn event_conditions<'a>(
                 Course::Passing as i32
             },
             since_at: None,
-            recovery: (!standing).then(|| recovery::CHECK_NOW.to_string()),
+            recovery: recovery((!standing).then_some(Step::CheckNow), facts),
             words: losses.join("; "),
             said_text: None,
             not_covered_id: None,
         });
     }
 
-    if let Some(c) = evaluator_condition(l, watch_case) {
+    if let Some(c) = evaluator_condition(l, watch_case, facts) {
         out.push(c);
     }
     None
@@ -570,7 +555,11 @@ fn event_losses(l: &v1::EventLevel) -> Vec<String> {
 }
 
 /// The evaluator condition while the event level runs and the evaluator is not current.
-fn evaluator_condition(l: &v1::EventLevel, watch_case: crate::watcher::Case) -> Option<Condition> {
+fn evaluator_condition(
+    l: &v1::EventLevel,
+    watch_case: crate::watcher::Case,
+    facts: &Facts,
+) -> Option<Condition> {
     let state = l.evaluator_state?;
     let (reason_word, course, rec, words, said_text) = match EvaluatorState::try_from(state) {
         Ok(EvaluatorState::Current) => return None,
@@ -604,7 +593,7 @@ fn evaluator_condition(l: &v1::EventLevel, watch_case: crate::watcher::Case) -> 
                     } else {
                         Course::Standing
                     },
-                    (!passing).then_some(recovery::TURN_ON),
+                    (!passing).then_some(Step::TurnOn),
                     sentence(behind_reason(BehindReason::NoWatcher as i32)),
                     None,
                 )
@@ -612,14 +601,14 @@ fn evaluator_condition(l: &v1::EventLevel, watch_case: crate::watcher::Case) -> 
             Some(BehindReason::NotAdvancing) => (
                 reason::EVALUATOR_NOT_ADVANCING,
                 Course::Standing,
-                Some(recovery::TURN_ON),
+                Some(Step::TurnOn),
                 sentence(behind_reason(BehindReason::NotAdvancing as i32)),
                 None,
             ),
             _ => (
                 reason::EVALUATOR_UNKNOWN,
                 Course::Standing,
-                Some(recovery::TURN_ON),
+                Some(Step::TurnOn),
                 "The evaluator is behind for a reason this version cannot judge".to_string(),
                 None,
             ),
@@ -627,14 +616,14 @@ fn evaluator_condition(l: &v1::EventLevel, watch_case: crate::watcher::Case) -> 
         Ok(EvaluatorState::Failed) => (
             reason::EVALUATOR_FAILED,
             Course::Standing,
-            Some(recovery::CHECK_NOW),
+            Some(Step::CheckNow),
             "The event log could not be read".to_string(),
             non_empty(l.evaluator_reason_text.as_deref()),
         ),
         _ => (
             reason::EVALUATOR_UNKNOWN,
             Course::Standing,
-            Some(recovery::TURN_ON),
+            Some(Step::TurnOn),
             "The evaluator is in a state this version cannot judge".to_string(),
             None,
         ),
@@ -644,7 +633,7 @@ fn evaluator_condition(l: &v1::EventLevel, watch_case: crate::watcher::Case) -> 
         reason: reason_word.to_string(),
         course: course as i32,
         since_at: None,
-        recovery: rec.map(str::to_string),
+        recovery: recovery(rec, facts),
         words,
         said_text,
         not_covered_id: None,
@@ -834,11 +823,7 @@ pub(crate) mod tests {
                     died(&mut s);
                     s
                 },
-                vec![(
-                    reason::CHECK_DIED,
-                    Course::Passing,
-                    Some(recovery::CHECK_NOW),
-                )],
+                vec![(reason::CHECK_DIED, Course::Passing, Some("check_now"))],
             ),
             (
                 "check_died with live watcher (LiveFailed)",
@@ -853,16 +838,8 @@ pub(crate) mod tests {
                     s
                 },
                 vec![
-                    (
-                        reason::CHECK_DIED,
-                        Course::Passing,
-                        Some(recovery::CHECK_NOW),
-                    ),
-                    (
-                        reason::WATCHER_FAILED,
-                        Course::Passing,
-                        Some(recovery::CHECK_NOW),
-                    ),
+                    (reason::CHECK_DIED, Course::Passing, Some("check_now")),
+                    (reason::WATCHER_FAILED, Course::Passing, Some("check_now")),
                 ],
             ),
             (
@@ -879,16 +856,8 @@ pub(crate) mod tests {
                     s
                 },
                 vec![
-                    (
-                        reason::CHECK_DIED,
-                        Course::Passing,
-                        Some(recovery::CHECK_NOW),
-                    ),
-                    (
-                        reason::WATCHER_FAILED,
-                        Course::Standing,
-                        Some(recovery::TURN_ON),
-                    ),
+                    (reason::CHECK_DIED, Course::Passing, Some("check_now")),
+                    (reason::WATCHER_FAILED, Course::Standing, Some("turn_on")),
                 ],
             ),
             (
@@ -899,16 +868,8 @@ pub(crate) mod tests {
                     s
                 },
                 vec![
-                    (
-                        reason::CHECK_DIED,
-                        Course::Standing,
-                        Some(recovery::CHECK_NOW),
-                    ),
-                    (
-                        reason::WATCHER_OFF,
-                        Course::Standing,
-                        Some(recovery::TURN_ON),
-                    ),
+                    (reason::CHECK_DIED, Course::Standing, Some("check_now")),
+                    (reason::WATCHER_OFF, Course::Standing, Some("turn_on")),
                 ],
             ),
             (
@@ -920,11 +881,7 @@ pub(crate) mod tests {
                     s
                 },
                 vec![
-                    (
-                        reason::CHECK_DIED,
-                        Course::Passing,
-                        Some(recovery::CHECK_NOW),
-                    ),
+                    (reason::CHECK_DIED, Course::Passing, Some("check_now")),
                     (reason::WATCHER_STARTING, Course::Passing, None),
                 ],
             ),
@@ -937,11 +894,7 @@ pub(crate) mod tests {
                     s
                 },
                 vec![
-                    (
-                        reason::CHECK_DIED,
-                        Course::Passing,
-                        Some(recovery::CHECK_NOW),
-                    ),
+                    (reason::CHECK_DIED, Course::Passing, Some("check_now")),
                     (reason::WATCHER_RESTARTING, Course::Passing, None),
                 ],
             ),
@@ -957,7 +910,6 @@ pub(crate) mod tests {
                         crate::watcher::PLACES,
                         crate::watcher::EVENTS,
                         "added_later",
-                        crate::watcher::STORE,
                     ]
                     .into_iter()
                     .enumerate()
@@ -969,21 +921,9 @@ pub(crate) mod tests {
                     .collect();
                     s
                 },
-                std::iter::once((
-                    reason::WATCHER_FAILED,
-                    Course::Passing,
-                    Some(recovery::CHECK_NOW),
-                ))
-                .chain(
-                    [(
-                        reason::WATCHER_FAILED,
-                        Course::Standing,
-                        Some(recovery::TURN_ON),
-                    ); 6],
-                )
-                // A new watcher writes to the same store: no step ends it.
-                .chain([(reason::WATCHER_FAILED, Course::Standing, None)])
-                .collect(),
+                std::iter::once((reason::WATCHER_FAILED, Course::Passing, Some("check_now")))
+                    .chain([(reason::WATCHER_FAILED, Course::Standing, Some("turn_on")); 6])
+                    .collect(),
             ),
             (
                 reason::WATCHER_RESTARTING,
@@ -1007,11 +947,7 @@ pub(crate) mod tests {
             (
                 reason::WATCHER_OFF,
                 off(),
-                vec![(
-                    reason::WATCHER_OFF,
-                    Course::Standing,
-                    Some(recovery::TURN_ON),
-                )],
+                vec![(reason::WATCHER_OFF, Course::Standing, Some("turn_on"))],
             ),
             (
                 reason::TURNED_OFF,
@@ -1021,11 +957,7 @@ pub(crate) mod tests {
                     s.login_job_installed = Some(false);
                     s
                 },
-                vec![(
-                    reason::TURNED_OFF,
-                    Course::Standing,
-                    Some(recovery::TURN_ON),
-                )],
+                vec![(reason::TURNED_OFF, Course::Standing, Some("turn_on"))],
             ),
             (
                 reason::COLLECTOR_REFUSED,
@@ -1037,7 +969,7 @@ pub(crate) mod tests {
                 vec![(
                     reason::COLLECTOR_REFUSED,
                     Course::Standing,
-                    Some(recovery::GRANT_ACCESS),
+                    Some("grant_access"),
                 )],
             ),
             (
@@ -1050,7 +982,7 @@ pub(crate) mod tests {
                 vec![(
                     reason::COLLECTOR_NOT_RECORDING,
                     Course::Standing,
-                    Some(recovery::TURN_ON_EVENTS),
+                    Some("turn_on_events"),
                 )],
             ),
             (
@@ -1063,7 +995,7 @@ pub(crate) mod tests {
                 vec![(
                     reason::EVENTS_LOST_SINCE_CHECK,
                     Course::Passing,
-                    Some(recovery::CHECK_NOW),
+                    Some("check_now"),
                 )],
             ),
             (
@@ -1094,7 +1026,7 @@ pub(crate) mod tests {
                 vec![(
                     reason::EVALUATOR_NO_WATCHER,
                     Course::Standing,
-                    Some(recovery::TURN_ON),
+                    Some("turn_on"),
                 )],
             ),
             (
@@ -1103,7 +1035,7 @@ pub(crate) mod tests {
                 vec![(
                     reason::EVALUATOR_NOT_ADVANCING,
                     Course::Standing,
-                    Some(recovery::TURN_ON),
+                    Some("turn_on"),
                 )],
             ),
             (
@@ -1124,11 +1056,7 @@ pub(crate) mod tests {
             (
                 reason::EVALUATOR_UNKNOWN,
                 behind(99),
-                vec![(
-                    reason::EVALUATOR_UNKNOWN,
-                    Course::Standing,
-                    Some(recovery::TURN_ON),
-                )],
+                vec![(reason::EVALUATOR_UNKNOWN, Course::Standing, Some("turn_on"))],
             ),
             (
                 reason::EVALUATOR_FAILED,
@@ -1142,7 +1070,7 @@ pub(crate) mod tests {
                 vec![(
                     reason::EVALUATOR_FAILED,
                     Course::Standing,
-                    Some(recovery::CHECK_NOW),
+                    Some("check_now"),
                 )],
             ),
             (
@@ -1178,16 +1106,8 @@ pub(crate) mod tests {
                     s
                 },
                 vec![
-                    (
-                        reason::NOT_READ,
-                        Course::Standing,
-                        Some(recovery::FOLLOW_ADVICE),
-                    ),
-                    (
-                        reason::NOT_READ,
-                        Course::Standing,
-                        Some(recovery::CHECK_NOW),
-                    ),
+                    (reason::NOT_READ, Course::Standing, Some("follow_advice")),
+                    (reason::NOT_READ, Course::Standing, Some("check_now")),
                     (reason::NOT_READ, Course::Standing, None),
                 ],
             ),
@@ -1217,11 +1137,7 @@ pub(crate) mod tests {
                     s.coverage.as_mut().unwrap().failed = 1;
                     s
                 },
-                vec![(
-                    reason::READING_FAILED,
-                    Course::Standing,
-                    Some(recovery::CHECK_NOW),
-                )],
+                vec![(reason::READING_FAILED, Course::Standing, Some("check_now"))],
             ),
         ];
 
@@ -1343,12 +1259,6 @@ pub(crate) mod tests {
                     "missing course on {c:?}"
                 );
                 assert!(!c.words.is_empty(), "empty words on {c:?}");
-                if let Some(rec) = c.recovery.as_deref() {
-                    assert!(
-                        recovery::ALL.contains(&rec),
-                        "undocumented recovery {rec} on {c:?}"
-                    );
-                }
                 seen.insert(c.reason);
             }
         }
@@ -1368,10 +1278,7 @@ pub(crate) mod tests {
         assert_eq!(fresh.conditions.len(), 1);
         assert_eq!(fresh.conditions[0].reason, reason::CHECK_DIED);
         assert_eq!(fresh.conditions[0].course, Course::Passing as i32);
-        assert_eq!(
-            fresh.conditions[0].recovery.as_deref(),
-            Some(recovery::CHECK_NOW)
-        );
+        assert_eq!(fresh.conditions[0].recovery.as_deref(), Some("check_now"));
 
         let mut old = s.clone();
         mac(&mut old).fresh = false;
@@ -1772,7 +1679,7 @@ pub(crate) mod tests {
             assert_eq!(s.conditions[0].course, Course::Standing as i32, "{label}");
             assert_eq!(
                 s.conditions[0].recovery.as_deref(),
-                Some(recovery::TURN_ON),
+                Some("turn_on"),
                 "{label}"
             );
             assert_eq!(s.conditions[0].since_at, expected_since, "{label}");
@@ -1939,10 +1846,7 @@ pub(crate) mod tests {
         let passing = headed(base.clone());
         assert_eq!(passing.headline, Headline::CatchingUp as i32);
         assert_eq!(passing.conditions[0].course, Course::Passing as i32);
-        assert_eq!(
-            passing.conditions[0].recovery.as_deref(),
-            Some(recovery::CHECK_NOW)
-        );
+        assert_eq!(passing.conditions[0].recovery.as_deref(), Some("check_now"));
         // `last_day < since_check` also has no loss before the check and stays passing.
         let mut less = base.clone();
         less.event_level.as_mut().unwrap().lost = span(2, 0);

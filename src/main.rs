@@ -88,6 +88,7 @@ mod sigma;
 mod spelling;
 mod ssh_config;
 mod status;
+mod step;
 mod store;
 mod sweep;
 mod tailnet;
