@@ -572,11 +572,17 @@ pub(crate) fn evaluator(
 }
 
 /// Whether anyone reads the event log now, by what `evaluator` says: caught up, or behind and on its
-/// way, as while a check holds the store. Without a watcher, stalled, failed, or in a state this
-/// build does not know, nobody does, and no rule watches whatever is recorded.
-pub(crate) fn log_read(state: v1::EvaluatorState, behind: v1::BehindReason) -> bool {
+/// way, as while a check holds the store or through a long first pass. Without a watcher, before a
+/// watcher that starts has its evaluator (`lock`), stalled, failed, or in a state this build does
+/// not know, nobody does, and no rule watches whatever is recorded.
+pub(crate) fn log_read(
+    state: v1::EvaluatorState,
+    behind: v1::BehindReason,
+    lock: &crate::watcher::Lock,
+) -> bool {
     use v1::{BehindReason as Why, EvaluatorState as State};
     match state {
+        _ if lock.evaluator().is_none() => false,
         State::Current => true,
         State::Behind => matches!(behind, Why::CatchingUp | Why::StoreHeld),
         _ => false,

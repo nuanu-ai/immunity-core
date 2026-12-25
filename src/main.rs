@@ -1264,7 +1264,7 @@ fn rules_cmd(args: &RulesArgs) -> ExitCode {
                 Some(look) => {
                     let (state, behind, _) =
                         matches::evaluator(c, &home, &watcher, level.as_ref(), look, now)?;
-                    matches::log_read(state, behind)
+                    matches::log_read(state, behind, &watcher)
                 }
                 None => false,
             };

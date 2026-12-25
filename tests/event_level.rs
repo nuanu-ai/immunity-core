@@ -5661,8 +5661,23 @@ fn rules_judge_only_what_was_read_and_say_so_and_none_watches_while_the_level_is
     let h = "exec-20261004T00.jsonl";
     dir.append(h, &(exec(1) + &exec(3)));
     dir.run();
-    // Recorded and read by nobody: no watcher runs, so no rule watches, in both commands alike.
-    for now in [&dir.status()["rules"], &dir.contract(&["rules"])["now"]] {
+    // Recorded and read by nobody, no watcher or one that starts and has no evaluator yet: no rule
+    // watches, in both commands alike.
+    let starting = |d: &Dir| {
+        let beat = format!("1791000000\nheartbeat - {}\nready", d.root().display());
+        std::fs::write(d.store().with_file_name("watch.lock"), beat).unwrap();
+        [
+            d.status()["rules"].clone(),
+            d.contract(&["rules"])["now"].clone(),
+        ]
+    };
+    for now in [
+        dir.status()["rules"].clone(),
+        dir.contract(&["rules"])["now"].clone(),
+    ]
+    .iter()
+    .chain(&dir.watched(starting))
+    {
         assert_eq!(
             (
                 &now["watching"],

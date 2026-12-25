@@ -292,7 +292,7 @@ pub(crate) fn summary_with(
             [&run.id],
             |r| r.get(0),
         )?,
-        totals: totals(conn, &run.id, cache.groups, cache.latest)?,
+        totals: totals(conn, &run.id, cache.groups, cache.latest, cache.standing)?,
         servers: beyond::server_counts(
             conn,
             &machine,
@@ -696,7 +696,7 @@ impl State {
     /// Whether anyone reads the event log now (`matches::log_read`).
     pub(crate) fn log_read(&self) -> bool {
         (self.evaluator.as_ref())
-            .is_some_and(|(state, behind, _)| crate::matches::log_read(*state, *behind))
+            .is_some_and(|(state, why, _)| crate::matches::log_read(*state, *why, &self.watcher))
     }
 }
 
@@ -877,19 +877,17 @@ fn without_set_aside<'a>(
     if standing.is_empty() {
         return latest.into();
     }
-    let machine = |scope: &str| {
-        let on = scope.strip_prefix("container:").unwrap_or(scope);
-        on.split('/').next().unwrap_or(on).to_string()
-    };
     (latest.iter())
-        .filter(|r| {
-            r.reader != servers::READER || {
-                let of = machine(&r.scope);
-                !standing.iter().any(|s| s.covers(&of))
-            }
-        })
+        .filter(|r| !of_set_aside(r, standing))
         .cloned()
         .collect()
+}
+
+/// Whether the server check made this reading of a machine set aside, or of a container on it.
+fn of_set_aside(r: &Latest, standing: &[crate::owner::Standing]) -> bool {
+    let on = r.scope.strip_prefix("container:").unwrap_or(&r.scope);
+    let machine = on.split('/').next().unwrap_or(on);
+    r.reader == servers::READER && standing.iter().any(|s| s.covers(machine))
 }
 
 /// The open findings, in the order of everything that needs a look (`findings::order`), from
@@ -1742,7 +1740,7 @@ pub(crate) fn rules_now_of(
         },
     };
     // Whether a rule watches now is one predicate (`events::Watching`); the pages read it here.
-    let now = crate::events::Watching::of(level, log_read);
+    let now = crate::events::Watching::of(watching);
     // While the level runs and is read, a rule evaluated in full that does not watch is named, with why:
     // its events are not collected, or what it reads does not arrive because the collector
     // does not keep it, keeps it and never filled it, or no line that would carry it was read.

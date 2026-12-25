@@ -244,12 +244,12 @@ pub fn release(lock: std::fs::File) {
 
 /// A watcher that holds the store in `folder` and is ready, as its lock file says it, over the
 /// system root `root`: while the file returned stands, `immunity status` and `immunity rules` take
-/// the event log as read. Let go with `release`.
+/// the event log as read by its evaluator, 7. Let go with `release`.
 pub fn hold_as_watcher(folder: &Path, root: &Path) -> std::fs::File {
     let path = folder.join("watch.lock");
     let lock = std::fs::File::create(&path).unwrap();
     lock.lock().unwrap();
-    let text = format!("1791000000\nheartbeat - {}\nready", root.display());
+    let text = format!("1791000000\nheartbeat 7 {}\nready", root.display());
     std::fs::write(&path, text).unwrap();
     lock
 }

@@ -197,8 +197,8 @@ impl Level {
     }
 }
 
-/// Which events the level records now and the evaluator reads, and so which rules evaluated in full
-/// watch: those for program starts while it runs, those for file events while it runs and its collector
+/// Which events the level records now, and so which rules evaluated in full watch: those for
+/// program starts while it runs, those for file events while it runs and its collector
 /// records them, and of those only the ones that read nothing which does not arrive. The one
 /// predicate of a rule watching now: the status counts and names by it
 /// (`status::rules_now`), and the pages draw what the status names.
@@ -212,10 +212,9 @@ pub struct Watching {
 }
 
 impl Watching {
-    /// As the level's latest reading left it. Nothing watches while nothing reads the log
-    /// (`log_read`, `matches::log_read`), whatever is recorded into it.
-    pub fn of(level: Option<&Level>, log_read: bool) -> Watching {
-        let running = level.filter(|l| l.state == RUNNING && log_read);
+    /// As the level's latest reading left it: none of a level whose log nobody reads.
+    pub fn of(level: Option<&Level>) -> Watching {
+        let running = level.filter(|l| l.state == RUNNING);
         Watching {
             starts: running.is_some(),
             files: running.map_or(0, |l| l.files.collected_mask()),

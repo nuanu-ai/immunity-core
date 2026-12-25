@@ -1051,7 +1051,10 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
     let (found, scope) = Found::of(t.projects_found.as_ref());
     // Calm only when a project was compared and nothing at all could not be told.
     let compared = calm(&Grounds {
-        fresh: (t.feeds.iter()).filter(|f| f.matched).all(|f| f.current),
+        // A package whose feed is not current now cannot be told, so what is not current among
+        // the data the comparison rests on is counted there. A feed no package here is of, which
+        // is downloaded all the same, takes nothing from the answer.
+        fresh: t.unknown_packages == 0,
         whole: crate::text::Matched::of(t).all_compared(),
     });
     let (said, style) = if t.affected_records > 0 {
@@ -2784,17 +2787,21 @@ mod tests {
             calm.starts_with("✓ No known vulnerability affects your projects\n"),
             "{calm}"
         );
-        // Compared with a feed that is not current now: never the mark.
-        let stale = totals(v1::VulnerabilityTotals {
-            projects_compared: 3,
-            projects_found: projects_found_all(),
-            feeds: vec![v1::FeedFreshness {
-                matched: true,
+        // Every dependency is of npm, whose data is current: that PyPI's is not says nothing here.
+        // Nor does the mark stand once a package cannot be told, as one of a feed not current.
+        for (unknown_packages, calm) in [(0, true), (1, false)] {
+            let text = totals(v1::VulnerabilityTotals {
+                projects_compared: 3,
+                projects_found: projects_found_all(),
+                unknown_packages,
+                feeds: vec![
+                    feed_freshness("npm", true, Some(NOW - 60), None),
+                    feed_freshness("PyPI", true, None, Some("it has never been read")),
+                ],
                 ..Default::default()
-            }],
-            ..Default::default()
-        });
-        assert!(!stale.contains('✓'), "{stale}");
+            });
+            assert_eq!(text.contains('✓'), calm, "{text}");
+        }
         // From an older core, whether every project was found is not known: never the mark.
         let older = totals(v1::VulnerabilityTotals {
             projects_compared: 3,

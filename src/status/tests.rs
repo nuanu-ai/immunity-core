@@ -981,7 +981,7 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
     .unwrap();
     // A watcher reads the log.
     let _watcher = store::lock_watch(&dir).unwrap().unwrap();
-    let lock = format!("{now}\nheartbeat - {}\nready", root.display());
+    let lock = format!("{now}\nheartbeat 7 {}\nready", root.display());
     std::fs::write(dir.join(store::WATCH_LOCK), lock).unwrap();
     let st = state(&conn, &dir, &root, now).unwrap();
     let msg = message(Some(&conn), Some(&st), false, &store, now).unwrap();

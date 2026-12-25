@@ -897,11 +897,8 @@ mod tests {
                         all: true,
                         ..Default::default()
                     }),
-                    feeds: vec![v1::FeedFreshness {
-                        matched: true,
-                        current: fresh,
-                        ..Default::default()
-                    }],
+                    // A package of a feed that is not current cannot be told.
+                    unknown_packages: u64::from(!fresh),
                     ..Default::default()
                 }),
                 ..Default::default()
