@@ -2,7 +2,7 @@ title: "Bun Runtime Dropped and Executed via Node.js, step 1"
 id: "2d14b865-f5f6-5666-bd40-1179b1268bea"
 status: "test"
 description: "Step 1 of the sequence Bun Runtime Dropped and Executed via Node.js."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/initial_access_bun_runtime_dropped_and_executed_via_node.js.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/initial_access_bun_runtime_dropped_and_executed_via_node.js.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "file_event"}
 detection:
@@ -16,7 +16,7 @@ title: "Bun Runtime Dropped and Executed via Node.js, step 2"
 id: "c62f3177-c59f-5a5b-a281-73e5957ceb4a"
 status: "test"
 description: "Step 2 of the sequence Bun Runtime Dropped and Executed via Node.js."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/initial_access_bun_runtime_dropped_and_executed_via_node.js.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/initial_access_bun_runtime_dropped_and_executed_via_node.js.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -31,7 +31,7 @@ title: "Bun Runtime Dropped and Executed via Node.js"
 id: "8d439fa0-a386-4dc8-a5ce-daa669a80fc5"
 status: "test"
 description: "Detects creation of a Bun runtime binary (bun/bun.exe) by common download, archive, shell, or Node.js processes,\nfollowed within one minute by execution of Bun as a child or descendant of Node.js. Multiple npm supply chain campaigns\n(including Mini Shai-Hulud / Team PCP style attacks) use a Node install/preinstall script to fetch a standalone Bun\nbinary, then invoke Bun to run a heavily obfuscated second-stage payload and evade Node-focused monitoring."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/initial_access_bun_runtime_dropped_and_executed_via_node.js.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/initial_access_bun_runtime_dropped_and_executed_via_node.js.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.007", "attack.t1105", "attack.t1195.002"]
 correlation:

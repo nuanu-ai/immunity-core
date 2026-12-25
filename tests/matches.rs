@@ -1961,8 +1961,8 @@ fn no_collector_and_no_log_is_an_answer_that_says_so_and_names_the_rules_that_ju
         .iter()
         .filter(|u| u["reason"] == "not_collected")
         .collect();
-    // 26 rules over file events and 7 sequences with a step over them.
-    assert_eq!(not_collected.len(), 33, "{m:#}");
+    // 27 rules over file events and 7 sequences with a step over them.
+    assert_eq!(not_collected.len(), 34, "{m:#}");
     assert!(not_collected.iter().all(|u| {
         let d = u["detail_text"].as_str().unwrap_or("");
         d == "the event level is not installed" || d.ends_with(": the event level is not installed")
@@ -2383,7 +2383,7 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
                 "the lines the collector installed here writes do not carry it: it is an earlier collector, and installing the event level again adds it"
             ),
         ),
-        (33 + 135, 11, 16, 2, 1, 1, 2, 135),
+        (34 + 139, 12, 16, 2, 1, 1, 2, 139),
         "{not_collected:#?}"
     );
     // Installed as today, the rules for file events judge, and only the rules in part, the
@@ -2403,17 +2403,17 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
         [
             ("backslash_in_wildcard", 5),
             ("function", 1),
-            ("in_part", 10),
-            ("needs_events", 22 + 41),
+            ("in_part", 12),
+            ("needs_events", 20 + 41),
             ("needs_fields", 2 + 19),
             ("never_true", 4),
-            ("not_collected", 145),
-            ("not_eql", 33),
+            ("not_collected", 149),
+            ("not_eql", 39),
             ("parent_not_known", 1),
-            ("regex", 1 + 4),
+            ("regex", 2 + 4),
             ("sequence", 23 + 89),
-            ("spans_kinds", 1 + 1),
-            ("unsupported", 2 + 4),
+            ("spans_kinds", 2 + 1),
+            ("unsupported", 3 + 4),
         ]
         .into(),
     );
@@ -2942,7 +2942,7 @@ fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_i
             "name": "elastic:a0fbd7a9-1923-4e05-92df-b484168f17bc",
             "id_text": "a0fbd7a9-1923-4e05-92df-b484168f17bc",
             "title_text": "Sensitive File Access followed by Compression",
-            "level": "high",
+            "level": "medium",
             "reason": "sequence",
             "fields_text": [],
             "detail_text": "step 1 needs_events file: open; step 2 needs_events file: modification",

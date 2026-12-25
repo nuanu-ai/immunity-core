@@ -2,7 +2,7 @@ title: "Execution of Non-Executable File via Shell"
 id: "c0770406-7ede-4049-a7a1-999c15fb60bd"
 status: "test"
 description: "Detects the execution of an un-executable file, per file extension, via a shell interpreter. Sometimes threat actors\nwill masquerade their payloads as non-executable files in order to avoid suspicion and go unnoticed."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_execution_of_non_executable_file_via_shell.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_execution_of_non_executable_file_via_shell.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1036", "attack.t1059.004"]
 logsource: {"product": "macos", "category": "process_creation"}

@@ -2,7 +2,7 @@ title: "Osascript Execution via Piped AppleScript"
 id: "e955b5d2-2396-4af2-9540-680aa390c547"
 status: "test"
 description: "Detects when AppleScript is directly piped to the Osascript binary for execution. Threat actors utilize this method in\norder to avoid traditional Osascript detections and perform various tasks on the system."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_osascript_execution_via_piped_applescript.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_osascript_execution_via_piped_applescript.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.002"]
 logsource: {"product": "macos", "category": "process_creation"}

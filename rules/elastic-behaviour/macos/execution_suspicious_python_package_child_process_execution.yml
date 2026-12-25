@@ -2,7 +2,7 @@ title: "Suspicious Python Package Child Process Execution, step 1"
 id: "ccea07a6-28d3-5821-8692-b249f1da4abc"
 status: "test"
 description: "Step 1 of the sequence Suspicious Python Package Child Process Execution."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_python_package_child_process_execution.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_python_package_child_process_execution.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -17,7 +17,7 @@ title: "Suspicious Python Package Child Process Execution, step 2"
 id: "c8d09f63-3314-5ce9-8e37-ca778210482e"
 status: "test"
 description: "Step 2 of the sequence Suspicious Python Package Child Process Execution."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_python_package_child_process_execution.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_python_package_child_process_execution.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -38,7 +38,7 @@ title: "Suspicious Python Package Child Process Execution"
 id: "d8cbba0d-7275-4bcd-be22-79ee6fea2951"
 status: "test"
 description: "Detects the suspicious execution of a suspcious process by a Python package. This activity could indicate the existence\nof a malicious Python package installed on the system."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_python_package_child_process_execution.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_python_package_child_process_execution.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.004", "attack.t1059.006"]
 correlation:

@@ -2,7 +2,7 @@ title: "Manual Loading of a Suspicious Chromium Extension"
 id: "f1f3070e-045c-4e03-ae58-d11d43d2ee51"
 status: "test"
 description: "Detects the manual loading of a Chromium-based browser extension via command line arguments. This activity \nis suspicious and could indicate a threat actor loading a malicious extension to persist or collect browsing \nsecrets such as cookies and authentication tokens."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_manual_chromium_extension_loading.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/persistence_manual_chromium_extension_loading.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-01-30"

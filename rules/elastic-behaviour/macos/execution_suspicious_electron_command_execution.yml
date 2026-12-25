@@ -2,7 +2,7 @@ title: "Suspicious Electron Command Execution, step 1"
 id: "fc5b1bf8-429d-5f46-810c-4a9ff0b06fb5"
 status: "test"
 description: "Step 1 of the sequence Suspicious Electron Command Execution."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_electron_command_execution.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_electron_command_execution.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -15,7 +15,7 @@ title: "Suspicious Electron Command Execution, step 2"
 id: "f6514c6b-b012-5f9a-b4b5-80764d228db4"
 status: "test"
 description: "Step 2 of the sequence Suspicious Electron Command Execution."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_electron_command_execution.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_electron_command_execution.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -27,7 +27,7 @@ title: "Suspicious Electron Command Execution"
 id: "1f1b8910-e6b3-4d9d-9bf0-7a7728f5bce6"
 status: "test"
 description: "Detects the use of specific commandline arguments that can be used with certain Electron based applications to covertly\nexecute code for a variety of purposes."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_electron_command_execution.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_electron_command_execution.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.004"]
 correlation:

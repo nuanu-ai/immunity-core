@@ -2,7 +2,7 @@ title: "Potential Execution via VS Code Tasks, step 1"
 id: "968a8e55-57f5-502b-9b5a-554492d46266"
 status: "test"
 description: "Step 1 of the sequence Potential Execution via VS Code Tasks."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/initial_access_potential_execution_via_vs_code_tasks.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/initial_access_potential_execution_via_vs_code_tasks.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "file_event"}
 detection:
@@ -17,7 +17,7 @@ title: "Potential Execution via VS Code Tasks, step 2"
 id: "6201f25d-b9c7-5640-943b-9f880c789b23"
 status: "test"
 description: "Step 2 of the sequence Potential Execution via VS Code Tasks."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/initial_access_potential_execution_via_vs_code_tasks.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/initial_access_potential_execution_via_vs_code_tasks.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -30,7 +30,7 @@ title: "Potential Execution via VS Code Tasks"
 id: "ad058e28-8504-4bfe-9b91-22d24d903ede"
 status: "test"
 description: "Identifies creation or modification of a .vscode/tasks.json file followed by opening the current project in a short\ntime. Threat actors distribute malicious repositories that embed autorun task configurations to phish for credentials or\nexecute payloads when a developer opens the project in Visual Studio Code."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/initial_access_potential_execution_via_vs_code_tasks.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/initial_access_potential_execution_via_vs_code_tasks.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1195.001", "attack.t1566.002"]
 correlation:

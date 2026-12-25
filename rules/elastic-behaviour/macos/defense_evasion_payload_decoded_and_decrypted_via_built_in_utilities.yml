@@ -2,7 +2,7 @@ title: "Payload Decoded and Decrypted via Built-In Utilities"
 id: "5dce3865-838f-4773-9781-87226af1fc12"
 status: "test"
 description: "Identifies when a built-in utility is used to decode and decrypt a payload after a macOS disk image (DMG) is executed.\nMalware authors may attempt to evade detection and trick users into executing malicious code by encoding and encrypting\ntheir payload and placing it in a disk image file. This behavior is consistent with adware or malware families such as\nBundlore and Shlayer."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_payload_decoded_and_decrypted_via_built_in_utilities.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/defense_evasion_payload_decoded_and_decrypted_via_built_in_utilities.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1027", "attack.t1059.004", "attack.t1140", "attack.t1204.002"]
 logsource: {"product": "macos", "category": "process_creation"}

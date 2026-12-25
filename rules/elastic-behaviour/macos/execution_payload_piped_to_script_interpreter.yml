@@ -2,7 +2,7 @@ title: "Payload Piped to Script Interpreter, step 1"
 id: "e0cc8c41-bffd-5cd2-8d7a-363fc814aac7"
 status: "test"
 description: "Step 1 of the sequence Payload Piped to Script Interpreter."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_payload_piped_to_script_interpreter.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_payload_piped_to_script_interpreter.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -18,7 +18,7 @@ title: "Payload Piped to Script Interpreter, step 2"
 id: "c14ca2b0-aac1-55f3-80d6-7e37c4ce8eda"
 status: "test"
 description: "Step 2 of the sequence Payload Piped to Script Interpreter."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_payload_piped_to_script_interpreter.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_payload_piped_to_script_interpreter.toml"]
 license: "Elastic License v2"
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
@@ -33,7 +33,7 @@ title: "Payload Piped to Script Interpreter"
 id: "e413073c-4d6b-40d4-9ef1-b4de22d137d3"
 status: "test"
 description: "Detects when a script interpreter executes via a shell (sh, bash, zsh) or osascript with only a single argument, being\nthe process name and followed immediately by a network connection. This activity occurs when script code gets piped to\nthe interpreter via a shell and that code is intended to reach out to an external destination like a C2 server."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_payload_piped_to_script_interpreter.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_payload_piped_to_script_interpreter.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1059.006"]
 correlation:

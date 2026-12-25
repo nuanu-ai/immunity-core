@@ -2,7 +2,7 @@ title: "Potential SIP Bypass via the ShoveService"
 id: "7dea8cfc-92db-4081-9a5d-85ead8cedd5f"
 status: "test"
 description: "Identifies the use of the Shove service to modify a SIP protected resource. A malicious application may be able to\nmodify protected parts of the file system by spawning the shov process with the -X|x options (used to communicate with\nthe system XPC service and removed by Apple in recent versions)."
-references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/privilege_escalation_potential_sip_bypass_via_the_shoveservice.toml"]
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/privilege_escalation_potential_sip_bypass_via_the_shoveservice.toml"]
 license: "Elastic License v2"
 tags: ["attack.t1068"]
 logsource: {"product": "macos", "category": "process_creation"}

@@ -2,7 +2,7 @@ title: "Virtual Machine Fingerprinting via Grep"
 id: "c85eb82c-d2c8-485c-a36f-534f914b7663"
 status: "test"
 description: "An adversary may attempt to get detailed information about the operating system and hardware. This rule identifies\ncommon locations used to discover virtual machine hardware by a non-root user. This technique has been used by the Pupy\nRAT and other malware."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/discovery_virtual_machine_fingerprinting_grep.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/discovery_virtual_machine_fingerprinting_grep.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2021-09-29"

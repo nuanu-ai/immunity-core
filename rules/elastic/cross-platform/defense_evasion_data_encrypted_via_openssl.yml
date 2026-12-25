@@ -2,7 +2,7 @@ title: "Data Encrypted via OpenSSL Utility"
 id: "feba48f6-40ca-4d04-b41f-5dfa327de865"
 status: "test"
 description: "Identifies the execution of the OpenSSL utility to encrypt data. Adversaries may use OpenSSL to encrypt data to\ndisrupt the availability of their target's data and may attempt to hold the organization's data to ransom for the\npurposes of extortion."
-references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_data_encrypted_via_openssl.toml"]
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/defense_evasion_data_encrypted_via_openssl.toml"]
 author: "Elastic"
 license: "Elastic License v2"
 date: "2026-03-26"
