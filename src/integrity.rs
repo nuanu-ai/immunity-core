@@ -1222,44 +1222,45 @@ fn npm(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Kind
             // Its `package.json`, or a folder above it, may be a link: made real, so that the
             // open, which passes no link, reads what the listing above read, and not followed
             // into a guarded folder. While it is there and cannot be read, whether the version
-            // stayed is not known: the package is not recorded, and what was kept of it, its
-            // list too, waits for the reading that reads it again. Only an entry that is not
-            // there itself is absent, never a link that leads nowhere.
+            // stayed is not known: the package is recorded as there, with no digest, and what
+            // was kept of it, its list too, waits for the reading that reads it again. Only an
+            // entry that is not there itself is absent, never a link that leads nowhere.
             let unit = format!("{here}/package.json");
             let manifest = path.join("package.json");
             let version = match crate::guarded::real(&manifest, &[&homes[0], &homes[1]]) {
-                crate::guarded::Real::At(file) => package_version(&file),
+                crate::guarded::Real::At(file) => package_version(&file).map_err(Some),
                 crate::guarded::Real::Guarded(g) => {
-                    kind.look.not_into(Unit::whole(unit), g, roots.home);
-                    continue;
+                    kind.look.not_into(Unit::whole(&unit), g, roots.home);
+                    Err(None)
                 }
                 crate::guarded::Real::Failed(e) => match std::fs::symlink_metadata(&manifest) {
                     Err(e) if Absent::of(&e).is_some() => Ok(None),
-                    _ => Err((e.raw_os_error(), e.to_string())),
+                    _ => Err(Some((e.raw_os_error(), e.to_string()))),
                 },
-            };
-            let version = match version {
-                Ok(version) => version,
-                Err((errno, why)) => {
-                    kind.failed(unit, errno, why);
-                    continue;
-                }
             };
             let mut facts = vec![
                 ("part_of", machine.to_string()),
                 ("installed_at", here.clone()),
             ];
-            facts.extend(version.map(|v| ("has_version", v)));
-            let settled = settle(conn, &subject, before.as_ref(), list)?;
-            facts.push(("has_digest", settled.digest));
+            let (mut list_now, mut changes) = (None, None);
+            match version {
+                Ok(version) => {
+                    facts.extend(version.map(|v| ("has_version", v)));
+                    let settled = settle(conn, &subject, before.as_ref(), list)?;
+                    facts.push(("has_digest", settled.digest));
+                    (list_now, changes) = (settled.list, settled.changes);
+                }
+                Err(Some((errno, why))) => kind.failed(unit, errno, why),
+                Err(None) => {}
+            }
             kind.things.push(Thing {
                 subject,
                 shown: here,
                 folder: path,
                 facts,
                 how: String::new(),
-                list: settled.list,
-                changes: settled.changes,
+                list: list_now,
+                changes,
             });
         }
     }

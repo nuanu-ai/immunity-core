@@ -146,11 +146,14 @@ pub(super) fn read_integrity(
         let statements = k.statements(&raw_file, lines);
         let with_basis: Vec<(&str, &Statement)> =
             (statements.iter().map(|s| (integrity::BASIS, s))).collect();
-        // Each thing was read whole or is not in the reading, so one that is there is compared
-        // whole whatever else could not be read: a version or a digest it had before, kept
-        // beside the new one, would read as a change of version once it went. Of a thing not in
-        // a partial reading everything is kept.
-        let read: BTreeSet<&str> = k.things.iter().map(|t| t.subject.as_str()).collect();
+        // A thing with a digest was read whole, so it is compared whole whatever else could not
+        // be read: a version or a digest it had before, kept beside the new one, would read as a
+        // change of version once it went. Of a thing not in a partial reading, or there with no
+        // digest as one not read, everything is kept.
+        let read: BTreeSet<&str> = (k.things.iter())
+            .filter(|t| t.facts.iter().any(|(p, _)| *p == "has_digest"))
+            .map(|t| t.subject.as_str())
+            .collect();
         let applied = Applied {
             completeness,
             reason: reason.as_deref(),
