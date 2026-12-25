@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Changed
+
+- A finding of a published rule over program starts is about one program in one project, no longer about the whole Mac: the program macOS holds responsible for the start and the project it ran in, or the exact folder when that is in no project. `where_text` names both, and `project_text` the project. An answer of `expected` quiets that rule for that program there; the same rule matched by another program or elsewhere raises a finding of its own. When the program or the folder is not known, `expected` is refused with `thing_not_known`, and `seen` still closes the finding. Rules over files, connections and sequences of events stay about this Mac. Findings already in the store stay as they are, and an `expected` given to such a rule before covers no new match, so it is told again. Contract 1.85.2, comments alone.
+
 ### Fixed
 
 - The `shown_tag` of a finding no longer covers Immunity Core's own sentences for it (its titles, meaning, advice and the note about answers), so an update that only rewords them leaves a finding judged harmless as it was. A `harmless` verdict given with a tag of an earlier version stops counting once, with this update, until the finding is judged again. Contract 1.85.1, comments alone.

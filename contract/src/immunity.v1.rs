@@ -2783,7 +2783,9 @@ pub struct ListedFinding {
     /// System Settings, such as `Screen Sharing`; `about_text` holds its file, with its key for all
     /// but Remote Management. Since 1.81.0, for `watched.proxy`, the proxy in one line: its network
     /// service, its kind, and its server and port or its URL, the first and the last of them text
-    /// from the settings; `about_text` holds its file, its kind and a digest.
+    /// from the settings; `about_text` holds its file, its kind and a digest. Since 1.85.2, for a
+    /// published rule over a program start, the program and the project or folder it ran in, as
+    /// `PublishedRuleMatched` says.
     #[prost(string, tag = "4")]
     pub where_text: ::prost::alloc::string::String,
     /// When it was first found, and when last.
@@ -2853,8 +2855,10 @@ pub struct ListedFinding {
     pub change: ::core::option::Option<i32>,
     /// The project the finding belongs to, by its checkout's id, the deepest checkout the store
     /// knows or ever knew that holds the file or package: the same id `immunity project` takes and
-    /// `VulnerablePackage.project_text` gives. Absent when the finding is in no checkout, as for a
-    /// shell profile, a startup item or a program start. Whole. Since 1.49.0.
+    /// `VulnerablePackage.project_text` gives. Since 1.85.2, for a published rule over a program
+    /// start, the checkout that held the working folder. Absent when the finding is in no checkout,
+    /// as for a shell profile or a startup item, or when that folder is not known. Whole. Since
+    /// 1.49.0.
     #[prost(string, optional, tag = "18")]
     pub project_text: ::core::option::Option<::prost::alloc::string::String>,
     /// That the finding's project is no longer on this Mac (`NO_LONGER_FOUND_PROJECT_GONE`), when
@@ -3598,12 +3602,21 @@ pub struct ReleaseFix {
     #[prost(string, optional, tag = "2")]
     pub first_fixed_text: ::core::option::Option<::prost::alloc::string::String>,
 }
-/// A published rule's matches. One finding stands for a rule on this Mac: a match of a rule whose
-/// finding stands adds to it. Of a rule over items added to what starts by itself
-/// (`FileEvent.launch_item`) one stands for each item, by its path, and is about that file
-/// (`FindingRef.about_text`): an answer covers that item and no other. Since 1.78.0.
-/// Of the rule over accepted sign-ins over SSH (`SshSignIn`) one stands for each pair of account and
-/// source address, and an answer covers that pair and no other. Since 1.79.0.
+/// A published rule's matches. Of a rule over a program start one finding stands for each program in
+/// each place, since 1.85.2: a match adds to the finding that stands for its own, and an answer
+/// covers that program there and no other. The program is the one macOS holds responsible for the
+/// start (`ProgramStart.responsible_program_text`), by its path. The place is the deepest checkout
+/// on this Mac that held the start's working folder when the match was recorded, one already gone
+/// left out (`ListedFinding.project_text`), and the working folder itself when none did. A program or a
+/// folder not known is apart from every known one, and such a finding cannot be answered `expected`
+/// (refused with `thing_not_known`), since that would hide what nobody can tell; `seen` closes it.
+/// Of any other published rule, over a file event, a connection or a sequence, one stands for the
+/// rule on this Mac, as did every finding raised before 1.85.2: one of a rule over a program start
+/// stays as it is, no later match adds to it, and an answer to it covers none. Of a rule over items
+/// added to what starts by itself (`FileEvent.launch_item`) one stands for each item, by its path,
+/// and is about that file (`FindingRef.about_text`): an answer covers that item and no other. Since
+/// 1.78.0. Of the rule over accepted sign-ins over SSH (`SshSignIn`) one stands for each pair of
+/// account and source address, and an answer covers that pair and no other. Since 1.79.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]

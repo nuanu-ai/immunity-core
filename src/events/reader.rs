@@ -11,10 +11,8 @@ use super::evaluate::{Into, Placing, read_file, unwritten};
 use super::level::KindCollected;
 #[cfg(test)]
 use super::records::Judged;
-use super::records::{
-    Hits, Matched, Of, Write, insert_order, record, record_evidence, record_rules,
-};
-use super::{BATCH_BUDGET, EVIDENCE, FAILED, NOT_INSTALLED, PAUSED};
+use super::records::{AllTold, Matched, Write, finish, record};
+use super::{BATCH_BUDGET, FAILED, NOT_INSTALLED, PAUSED};
 #[cfg(test)]
 use crate::event_log::files::open_hook;
 use crate::event_log::files::{
@@ -26,7 +24,7 @@ pub(super) use crate::event_log::files::{OpenStep, with_open_hook};
 use crate::event_log::{CONNECTION_AT, FILE_KINDS};
 use crate::sigma::{Meta, Rules};
 use rusqlite::{Connection, Transaction, params};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -798,19 +796,22 @@ impl Reader {
         if matches!(self.found, Found::Read | Found::NotInstalled) {
             let (files, removed) =
                 put_files(tx, &self.base.files, &self.left.files, &self.batch.gone)?;
+            self.batch.matched.grouped(tx, machine)?;
             match &mut mode {
                 WriteMode::One { .. } => {
                     let b = &self.batch;
+                    // The gone mark is below every row this write records.
+                    if b.went {
+                        give_gone(tx)?;
+                    }
+                    let mut told = AllTold::new();
+                    record(tx, &at, &b.matched, &files, &mut told)?;
                     put_counts(
                         tx,
                         now,
                         (&b.tally, &b.file_tally, b.shadowed, &b.lacked, &b.parents),
                     )?;
-                    // The gone mark is below every row this write records.
-                    if b.went {
-                        give_gone(tx)?;
-                    }
-                    out.opened = record(tx, &at, &b.matched, &files)?;
+                    out.opened = finish(tx, &at, &told)?;
                     out.starts = b.tally.starts;
                     // Matches only, leaving out rows a rule could not judge.
                     out.matches = b.matched.matches;
@@ -821,9 +822,7 @@ impl Reader {
                     if self.batch.went {
                         d.removed_seq = d.removed_seq.max(give_gone(tx)?);
                     }
-                    let items =
-                        insert_order(tx, &self.batch.matched, &files, None, &mut d.seq_numbers)?;
-                    d.items.extend(items);
+                    record(tx, &at, &self.batch.matched, &files, &mut d.told)?;
                     d.take(&self.left, std::mem::take(&mut self.batch));
                 }
             }
@@ -837,22 +836,7 @@ impl Reader {
                 now,
                 (&d.tally, &d.file_tally, d.shadowed, &d.lacked, &d.parents),
             )?;
-            let (opened, went) = record_rules(tx, &at, &d.rules)?;
-            for ((rule, _), finding) in went.iter().filter(|((_, item), _)| item.is_none()) {
-                tx.execute(
-                    "UPDATE rule_line SET finding = ?1
-                     WHERE seq > ?2 AND rule = ?3 AND not_judged IS NULL",
-                    params![finding, d.start_seq, rule],
-                )?;
-            }
-            for (seq, of) in &d.items {
-                tx.execute(
-                    "UPDATE rule_line SET finding = ?1 WHERE seq = ?2",
-                    params![went.get(of), seq],
-                )?;
-            }
-            record_evidence(tx, &at, &d.rules, &went, &d.seq_numbers)?;
-            out.opened = opened;
+            out.opened = finish(tx, &at, &d.told)?;
             out.starts = d.tally.starts;
             out.matches = d.matches;
         }
@@ -1017,11 +1001,10 @@ fn add_file_tally(dst: &mut FileTally, src: &FileTally) {
 
 /// Running summary of batches drained inside one full check (`read_with_budget`), kept small
 /// regardless of log length: running counts, `event_level` running columns from the last flushed
-/// piece, per-rule match counts with at most the first and latest `EVIDENCE` occurrences of
-/// raising rules, and the `rule_line.seq` numbers of those kept sequence occurrences.
+/// piece, and for each rule and thing its count and the finding it went to. No match and no event
+/// is held past its piece.
 #[derive(Default)]
 struct Drain {
-    start_seq: i64,
     tally: Tally,
     file_tally: FileTally,
     lacked: Lacked,
@@ -1031,27 +1014,12 @@ struct Drain {
     last_run: Option<u64>,
     version: Option<u64>,
     counted: Option<String>,
-    rules: BTreeMap<Of, Hits>,
-    /// The `rule_line.seq` of each match about an item, which `rule_line` does not name: rare
-    /// events, one short row each.
-    items: Vec<(i64, Of)>,
-    seq_numbers: BTreeMap<(String, u64, &'static str), i64>,
+    told: AllTold,
     matches: usize,
     removed_seq: i64,
 }
 
 impl Drain {
-    fn start(tx: &Transaction) -> rusqlite::Result<Drain> {
-        let start_seq: i64 =
-            tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM rule_line", [], |row| {
-                row.get(0)
-            })?;
-        Ok(Drain {
-            start_seq,
-            ..Drain::default()
-        })
-    }
-
     fn take(&mut self, left: &Left, b: Batch) {
         add_tally(&mut self.tally, &b.tally);
         add_file_tally(&mut self.file_tally, &b.file_tally);
@@ -1067,36 +1035,6 @@ impl Drain {
         self.version = b.version.or(self.version);
         self.counted.clone_from(&left.counted);
         self.matches += b.matched.matches;
-        for (of, hits) in b.matched.rules {
-            let entry = self.rules.entry(of).or_insert(Hits {
-                meta: hits.meta,
-                count: 0,
-                first: None,
-                latest: VecDeque::new(),
-            });
-            entry.count += hits.count;
-            if hits.meta.raises() {
-                if let Some(first) = hits.first {
-                    entry.first.get_or_insert(first);
-                }
-                for o in hits.latest {
-                    if entry.latest.len() == EVIDENCE {
-                        entry.latest.pop_front();
-                    }
-                    entry.latest.push_back(o);
-                }
-            }
-        }
-        let mut keep = BTreeSet::new();
-        for hits in self.rules.values().filter(|h| h.meta.raises()) {
-            for o in hits.first.iter().chain(&hits.latest) {
-                if !o.steps.is_empty() {
-                    keep.insert((o.at.file.as_str(), o.at.offset, hits.meta.name.as_str()));
-                }
-            }
-        }
-        self.seq_numbers
-            .retain(|(f, off, r), _| keep.contains(&(f.as_str(), *off, *r)));
     }
 }
 
@@ -1163,7 +1101,7 @@ fn read_whole(
         if r.more() {
             let d = match &mut drain {
                 Some(d) => d,
-                None => drain.insert(Drain::start(tx)?),
+                None => drain.insert(Drain::default()),
             };
             r.write_as(tx, run_id, machine, now, WriteMode::Piece(d))?
                 .ok_or_else(frontier_moved)?;
