@@ -396,6 +396,8 @@ fn the_reading_of_the_system_sees_this_process_its_child_with_code_and_its_conne
         .find(|p| p.pid == child.id() as i32)
         .unwrap();
     assert_eq!(kid.parent, me);
+    // Given code, and its file is where it was: who signed it can be asked.
+    assert!(!kid.gone);
     // A controlling terminal is the one `/dev/tty` opens, and the child shares this one's.
     let terminal = std::fs::File::open("/dev/tty").is_ok();
     assert_eq!((this.terminal, kid.terminal), (terminal, terminal));

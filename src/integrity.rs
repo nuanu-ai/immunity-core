@@ -39,7 +39,7 @@
 //! that takes the signature alone.
 
 use crate::codesign;
-use crate::look::{Absent, Look, NOT_HERE, Said};
+use crate::look::{Look, NOT_HERE, Said};
 use crate::store::{Event, Gap, Reading, Statement};
 use crate::unit::Unit;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -1233,8 +1233,9 @@ fn npm(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Kind
                     kind.look.not_into(Unit::whole(&unit), g, roots.home);
                     Err(None)
                 }
-                crate::guarded::Real::Failed(e) => match std::fs::symlink_metadata(&manifest) {
-                    Err(e) if Absent::of(&e).is_some() => Ok(None),
+                // The listing above names every entry of the package but its folders.
+                crate::guarded::Real::Failed(e) => match List::of(&list) {
+                    Some(l) if !l.files.contains_key(&b"/package.json"[..]) => Ok(None),
                     _ => Err(Some((e.raw_os_error(), e.to_string()))),
                 },
             };
