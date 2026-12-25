@@ -402,6 +402,9 @@ pub(crate) fn known_of_with_refs(
         crate::unit::place_of(at).is_some_and(|(m, path)| m == machine && same_place(path, rel))
     };
     let theirs = |at: &str| {
+        // A program in a place is where that place is.
+        let place = crate::events::group(at).and_then(|(place, _)| place);
+        let at = place.unwrap_or(at);
         subjects.contains_key(at)
             || own_ids.iter().any(|own| named_in(at, own))
             || q.folder
