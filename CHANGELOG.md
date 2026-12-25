@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+## 0.5.2 (2026-12-26)
+
+`main` at `857ee0a`. Contract 1.86.1, store format 15.
+
 ### Changed
 
 - `rules.watching` and `rules.judged` in `immunity status`, and the same under `now` in `immunity rules`, are more careful: while the recorder runs and nothing reads its log (no watcher runs, one that starts has no evaluator yet, the evaluator stalled or its reading failed), `watching` is `false`, the counts of watching rules are 0 and `judged` is `none`, with `judged_note` saying so. They said `true` and `all`. While the evaluator catches up or waits for a check they stay as they were. The pages follow. Contract 1.86.1: no field is added, the comments say it.
