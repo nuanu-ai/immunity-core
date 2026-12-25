@@ -2064,7 +2064,36 @@ pub fn give_back(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("VACUUM")
 }
 
-/// What follows a full run's commit, still under the run lock: the fold, and where a quarter of
+/// How many past answers one transaction of `let_go_past_answers` takes out.
+const PAST_AT_ONCE: i64 = 10_000;
+
+/// Takes out the past answers that are not "affects me", which earlier builds kept and nothing
+/// reads (`vulnerabilities::ended` reads the others), in transactions of `PAST_AT_ONCE` rows as
+/// `fold` does. One cut short is gone on with by the next run. A store with none left is only
+/// read.
+pub fn let_go_past_answers(conn: &Connection) -> rusqlite::Result<()> {
+    let mut after = i64::MIN;
+    loop {
+        let upto: Option<i64> = conn.query_row(
+            "SELECT MAX(rowid) FROM (SELECT rowid FROM vulnerability_answer_past
+                 WHERE rowid > ?1 AND answer <> 'affected' ORDER BY rowid LIMIT ?2)",
+            [after, PAST_AT_ONCE],
+            |r| r.get(0),
+        )?;
+        let Some(upto) = upto else {
+            return Ok(());
+        };
+        conn.execute(
+            "DELETE FROM vulnerability_answer_past
+             WHERE rowid > ?1 AND rowid <= ?2 AND answer <> 'affected'",
+            [after, upto],
+        )?;
+        after = upto;
+    }
+}
+
+/// What follows a full run's commit, still under the run lock: the fold, the past answers nothing
+/// reads let go, and where a quarter of
 /// the file or more is free pages, the space given back. It is housekeeping and never changes
 /// what the run did, so it returns nothing: a fold or a vacuum that fails is left as it is. The
 /// next run folds what is left, and gives back the space still free, whichever run freed it.
@@ -2074,6 +2103,7 @@ pub fn give_back(conn: &Connection) -> rusqlite::Result<()> {
 /// reader that holds an older state keeps it from going all the way, and the next run's goes on.
 pub fn tidy(conn: &Connection) {
     let _ = fold(conn);
+    let _ = let_go_past_answers(conn);
     if free_pages(conn).is_ok_and(|(free, pages)| worth_giving_back(free, pages)) {
         let _ = give_back(conn);
     }
@@ -3554,6 +3584,38 @@ pub(crate) mod tests {
         assert_eq!(count(&held), rows);
         tidy(&k.conn);
         assert_eq!((k.rows(), count(&held)), (rows - 3, rows));
+    }
+
+    #[test]
+    fn a_run_lets_go_of_the_past_answers_nothing_reads_and_keeps_every_one_that_affected() {
+        // More than one transaction takes, with an answer that affected at each end and between.
+        let k = Kept::new("past-answers");
+        let n = PAST_AT_ONCE * 2 + 5;
+        k.conn
+            .execute(
+                "WITH RECURSIVE n (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO vulnerability_answer_past
+                 SELECT 'checkout:machine:mac/dev/shop', 'npm', 'quill', 'osv-npm', 'A-' || i, '',
+                        CASE WHEN i % (?1 / 2) = 0 THEN 'affected'
+                             WHEN i % 2 THEN 'unknown' ELSE 'not_affected' END,
+                        '', '', '[]', '[]', NULL, NULL, 'r1', 1, 'r1', 1, 'r2', 2
+                 FROM n",
+                [n - 1],
+            )
+            .unwrap();
+        let left = || -> Vec<String> {
+            k.conn
+                .prepare("SELECT advisory FROM vulnerability_answer_past ORDER BY rowid")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(left().len() as i64, n);
+        tidy(&k.conn);
+        let half = (n - 1) / 2;
+        assert_eq!(left(), [0, half, half * 2].map(|i| format!("A-{i}")));
     }
 
     #[test]
