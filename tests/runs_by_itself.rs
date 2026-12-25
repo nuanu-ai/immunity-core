@@ -9283,6 +9283,34 @@ fn a_program_that_is_also_a_hook_is_judged_by_the_hooks_alone_and_raises_nothing
 }
 
 #[test]
+fn a_hook_a_startup_item_also_runs_is_told_once_when_its_project_is_reached_and_it_reads() {
+    // A launch agent names a hook no check reached and nobody could read. Later an agent's
+    // session leads to its project and the hook reads: the hooks read it, the reading of what
+    // startup items run leaves it to them, and it is told as read for the first time.
+    let e = Estate::new("target-hook-reached");
+    let shop = std::fs::canonicalize(&e.0).unwrap().join("work/shop");
+    let hook = shop.join(".git/hooks/pre-commit");
+    put(&shop.join(".git/HEAD"), "ref: refs/heads/main\n");
+    put(&hook, "#!/bin/sh\nexit 0\n");
+    let named = hook.to_str().unwrap();
+    link(named, &e.system().join(&named[1..]));
+    launch_item(&e.agent("hook"), &[named]);
+    {
+        let _closed = common::Mode::with_restore(hook.clone(), 0o000, 0o755);
+        e.run();
+    }
+    assert!(e.rules().is_empty(), "{:?}", e.findings(false));
+    session(&e, "shop", &shop);
+    let sessions = e.0.join("sessions");
+    e.run_with(&e.home(), &sessions);
+    let told = [format!("checkout:machine:mac/{} (1)", shop.display())];
+    assert_eq!(e.rules(), [FIRST_READ], "{:?}", e.findings(false));
+    assert_eq!(e.told(), told);
+    e.run_with(&e.home(), &sessions);
+    assert_eq!(e.told(), told);
+}
+
+#[test]
 fn what_was_known_of_a_programs_code_before_a_reading_that_failed_is_asked_again() {
     use std::os::unix::fs::PermissionsExt;
     let e = Estate::new("target-failed-between");

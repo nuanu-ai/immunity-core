@@ -440,12 +440,8 @@ fn normalized_vulns(mac: &StandMac) -> Vec<String> {
 #[test]
 #[ignore]
 fn event_storm() {
-    let (rounds, round_secs, events_every, catchup_limit): (usize, u64, u64, Duration) =
-        if is_small() {
-            (3, 2, 1, Duration::from_secs(30))
-        } else {
-            (8, 10, 2, Duration::from_secs(180))
-        };
+    let (rounds, round_secs, events_every): (usize, u64, u64) =
+        if is_small() { (3, 2, 1) } else { (8, 10, 2) };
     let case_t0 = Instant::now();
 
     let mac = StandMac::new("stand-storm");
@@ -637,7 +633,7 @@ fn event_storm() {
 
     // Stop writing and time the catch-up until `event_file.offset >= byte_offset`.
     let catchup_t0 = Instant::now();
-    let caught_up = wait_for_log_offset(&mac.store(), byte_offset, catchup_limit);
+    let caught_up = read_to(&mac.store(), byte_offset);
     let catchup_ms = catchup_t0.elapsed().as_millis() as u64;
 
     // Give the match poller a final sweep to pick up the last committed rows.
@@ -746,7 +742,7 @@ fn event_storm() {
         "all_status_ok": all_status_ok,
         "note": format!(
             "cap={cap_label} catchup={catchup_ms}ms({}) status_all={}",
-            if caught_up { "done" } else { "timeout" },
+            if caught_up { "done" } else { "stalled" },
             if all_status_ok { "ok" } else { "ERR" }
         ),
     }));
@@ -757,7 +753,8 @@ fn event_storm() {
     );
     assert!(
         caught_up,
-        "the reader did not reach the end of the log within {catchup_limit:?} of the last line"
+        "the reader stopped at byte {} of {byte_offset}: nothing more read in {STALLED:?}",
+        frontier(&mac.store())
     );
     assert!(!written.is_empty(), "no match was written");
     assert_eq!(
@@ -768,36 +765,56 @@ fn event_storm() {
     );
 }
 
-/// Where in the log the lines on the record of matches begin.
+/// Where in the log the lines that `matching_exec_line`'s rule matched begin, a row it could not
+/// judge left out.
 fn recorded_offsets(store: &Path) -> HashSet<u64> {
     let conn = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let mut stmt = conn.prepare("SELECT offset FROM rule_line").unwrap();
-    stmt.query_map([], |r| r.get::<_, i64>(0))
-        .unwrap()
-        .map(|o| o.unwrap() as u64)
-        .collect()
+    let mut stmt = conn
+        .prepare("SELECT offset FROM rule_line WHERE rule = ?1 AND not_judged IS NULL")
+        .unwrap();
+    stmt.query_map(["sigma:95361ce5-c891-4b0a-87ca-e24607884a96"], |r| {
+        r.get::<_, i64>(0)
+    })
+    .unwrap()
+    .map(|o| o.unwrap() as u64)
+    .collect()
 }
 
-fn wait_for_log_offset(store: &Path, target_bytes: u64, limit: Duration) -> bool {
-    let deadline = Instant::now() + limit;
-    let Ok(conn) = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
-        return false;
+/// How long the reader may read nothing more of a log with lines left before it is taken as
+/// stopped. A reader that goes on is never given up, however slow the Mac.
+const STALLED: Duration = Duration::from_secs(60);
+
+/// How many bytes of the log's files the store says are read; 0 while it cannot be asked.
+fn frontier(store: &Path) -> u64 {
+    let read = || {
+        let conn = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(Duration::from_millis(50))?;
+        conn.query_row(
+            "SELECT COALESCE(SUM(offset), 0) FROM event_file WHERE gone = 0",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
     };
-    let _ = conn.busy_timeout(Duration::from_millis(50));
-    while Instant::now() < deadline {
-        let sum: i64 = conn
-            .query_row(
-                "SELECT COALESCE(SUM(offset), 0) FROM event_file WHERE gone = 0",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if sum as u64 >= target_bytes {
+    read().map_or(0, |n| n as u64)
+}
+
+/// Waits until `target_bytes` of the log are read, and says whether they were: `false` once the
+/// reader stood still for `STALLED`.
+fn read_to(store: &Path, target_bytes: u64) -> bool {
+    let (mut most, mut moved) = (0, Instant::now());
+    loop {
+        let now = frontier(store);
+        if now >= target_bytes {
             return true;
+        }
+        if now > most {
+            (most, moved) = (now, Instant::now());
+        }
+        if moved.elapsed() > STALLED {
+            return false;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    false
 }
 
 // ---------------------------------------------------------------------------
@@ -829,6 +846,14 @@ fn log_left_unread() {
     let mut last_store_sizes = (0u64, 0u64);
     // The runs during which a status failed; what each said is with the run's figures.
     let mut status_failed: Vec<String> = Vec::new();
+    // The checks that ended before the log's end: which, the bytes read and the bytes there.
+    let mut not_read: Vec<(String, u64, u64)> = Vec::new();
+    let mut read_whole = |which: String, store: &Path, there: u64| {
+        let read = frontier(store);
+        if read != there {
+            not_read.push((which, read, there));
+        }
+    };
     let mut total_usage = Usage::default();
 
     for size_mib in sizes_mib {
@@ -860,6 +885,11 @@ fn log_left_unread() {
         if !run_status_ok {
             status_failed.push(format!("run over {size_mib} MiB"));
         }
+        read_whole(
+            format!("run over {size_mib} MiB"),
+            &store_run,
+            written_bytes,
+        );
 
         let (run_db_bytes, run_wal_bytes) = store_sizes(&store_run);
         let (run_st_med, run_st_max) = median_and_worst(&run_status_times);
@@ -906,8 +936,7 @@ fn log_left_unread() {
             StandWatcher::start(mac.watch_cmd(&store_watch, &mac.sys(), events_every, false));
         let w_sampler = Sampler::start(watcher.pid());
         let ready = watcher.wait_lock_ready(&store_watch_dir, timeout);
-        let at_end =
-            ready && wait_for_log_offset(&store_watch, written_bytes, Duration::from_secs(30));
+        let at_end = ready && read_to(&store_watch, written_bytes);
         let watch_usage = w_sampler.finish();
         watch_status_stop.store(true, Ordering::Relaxed);
         let (watch_status_ok, watch_status_times, watch_status_said) =
@@ -915,7 +944,8 @@ fn log_left_unread() {
         let _ = watcher.stop(Duration::from_secs(15));
         assert!(
             at_end,
-            "watcher did not finish reading {size_mib} MiB backlog in {timeout:?}"
+            "watcher stopped at byte {} of {written_bytes} of a {size_mib} MiB backlog",
+            frontier(&store_watch)
         );
         if !watch_status_ok {
             status_failed.push(format!("watcher over {size_mib} MiB"));
@@ -989,6 +1019,8 @@ fn log_left_unread() {
         if !st_ok {
             status_failed.push("the check of a concluded store".to_string());
         }
+        let there = written_bytes + init_line.len() as u64;
+        read_whole("a concluded store".to_string(), &mac.store(), there);
         let (db_bytes, wal_bytes) = store_sizes(&mac.store());
         let (st_med, st_max) = median_and_worst(&st_times);
         total_usage.accumulate(usage);
@@ -1057,6 +1089,7 @@ fn log_left_unread() {
         if !st_ok {
             status_failed.push("the check of long parents".to_string());
         }
+        read_whole("long parents".to_string(), &mac.store(), written_bytes);
         let conn = Connection::open_with_flags(mac.store(), OpenFlags::SQLITE_OPEN_READ_ONLY)
             .expect("open long-parent store");
         let with_parent_args: i64 = conn
@@ -1147,6 +1180,10 @@ fn log_left_unread() {
     assert!(
         status_failed.is_empty(),
         "a status failed during: {status_failed:?}"
+    );
+    assert!(
+        not_read.is_empty(),
+        "checks that ended before the log's end: {not_read:?}"
     );
 }
 

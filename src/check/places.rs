@@ -610,8 +610,11 @@ fn read_watched(
                         continue;
                     }
                     // Of an entry whose content could not be read only that it is there is
-                    // known: it is told by the reading that reads it, below.
-                    let unread = read.get(unit).is_some_and(|e| {
+                    // known: it is told by the reading that reads it, below. By this reading's own
+                    // entry: `read` holds one entry of a file two kinds know, and that of the
+                    // programs startup items run says of another kind's file that it read nothing.
+                    let own = p.look.entries.iter().find(|e| &e.unit == unit);
+                    let unread = own.is_some_and(|e| {
                         watched::content_coverage(&e.content, e.link.is_some()).0 == "none"
                     });
                     if !unread {

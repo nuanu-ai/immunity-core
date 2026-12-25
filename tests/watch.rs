@@ -1198,8 +1198,8 @@ fn a_step_with_log_left_and_no_program_starts_says_nothing_of_a_state_it_did_not
 }
 
 /// A watcher on `mac` whose conclusions about the event level, and samples, are an hour apart,
-/// so that only its evaluator's wakes read the log within `WAIT`; past its first sample and
-/// conclusion.
+/// so that only its evaluator's wakes, and its look each second, read the log within `WAIT`;
+/// past its first sample and conclusion.
 fn reading_by_looks(mac: &Mac) -> Watcher {
     let hourly = ["--events-every", "3600", "--sample-every", "3600"];
     mac.watch_with(&hourly).settled(mac)
@@ -1312,9 +1312,10 @@ fn a_log_file_that_cannot_be_read_does_not_hide_a_match_the_look_found_before_it
 }
 
 #[test]
-fn a_log_file_that_appears_is_read_as_soon_as_a_log_file_that_grew() {
-    // The collector starts a new file at the hour and at its size: a line in it wakes the
-    // evaluator through the folder as a line in the file it writes does through the file.
+fn a_line_in_a_log_file_that_appears_is_read_without_waiting_for_the_reading_period() {
+    // The collector starts a new file at the hour and at its size. The evaluator finds it by the
+    // folder's wake or by its look each second: that the folder wakes it is held by the
+    // evaluator's own tests.
     let mac = Mac::new("events-look-turn");
     mac.event_level();
     mac.run();
