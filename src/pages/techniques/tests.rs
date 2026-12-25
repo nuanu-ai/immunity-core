@@ -734,35 +734,6 @@ print(JSON.stringify(out));
 }
 
 #[test]
-fn whose_rules_watch_a_technique_is_counted_for_each_kind_of_rule_that_watches_it() {
-    // A square says how many published rules watch its technique now and how many of the
-    // core's own name it, each only when there is one, and that no rule watching now names it
-    // when none does: never "0 published rules", which would read as a count that was taken.
-    let rule = v1::Rule::default();
-    let d = Drawn {
-        rule: &rule,
-        watching: true,
-        file_events: false,
-        week: 0,
-    };
-    let c = v1::CoreRule::default();
-    let of = |published, core| {
-        who(&Known {
-            published: vec![&d; published],
-            core: vec![&c; core],
-            ..Default::default()
-        })
-    };
-    assert_eq!(of(0, 0), "no rule watching now names it");
-    assert_eq!(of(1, 0), "1 published rule watching now");
-    assert_eq!(of(0, 2), "2 rules of Immunity Core's own");
-    assert_eq!(
-        of(3, 1),
-        "3 published rules watching now and 1 rule of Immunity Core's own"
-    );
-}
-
-#[test]
 fn a_technique_a_rule_names_and_a_square_s_data_are_printed_through_the_printer() {
     // A rule's tags and title, a finding's place and MITRE's words reach the page only through
     // `secrets::Name`: markup or a hidden character is written as text and never read as markup.

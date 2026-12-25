@@ -4723,6 +4723,29 @@ fn an_unknown_schema_version_fails_the_reading_and_nothing_is_taken_as_read() {
 }
 
 #[test]
+fn a_reading_that_failed_while_the_recorder_records_asks_nobody_to_turn_it_on_again() {
+    // The files say the recorder runs, while the core's latest reading of them failed.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("failed-reading");
+    dir.install();
+    dir.append("exec-20261004T00.jsonl", &exec(1));
+    dir.run();
+    let mode = |m| std::fs::set_permissions(dir.log(), std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    dir.run();
+    mode(0o700);
+    let r = dir.status();
+    assert_eq!(r["event_level"]["state"], "failed", "{r:#}");
+    let conditions = r["conditions"].as_array().unwrap();
+    let given = |reason: &str| conditions.iter().find(|c| c["reason"] == reason);
+    assert!(given("collector_not_recording").is_none(), "{r:#}");
+    assert!(conditions.iter().all(|c| c["recovery"] != "turn_on_events"));
+    let told = given("evaluator_failed").expect("the failed reading is told");
+    assert_eq!(told["course"], "standing");
+    assert_eq!(told["recovery"], "check_now");
+}
+
+#[test]
 fn a_refusal_is_served_with_what_eslogger_said_as_data_and_a_quiet_level_as_silent_and_this_mac_is_watched_in_part()
  {
     // A collector that ran and then was refused, failed or fell silent sees nothing: this Mac

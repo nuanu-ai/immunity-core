@@ -19,6 +19,8 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 - The `shown_tag` of a finding no longer covers Immunity Core's own sentences for it (its titles, meaning, advice and the note about answers), so an update that only rewords them leaves a finding judged harmless as it was. A `harmless` verdict given with a tag of an earlier version stops counting once, with this update, until the finding is judged again. Contract 1.85.1, comments alone.
 - A project deleted from the disk that only an agent's sessions had led to is let go at the next full check also when some session files could not be read: its findings say the project is no longer on this Mac. Before, one unreadable session file kept it as if it were still there. A project whose folder was replaced by a link that leads nowhere now stays known, as it already did for one found by the walk of the home folder.
+- A failed reading of the event log no longer says the recorder is not recording. `immunity status` gave the condition `collector_not_recording` with `turn_on_events`, which asks to install the recorder again; it now gives `evaluator_failed` with `check_now`. The watcher lifts the failure at the first reading that succeeds, where it could stand for ten seconds more. A recorder that stopped, writes nothing or is refused by macOS is told as before, also when the reading before the look had failed.
+- After the Mac slept for more than three minutes, `immunity status` could say for up to a minute after the wake that Immunity Core is off, with the step to turn it on, while the watcher ran. The watcher writes its heartbeat within a second of the wake, as it did before 0.5.0.
 
 ## 0.5.1 (2026-12-25)
 

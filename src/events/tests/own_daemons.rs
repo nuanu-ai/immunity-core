@@ -869,6 +869,31 @@ fn a_look_that_found_the_collector_refused_serves_refused_over_a_stored_running(
 }
 
 #[test]
+fn a_look_that_found_the_collector_refused_serves_refused_though_the_latest_reading_failed() {
+    // The latest reading of the log failed; since, eslogger printed that it is not permitted.
+    // The recorder's own fault is told, with its way out, and not hidden by the reading.
+    let mut mac = Mac::running("own-daemons-look-refused-over-failed");
+    drop(mac.watcher.take());
+    mac.conn
+        .execute(
+            "UPDATE event_level SET state = ?1, reason = 'the log could not be read'",
+            [crate::events::FAILED],
+        )
+        .unwrap();
+    let said = mac.root.join(LOG).join(ESLOGGER_SAID);
+    std::fs::write(&said, format!("{}\n", crate::events::NOT_PERMITTED)).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(&said)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let level = mac.status().event_level.unwrap();
+    assert_eq!(level.state, CollectorState::Refused as i32);
+}
+
+#[test]
 fn a_look_that_finds_the_collector_running_leaves_the_level_as_old_as_its_reading() {
     // A look can take a claim away and never gives one: a minute after the latest reading the
     // collector's files still say it records, and the level served is still that reading's,

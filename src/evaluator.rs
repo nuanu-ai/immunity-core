@@ -15,9 +15,9 @@
 //! written at once, and under matches that keep coming, writes are grouped by `GROUP` (50 ms). A
 //! start a rule could not judge does not trigger that write: it goes with the next write and at
 //! the latest about once a second (`IDLE`), with how far the log was read when nothing matched,
-//! and nothing is written while nothing is read. Every `--events-every` the write also
-//! concludes: the level's state, what the collector said, whether file events are collected, and
-//! the coverage. When asked to stop while it still holds what it read, it makes one last write,
+//! and nothing is written while nothing is read. Every `--events-every`, and at the first reading
+//! after one that failed, the write also concludes: the level's state, what the collector said,
+//! whether file events are collected, and the coverage. When asked to stop while it still holds what it read, it makes one last write,
 //! tried once under the run lock, so what it read is not dropped if the log is removed before the
 //! next reading. It is the write the loop owed, with the stamp of the turn that read. It says
 //! nothing of the level's state (it is not made while the store holds no conclusion of the level,
@@ -364,6 +364,8 @@ fn run(
     let mut last_match: Option<Instant> = None;
     let mut last_conclusion: Option<Instant> = None;
     let (mut starts, mut state) = (0, None);
+    // Whether the level's state in the store is still that of a reading that failed.
+    let mut failed = false;
     // The time and the run of the loop's last turn: what a write of that turn is stamped with,
     // the last write at a stop too.
     let mut stamp = crate::covered::stamped_run(events::RUN_PREFIX);
@@ -383,8 +385,10 @@ fn run(
             continue;
         }
         // A pass concludes once it reached the end of the log: one that stopped at its budget
-        // writes what it read and reads on, and concludes when it is through.
-        let conclude = due && !reader.more();
+        // writes what it read and reads on, and concludes when it is through. The first that reads
+        // the log after one that failed concludes at once, so the failure stands no longer.
+        let again = failed && !reader.failed();
+        let conclude = (due || again) && !reader.more();
         let matched = reader.matched() > 0 && last_match.is_none_or(|t| t.elapsed() >= group);
         let idle = reader.owed() && (last_write.elapsed() >= IDLE || reader.more());
         if (matched || idle || conclude) && !reader.holds_back() {
@@ -436,6 +440,7 @@ fn run(
                 }
             }
             starts += out.starts;
+            failed = out.failed.is_some();
             if conclude {
                 last_conclusion = Some(last_write);
                 let changed = state != Some(out.state);

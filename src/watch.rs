@@ -935,11 +935,11 @@ fn until_touch(last: SystemTime, now: SystemTime) -> Duration {
     (now.duration_since(last)).map_or(Duration::ZERO, |since| ALIVE.saturating_sub(since))
 }
 
-/// Whether the watcher stalled: no mark for `limit` (`progress::turn`). It wakes at the stall
-/// it would see and when a touch of the lock file is due, and touches the file for a mark newer
-/// than the latest touch, so the file is touched about once a minute while marks come, from the
+/// Whether the watcher stalled: no mark for `limit` (`progress::turn`). It touches the lock file
+/// for a mark newer than the latest touch, about once a minute while marks come, from the
 /// watcher's steps and from its statements alike. The status judges the file's time on the
-/// calendar, so a touch is due by it too (`until_touch`). A touch that failed is said in `untouched`. `false` when the watcher is gone.
+/// calendar, so a touch is due by it too (`until_touch`), and it looks every `PARENT`: its wait
+/// counts awake time, and after the Mac slept a touch is due at once. A touch that failed is said in `untouched`. `false` when the watcher is gone.
 fn watch_stalls(
     gone: mpsc::Receiver<()>,
     limit: Duration,
@@ -968,7 +968,7 @@ fn watch_stalls(
                 sleep
             }
         };
-        if gone.recv_timeout(sleep) == Err(RecvTimeoutError::Disconnected) {
+        if gone.recv_timeout(sleep.min(PARENT)) == Err(RecvTimeoutError::Disconnected) {
             return false;
         }
     }
