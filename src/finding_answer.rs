@@ -1777,7 +1777,7 @@ mod tests {
             Some("f0000000001")
         );
         // Unknown id in valid shape or bad shape refuses the whole answer with the same refusal as
-        // `one`, with or without `--whole`.
+        // `one`, with or without `--full`.
         for bad in ["f0000000999", "not-an-id"] {
             let err_one = super::one(&conn, bad, &[], false, now)
                 .unwrap()

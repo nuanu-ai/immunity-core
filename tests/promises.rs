@@ -10828,7 +10828,7 @@ fn what_the_network_settings_say_is_only_in_fields_of_text_and_a_secret_in_them_
     }
     let store = w.store();
     let mut answers = vec![
-        findings_json(&store, &["--whole"]),
+        findings_json(&store, &["--full"]),
         status_json_at(&store, &w.sys),
         contract_json(&store, "machine", &["mac"]),
     ];

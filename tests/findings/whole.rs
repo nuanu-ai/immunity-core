@@ -1,4 +1,4 @@
-//! Promises of `immunity findings --whole` and `--id`.
+//! Promises of `immunity findings --full` and `--id`.
 
 use super::*;
 use std::io::Write;
@@ -42,7 +42,7 @@ fn seen_id(list: &v1::Findings) -> String {
 #[test]
 fn every_finding_in_findings_whole_equals_immunity_finding_field_for_field() {
     let e = estate_with_several_findings("whole-eq");
-    let out = e.immunity(&["findings", "--whole", "--proto"]);
+    let out = e.immunity(&["findings", "--full", "--proto"]);
     assert!(out.status.success());
     let list = v1::Findings::decode(out.stdout.as_slice()).unwrap();
     assert!(list.whole.len() >= 3, "{}", list.whole.len());
@@ -62,7 +62,7 @@ fn every_finding_in_findings_whole_equals_immunity_finding_field_for_field() {
 #[test]
 fn findings_whole_matches_the_list_in_order_and_without_whole_the_answer_is_unchanged() {
     let e = estate_with_several_findings("whole-order");
-    let with_out = e.immunity(&["findings", "--whole", "--proto"]);
+    let with_out = e.immunity(&["findings", "--full", "--proto"]);
     let plain_out = e.immunity(&["findings", "--proto"]);
     assert!(with_out.status.success() && plain_out.status.success());
     let with = v1::Findings::decode(with_out.stdout.as_slice()).unwrap();
@@ -80,23 +80,23 @@ fn findings_whole_matches_the_list_in_order_and_without_whole_the_answer_is_unch
     assert_eq!(whole_ids, listed_ids);
     assert!(plain.whole.is_empty());
     assert_eq!(plain.findings, with.findings);
-    // Without `--whole` or `--id`, `whole` is empty and nothing else changes.
+    // Without `--full` or `--id`, `whole` is empty and nothing else changes.
     let expected_plain = v1::Findings {
         answered_at: plain.answered_at,
         whole: Vec::new(),
         ..with.clone()
     };
     assert_eq!(plain_out.stdout, expected_plain.encode_to_vec());
-    // Text form with `--whole`: the list as today, then each finding as `immunity finding` prints it.
+    // Text form with `--full`: the list as today, then each finding as `immunity finding` prints it.
     let list_text = String::from_utf8(e.immunity(&["findings"]).stdout).unwrap();
-    let whole_text = String::from_utf8(e.immunity(&["findings", "--whole"]).stdout).unwrap();
+    let whole_text = String::from_utf8(e.immunity(&["findings", "--full"]).stdout).unwrap();
     assert!(whole_text.starts_with(&list_text), "{whole_text}");
     let open_id = id_of(&e, "autorun.folder-open");
     let closed_id = seen_id(&with);
     assert!(whole_text.contains(&e.text(&open_id)), "{whole_text}");
     assert!(!whole_text.contains(&closed_id), "{whole_text}");
     let all_whole_text =
-        String::from_utf8(e.immunity(&["findings", "--all", "--whole"]).stdout).unwrap();
+        String::from_utf8(e.immunity(&["findings", "--all", "--full"]).stdout).unwrap();
     assert!(
         all_whole_text.contains(&e.text(&closed_id)),
         "{all_whole_text}"
@@ -118,7 +118,7 @@ fn naming_ids_never_changes_the_findings_list() {
     let open_id = id_of(&e, "autorun.folder-open");
     for args in [
         vec!["findings", "--id", &closed_id, "--proto"],
-        vec!["findings", "--whole", "--id", &closed_id, "--proto"],
+        vec!["findings", "--full", "--id", &closed_id, "--proto"],
         vec!["findings", "--id", &open_id, "--proto"],
         vec![
             "findings",
@@ -148,7 +148,7 @@ fn naming_a_seen_finding_keeps_open_findings_in_the_headline_and_prints_it_whole
     let open_whole_text = e.text(&open_id);
     for args in [
         vec!["findings", "--id", &closed_id],
-        vec!["findings", "--whole", "--id", &closed_id],
+        vec!["findings", "--full", "--id", &closed_id],
     ] {
         let out = e.immunity(&args);
         assert!(out.status.success(), "{args:?}");
@@ -234,12 +234,12 @@ fn whole_with_ids_holds_only_the_named_findings_in_list_order_equal_to_finding()
         "findings", "--id", rev_first, "--id", rev_second, "--id", rev_first, "--proto",
     ]);
     let with_whole_out = e.immunity(&[
-        "findings", "--whole", "--id", rev_first, "--id", rev_second, "--id", rev_first, "--proto",
+        "findings", "--full", "--id", rev_first, "--id", rev_second, "--id", rev_first, "--proto",
     ]);
     assert!(by_id_out.status.success() && with_whole_out.status.success());
     let mut by_id = v1::Findings::decode(by_id_out.stdout.as_slice()).unwrap();
     let mut with_whole = v1::Findings::decode(with_whole_out.stdout.as_slice()).unwrap();
-    // `--id` without `--whole` means the same as with it.
+    // `--id` without `--full` means the same as with it.
     by_id.answered_at = 0;
     with_whole.answered_at = 0;
     for w in &mut by_id.whole {
@@ -290,7 +290,7 @@ fn an_unknown_id_refuses_findings_with_only_the_failure_message() {
         assert_eq!(one_json.status.code(), Some(2), "{bad}");
         let vo: Value = serde_json::from_slice(&one_json.stdout).unwrap();
 
-        for extra in [&[][..], &["--whole"][..]] {
+        for extra in [&[][..], &["--full"][..]] {
             let mut proto_args = vec!["findings"];
             proto_args.extend_from_slice(extra);
             proto_args.extend(["--id", &known_id, "--id", bad, "--proto"]);
@@ -363,13 +363,13 @@ fn reading_findings_whole_and_one_finding_leaves_the_store_unchanged() {
     assert!(e.immunity(&["finding", &id, "--proto"]).status.success());
     assert_eq!(snapshot(), before, "immunity finding wrote to the store");
     assert!(
-        e.immunity(&["findings", "--whole", "--proto"])
+        e.immunity(&["findings", "--full", "--proto"])
             .status
             .success()
     );
     assert_eq!(
         snapshot(),
         before,
-        "immunity findings --whole wrote to the store"
+        "immunity findings --full wrote to the store"
     );
 }
