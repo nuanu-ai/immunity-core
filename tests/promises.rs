@@ -2255,8 +2255,7 @@ Host * !late
 Host never-*
     Include never.d/*
 Host sealed
-    HostName 192.0.2.100
-    Include closed locked.d/*
+    Include sealed[0-9] locked.d/*
     Include %d/extra ${EXTRA}/config ~nobody/config
 Match exec \"test -e /nonexistent\"
     HostName 192.0.2.60
@@ -2286,7 +2285,9 @@ fn an_alias_is_known_by_the_host_name_ssh_would_use_and_what_is_not_resolved_mak
         ".ssh/home.d/box",
         "Host home-box\n    HostName 192.0.2.90\n",
     );
-    let _file = lock_mode(put(&h.home, ".ssh/closed", "Host hidden-1\n"));
+    // One pattern matches a file that is read and one that cannot be.
+    put(&h.home, ".ssh/sealed1", "HostName 192.0.2.100\n");
+    let _file = lock_mode(put(&h.home, ".ssh/sealed2", "Host hidden-1\n"));
     put(&h.home, ".ssh/locked.d/box", "Host hidden-2\n");
     let _folder = lock_mode(h.home.join(".ssh/locked.d"));
     put(
@@ -2345,11 +2346,11 @@ fn an_alias_is_known_by_the_host_name_ssh_would_use_and_what_is_not_resolved_mak
         ),
         // Files that could not be read failed, which is worse than what has no reader.
         [
-            "partial|failed|could not read closed, locked.d; config:21 Include %d/extra was not read: \
-             % tokens and ${} variables are not expanded; config:21 Include ${EXTRA}/config was \
-             not read: % tokens and ${} variables are not expanded; config:21 Include \
-             ~nobody/config was not read: only ~/ is expanded; the Match at config:22 was not \
-             applied; it may decide the HostName or User of late; the Match at config:27 was \
+            "partial|failed|could not read sealed2, locked.d; config:20 Include %d/extra was not read: \
+             % tokens and ${} variables are not expanded; config:20 Include ${EXTRA}/config was \
+             not read: % tokens and ${} variables are not expanded; config:20 Include \
+             ~nobody/config was not read: only ~/ is expanded; the Match at config:21 was not \
+             applied; it may decide the HostName or User of late; the Match at config:26 was \
              not applied; it may decide the HostName or User of maybe-box"
         ]
     );
