@@ -1018,9 +1018,9 @@ mod tests {
         std::fs::write(dir.join("table"), bytes).unwrap();
         let table = read();
         assert_eq!((table.present, table.entries.len()), (1, 1));
-        std::fs::write(&program, "#!/bin/sh\nexec /bin/cat \"${0%/*}/table\" >&2\n").unwrap();
+        crate::common::script(&program, "exec /bin/cat \"${0%/*}/table\" >&2");
         assert_eq!(read().cause(), Some(Cause::Failed));
-        std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 1\n").unwrap();
+        crate::common::script(&program, "exec /bin/sleep 1");
         let slow = crontab(&program, Duration::from_millis(20));
         assert_eq!(slow.cause(), Some(Cause::Failed));
         assert_eq!(slow.not_read().count(), 0);

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The absolute path of a captured answer, so a stand-in can run in any folder.
 pub fn answer(name: &str) -> PathBuf {
@@ -87,11 +87,27 @@ pub fn check_asking(program: &str, dir: &Path) -> std::process::Command {
 
 /// A private stand-in for a unit test that cannot set the process-wide environment.
 pub fn crontab_with_table(dir: &Path, bytes: &[u8]) -> PathBuf {
-    let program = dir.join("stand-in");
     std::fs::write(dir.join("table"), bytes).unwrap();
-    std::fs::write(&program, "#!/bin/sh\nexec /bin/cat \"${0%/*}/table\"\n").unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    program
+    script(&dir.join("stand-in"), "exec /bin/cat \"${0%/*}/table\"")
+}
+
+/// When a test gives up on something that has to happen. It is no measure of speed: it only ends
+/// a test that would never pass. On a busy Mac FSEvents has delivered a change over a minute
+/// late, and the watcher then finds it at its look, once a minute.
+pub const GIVE_UP: Duration = Duration::from_secs(300);
+
+/// An executable shell script at `path` with this body, for a stand-in for a tool.
+///
+/// macOS checks a new executable file at its first run: 0.6 s on a Mac at rest, 6 s with a hundred
+/// of them at once, and a test with a limit on the tool takes that for the tool's own time. So
+/// the first run is here, under no limit, and does nothing.
+pub fn script(path: &Path, body: &str) -> PathBuf {
+    let text = format!("#!/bin/sh\n[ \"$1\" = --first-run ] && exit\n{body}\n");
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let first = std::process::Command::new(path).arg("--first-run").status();
+    assert!(first.unwrap().success());
+    path.to_path_buf()
 }
 
 /// A new folder `immunity-<tag>-<pid>-<nanos>` under the temporary folder, removed when dropped.

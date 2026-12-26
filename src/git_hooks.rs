@@ -665,13 +665,11 @@ mod tests {
         let at = dir.join(name);
         let starts = at.with_extension("starts");
         let script = format!(
-            "#!/bin/sh\necho >> '{}'\n{first}\nexec '{}' \"$@\"\n",
+            "echo >> '{}'\n{first}\nexec '{}' \"$@\"",
             starts.display(),
             git.display()
         );
-        std::fs::write(&at, script).unwrap();
-        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
-        at
+        crate::common::script(&at, &script)
     }
 
     /// How many times the stand-in at `git` started.
@@ -1002,12 +1000,7 @@ mod tests {
         std::fs::create_dir_all(checkout.join(".git")).unwrap();
         std::fs::create_dir_all(&system).unwrap();
 
-        let make_tool = |name: &str, body: &str| {
-            let p = dir.join(name);
-            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            p
-        };
+        let make_tool = |name: &str, body: &str| crate::common::script(&dir.join(name), body);
 
         // xcode-select times out -> Err(why) -> even with zero config files, folder() is Unknown.
         let hung_xs = make_tool("xs-hung", "exec /bin/sleep 5");
