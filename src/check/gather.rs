@@ -230,10 +230,11 @@ pub(super) fn held_agent_checkout(rel: &str, home: &Path, homes: &[&Path]) -> He
     match there {
         Ok(true) => HeldAgentCheckout::Present(path),
         // No part of the path leads into a guarded folder, so its own place may be looked at.
-        Ok(false) if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) => {
-            HeldAgentCheckout::Moved
-        }
-        Ok(false) => HeldAgentCheckout::Absent,
+        // The look above went through this very path, so an error here is the entry gone since.
+        Ok(false) => match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_symlink() => HeldAgentCheckout::Moved,
+            _ => HeldAgentCheckout::Absent,
+        },
         Err(e) => HeldAgentCheckout::Unknown(e),
     }
 }

@@ -449,3 +449,28 @@ fn a_package_that_gives_no_version_or_has_no_package_json_is_read_in_full() {
         assert!(e.live(&subject, "has_version").is_empty());
     }
 }
+
+#[test]
+fn a_package_in_a_scope_is_read_and_a_file_or_a_hidden_folder_beside_it_is_no_package() {
+    // A scope holds packages as folders. What npm leaves beside them, a file or a folder whose
+    // name starts with a dot, is not software: it is neither recorded nor a failed look.
+    let e = Estate::new("scope");
+    let scope = e.system().join("opt/homebrew/lib/node_modules/@example");
+    package(&scope.join("lib"), "1.0.0");
+    package(&scope.join(".staging"), "1.0.0");
+    put(&scope.join("notes"), "kept by hand\n");
+    e.run();
+    let subjects: Vec<String> = e
+        .db()
+        .prepare(
+            "SELECT DISTINCT subject FROM assertion WHERE layer = 'live'
+               AND subject LIKE 'component:machine:mac/npm/%' ORDER BY subject",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(subjects, ["component:machine:mac/npm/@example/lib"]);
+    assert_eq!(latest_npm(&e), ("full".into(), vec![]));
+}

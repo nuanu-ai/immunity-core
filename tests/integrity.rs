@@ -654,6 +654,39 @@ fn a_bundle_or_folder_that_cannot_be_read_retracts_nothing() {
 }
 
 #[test]
+fn an_entry_that_could_not_be_looked_at_retracts_nothing_and_its_reading_is_not_full() {
+    // Each folder's names can be listed and none of its entries looked at.
+    let e = Estate::new("names-only");
+    let apps = e.system().join("Applications");
+    let modules = e.package().parent().unwrap().to_path_buf();
+    let cellar = e.keg().ancestors().nth(2).unwrap().to_path_buf();
+    bundle(&e.app(), "1.0");
+    bundle(&apps.join("Suite/Inner.app"), "1.0");
+    put(&e.keg().join("lib/x.rb"), "x\n");
+    package(&e.package(), "1.0.0");
+    package(&modules.join("@scope/part"), "1.0.0");
+    e.run();
+    let held = "SELECT COUNT(*) FROM assertion WHERE layer = 'live' AND reader = 'integrity'";
+    let held = || -> i64 { e.db().query_row(held, [], |r| r.get(0)).unwrap() };
+    let before = held();
+    for (kind, folder) in [
+        (0, apps.clone()),
+        (0, apps.join("Suite")),
+        (1, cellar.clone()),
+        (1, cellar.join("tool")),
+        (2, modules.clone()),
+        (2, modules.join("@scope")),
+    ] {
+        let lock = common::Mode::set(&folder, 0o444);
+        e.run();
+        drop(lock);
+        assert_eq!(held(), before, "{}", folder.display());
+        let completeness = &e.status()["readings"][kind]["completeness"];
+        assert_eq!(completeness, "partial", "{}", folder.display());
+    }
+}
+
+#[test]
 fn a_mac_without_any_of_these_places_is_read_in_full_and_is_not_a_failure() {
     // A place that is not there is not applicable: nothing to read, and no failure.
     let e = Estate::new("empty");

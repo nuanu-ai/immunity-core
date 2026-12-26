@@ -4788,6 +4788,79 @@ fn a_checkout_whose_folder_is_gone_is_removed_once() {
 }
 
 #[test]
+fn a_deleted_checkout_is_let_go_and_one_still_there_is_read_while_no_sessions_could_be_read() {
+    // The disk alone says whether a checkout is gone, whatever was read of the sessions.
+    let a = Agents::new("agent-gone-unread");
+    let [app, kept, shut] = ["app", "kept", "box/shut"].map(|rel| checkout(&a.outside, rel));
+    put(&app, "Cargo.lock", CARGO_LOCK);
+    let named = a.home.join("Documents/notes");
+    session(&a.sessions, "s1", &[&app, &kept, &shut, &named]);
+    a.run();
+    let guarded = "SELECT c.completeness, c.cause, u.path FROM coverage c
+         JOIN coverage_unread u ON u.coverage = c.id
+         WHERE c.id = (SELECT MAX(id) FROM coverage WHERE reader = 'agent-folders'
+                       AND kind = 'folders macOS asks permission for')";
+    let not_entered = ["none|not_given|Documents"];
+    assert_eq!(rows(&a.store(), guarded), not_entered);
+
+    std::fs::remove_dir_all(&app).unwrap();
+    put(&kept, "Cargo.lock", CARGO_LOCK);
+    let locks = [
+        lock_mode(a.sessions.clone()),
+        lock_mode(a.outside.join("box")),
+    ];
+    a.run();
+    drop(locks);
+
+    let live = rows(&a.store(), LIVE);
+    let holds = |id: &str| live.iter().any(|r| r.contains(id));
+    assert!(!holds(&a.outside_id("kept").replace("/kept", "/app")));
+    assert!(holds(&a.outside_id("box/shut")));
+    let kept = a.outside_id("kept");
+    assert!(holds(&format!("{kept}|has_lockfile|")), "{live:?}");
+    let latest = |what: &str| {
+        let sql = format!(
+            "SELECT {what} FROM coverage WHERE reader = 'agent-folders'
+               AND kind = 'checkouts in agent working folders' ORDER BY id DESC LIMIT 1"
+        );
+        rows(&a.store(), &sql)
+    };
+    assert_eq!(latest("completeness, cause"), ["none|failed"]);
+    // The sessions may still name a folder in the one not entered before.
+    assert_eq!(rows(&a.store(), guarded), not_entered);
+}
+
+#[test]
+fn sessions_kept_in_a_folder_macos_protects_name_it_once_and_a_deleted_checkout_is_let_go() {
+    let a = Agents::new("agent-gone-guarded");
+    let app = checkout(&a.outside, "app");
+    let id = a.outside_id("app");
+    session(&a.sessions, "s1", &[&app]);
+    a.run();
+    std::fs::remove_dir_all(&a.sessions).unwrap();
+    std::fs::remove_dir_all(&app).unwrap();
+    std::fs::create_dir_all(a.home.join("Documents/kept")).unwrap();
+    std::os::unix::fs::symlink(a.home.join("Documents/kept"), &a.sessions).unwrap();
+    a.run();
+    assert!(!rows(&a.store(), LIVE).iter().any(|r| r.contains(&id)));
+    let latest = |kind: &str| {
+        let sql = format!(
+            "SELECT c.completeness, c.cause, COUNT(u.path) FROM coverage c
+             LEFT JOIN coverage_unread u ON u.coverage = c.id
+             WHERE c.id = (SELECT MAX(id) FROM coverage
+                           WHERE reader = 'agent-folders' AND kind = '{kind}')"
+        );
+        rows(&a.store(), &sql)
+    };
+    for kind in [
+        "checkouts in agent working folders",
+        "folders macOS asks permission for",
+    ] {
+        assert_eq!(latest(kind), ["none|not_given|1"], "{kind}");
+    }
+}
+
+#[test]
 fn a_missing_session_folder_is_not_applicable_not_a_failure() {
     // Without Claude Code or Codex CLI there is nothing to read; that must not look like a gap.
     let dir = Dir::new("agent-absent");
@@ -4947,6 +5020,22 @@ fn a_checkout_with_a_link_that_leads_nowhere_in_its_place_is_kept() {
     a.run();
 
     assert!(rows(&a.store(), LIVE).iter().any(|r| r.starts_with(&id)));
+}
+
+#[test]
+fn a_folder_that_stays_and_is_no_checkout_any_more_is_removed() {
+    // The folder is looked at and holds no repository: that is known, where a link is not.
+    let a = Agents::new("agent-no-repository");
+    let app = checkout(&a.outside, "app");
+    session(&a.sessions, "s1", &[&app]);
+    a.run();
+    let id = a.outside_id("app");
+    assert!(rows(&a.store(), LIVE).iter().any(|r| r.starts_with(&id)));
+
+    std::fs::remove_dir_all(app.join(".git")).unwrap();
+    a.run();
+
+    assert!(!rows(&a.store(), LIVE).iter().any(|r| r.contains(&id)));
 }
 
 #[test]

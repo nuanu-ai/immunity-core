@@ -2174,6 +2174,57 @@ fn a_rule_finding_about_a_program_under_the_folder_asked_is_in_the_answer() {
     }
 }
 
+/// A finding of a rule about an application is the application's wherever it ran, also where the
+/// folder is not known, and at a place it left. Another program whose file has its name, or whose
+/// folder's name begins with the application's, is not it, and a project holds only what ran in it.
+#[test]
+fn a_rule_finding_about_an_installed_program_is_its_own_wherever_it_ran() {
+    let e = Estate::new("rule-finding-program");
+    e.checkout("dev/shop");
+    e.app("Editor.app", "org.example.editor", "3.0");
+    e.app_in(
+        "home/Applications",
+        "Editor.app",
+        "org.example.editor",
+        "2.0",
+    );
+    e.run();
+    std::fs::remove_dir_all(e.0.join("system/Applications/Editor.app")).unwrap();
+    e.run();
+    let left = "/Applications/Editor.app/Contents/MacOS/Editor";
+    let there = format!("{}{left}", e.home().display());
+    let there = there.as_str();
+    let shop = "checkout:machine:mac/dev/shop";
+    for (id, place, program) in [
+        ("f-elsewhere", "file:machine:mac/other", there),
+        ("f-left", "file:machine:mac/other", left),
+        ("f-no-folder", "machine:mac/?", there),
+        ("f-not-known", shop, "/"),
+        ("f-same-name", shop, "/opt/example/Editor"),
+        ("f-shop", shop, there),
+        ("f-suffix", shop, "/Applications/Editor.app.old/Editor"),
+    ] {
+        finding_about(&e, id, &format!("program:{place}/{program}"));
+    }
+    for asked in ["org.example.editor", "~/Applications/Editor.app"] {
+        let given = finding_ids(&e.program(asked));
+        assert_eq!(
+            given,
+            ["f-elsewhere", "f-left", "f-no-folder", "f-shop"],
+            "{asked}"
+        );
+    }
+    // A program no reading found answers for its path.
+    let other = e.program("/opt/example/Editor");
+    assert_eq!(finding_ids(&other), ["f-same-name"]);
+    let project = e.known("project", Some("~/dev/shop"));
+    let here = ["f-not-known", "f-same-name", "f-shop", "f-suffix"];
+    assert_eq!(finding_ids(&project), here);
+    // A project's folder that holds the program is not the program.
+    let apps = e.known("project", Some("/Applications"));
+    assert!(finding_ids(&apps).is_empty());
+}
+
 /// The promise of a file inside a program: one its reading does not compare, a settings file or
 /// compiled Python in a folder of code, is never answered with every reading full. It answers for
 /// the program with a reading made by rule that a single path inside is not judged on its own.

@@ -168,9 +168,10 @@ pub const UNREAD: [(&str, &str); 3] = [
     ("GitHub Copilot CLI", ".copilot/session-state"),
 ];
 
-/// The agents of `UNREAD` whose folder is in `home`, whose names are `homes`. A folder is
-/// looked for and never listed or read, and the last name of its path is not followed. One
-/// whose path leads into a folder macOS asks permission for is not looked for.
+/// The agents of `UNREAD` whose folder is in `home`, whose names are `homes`, or may be:
+/// the disk could not say. A folder is looked for and never listed or read, and the last name of
+/// its path is not followed. One whose path leads into a folder macOS asks permission for is not
+/// looked for.
 pub fn unread_here(home: &Path, homes: &[&Path]) -> Vec<&'static str> {
     UNREAD
         .iter()
@@ -180,9 +181,14 @@ pub fn unread_here(home: &Path, homes: &[&Path]) -> Vec<&'static str> {
                 return false;
             };
             match crate::guarded::real(parent, homes) {
-                crate::guarded::Real::At(real) => std::fs::symlink_metadata(real.join(name))
-                    .is_ok_and(|m| m.is_dir() || m.is_symlink()),
-                _ => false,
+                crate::guarded::Real::At(real) => {
+                    match std::fs::symlink_metadata(real.join(name)) {
+                        Ok(m) => m.is_dir() || m.is_symlink(),
+                        Err(e) => !gone(&e),
+                    }
+                }
+                crate::guarded::Real::Failed(e) => !gone(&e),
+                crate::guarded::Real::Guarded(_) => false,
             }
         })
         .map(|(agent, _)| *agent)

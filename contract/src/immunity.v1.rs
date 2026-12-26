@@ -1510,9 +1510,10 @@ pub struct Known {
     pub coverage: ::prost::alloc::vec::Vec<Coverage>,
     /// The findings about the thing under each of its ids, and about anything inside it at any depth,
     /// whether what was read of it is in force or retracted: what is `part_of` or `located_on` it or
-    /// one of its parts, what its id names as on it, such as a file of a machine, and for a project
-    /// anything whose id lies in its folder; in every state. A machine's include the packages of its
-    /// projects, which `parts` does not list. `immunity finding <id>` shows one.
+    /// one of its parts, what its id names as on it, such as a file of a machine, for a project
+    /// anything whose id lies in its folder, and for a program what a rule matched in a start the
+    /// program was responsible for, wherever it ran; in every state. A machine's include the packages
+    /// of its projects, which `parts` does not list. `immunity finding <id>` shows one.
     #[prost(message, repeated, tag = "9")]
     pub findings: ::prost::alloc::vec::Vec<FindingRef>,
     /// The other ids the store knows the thing by, such as a machine's names linked by `same_as`, a
