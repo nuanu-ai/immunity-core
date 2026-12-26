@@ -22,6 +22,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 - A failed reading of the event log is lifted once the log is read through, also when the recorder left more than one file or more than 4 MiB to read. It stood until the next scheduled conclusion.
 - While the watcher's evaluator has not caught up, or a watcher that starts has none yet, `immunity status` and `immunity matches` say that it has yet to confirm that it is current. They said the watcher was reading the events.
 - `immunity run` whose lock file or copies of raw input cannot be made in the store's folder exits 3 with `not_writable` and says what to do. It was exit 1 with `run_failed`.
+- `immunity verdict` answers a `harmless` verdict sent for the first time with the same `counted` as its retry. It could say `yes` where the retry said `suspicious_stands`: when the person had opened an earlier finding of the responder's about the same thing again and no verdict had named the core's finding before.
+- `verdict_finding` of a finding in `immunity findings` and `immunity finding <id>` names the latest of the responder's findings about the same thing that is open or marked expected. It was absent when that one was not the latest of all, as after the person opened an earlier one again.
+- `immunity matches` names the finding of the latest `suspicious` verdict about a match, or about an event a rule could not judge, however many verdicts came after it. It was left out once that verdict was not among the first and the latest 20 listed. Contract 1.87.2, comments alone.
+- One verdict has `raised` for one finding of the responder's. A `suspicious` verdict that opened a finding again after its `expected` mark ended was given it too, and the list of findings showed that verdict as the one that raised it.
 
 ## 0.5.2 (2026-12-26)
 

@@ -17,7 +17,7 @@ use crate::contract::{v1, value_of};
 use crate::escaped::whole;
 use crate::findings::{CONFIDENCES, Found, Item, SEVERITIES, Words};
 use crate::secrets::{Kept, Text, reason_cuts};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeMap;
 
 /// The version of the contract this build reads and prints.
@@ -157,6 +157,22 @@ pub fn listed(
     Ok((total, suspicious, list))
 }
 
+/// The finding of the latest `suspicious` verdict about the match at `position` of `rule`, whichever
+/// verdicts are listed.
+pub fn finding_of_match(
+    conn: &Connection,
+    position: &str,
+    rule: &str,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT finding FROM verdict
+         WHERE position = ?1 AND rule = ?2 AND finding IS NOT NULL ORDER BY id DESC LIMIT 1",
+        [position, rule],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 /// The verdicts a whole view of a finding lists: those of this occurrence for a
 /// `verdict.suspicious` finding, those that name it for a finding of the core.
 pub fn of_finding(
@@ -183,10 +199,9 @@ pub struct Summary {
     /// The highest severity and confidence given, as places in `SEVERITIES` and `CONFIDENCES`.
     pub levels: Option<(usize, usize)>,
     pub opening: Option<Recorded>,
+    /// For a finding of the core, the latest `verdict.suspicious` finding of its rule and thing that
+    /// is open or expected: a later one that is closed does not hide it.
     pub standing: Option<String>,
-    /// For a finding of the core, a `verdict.suspicious` finding of its rule and thing is open or
-    /// expected, whichever occurrence; `standing` is the latest one alone.
-    pub suspected: bool,
     /// The tag kept with the latest verdict that names it: only a `harmless` one keeps any.
     pub shown_tag: Option<String>,
 }
@@ -214,7 +229,7 @@ pub fn tag_to_meet<'a>(f: &'a Found, i: &Item) -> Result<&'a str, v1::Counted> {
     if i.urgent() {
         return Err(C::Urgent);
     }
-    if said.is_some_and(|v| v.suspected) {
+    if said.is_some_and(|v| v.standing.is_some()) {
         return Err(C::SuspiciousStands);
     }
     said.and_then(|v| v.shown_tag.as_deref()).ok_or(C::NoTag)
@@ -283,15 +298,11 @@ pub fn attach(conn: &Connection, found: &mut [Found]) -> rusqlite::Result<()> {
         named.entry(id).or_default().shown_tag = tag;
     }
     // The `verdict.suspicious` findings open or marked expected for a rule and a thing, in the
-    // order of their occurrences: the one that stands is the latest occurrence of all.
-    let mut standing: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+    // order of their occurrences: the latest of them stands.
+    let mut standing: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut stmt = conn.prepare(
-        "SELECT substr(f.rule, length(?1) + 1), f.about,
-                CASE WHEN NOT EXISTS (SELECT 1 FROM finding g WHERE g.rule = f.rule
-                                      AND g.about = f.about AND g.occurrence > f.occurrence)
-                     THEN f.id END
-         FROM finding f WHERE f.rule LIKE ?1 || '%' AND f.state IN ('open', 'expected')
-         ORDER BY f.occurrence",
+        "SELECT substr(rule, length(?1) + 1), about, id FROM finding
+         WHERE rule LIKE ?1 || '%' AND state IN ('open', 'expected') ORDER BY occurrence",
     )?;
     for r in stmt.query_map([PREFIX], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))? {
         let (about, id) = r?;
@@ -301,12 +312,11 @@ pub fn attach(conn: &Connection, found: &mut [Found]) -> rusqlite::Result<()> {
         f.verdicts = if f.rule.starts_with(PREFIX) {
             of_finding.remove(&f.id)
         } else {
-            let suspected = standing.get(&(f.rule.clone(), f.about.clone()));
-            match (named.remove(&f.id), suspected.cloned().flatten()) {
+            let stands = standing.get(&(f.rule.clone(), f.about.clone()));
+            match (named.remove(&f.id), stands.cloned()) {
                 (None, None) => None,
                 (s, standing) => Some(Summary {
                     standing,
-                    suspected: suspected.is_some(),
                     ..s.unwrap_or_default()
                 }),
             }

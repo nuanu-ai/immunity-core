@@ -22,7 +22,7 @@
 use crate::contract::v1;
 use crate::events::{self, AtLine, LineAt};
 use crate::finding_answer::Prepared;
-use crate::findings::{self, CONFIDENCES, Found};
+use crate::findings::{self, CONFIDENCES};
 use crate::known;
 use crate::outcome::{self, Outcome};
 use crate::secrets::{Text, holds};
@@ -451,7 +451,7 @@ pub(crate) fn taken(
         // refuse it: its line may have left the log since, or its finding been answered. Nothing
         // is written.
         if let Some(earlier) = by_id(&read, &sent)? {
-            return answer(&read, earlier, true, &sent, None, now);
+            return answer(&read, earlier, true, &sent, now);
         }
         match &sent.about {
             // `record` refuses one the store does not hold, and then writes nothing.
@@ -489,15 +489,13 @@ fn record(
     }
     // Read under the write lock: the tag has to be of the state the verdict is written against,
     // so nothing may change the finding in between. Only a `harmless` verdict counts by its tag.
-    let mut seen = match (&sent.about, sent.kind, &sent.shown_tag) {
+    let tag = match (&sent.about, sent.kind, &sent.shown_tag) {
         (About::Finding(id), Kind::Harmless, Some(_)) => {
             let found = findings::all(tx, now)?;
-            let tag = Prepared::with_affecting(tx, &found, None, now)?.tag(tx, id)?;
-            Some((found, tag))
+            Prepared::with_affecting(tx, &found, None, now)?.tag(tx, id)?
         }
         _ => None,
     };
-    let tag = seen.as_ref().and_then(|(_, tag)| tag.clone());
     let kept_tag = tag.filter(|now| sent.shown_tag.as_ref() == Some(now));
     // Decided again under the write lock: another process may have recorded the same verdict
     // since it was read. The unique index on the id backs this.
@@ -506,7 +504,7 @@ fn record(
         None => same(tx, sent, kept_tag.as_deref())?,
     };
     if let Some(earlier) = earlier {
-        return answer(tx, earlier, true, sent, seen, now);
+        return answer(tx, earlier, true, sent, now);
     }
     let (line, went, thing) = of.map_or((None, None, None), |m| (Some(m.line), m.finding, m.thing));
     let (named, position, rule) = sent.named();
@@ -565,7 +563,7 @@ fn record(
                     (rule.clone(), about)
                 }
             };
-            let (finding, raised) = findings::occur(
+            let (finding, _) = findings::occur(
                 tx,
                 &format!("{PREFIX}{subject}"),
                 &about,
@@ -573,6 +571,11 @@ fn record(
                 run_id,
                 now,
             )?;
+            // The first verdict of the occurrence raised it. One that opened it again after its mark
+            // ended did not, so what `occur` opened does not say it.
+            let raised = !tx
+                .prepare("SELECT 1 FROM verdict WHERE finding = ?1")?
+                .exists([&finding])?;
             if raised {
                 tx.execute(
                     "INSERT INTO finding_basis (finding, journal) VALUES (?1, ?2)",
@@ -608,13 +611,7 @@ fn record(
             event_gone
         ],
     )?;
-    // What was read before now carries this verdict, the latest that names its finding.
-    if let Some((found, _)) = &mut seen
-        && let Some(f) = found.iter_mut().find(|f| Some(f.id.as_str()) == named)
-    {
-        f.verdicts.get_or_insert_default().shown_tag = kept_tag;
-    }
-    answer(tx, tx.last_insert_rowid(), false, sent, seen, now)
+    answer(tx, tx.last_insert_rowid(), false, sent, now)
 }
 
 /// A verdict names the store it was judged from: another store's is refused, since a finding's
@@ -855,14 +852,14 @@ fn same(tx: &Transaction, s: &Sent, kept_tag: Option<&str>) -> rusqlite::Result<
 }
 
 /// What was recorded, as the contract's answer: the verdict, its finding by reference, and whether
-/// it makes the finding it names judged harmless. `sent` is the message answered, and
-/// `seen` every finding and the tag of the one named, when read already.
+/// it makes the finding it names judged harmless. `sent` is the message answered. The first answer
+/// and a retry's are both this one reading of the store after the write, so they differ only when
+/// the store changed in between; the first is made under the lock, in the transaction that writes.
 fn answer(
     conn: &Connection,
     id: i64,
     already: bool,
     sent: &Sent,
-    seen: Option<(Vec<Found>, Option<String>)>,
     now: i64,
 ) -> Result<v1::VerdictRecorded, Refusal> {
     let store_id = Some(store::id(conn)?);
@@ -871,10 +868,9 @@ fn answer(
         [id],
         row,
     )?;
-    let (found, tag) = match seen {
-        Some(seen) => seen,
-        None if r.finding.is_some() || r.named.is_some() => (findings::all(conn, now)?, None),
-        None => (Vec::new(), None),
+    let found = match r.finding.is_some() || r.named.is_some() {
+        true => findings::all(conn, now)?,
+        false => Vec::new(),
     };
     let of = |id: &Option<String>| found.iter().find(|f| Some(&f.id) == id.as_ref());
     let counted = match of(&r.named) {
@@ -891,12 +887,8 @@ fn answer(
                 Err(v1::Counted::NoTag) if sent.shown_tag.is_some() => v1::Counted::NotAsRead,
                 Err(why) => why,
                 Ok(kept) => {
-                    let tag = match tag {
-                        None => {
-                            Prepared::with_affecting(conn, &found, None, now)?.tag(conn, &f.id)?
-                        }
-                        made => made,
-                    };
+                    let tag =
+                        Prepared::with_affecting(conn, &found, None, now)?.tag(conn, &f.id)?;
                     match tag.as_deref() == Some(kept) {
                         true => v1::Counted::Yes,
                         false => v1::Counted::NotAsRead,

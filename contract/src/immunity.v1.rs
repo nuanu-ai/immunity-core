@@ -2102,9 +2102,9 @@ pub struct RuleMatch {
     /// `suspicious` verdict about the match, whatever `raised` is.
     #[prost(message, repeated, tag = "5")]
     pub findings: ::prost::alloc::vec::Vec<FindingRef>,
-    /// The responder's verdicts about this match. The `verdict.suspicious` finding a
-    /// `suspicious` one went to is also among `findings`; `raised` stays what the core did. Absent
-    /// when there are none.
+    /// The responder's verdicts about this match. The `verdict.suspicious` finding of the latest
+    /// `suspicious` one is also among `findings`, whether or not that verdict is listed here; `raised`
+    /// stays what the core did. Absent when there are none.
     #[prost(message, optional, tag = "6")]
     pub verdicts: ::core::option::Option<Verdicts>,
     /// For a sequence rule's match, the earlier events of the sequence, oldest first: one fewer than
