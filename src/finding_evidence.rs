@@ -1154,6 +1154,18 @@ pub(crate) mod tests {
                 ),
             ]
         );
+        // The same of a hook: it became executable only when the latest entry says so.
+        let hook = |latest| {
+            let of = |run, new| entry((run, 2), "changed", crate::watched::EXECUTABLE, "", new);
+            let earlier = of("run-1", crate::watched::YES);
+            let f = finding(
+                place_of(v1::Change::Changed),
+                vec![earlier, of("run-2", latest)],
+            );
+            under(&f, "Executable").len()
+        };
+        assert_eq!(hook(crate::watched::YES), 1);
+        assert_eq!(hook(crate::watched::NO), 0);
     }
 
     #[test]
@@ -1243,6 +1255,24 @@ pub(crate) mod tests {
             ["12 created or renamed: </usr/local/bin/tool> (team <ABCDE12345>)"]
         );
         assert_eq!(under(&known, "No writer"), ["1 no record names"]);
+        // Writers left out of the list, and files that came with a renamed folder, are said.
+        let with = |writers_left_out, moved_into_place| {
+            changed(
+                Some(v1::FilesChanged::default()),
+                Some(v1::FilesWritten {
+                    writers: vec![v1::Writer {
+                        created: 12,
+                        moved_into_place,
+                        ..Default::default()
+                    }],
+                    writers_left_out,
+                    ..Default::default()
+                }),
+            )
+        };
+        let plain = with(0, 0);
+        assert_ne!(under(&with(2, 0), "Written"), under(&plain, "Written"));
+        assert_ne!(under(&with(0, 3), "By"), under(&plain, "By"));
     }
 
     #[test]
@@ -1299,6 +1329,13 @@ pub(crate) mod tests {
                 row("From", "<192.0.2.10>"),
             ]
         );
+        // Whether it was accepted is a field of its own, and the result never says otherwise.
+        let accepted = of(v1::event::Body::SshSignIn(v1::SshSignIn {
+            accepted: true,
+            result: v1::SshSignInResult::InvalidUser as i32,
+            ..Default::default()
+        }));
+        assert_eq!(accepted, [row("What", "accepted")]);
         let connection = of(v1::event::Body::Connection(v1::Connection {
             direction: v1::ConnectionDirection::Out as i32,
             remote_address_text: "192.0.2.11".into(),
