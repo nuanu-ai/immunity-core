@@ -8,8 +8,7 @@
 
 use crate::open::{Reach, UNCAPPED};
 use crate::store::{Cause, Gap, Lack, Statement};
-use std::collections::{BTreeMap, BTreeSet};
-use std::net::IpAddr;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -204,36 +203,6 @@ pub struct Outcome {
     /// Why the reading is incomplete, and what this build has no reader for in it.
     pub gap: Gap,
     pub statements: Vec<Statement>,
-    /// Components the server lists without what this kind says of them.
-    pub not_given: BTreeSet<String>,
-}
-
-impl Outcome {
-    /// Whether a fact goes when this reading, partial, does not find it again: only when what was
-    /// not read cannot hold it. A package manager with no reader has packages of an ecosystem of
-    /// its own, so an ecosystem this reading lists packages of is whole, except a package that
-    /// dpkg gives no source for, and so is the system itself; an ecosystem it lists none of may
-    /// not have been listed. Addresses that could not be listed leave the names the server
-    /// printed whole, and an address is told from a name by the form `own_address` gives it.
-    /// Anything else is held.
-    pub fn may_go(&self, subject: &str, object: &str) -> bool {
-        match self.kind {
-            IDENTITY => !self.statements.is_empty() && object.parse::<IpAddr>().is_err(),
-            PACKAGES | SOURCES => {
-                let components = format!("component:{}/", self.scope);
-                let listed = |ecosystem: &str| {
-                    let of = format!("{components}{ecosystem}/");
-                    self.statements.iter().any(|s| s.subject.starts_with(&of))
-                };
-                subject == self.scope
-                    || !self.not_given.contains(subject)
-                        && (subject.strip_prefix(&components))
-                            .and_then(|rest| rest.split_once('/'))
-                            .is_some_and(|(ecosystem, _)| listed(ecosystem))
-            }
-            _ => false,
-        }
-    }
 }
 
 /// Every server in the folder by name: each `<name>.txt`, except the sweep's own `skip.txt`,
@@ -361,16 +330,15 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
             }
         }
         out.push(if addresses.is_empty() {
-            // The probe ran and its section of addresses holds none. Every server has a loopback
-            // address, so nothing there could list them: they were not read.
-            let reason = "the server's addresses could not be listed".to_string();
-            reading(
-                machine,
-                IDENTITY,
-                Some(reason),
-                Gap::of(Cause::NotGiven),
-                st,
-            )
+            // The probe ran and its section of addresses holds none.
+            Outcome {
+                scope: machine.to_string(),
+                kind: IDENTITY,
+                completeness: "partial",
+                reason: Some("the server's addresses could not be listed".to_string()),
+                gap: Gap::of(Cause::NotGiven),
+                statements: st,
+            }
         } else {
             full(machine, IDENTITY, st)
         });
@@ -473,10 +441,10 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
         };
         out.push(reading(machine, PACKAGES, partial.clone(), gap, st));
 
-        let (mut st, mut not_given) = (Vec::new(), BTreeSet::new());
+        let mut st = Vec::new();
         for d in &dpkg {
-            let component = format!("component:{machine}/deb/{}", d.name);
             if let Some((source, version)) = d.source {
+                let component = format!("component:{machine}/deb/{}", d.name);
                 say(
                     &mut st,
                     &component,
@@ -484,8 +452,6 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
                     &format!("{source} {version}"),
                     d.n,
                 );
-            } else {
-                not_given.insert(component);
             }
         }
         let missing = dpkg.iter().filter(|d| d.source.is_none()).count();
@@ -499,10 +465,7 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
                 Gap::of(Cause::NotGiven),
             ),
         };
-        out.push(Outcome {
-            not_given,
-            ..reading(machine, SOURCES, reason, gap, st)
-        });
+        out.push(reading(machine, SOURCES, reason, gap, st));
 
         let mut st = Vec::new();
         for (n, package) in kernel_packages(&s) {
@@ -579,13 +542,18 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
                 out.push(full(container, VARIABLES, st));
             }
         }
-        let gap = Gap {
-            cause: Some(Cause::NoReader),
-            lacks: vec![Lack::new(CONTAINER_CONTENTS, None)],
-            ..Gap::default()
-        };
-        let reason = Some(CONTENTS_PARTIAL.to_string());
-        out.push(reading(container, CONTENTS, reason, gap, Vec::new()));
+        out.push(Outcome {
+            scope: container.to_string(),
+            kind: CONTENTS,
+            completeness: "partial",
+            reason: Some(CONTENTS_PARTIAL.to_string()),
+            gap: Gap {
+                cause: Some(Cause::NoReader),
+                lacks: vec![Lack::new(CONTAINER_CONTENTS, None)],
+                ..Gap::default()
+            },
+            statements: Vec::new(),
+        });
     }
     out
 }
@@ -701,10 +669,10 @@ fn own_address(interface: &str, address: &str) -> Option<String> {
         return None;
     }
     let address = address.split(['/', '%']).next().unwrap_or(address);
-    let ip = address.parse::<IpAddr>().ok()?.to_canonical();
+    let ip = address.parse::<std::net::IpAddr>().ok()?.to_canonical();
     let local = match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_link_local(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unicast_link_local(),
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unicast_link_local(),
     };
     (!local).then(|| ip.to_string())
 }
@@ -747,7 +715,6 @@ fn not_read(scope: &str, kind: &'static str, cause: Cause, reason: &str) -> Outc
         reason: Some(reason.to_string()),
         gap: Gap::of(cause),
         statements: Vec::new(),
-        not_given: BTreeSet::new(),
     }
 }
 
@@ -766,64 +733,23 @@ fn reading(
         reason: partial,
         gap,
         statements,
-        not_given: BTreeSet::new(),
     }
 }
 
 fn full(scope: &str, kind: &'static str, statements: Vec<Statement>) -> Outcome {
-    reading(scope, kind, None, Gap::default(), statements)
+    Outcome {
+        scope: scope.to_string(),
+        kind,
+        completeness: "full",
+        reason: None,
+        gap: Gap::default(),
+        statements,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CONTENTS, Failure, IDENTITY, Outcome, PACKAGES, SOURCES, own_address, readings};
-
-    #[test]
-    fn a_partial_reading_of_a_server_lets_go_only_of_what_it_read() {
-        // A wrong yes here is a package or an address taken for gone that the server still has.
-        let file = |names: &str, snap: &str| {
-            format!(
-                "##names\n{names}##addresses\n##os_release\n##kernel_package\n\
-                 ##package_managers\ndpkg\nrpm\n##dpkg_with_source\n\
-                 ii \tbash\t5.3\tbash\t5.3\nii \tlibx\t2.0\t\t\n##snap\n{snap}\
-                 ##docker_access\nyes\n##docker_ps\nimage\tapp\n##end\n"
-            )
-        };
-        let of = |text: &str, kind: &str| -> Outcome {
-            let mut all = readings("machine:web", text, "raw").into_iter();
-            let o = all.find(|o| o.kind == kind).unwrap();
-            assert_eq!(o.completeness, "partial", "{kind}");
-            o
-        };
-        let text = file("web-1\n", "");
-        let ids = [
-            "machine:web",
-            "component:machine:web/deb/gone",
-            "component:machine:web/deb/libx",
-            "component:machine:web/snap/core",
-            "component:machine:web/rpm/bash",
-            "component:machine:other/deb/gone",
-            "component:machine:web/deb",
-        ];
-        let goes = |o: &Outcome| ids.map(|id| o.may_go(id, "1.0"));
-        let no = false;
-        assert_eq!(
-            goes(&of(&text, PACKAGES)),
-            [true, true, true, no, no, no, no]
-        );
-        // libx is listed with no source, so the one it had is not known to be gone.
-        assert_eq!(goes(&of(&text, SOURCES)), [true, true, no, no, no, no, no]);
-        assert_eq!(goes(&of(&text, CONTENTS)), [false; 7]);
-        let snaps = of(&file("web-1\n", "tool\t1\n"), PACKAGES);
-        assert_eq!(goes(&snaps), [true, true, true, true, no, no, no]);
-        let own = |text: &str| {
-            let o = of(text, IDENTITY);
-            ["old.example.org", "203.0.113.10", "2001:db8::1"].map(|v| o.may_go("machine:web", v))
-        };
-        assert_eq!(own(&text), [true, false, false]);
-        // With no name printed either, nothing the server calls itself was read.
-        assert_eq!(own(&file("", "")), [false; 3]);
-    }
+    use super::{Failure, own_address};
 
     #[test]
     fn an_address_a_server_gives_itself_is_judged_in_its_canonical_form() {

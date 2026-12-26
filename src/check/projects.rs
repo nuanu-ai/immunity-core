@@ -535,13 +535,9 @@ pub(super) fn read_lockfiles(
         let statements: Vec<(&str, &Statement)> =
             (o.statements.iter().map(|s| (lockfiles::BASIS, s))).collect();
         let may_go = lockfiles::may_go(&id, &o.gap);
-        run.apply_judged(
-            &reading,
-            &applied,
-            &statements,
-            &|s, _| may_go(s),
-            &mut |_| Ok(Verdict::Change),
-        )?;
+        run.apply_judged(&reading, &applied, &statements, &may_go, &mut |_| {
+            Ok(Verdict::Change)
+        })?;
         if let (Some(files), "full") = (&files, o.completeness) {
             unchanged::record(run.tx, &reading, files)?;
         }

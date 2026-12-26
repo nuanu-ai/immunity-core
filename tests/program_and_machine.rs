@@ -2481,201 +2481,72 @@ fn a_program_asked_by_name_by_id_or_by_path_holds_the_same_findings() {
     }
 }
 
-/// Homebrew's answer with these packages: kind, full name, tap and version.
-fn homebrew(packages: &[(&str, &str, Option<&str>, &str)]) -> String {
-    let (mut formulae, mut casks) = (Vec::new(), Vec::new());
-    for (kind, name, tap, version) in packages {
-        if *kind == "formula" {
-            let kegs = serde_json::json!([{ "version": version }]);
-            formulae.push(serde_json::json!({"full_name": name, "tap": tap, "installed": kegs}));
-        } else {
-            let cask = serde_json::json!({"full_token": name, "tap": tap, "installed": version});
-            casks.push(cask);
-        }
-    }
+/// Homebrew's answer with these formulae and casks: full name, tap and version.
+fn homebrew(formulae: &[(&str, Option<&str>, &str)], casks: &[(&str, &str)]) -> String {
+    let formulae = formulae.iter().map(|(name, tap, version)| {
+        serde_json::json!({"full_name": name, "tap": tap, "installed": [{"version": version}]})
+    });
+    let casks = casks.iter().map(|(name, version)| {
+        serde_json::json!({"full_token": name, "tap": "homebrew/cask", "installed": version})
+    });
+    let (formulae, casks): (Vec<_>, Vec<_>) = (formulae.collect(), casks.collect());
     serde_json::json!({ "formulae": formulae, "casks": casks }).to_string()
 }
 
-/// A server's sweep file that also says its own names and addresses.
-fn server_named(managers: &str, dpkg: &str, names: &str, addresses: &str) -> String {
-    let own = format!("##names\n{names}##addresses\n{addresses}##os\n");
-    server(managers, dpkg).replace("##os\n", &own)
-}
-
-/// What an answer says of the thing asked: its presence, its facts and its parts.
-fn said(k: &v1::Known) -> (v1::Presence, Vec<String>) {
-    let facts = (k.facts.iter())
-        .map(|f| format!("{}|{}|{}", f.subject_text, f.predicate, f.object_text))
-        .chain(k.parts.iter().map(|p| p.id_text.clone()));
-    (k.presence(), facts.collect())
-}
-
-/// Whether the reading of this kind in the answer is partial.
-fn in_part(k: &v1::Known, kind: &str) -> bool {
-    (k.coverage.iter()).any(|c| c.kind == kind && c.completeness() == v1::Completeness::Partial)
-}
-
-const ODD: (&str, &str, Option<&str>, &str) = ("formula", "odd", None, "1.0");
 const CORE: Option<&str> = Some("homebrew/core");
-const NAMES: &str = "own names and addresses";
 
-/// A partial reading keeps nothing its gap cannot hold: the same Mac and servers give the same
-/// answers whether or not an earlier check saw the packages and names they had before.
-#[test]
-fn a_reading_partial_for_something_else_answers_as_if_the_earlier_state_was_never_seen() {
-    let casks = Some("homebrew/cask");
-    let lib = "ii \tlibx\t1.0\tx\t1.0\n";
-    let bash = "ii \tbash\t5.3\tbash\t5.3\n";
-    let both = "dpkg\nrpm\n";
-    let new_kernel = server(both, BASH).replace("6.8.0-45", "6.8.0-50");
-    let named = |name: &str| server_named("dpkg\n", BASH, name, "");
-    // Each case: the file, what it held before and holds now, the reading left partial, and what
-    // is asked.
-    type Case<'a> = (&'a str, String, String, &'a str, &'a str, &'a [&'a str]);
-    let web = "servers/web.txt";
-    let cases: [Case; 7] = [
-        (
-            "brew.json",
-            homebrew(&[ODD, ("formula", "tool", CORE, "1.0")]),
-            homebrew(&[ODD, ("formula", "tool", CORE, "2.0")]),
-            BREW,
-            "program",
-            &["tool"],
-        ),
-        (
-            "brew.json",
-            homebrew(&[("cask", "tool", casks, "1.0")]),
-            homebrew(&[ODD, ("cask", "tool", casks, "2.0")]),
-            BREW,
-            "program",
-            &["tool"],
-        ),
-        (
-            "brew.json",
-            homebrew(&[ODD, ("formula", "tool", CORE, "1.0")]),
-            homebrew(&[ODD]),
-            BREW,
-            "program",
-            &["tool"],
-        ),
-        (
-            web,
-            server(both, BASH),
-            server(both, bash),
-            "system packages",
-            "machine",
-            &["web"],
-        ),
-        (
-            web,
-            server(both, &format!("{BASH}{lib}")),
-            server(both, BASH),
-            "system package sources",
-            "machine",
-            &["web"],
-        ),
-        (
-            web,
-            server(both, BASH),
-            new_kernel,
-            "system packages",
-            "machine",
-            &["web"],
-        ),
-        // The name went to another server, which was never read: it is not taken for this one.
-        (
-            web,
-            named("old.example.org\n"),
-            named("new.example.org\n"),
-            NAMES,
-            "machine",
-            &["web", "db", "old.example.org"],
-        ),
-    ];
-    for (i, (file, before, now, kind, question, asked)) in cases.iter().enumerate() {
-        let [seen, never] = [true, false].map(|seen_before| {
-            let e = Estate::new(&format!("histories-{i}-{seen_before}"));
-            e.put(
-                "home/.ssh/config",
-                "Host db\n  HostName old.example.org\nHost web\n",
-            );
-            if seen_before {
-                e.put(file, before);
-                e.run();
-            }
-            e.put(file, now);
-            e.run();
-            let answers: Vec<_> = asked.iter().map(|w| e.known(question, Some(w))).collect();
-            assert!(in_part(&answers[0], kind), "{i}");
-            answers.iter().map(said).collect::<Vec<_>>()
-        });
-        assert_eq!(seen, never, "{i}");
-    }
+/// Whether the reading of Homebrew in the answer is partial.
+fn brew_in_part(k: &v1::Known) -> bool {
+    (k.coverage.iter()).any(|c| c.kind == BREW && c.completeness() == v1::Completeness::Partial)
 }
 
-/// No false calm: what the part not read may still hold stays, however often it is not read.
+/// The same packages give the same answers whether or not an earlier check saw the ones there
+/// before them, also when Homebrew names no tap for another package.
 #[test]
-fn what_homebrew_or_a_server_did_not_give_stays_while_the_rest_goes() {
-    let e = Estate::new("gap-holds");
-    let lib = "ii \tlibx\t1.0\tx\t1.0\n";
-    e.put(
-        "brew.json",
-        &homebrew(&[
-            ("formula", "tool", CORE, "1.0"),
-            ("formula", "example/tap/kit", Some("example/tap"), "1.0"),
-            ("cask", "tool", Some("homebrew/cask"), "1.0"),
-        ]),
-    );
-    let first = server_named(
-        "dpkg\n",
-        &format!("{BASH}{lib}"),
-        "old.example.org\n",
-        "eth0\t203.0.113.10/24\n",
-    );
-    e.put(
-        "servers/web.txt",
-        &first.replace("##snap\n", "##snap\ncore22\t20240823\n"),
-    );
+fn beside_a_package_with_no_tap_homebrew_s_others_answer_as_if_never_seen_before() {
+    let [seen, never] = [true, false].map(|seen_before| {
+        let e = Estate::new(&format!("brew-histories-{seen_before}"));
+        if seen_before {
+            let formulae = [("tool", CORE, "1.0"), ("removed", CORE, "1.0")];
+            e.put("brew.json", &homebrew(&formulae, &[("editor", "1.0")]));
+            e.run();
+        }
+        let formulae = [("odd", None, "1.0"), ("tool", CORE, "2.0")];
+        e.put("brew.json", &homebrew(&formulae, &[("editor", "2.0")]));
+        e.run();
+        ["tool", "editor", "removed"].map(|name| {
+            let k = e.program(name);
+            assert!(brew_in_part(&k), "{name}");
+            let facts: Vec<_> = (k.facts.iter())
+                .map(|f| (f.predicate.clone(), f.object_text.clone()))
+                .collect();
+            (k.presence(), facts)
+        })
+    });
+    assert_eq!(seen, never);
+}
+
+/// No false calm: a package Homebrew names no tap for may be the one it named before, of the
+/// core or of a tap, so that one stays however often it is read so.
+#[test]
+fn a_package_that_may_be_one_homebrew_names_no_tap_for_stays_while_the_rest_goes() {
+    let e = Estate::new("brew-gap-holds");
+    let tapped = ("example/tap/kit", Some("example/tap"), "1.0");
+    let before = homebrew(&[("tool", CORE, "1.0"), tapped], &[("tool", "1.0")]);
+    e.put("brew.json", &before);
     e.run();
-    // Homebrew names no tap for two formulas now, dpkg gives no source for one package, and the
-    // addresses and the snaps are not listed.
-    let untapped = [
-        ("formula", "tool", None, "2.0"),
-        ("formula", "kit", None, "2.0"),
-    ];
-    e.put("brew.json", &homebrew(&untapped));
-    let dpkg = "ii \tbash\t5.3\tbash\t5.3\nii \tlibx\t2.0\t\t\n";
-    e.put(
-        "servers/web.txt",
-        &server_named("dpkg\nrpm\n", dpkg, "new.example.org\n", ""),
-    );
+    let untapped = [("tool", None, "2.0"), ("kit", None, "2.0")];
+    e.put("brew.json", &homebrew(&untapped, &[]));
     for _ in 0..2 {
         e.run();
-        let version = |id: &str| {
-            let k = e.program(id);
-            assert!(in_part(&k, BREW), "{id}");
-            has_fact(&k, id, "has_version")
+        let held = |name: &str| {
+            let id = format!("component:machine:mac/{name}");
+            let k = e.program(&id);
+            assert!(brew_in_part(&k), "{id}");
+            has_fact(&k, &id, "has_version")
         };
-        assert!(version("component:machine:mac/brew/tool"));
-        assert!(version("component:machine:mac/brew/example/tap/kit"));
-        assert!(!version("component:machine:mac/brew-cask/tool"));
-        let k = e.machine(Some("web"));
-        let of = |subject: &str, predicate: &str| -> Vec<&str> {
-            let facts = k.facts.iter();
-            (facts.filter(|f| f.subject_text == subject && f.predicate == predicate))
-                .map(|f| f.object_text.as_str())
-                .collect()
-        };
-        let [bash, libx, core] =
-            ["deb/bash", "deb/libx", "snap/core22"].map(|p| format!("component:machine:web/{p}"));
-        assert_eq!(of(&bash, "has_version"), ["5.3"]);
-        assert_eq!(of(&bash, "built_from"), ["bash 5.3"]);
-        assert_eq!(of(&libx, "has_version"), ["2.0"]);
-        assert_eq!(of(&libx, "built_from"), ["x 1.0"]);
-        assert_eq!(of(&core, "has_version"), ["20240823"]);
-        assert_eq!(
-            of("machine:web", "known_as"),
-            ["203.0.113.10", "new.example.org"]
-        );
+        assert!(held("brew/tool"));
+        assert!(held("brew/example/tap/kit"));
+        assert!(!held("brew-cask/tool"));
     }
 }

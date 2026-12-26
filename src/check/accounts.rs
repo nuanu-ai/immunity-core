@@ -60,7 +60,7 @@ pub(super) fn read_accounts(
         compared: "full",
         places: false,
     };
-    run.apply_judged(&reading, &applied, &with_basis, &|_, _| true, &mut |_| {
+    run.apply_judged(&reading, &applied, &with_basis, &|_| true, &mut |_| {
         Ok(verdict)
     })?;
     let observed = accounts::observed(run.tx, run.run_id, run.machine, &still)?;

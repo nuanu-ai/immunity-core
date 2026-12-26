@@ -248,13 +248,12 @@ pub fn partial(untapped: &[Untapped]) -> Option<String> {
 /// is held: of the same ecosystem and the same name whatever its tap, since a package of a tap
 /// loses the tap's part of its name with it. Anything that is no package of Homebrew's is held.
 pub fn may_go(machine: &str, untapped: &[Untapped], subject: &str) -> bool {
-    fn bare(name: &str) -> Option<&str> {
-        name.rsplit('/').next()
-    }
     (subject.strip_prefix(&format!("component:{machine}/")))
         .and_then(|rest| rest.split_once('/'))
         .is_some_and(|(ecosystem, name)| {
-            let same = |(e, n): &Untapped| *e == ecosystem && bare(n) == bare(name);
+            let same = |(e, n): &Untapped| {
+                *e == ecosystem && n.rsplit('/').next() == name.rsplit('/').next()
+            };
             matches!(ecosystem, "brew" | "brew-cask") && !untapped.iter().any(same)
         })
 }

@@ -36,16 +36,24 @@ pub(super) fn apply_brew(
             let raw_file = run.keep_raw(brew::READER, brew::RAW, raw.as_bytes())?;
             let (statements, untapped) = brew::statements(&raw, &machine, &raw_file);
             let partial = brew::partial(&untapped);
-            let completeness = if partial.is_some() { "partial" } else { "full" };
             // A package Homebrew names no tap for: the source does not give what it is.
             let gap = Gap::when(partial.is_some().then_some(Cause::NotGiven));
-            run.apply_whole(
-                &reading,
-                brew::BASIS,
-                (completeness, partial.as_deref(), &gap),
-                &statements,
-                &|subject, _| brew::may_go(&machine, &untapped, subject),
-            )?;
+            // The list is whole, so a partial reading is compared whole too: only what may be one
+            // of those packages is held back (`brew::may_go`).
+            let applied = Applied {
+                completeness: if partial.is_some() { "partial" } else { "full" },
+                reason: partial.as_deref(),
+                gap: &gap,
+                compared: "full",
+                places: false,
+            };
+            let with_basis: Vec<(&str, &Statement)> =
+                statements.iter().map(|s| (brew::BASIS, s)).collect();
+            let may_go =
+                |subject: &str| partial.is_none() || brew::may_go(&machine, &untapped, subject);
+            run.apply_judged(&reading, &applied, &with_basis, &may_go, &mut |_| {
+                Ok(Verdict::Change)
+            })?;
         }
         // Not at the places this version looks: lost sight of when an earlier check read it,
         // else not installed, read in full with nothing there.
@@ -168,7 +176,7 @@ pub(super) fn read_integrity(
             },
             places: false,
         };
-        let may_go = |subject: &str, _: &str| completeness == "full" || read.contains(subject);
+        let may_go = |subject: &str| completeness == "full" || read.contains(subject);
         let tx = run.tx;
         run.apply_judged(&reading, &applied, &with_basis, &may_go, &mut |e| {
             Ok(match integrity::only_let_go(tx, &reading, e)? {
@@ -575,13 +583,9 @@ pub(super) fn read_indicators(
     };
     let with_basis: Vec<(&str, &Statement)> =
         statements.iter().map(|s| (indicators::BASIS, s)).collect();
-    run.apply_judged(
-        &match_kind,
-        &applied,
-        &with_basis,
-        &|_, _| true,
-        &mut |_| Ok(Verdict::Change),
-    )?;
+    run.apply_judged(&match_kind, &applied, &with_basis, &|_| true, &mut |_| {
+        Ok(Verdict::Change)
+    })?;
     let lacks = indicators::lacks(&list);
     let (completeness, reason, gap) = if lacks.is_empty() {
         ("full", None, Gap::default())

@@ -2584,8 +2584,7 @@ fn one_server_swept_under_two_names_is_one_machine() {
 #[test]
 fn a_server_whose_addresses_could_not_be_listed_keeps_the_addresses_read_before() {
     // A probe that found no tool to list addresses saw none, which is not a server without
-    // addresses: the links they make must not go, and the reading must not look complete. The
-    // names were read, so one the server no longer gives itself goes.
+    // addresses: the links they make must not go, and the reading must not look complete.
     let dir = Dir::new("no-addresses");
     let servers = dir.0.join("servers");
     let brew = dir.input("brew.txt", SAMPLE);
@@ -2610,7 +2609,7 @@ fn a_server_whose_addresses_could_not_be_listed_keeps_the_addresses_read_before(
             "SELECT object FROM assertion WHERE layer = 'live'
              AND subject = 'machine:a' AND predicate = 'known_as' ORDER BY object"
         ),
-        ["203.0.113.10", "web-host"]
+        ["203.0.113.10", "web-host", "web-host.example.org"]
     );
     assert_eq!(
         rows(

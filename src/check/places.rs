@@ -485,7 +485,7 @@ fn read_watched(
         // is gone, whatever failed elsewhere. A part of a file that could not be read, its
         // neighbours read, keeps only its own. Hooks kept elsewhere keep all of theirs.
         let held = baseline::units_of(tx, &reading)?;
-        let may_go = |subject: &str, _: &str| p.look.covers(held.get(subject));
+        let may_go = |subject: &str| p.look.covers(held.get(subject));
         baseline::remember_units(tx, &reading, &units)?;
         let (completeness, reason) = if let Some((completeness, reason, _)) = &p.coverage {
             (*completeness, reason.clone())
@@ -739,7 +739,7 @@ fn read_watched(
                     .iter()
                     .map(|s| (watched::BASIS, s))
                     .collect::<Vec<_>>(),
-                &|_, _| true,
+                &|_| true,
                 &mut |ev| {
                     Ok(match (ev.kind, entry) {
                         ("added", Some(v)) => v,
@@ -805,7 +805,7 @@ fn read_watched(
                     &reading,
                     &applied,
                     &[(watched::BASIS, &said)],
-                    &|_, _| true,
+                    &|_| true,
                     &mut |ev| {
                         Ok(match ev.kind {
                             "added" => first,
@@ -968,7 +968,7 @@ pub(super) fn read_other_autoruns(
     // the rest is compared whole, and the reading says why it is not.
     let visited = Visited::of(run.tx, &machine, found)?;
     let prefix = format!("checkout:{machine}/");
-    let may_go = |subject: &str, _: &str| {
+    let may_go = |subject: &str| {
         (subject.strip_prefix(&prefix))
             .is_none_or(|rel| !visited.held.contains(rel) || visited.looked.contains(rel))
     };
