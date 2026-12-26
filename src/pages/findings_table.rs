@@ -10,8 +10,8 @@
 //! Text from the Mac or a source in a row is printed through `secrets::Name` and
 //! `secrets::Said`.
 
-use super::COPY;
 use super::masthead::GLYPH_FOLDER_GONE;
+use super::{COPY, grouped};
 use crate::contract::v1;
 use crate::escaped::esc;
 use crate::figures::{capital, counted};
@@ -823,13 +823,40 @@ fn dl<'f>(out: &mut String, facts: impl IntoIterator<Item = &'f Fact>) {
 }
 
 /// What the responder and the person said of a finding, as voices: each verdict with its reason
-/// quoted, and the person's answer, and the one before, with who gave it and why.
+/// quoted, after how many there are where there are several, and the person's answer, and the one
+/// before, with who gave it and why.
 fn answered(f: &v1::Finding, facts: &mut Vec<Fact>, voices: &mut Vec<Voice>, now: i64) {
     if let Some(v) = &f.verdicts {
         let empty_verdict = v1::Verdict::default();
+        // How many there are: of many only the first and the latest are listed.
+        if v.total > 1 {
+            let suspicious = match v.suspicious {
+                0 => "none".to_string(),
+                n => grouped(i64::from(n)),
+            };
+            let left_out = u64::from(v.total) > v.listed.len() as u64 && !v.listed.is_empty();
+            voices.push(Voice {
+                name: "Responder".to_string(),
+                said: esc(&format!(
+                    "{}, {suspicious} suspicious",
+                    counted(i64::from(v.total), "verdict", "verdicts")
+                )),
+                detail: match left_out {
+                    true => format!(
+                        "Listed here: the first and the latest {}.",
+                        v.listed.len() - 1
+                    ),
+                    false => String::new(),
+                },
+                quote: None,
+            });
+        }
         for listed in &v.listed {
             let verdict = listed.verdict.as_ref().unwrap_or(&empty_verdict);
             let mut said = capital(&crate::text::word::<v1::VerdictKind>(verdict.kind));
+            if let Some(s) = verdict.severity {
+                let _ = write!(said, ", severity: {}", crate::text::word::<v1::Level>(s));
+            }
             if let Some(c) = verdict.confidence {
                 let _ = write!(said, ", how sure: {}", crate::text::word::<v1::Level>(c));
             }

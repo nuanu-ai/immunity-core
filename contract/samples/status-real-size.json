@@ -29,7 +29,7 @@
       "recovery": null,
       "said_text": null,
       "since_at": null,
-      "words": "Events are recorded that are not read yet, and the watcher is reading them"
+      "words": "Events may be recorded that are not read yet: the evaluator has yet to confirm that it is current"
     },
     {
       "because": "coverage",
@@ -4444,7 +4444,8 @@
         "matched": true,
         "not_current_why": "it has never been read",
         "read_at": null,
-        "source": "osv-crates.io"
+        "source": "osv-crates.io",
+        "used_here": false
       },
       {
         "current": false,
@@ -4452,7 +4453,8 @@
         "matched": true,
         "not_current_why": "its newest record changed 2025-09-12 01:13 UTC, more than 7 days before this check",
         "read_at": 1798232098,
-        "source": "osv-npm"
+        "source": "osv-npm",
+        "used_here": true
       },
       {
         "current": false,
@@ -4460,7 +4462,8 @@
         "matched": true,
         "not_current_why": "it has never been read",
         "read_at": null,
-        "source": "osv-pypi"
+        "source": "osv-pypi",
+        "used_here": false
       },
       {
         "current": false,
@@ -4468,7 +4471,8 @@
         "matched": true,
         "not_current_why": "it has never been read",
         "read_at": null,
-        "source": "osv-go"
+        "source": "osv-go",
+        "used_here": false
       }
     ],
     "informational_records": 0,

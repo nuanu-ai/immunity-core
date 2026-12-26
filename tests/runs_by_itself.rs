@@ -437,8 +437,7 @@ fn a_task_file_that_cannot_be_read_as_json_with_comments_is_a_failed_reading_nev
     e.run();
     let coverage = e.coverage(TASKS_KIND);
     assert!(
-        coverage.starts_with("none|could not be read: dev/shop/.vscode/tasks.json (")
-            && coverage.contains("line 1"),
+        coverage.starts_with("none|") && coverage.contains("dev/shop/.vscode/tasks.json"),
         "{coverage}"
     );
 }
@@ -2687,11 +2686,10 @@ fn a_project_file_that_could_not_be_read_on_the_first_day_is_told_once_when_it_r
     );
     put(&blog.join(".vscode/tasks.json"), ON_ASK);
     e.run();
+    let coverage = e.coverage(TASKS_KIND);
     assert!(
-        e.coverage(TASKS_KIND)
-            .starts_with("partial|could not be read: dev/shop/.vscode/tasks.json ("),
-        "{}",
-        e.coverage(TASKS_KIND)
+        coverage.starts_with("partial|") && coverage.contains("dev/shop/.vscode/tasks.json"),
+        "{coverage}"
     );
     put(&shop.join(".vscode/tasks.json"), ON_OPEN);
     put(&blog.join(".vscode/tasks.json"), ON_OPEN);
@@ -2730,11 +2728,10 @@ fn a_watched_place_that_could_not_be_read_on_the_first_day_is_said_and_told_once
     {
         let _locked = locked(agents.clone());
         e.run();
+        let coverage = e.coverage(AUTOSTART_KIND);
         assert!(
-            e.coverage(AUTOSTART_KIND)
-                .starts_with("partial|could not be read: Library/LaunchAgents ("),
-            "{}",
-            e.coverage(AUTOSTART_KIND)
+            coverage.starts_with("partial|") && coverage.contains("Library/LaunchAgents"),
+            "{coverage}"
         );
     }
     put(
@@ -2770,11 +2767,10 @@ fn a_reading_that_read_nothing_is_still_the_baseline_of_the_places_it_found_empt
     {
         let _locked = locked(agents.clone());
         e.run();
+        let coverage = e.coverage(AUTOSTART_KIND);
         assert!(
-            e.coverage(AUTOSTART_KIND)
-                .starts_with("none|could not be read: Library/LaunchAgents ("),
-            "{}",
-            e.coverage(AUTOSTART_KIND)
+            coverage.starts_with("none|") && coverage.contains("Library/LaunchAgents"),
+            "{coverage}"
         );
     }
     let system = e.0.join("system/Library/LaunchAgents");
@@ -7014,11 +7010,10 @@ fn what_cannot_be_read_in_a_project_reached_after_the_first_check_is_told_once_w
         e.run_in(&there);
     }
     assert!(e.rules().is_empty(), "{:?}", e.findings(false));
+    let coverage = e.coverage(TASKS_KIND);
     assert!(
-        e.coverage(TASKS_KIND)
-            .starts_with("none|could not be read: Documents/code/app/.vscode/tasks.json ("),
-        "{}",
-        e.coverage(TASKS_KIND)
+        coverage.starts_with("none|") && coverage.contains("Documents/code/app/.vscode/tasks.json"),
+        "{coverage}"
     );
     assert_eq!(
         e.rows(

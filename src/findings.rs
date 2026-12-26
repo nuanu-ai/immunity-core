@@ -2011,6 +2011,17 @@ pub fn of_with(e: Box<dyn std::error::Error>, id: &str) -> Box<dyn std::error::E
     }
 }
 
+/// Whether a finding about this may be answered `expected`: not one of a group whose program or
+/// folder is not known. What is not known is no ground to hide what comes later.
+pub fn takes_expected(about: &str) -> bool {
+    !matches!(crate::events::group(about), Some((None, _) | (_, None)))
+}
+
+/// Whether a finding in this state has an answer to take back.
+pub fn takes_reopen(state: &str) -> bool {
+    matches!(state, "expected" | "seen")
+}
+
 /// Takes the owner's answer, kept and journaled with how it was given.
 pub fn answer(
     tx: &Transaction,
@@ -2024,10 +2035,7 @@ pub fn answer(
     if f.state != "open" && f.state != "expected" {
         return Err(Box::new(RefusedError(Refused::Closed(f.state.clone()))));
     }
-    // What is not known is no ground to hide what comes later.
-    if let (Answer::Expected { .. }, Some((None, _) | (_, None))) =
-        (a, crate::events::group(&f.about))
-    {
+    if matches!(a, Answer::Expected { .. }) && !takes_expected(&f.about) {
         return Err(refused(Refused::NotKnown));
     }
     let via = via.literal();
@@ -2081,7 +2089,7 @@ pub fn reopen(
             f.state.clone(),
         ))));
     };
-    if f.state != "expected" && f.state != "seen" {
+    if !takes_reopen(&f.state) {
         return Err(Box::new(RefusedError(Refused::NotAnswered(
             f.state.clone(),
         ))));

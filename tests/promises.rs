@@ -5336,6 +5336,31 @@ fn a_store_folder_that_cannot_be_made_is_named_in_the_error() {
 }
 
 #[test]
+fn a_check_whose_own_files_cannot_be_made_beside_the_store_says_the_store_is_not_writable() {
+    // The folder of the locks and the folder of raw inputs each refuse new files after a check
+    // that made them. The raw inputs did not change, so the list of lockfiles alone is written.
+    let dir = Dir::new("own-files");
+    let store = dir.store();
+    let run = || {
+        let out = immunity_run(&dir.0, &store).arg("--json").output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let outcome = v["errors"][0]["outcome"].as_str().map(String::from);
+        (out.status.code(), outcome)
+    };
+    let refused = (Some(3), Some("not_writable".to_string()));
+    std::fs::create_dir(dir.0.join("raw")).unwrap();
+    {
+        let _shut = common::Mode::set(dir.0.join("raw"), 0o555);
+        assert_eq!(run(), refused, "raw inputs");
+    }
+    assert_eq!(run(), (Some(0), None));
+    for folder in ["feeds", "raw"] {
+        let _shut = common::Mode::set(dir.0.join(folder), 0o555);
+        assert_eq!(run(), refused, "{folder}");
+    }
+}
+
+#[test]
 fn a_check_given_a_list_of_indicators_that_is_not_there_is_refused_before_it_starts() {
     // Ended as usual, a mistyped path reads as "nothing on the list is on this Mac".
     let dir = Dir::new("no-such-list");
@@ -8654,17 +8679,17 @@ HOME_URL=`touch '{m}'`
     let expected = "##os\nUbuntu 24.04.1 LTS \"x\" $HOME `id` a\\b\n##os_release\n\
                     ID\tubuntu\nVERSION_ID\t24.04\nVERSION_CODENAME\tnoble";
     let file = sh_word(&file);
-    let printed = ok(Command::new("/bin/sh")
-        .arg("-c")
-        .arg(part.replace("/etc/os-release", &file)));
+    // A part of the probe reaches the shell in a file: as an argument it would be a command line.
+    let text = part.replace("/etc/os-release", &file);
+    let printed = ok(Command::new("/bin/sh").arg(put(&dir.0, "part", &text)));
     assert!(!marker.exists(), "reading os-release ran a command from it");
     assert_eq!(printed, expected);
     // A system that keeps the file only in /usr/lib, as the format allows, is read the same.
     let missing = sh_word(&dir.0.join("missing"));
-    let printed = ok(Command::new("/bin/sh").arg("-c").arg(
-        part.replace("/etc/os-release", &missing)
-            .replace("/usr/lib/os-release", &file),
-    ));
+    let text = part
+        .replace("/etc/os-release", &missing)
+        .replace("/usr/lib/os-release", &file);
+    let printed = ok(Command::new("/bin/sh").arg(put(&dir.0, "part", &text)));
     assert_eq!(printed, expected);
 }
 
@@ -8782,9 +8807,8 @@ fn the_release_of_real_distributions_is_read_as_they_give_it_and_a_value_not_ful
     let mut servers = Vec::new();
     for (name, text) in &files {
         let file = put(&dir.0, &format!("os-release-{name}"), text);
-        let printed = ok(Command::new("/bin/sh")
-            .arg("-c")
-            .arg(part.replace("/etc/os-release", &sh_word(&file))));
+        let text = part.replace("/etc/os-release", &sh_word(&file));
+        let printed = ok(Command::new("/bin/sh").arg(put(&dir.0, "part", &text)));
         let fields = printed.split_once("##os_release\n").map_or("", |(_, f)| f);
         servers.push((
             *name,
@@ -8909,8 +8933,7 @@ fn the_probe_asks_dpkg_which_package_owns_the_running_kernel_and_the_reader_read
         // A part's last command may fail, as it may in the probe, which goes on. Nothing may
         // reach stderr: the sweep keeps its last line as the reason a failed visit failed.
         let out = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!("{part}true"))
+            .arg(put(&dir.0, "part", &format!("{part}true")))
             .env("PATH", &path)
             .env("OWNS", owns)
             .env("OWNER", "linux-image-6.8.0-45-generic")

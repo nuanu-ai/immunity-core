@@ -101,6 +101,15 @@ fn cannot_write(home: &Path, e: &std::io::Error) -> Box<dyn Error> {
     said.into()
 }
 
+/// Writes a raw input of the check to `path` in the store's folder, making its folder.
+fn write_raw(home: &Path, path: &str, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
+    let file = home.join(path);
+    file.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&file, bytes))
+        .map_err(|e| cannot_write(home, &e))
+}
+
 /// The run lock for a full check, waiting up to `wait` for a reading or a command that holds the
 /// store. The check holds the downloads, so whoever still holds the lock after the wait is a
 /// reading or a command: the skip `run_lock_held`, asked again soon.
@@ -162,7 +171,7 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let _fetching = osv::lock_fetch(&home)
         .map_err(|e| cannot_write(&home, &e))?
         .ok_or(Outcome::new(Code::CheckRunning, ""))?;
-    let mut check = osv::lock_check(&home, &run_id)?;
+    let mut check = osv::lock_check(&home, &run_id).map_err(|e| cannot_write(&home, &e))?;
     // The check has started, downloads and all: its start is written now, under the run lock
     // for that write alone, so that a status says from the first minute when it started.
     let started_id = store::write(&args.store, store::CHECK_WAIT, store::open_or_make, |tx| {
@@ -600,11 +609,7 @@ impl Run<'_> {
             return Ok(path);
         }
         let path = format!("raw/{}/{input}", self.run_id);
-        let file = self.home.join(&path);
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(&file, bytes)?;
+        write_raw(self.home, &path, bytes)?;
         store::set_raw(self.tx, reader, input, &path, self.run_id)?;
         Ok(path)
     }

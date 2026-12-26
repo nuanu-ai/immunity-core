@@ -530,9 +530,8 @@ pub(super) fn read_lockfiles(
     }
     let guarded: Vec<PathBuf> = guarded.into_iter().collect();
     not_looked_into_when_met(run, lockfiles::READER, &guarded, &args.home)?;
-    let dir = run.home.join("raw").join(&run_id);
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("lockfiles.txt"), manifest)?;
+    let path = format!("raw/{run_id}/lockfiles.txt");
+    super::write_raw(run.home, &path, manifest.as_bytes())?;
     Ok(used_walks)
 }
 

@@ -418,14 +418,18 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
                 covered::VULNERABILITY_DATA_OLD.id,
                 covered::VULNERABILITY_DATA_FIXABLE.id,
             ];
-            faulted.extend(by(&data, "vulnerability data not current"));
             let t = t.clone().unwrap_or_default();
+            // The data's fault is the packages' own only where a project uses it: of an ecosystem
+            // none uses it is told in the status alone.
+            let current = crate::text::feeds_used(&t).all(|f| f.current);
+            if !current {
+                faulted.extend(by(&data, "vulnerability data not current"));
+            }
             // At every check only where every project was compared in full, against data
             // current now, and projects were looked for everywhere; why one was not is a fault
             // above or a limit at the end.
-            let current = (t.feeds.iter()).filter(|f| f.matched).all(|f| f.current);
             let all = calm(&Grounds {
-                fresh: current,
+                fresh: current && t.unknown_packages == 0,
                 whole: crate::text::Matched::of(&t).all_compared() && walked,
             });
             read = Some(match (t.matched_this_store, t.projects_compared, all) {
@@ -906,9 +910,10 @@ mod tests {
 
         let packages = |r: &v1::Status| row(r, "Packages your projects", now).0;
         assert_eq!(packages(&r), format!("{NEVER}not compared yet"));
-        let feed = |current| v1::FeedFreshness {
+        let feed = |current, used| v1::FeedFreshness {
             matched: true,
             current,
+            used_here: Some(used),
             ..Default::default()
         };
         let compared = v1::VulnerabilityTotals {
@@ -918,7 +923,7 @@ mod tests {
                 all: true,
                 ..Default::default()
             }),
-            feeds: vec![feed(true)],
+            feeds: vec![feed(true, true)],
             affected_records: 3,
             affected_records_by_label: vec![v1::Count {
                 name: "high".to_string(),
@@ -946,24 +951,16 @@ mod tests {
             ..compared.clone()
         });
         assert_eq!(packages(&r), format!("{CALM}compared at every check"));
-        // A feed not current, a package that cannot be told: compared, not at every check.
-        for t in [
-            v1::VulnerabilityTotals {
-                feeds: vec![feed(true), feed(false)],
-                ..compared.clone()
-            },
-            v1::VulnerabilityTotals {
-                unknown_packages: 1,
-                ..compared.clone()
-            },
-        ] {
-            r.vulnerabilities = Some(t);
-            assert!(
-                packages(&r).starts_with(&format!("{CALM}compared · ")),
-                "{}",
-                packages(&r)
-            );
-        }
+        // A package that cannot be told: compared, not at every check.
+        r.vulnerabilities = Some(v1::VulnerabilityTotals {
+            unknown_packages: 1,
+            ..compared.clone()
+        });
+        assert!(
+            packages(&r).starts_with(&format!("{CALM}compared · ")),
+            "{}",
+            packages(&r)
+        );
         r.vulnerabilities = Some(compared.clone());
         // One on the catalogue's list: nothing is said of use in attacks here.
         r.vulnerabilities = Some(v1::VulnerabilityTotals {
@@ -985,14 +982,44 @@ mod tests {
             "{}",
             packages(&r)
         );
-        // Orange only by a fault of the data the packages are compared with.
+        // Data of an ecosystem no project uses is not current: nothing is laid on the packages.
         r.not_covered = vec![v1::Uncovered {
             id: covered::VULNERABILITY_DATA_OLD.id.to_string(),
             fault: true,
             ..Default::default()
         }];
+        r.vulnerabilities = Some(v1::VulnerabilityTotals {
+            feeds: vec![feed(true, true), feed(false, false)],
+            ..compared.clone()
+        });
+        assert!(
+            packages(&r).starts_with(&format!("{CALM}compared at every check · ")),
+            "{}",
+            packages(&r)
+        );
+        // Orange once a project uses it, whatever the reason its package cannot be told for.
+        r.vulnerabilities = Some(v1::VulnerabilityTotals {
+            unknown_packages: 1,
+            unknown_by_reason: vec![v1::Count {
+                name: crate::vulnerabilities::INDEX_NOT_RECORDED.to_string(),
+                count: 1,
+            }],
+            feeds: vec![feed(true, true), feed(false, true)],
+            ..compared.clone()
+        });
         assert!(
             packages(&r).starts_with("<span class=\"dot off look\"></span><a href="),
+            "{}",
+            packages(&r)
+        );
+        // Nor is it "at every check" for a lockfile of it with no package to be told.
+        r.not_covered.clear();
+        r.vulnerabilities = Some(v1::VulnerabilityTotals {
+            feeds: vec![feed(true, true), feed(false, true)],
+            ..compared
+        });
+        assert!(
+            packages(&r).starts_with(&format!("{CALM}compared · ")),
             "{}",
             packages(&r)
         );

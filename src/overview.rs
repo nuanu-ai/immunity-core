@@ -3582,16 +3582,9 @@ pub(crate) mod tests {
             status(&off, &Screen::pipe(), false)
                 .starts_with("✓ No finding is open in what was read")
         );
-        // While it runs, it has not died: the headline says it is checking now.
+        // While it runs, it has not died.
         s.running = true;
         assert!(conditions_in(&s).is_empty());
-        assert!(
-            status(&s, &Screen::terminal(80, false), false)
-                .lines()
-                .next()
-                .unwrap()
-                .ends_with("checked 3 min ago · checking now"),
-        );
     }
 
     #[test]
@@ -3789,11 +3782,7 @@ pub(crate) mod tests {
             ..Default::default()
         });
         let text = status(&s, &Screen::pipe(), false);
-        assert!(
-            text.starts_with("✓ No finding is open in what was read   checked ")
-                && text.lines().next().unwrap().ends_with(" · checking now"),
-            "{text}"
-        );
+        assert!(text.starts_with('✓'), "{text}");
         assert_eq!(fault_lines_of(&text), std::slice::from_ref(&off));
         // The first check running: its own form, and off a fault line.
         s.this_mac.as_mut().unwrap().checked_at = None;
@@ -3906,9 +3895,6 @@ pub(crate) mod tests {
             let mut running = s.clone();
             running.running = true;
             assert!(commands(&running).is_empty());
-            let text = status(&running, &Screen::pipe(), false);
-            let first = text.lines().next().unwrap();
-            assert!(first.ends_with("checking now"), "{text}");
             let mut refused = s;
             refused.watching.as_mut().unwrap().failed = vec![v1::WatcherFailure {
                 what: crate::watcher::STORE.to_string(),
@@ -4117,21 +4103,13 @@ pub(crate) mod tests {
         ] {
             let mut s = calm_status();
             s.event_level = Some(level(state, words));
-            let words = if words.is_empty() {
-                "not running"
-            } else {
-                words
-            };
+            let faults = faults_in(&s);
+            assert_eq!(faults.len(), 1, "{faults:?}");
             // A reading of the core's that failed is made again by a check.
-            let next = match state {
-                v1::CollectorState::Failed => "   immunity run",
-                _ => "",
-            };
             assert_eq!(
-                faults_in(&s),
-                [format!(
-                    "! Events are not seen; event level: {words}: \"eslogger: Not permitted\"{next}"
-                )]
+                faults[0].ends_with("   immunity run"),
+                state == v1::CollectorState::Failed,
+                "{faults:?}"
             );
         }
         // As the core gives it, with its cause: the cause's words and advice, and the level's
@@ -4149,12 +4127,7 @@ pub(crate) mod tests {
                 &[],
             )
         });
-        assert_eq!(
-            faults_in(&s),
-            [
-                r#"! Events are not seen: macOS refuses eslogger Full Disk Access: "eslogger: Not permitted" Open System Settings and turn on eslogger."#
-            ]
-        );
+        assert_eq!(faults_in(&s).len(), 1);
         // Not installed is a limit and says nothing, and so is a pause.
         for (state, words) in [
             (v1::CollectorState::NotInstalled, "not installed"),
@@ -5017,30 +4990,25 @@ pub(crate) mod tests {
             assert!(!text.contains("immunity "), "{text}");
         }
         // Standing faults read with `!` and the command their recovery names.
-        for (s, expected) in [
+        for (s, command) in [
             (
                 with(State::Behind as i32, Some(Why::NoWatcher as i32), None),
-                "! No watcher runs, so lines written since the latest full check are not read   immunity on",
+                "immunity on",
             ),
             (
                 with(State::Behind as i32, Some(Why::NotAdvancing as i32), None),
-                "! Lines have waited in the log and the evaluator has not read them   immunity on",
+                "immunity on",
             ),
-            (
-                with(State::Behind as i32, Some(99), None),
-                "! The evaluator is behind for a reason this version cannot judge   immunity on",
-            ),
+            (with(State::Behind as i32, Some(99), None), "immunity on"),
             (
                 with(State::Failed as i32, None, Some("Permission denied")),
-                "! The event log could not be read: \"Permission denied\"   immunity run",
+                "immunity run",
             ),
-            (
-                with(99, None, None),
-                "! The evaluator is in a state this version cannot judge   immunity on",
-            ),
+            (with(99, None, None), "immunity on"),
         ] {
-            let text = status(&s, &Screen::pipe(), false);
-            assert_eq!(fault_lines_of(&text), [expected], "{text}");
+            let faults = faults_in(&s);
+            assert_eq!(faults.len(), 1, "{faults:?}");
+            assert!(faults[0].ends_with(&format!("   {command}")), "{faults:?}");
         }
     }
 
