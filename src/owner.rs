@@ -550,7 +550,7 @@ pub fn statements(
     conn: &Connection,
     now: i64,
 ) -> rusqlite::Result<crate::contract::v1::Statements> {
-    statements_with(conn, now, None, None)
+    statements_with(conn, now, None, None, &Default::default())
 }
 
 /// As `statements`, reusing already-computed `groups` (`store::machine_groups`) and `standing`
@@ -560,6 +560,7 @@ pub(crate) fn statements_with(
     now: i64,
     preloaded_groups: Option<&[Vec<String>]>,
     preloaded_standing: Option<&[Standing]>,
+    shared: &crate::known::Shared,
 ) -> rusqlite::Result<crate::contract::v1::Statements> {
     use crate::contract::v1;
     use crate::escaped::whole;
@@ -657,7 +658,7 @@ pub(crate) fn statements_with(
     let latest_run = crate::store::latest_finished(conn)?.map(|r| r.started_at);
     let mut machines_not_read = Vec::new();
     let mut taken = Vec::new();
-    for r in crate::known::latest(conn)? {
+    for r in shared.latest(conn)? {
         let key = (r.reader.clone(), r.kind.clone());
         let finds = MACHINES_FOUND_BY.contains(&(key.0.as_str(), key.1.as_str()));
         // A reading under a former id of this Mac neither stands for this Mac's nor is its gap.
@@ -666,7 +667,7 @@ pub(crate) fn statements_with(
         }
         taken.push(key);
         if r.completeness != "full" || !crate::look::fresh(r.at, latest_run, now) {
-            machines_not_read.push(crate::known::coverage(conn, r)?);
+            machines_not_read.push(crate::known::coverage(conn, r.clone())?);
         }
     }
     for (reader, kind) in MACHINES_FOUND_BY {
