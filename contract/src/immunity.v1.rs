@@ -3029,10 +3029,10 @@ pub struct Finding {
     /// check that finds nothing new, and over a new reading of the vulnerability data that says the
     /// same of the finding's package. It changes with anything else shown here of what the finding
     /// is or rests on, when the person answers the finding or takes an answer back, and when an
-    /// `expected` answer ends; a verdict does not change it. The core's sentences for the finding
-    /// (`title`, `meaning`, `advice`, `kind_title`, `short_title`, `answers_note`) are not in it, so
-    /// new wording alone does not change it. Another version of the core may still give another tag
-    /// for the same finding. Absent in messages from cores before 1.85.0. Since 1.85.0.
+    /// `expected` answer ends; a verdict does not change it. The core's words for the finding
+    /// (`title`, `meaning`, `advice`, `kind_title`, `short_title`, `thing`, `answers_note`) are not in
+    /// it, so new wording alone does not change it. Another version of the core may still give another
+    /// tag for the same finding. Absent in messages from cores before 1.85.0. Since 1.85.0.
     #[prost(string, optional, tag = "34")]
     pub shown_tag: ::core::option::Option<::prost::alloc::string::String>,
 }

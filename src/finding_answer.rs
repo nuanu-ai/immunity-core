@@ -458,9 +458,9 @@ fn earlier(
 /// has a page's `ETag`, but for what belongs to one reading (when it was made, and what
 /// `immunity finding` adds after), to the store and not to this finding, or to its verdicts; for
 /// when it was last seen and what the person said of an earlier occurrence; for what the clock
-/// alone changes; for a new reading of the vulnerability data; and for the core's own sentences,
-/// which a new build may reword with nothing new on the Mac: a fact one is chosen by or names is
-/// also in the finding's rule, its evidence or what it rests on. `answered` is the journal's
+/// alone changes; for a new reading of the vulnerability data; and for the core's own words,
+/// `thing` among them, which a new build may reword with nothing new on the Mac: a fact they are
+/// chosen by or name is also in the finding's rule, its evidence or what it rests on. `answered` is the journal's
 /// number of the person's latest answer or of taking it back, so that a finding answered and
 /// opened again is not the one shown before.
 fn tag(m: &v1::Finding, answered: i64) -> String {
@@ -473,6 +473,7 @@ fn tag(m: &v1::Finding, answered: i64) -> String {
         advice: String::new(),
         kind_title: String::new(),
         short_title: String::new(),
+        thing: None,
         answers_note: String::new(),
         ..m.clone()
     };
@@ -1696,13 +1697,14 @@ mod tests {
             super::tag(&m, 0)
         };
         let before = tag(|_| ());
-        let reworded: [fn(&mut v1::Finding); 6] = [
+        let reworded: [fn(&mut v1::Finding); 7] = [
             |m| m.title.push('x'),
             |m| m.meaning.push('x'),
             |m| m.advice.push('x'),
             |m| m.kind_title.push('x'),
             |m| m.short_title.push('x'),
             |m| m.answers_note.push('x'),
+            |m| m.thing = Some("x".into()),
         ];
         for (i, change) in reworded.into_iter().enumerate() {
             assert_eq!(tag(change), before, "sentence {i}");

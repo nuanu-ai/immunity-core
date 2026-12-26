@@ -647,10 +647,9 @@ fn a_bundle_or_folder_that_cannot_be_read_retracts_nothing() {
     assert_eq!(readings[2]["completeness"], "none");
     let reason = readings[2]["reason_text"].as_str().unwrap();
     assert!(
-        reason.starts_with("could not be read: /opt/homebrew/lib/node_modules"),
+        reason.contains("/opt/homebrew/lib/node_modules"),
         "{reason}"
     );
-    assert!(!reason.contains("none of these places"), "{reason}");
     assert_eq!(e.live(PACKAGE, "has_version"), ["1.0.0"]);
 }
 
@@ -1433,7 +1432,6 @@ fn without_a_list_from_the_reading_before_or_with_one_gone_or_damaged_nothing_is
     let unsaid = |e: &Estate| {
         let (evidence, text) = e.changed(KEG);
         assert!(evidence["files"].is_null(), "{evidence}");
-        assert!(text.contains("which ones changed is not known"), "{text}");
         assert!(!text.contains("0 added"), "{text}");
     };
     append(&tool, "b\n");

@@ -877,3 +877,40 @@ fn a_line_of_a_row_of_several_says_its_project_only_once_it_is_gone_and_a_record
         assert!(line.contains("invented words"), "{line}");
     }
 }
+
+#[test]
+fn a_finding_says_how_many_verdicts_there_are_and_how_many_are_suspicious_when_some_are_left_out() {
+    // The one suspicious verdict is not among those listed: the counts are what says it.
+    let verdict = |reason: &str| v1::RecordedVerdict {
+        verdict: Some(v1::Verdict {
+            kind: v1::VerdictKind::Harmless as i32,
+            severity: Some(v1::Level::Critical as i32),
+            reason_text: reason.to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let whole = |total: u32, suspicious: u32| v1::Finding {
+        verdicts: Some(v1::Verdicts {
+            total,
+            suspicious,
+            listed: vec![verdict("invented: first"), verdict("invented: latest")],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let draw = |total, suspicious| {
+        drawn_with(
+            vec![package("a", "dev/one")],
+            vec![("a".to_string(), whole(total, suspicious))],
+        )
+    };
+    let page = draw(25, 1);
+    assert!(page.contains("25 verdicts, 1 suspicious"), "{page}");
+    assert!(page.contains("the first and the latest 1"), "{page}");
+    assert_eq!(page.matches("severity: critical").count(), 2, "{page}");
+    // With none left out, only the counts.
+    let page = draw(2, 0);
+    assert!(page.contains("2 verdicts, none suspicious"), "{page}");
+    assert!(!page.contains("the first and the latest"), "{page}");
+}

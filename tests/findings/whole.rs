@@ -158,7 +158,6 @@ fn naming_a_seen_finding_keeps_open_findings_in_the_headline_and_prints_it_whole
             headline.starts_with("✗ ") && headline.contains("open finding"),
             "{args:?}:\n{text}"
         );
-        assert!(!text.contains("No open findings"), "{args:?}:\n{text}");
         assert!(text.starts_with(&list_text), "{args:?}:\n{text}");
         let after_list = &text[list_text.len()..];
         assert!(

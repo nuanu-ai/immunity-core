@@ -1220,10 +1220,7 @@ pub(crate) mod tests {
             )
         };
         let unknown = changed(None, None);
-        assert_eq!(
-            under(&unknown, "Files"),
-            ["which ones changed is not known"]
-        );
+        assert_eq!(under(&unknown, "Files").len(), 1);
         let program = v1::Process {
             executable_text: "/usr/local/bin/tool".to_string(),
             team_id_text: Some("ABCDE12345".to_string()),

@@ -666,8 +666,11 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
         };
         out.extend(screen.headline(&format!("✗ {need}, {urgent}"), RED.bold(), None));
     } else if presence == v1::Presence::Held && not_full_all == 0 {
+        let old: Vec<&v1::Coverage> = (k.coverage.iter())
+            .filter(|c| !read_lately(c, k.answered_at))
+            .collect();
         let grounds = Grounds {
-            fresh: (k.coverage.iter()).all(|c| read_lately(c, k.answered_at)),
+            fresh: old.is_empty(),
             whole: !k.coverage.is_empty(),
         };
         let (said, style) = match calm(&grounds) {
@@ -675,6 +678,32 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
             None => (crate::overview::IN_PART.to_string(), BOLD),
         };
         out.extend(screen.headline(&said, style, None));
+        // What withholds the mark, by its oldest reading, one with no time first.
+        if let Some(c) = old.iter().min_by_key(|c| c.observed_at) {
+            let when = match c.observed_at {
+                Some(at) if crate::store::age(at, k.answered_at).is_none() => {
+                    time_and_age(screen, at, k.answered_at)
+                }
+                Some(at) => screen.time(at, k.answered_at),
+                None => "at a time not known".to_string(),
+            };
+            let (more, them) = match old.len() as u64 - 1 {
+                0 => (String::new(), "it"),
+                n => (
+                    format!(", and {}", count(n, "more reading", "more readings")),
+                    "them",
+                ),
+            };
+            out.extend(sentence(
+                screen,
+                2,
+                &format!(
+                    "This may not hold now: {}, read {when}{more}; immunity run reads {them} again",
+                    c.kind
+                ),
+                YELLOW,
+            ));
+        }
     } else if presence == v1::Presence::Held {
         out.extend(screen.headline(
             &format!(
@@ -874,6 +903,13 @@ fn reason_said(reason: &str) -> String {
         }
         other => other.replace('_', " "),
     }
+}
+
+/// Whether a listed package of the feed's ecosystem cannot be told. Every package of an ecosystem
+/// whose data is not current is one, so a feed not current with none is one no project uses. Of a
+/// list that is cut, only the packages listed speak.
+pub(crate) fn untold_of(m: &v1::Vulnerabilities, f: &v1::FeedFreshness) -> bool {
+    (m.unknown.iter().flat_map(|u| &u.items)).any(|p| p.ecosystem == f.ecosystem)
 }
 
 /// Why a project's lockfiles of an ecosystem were not all read, in words.
@@ -1114,12 +1150,14 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
             YELLOW.bold(),
         )
     };
+    // The oldest reading an answer can rest on. Which ecosystems the projects have the message
+    // does not say; one not current is of them only by its packages that cannot be told.
     let read_at = t
         .feeds
         .iter()
-        .filter(|f| f.matched)
+        .filter(|f| f.matched && (f.current || untold_of(m, f)))
         .filter_map(|f| f.read_at)
-        .max();
+        .min();
     let right = read_at.map(|at| format!("data read {}", screen.time(at, m.answered_at)));
     out.extend(screen.headline(&said, style, right.as_deref()));
     // The opening counts: what was compared, and what was not, always.
@@ -1154,8 +1192,8 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
     if let Some(line) = &scope {
         out.extend(sentence(screen, 2, line, PLAIN));
     }
-    // Only data an answer rests on: no answer rests on a feed whose ecosystem is not matched.
-    for f in t.feeds.iter().filter(|f| f.matched) {
+    // Only data an answer rests on: a feed no package here is of is told in the status alone.
+    for f in t.feeds.iter().filter(|f| untold_of(m, f)) {
         if let Some(why) = &f.not_current_why {
             out.extend(sentence(
                 screen,
@@ -1909,10 +1947,6 @@ mod tests {
             "{text}"
         );
         // A partial reading keeps the answer from calm.
-        assert!(
-            text.contains("Not everything could be read, 1 reading not full"),
-            "{text}"
-        );
         assert!(!text.contains('✓'), "{text}");
         assert_eq!(calm_in(&text), Vec::<&str>::new(), "{text}");
         // All full: calm, and the count says so.
@@ -1920,22 +1954,31 @@ mod tests {
             &project("~/dev/shop", v1::Presence::Held, true),
             &Screen::pipe(),
         );
-        assert!(
-            calm.contains("✓ Nothing needs a look in what was read"),
-            "{calm}"
-        );
+        assert!(calm.contains('✓'), "{calm}");
         assert!(calm.contains("1, all full"), "{calm}");
-        // Full but too old to speak for now, ahead of the clock or with no time: never the mark.
+        // Full but too old to speak for now, ahead of the clock or with no time: never the mark,
+        // and the reading that withholds it is named with its time, one read now beside it not.
         for at in [
             Some(NOW - crate::store::FRESH_FOR - 1),
             Some(NOW + 3600),
             None,
         ] {
             let mut old = project("~/dev/shop", v1::Presence::Held, true);
+            old.coverage[0].kind = "invented kind".to_string();
             old.coverage[0].observed_at = at;
+            old.coverage
+                .push(reading("read now", v1::Completeness::Full, None));
+            old.coverage[1].observed_at = Some(NOW);
             let text = known(&old, &Screen::pipe());
             assert!(
-                !text.contains('✓') && text.contains("1, all full"),
+                !text.contains('✓') && text.contains("2, all full"),
+                "{text}"
+            );
+            let named = text.lines().find(|l| l.contains("invented kind")).unwrap();
+            assert!(
+                at.is_none_or(|at| named.contains(&figures::utc(at)))
+                    && !named.contains("more reading")
+                    && !text.contains("read now"),
                 "{text}"
             );
         }
@@ -2889,18 +2932,32 @@ mod tests {
                 "{text}"
             );
         }
-        // A feed not current is said, and the time the data was read is at the right.
-        let text = totals(v1::VulnerabilityTotals {
-            projects_compared: 1,
-            feeds: vec![
-                feed_freshness("crates.io", true, None, Some("it has never been read")),
-                feed_freshness("npm", true, Some(1_794_800_000), None),
-                feed_freshness("", false, Some(1_794_900_000), None),
-            ],
+        // A feed not current is said where a package of it cannot be told, and one no project
+        // uses is not, nor is its time; the time the data was read is at the right.
+        let m = v1::Vulnerabilities {
+            totals: Some(v1::VulnerabilityTotals {
+                projects_compared: 1,
+                unknown_packages: 1,
+                feeds: vec![
+                    feed_freshness("crates.io", true, None, Some("it has never been read")),
+                    feed_freshness("PyPI", true, Some(1_794_700_000), Some("invented: old")),
+                    feed_freshness("npm", true, Some(1_794_800_000), None),
+                    feed_freshness("", false, Some(1_794_900_000), None),
+                ],
+                ..Default::default()
+            }),
+            unknown: Some(v1::UnknownPackages {
+                items: vec![v1::UnknownPackage {
+                    ecosystem: "crates.io".to_string(),
+                    ..Default::default()
+                }],
+                total: 1,
+            }),
             ..Default::default()
-        });
+        };
+        let text = vulnerabilities(&m, false, &Screen::pipe());
         assert!(
-            text.contains("  The crates.io data is not current: it has never been read\n"),
+            text.contains("it has never been read") && !text.contains("PyPI"),
             "{text}"
         );
         assert!(

@@ -76,8 +76,8 @@ CREATE TABLE vulnerability_answer (
     at         INTEGER NOT NULL,
     PRIMARY KEY (checkout, ecosystem, package, source, advisory)
 );
--- An 'affected' answer that changed or went, with when it stopped holding. An earlier build
--- kept every other answer here too: `store::let_go_past_answers`.
+-- An 'affected' answer that changed or went, with when it stopped holding. A store of an earlier
+-- build can hold other answers here too, which nothing reads.
 CREATE TABLE vulnerability_answer_past (
     checkout   TEXT NOT NULL,
     ecosystem  TEXT NOT NULL,
