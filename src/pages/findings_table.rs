@@ -332,12 +332,13 @@ pub(super) fn table(out: &mut String, a: &Answers, now: i64) -> Result<(), Box<d
     Ok(())
 }
 
-/// The responder's verdict as one word: suspicious when any of its verdicts is, harmless
-/// when every one is harmless; `None` with no verdict.
+/// The responder's verdict as one word: suspicious when any of its verdicts is, or while its own
+/// finding about the same thing is open or expected (`verdict_finding`), whatever verdicts name
+/// this one; harmless when every one is harmless; `None` with no verdict.
 fn verdict_word(l: &v1::ListedFinding) -> Option<&'static str> {
     let v = l.verdicts.as_ref()?;
     let rule = l.finding.as_ref().and_then(|r| r.rule.as_deref());
-    if rule == Some(crate::verdict::RULE) || v.suspicious > 0 {
+    if rule == Some(crate::verdict::RULE) || v.suspicious > 0 || v.verdict_finding.is_some() {
         Some("Suspicious")
     } else if v.total > 0 {
         Some("Harmless")
@@ -442,6 +443,9 @@ fn finding_row(
     let wholes = (members.iter())
         .map(|m| load(&m.r.id))
         .collect::<Result<Vec<_>, _>>()?;
+    let own = (row.under.iter())
+        .map(|c| load(&c.r.id))
+        .collect::<Result<Vec<_>, _>>()?;
     let kind = happened(i.l);
     // In how many places: projects for a package, files for a folder that holds several.
     let n = members.len() as i64;
@@ -470,8 +474,19 @@ fn finding_row(
         false => String::new(),
     };
     let verdict = verdict_word(i.l).map_or(String::new(), |w| {
-        // The verdict that says the word, as a record: when it was given.
-        let given = (wholes[0].as_ref())
+        // The verdict that says the word, as a record: when it was given. The responder's own
+        // finding that stands says it by its own verdicts.
+        let stands =
+            i.l.verdicts
+                .as_ref()
+                .and_then(|v| v.verdict_finding.as_ref());
+        let by = match stands {
+            Some(s) => (row.under.iter().zip(&own))
+                .find(|(c, _)| c.r.id == s.id)
+                .and_then(|(_, f)| f.as_ref()),
+            None => wholes[0].as_ref(),
+        };
+        let given = by
             .and_then(|f| f.verdicts.as_ref())
             .and_then(|v| {
                 v.listed.iter().rev().find(|r| {
@@ -523,13 +538,12 @@ fn finding_row(
         1 => finding_body(out, i, wholes[0].as_ref(), now)?,
         _ => group_body(out, &members, &wholes, now)?,
     }
-    for c in &row.under {
+    for (c, whole) in row.under.iter().zip(&own) {
         writeln!(
             out,
             "<div class=\"also\" id=\"{}\">\n<p class=\"wsh2\">The responder's own finding about it</p>",
             c.anchor()
         )?;
-        let whole = load(&c.r.id)?;
         finding_body(out, *c, whole.as_ref(), now)?;
         out.push_str("</div>\n");
     }

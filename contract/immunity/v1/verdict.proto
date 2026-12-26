@@ -184,7 +184,8 @@ message RecordedVerdict {
   // The `verdict.suspicious` finding a `suspicious` verdict was recorded in. Absent for a
   // `harmless` one.
   FindingRef finding = 3;
-  // It raised that occurrence of the finding: no occurrence was open or expected when it came.
+  // It raised that occurrence of the finding: it was the first verdict that went to it. One that
+  // opened the finding again after its `expected` mark ended did not raise it.
   bool raised = 4;
   // What was cut out of `verdict.reason_text` because it held a secret, in order, one entry for
   // each piece; `argument` is 0, the reason being one text. Empty when nothing was cut.
