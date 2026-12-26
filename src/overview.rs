@@ -1938,13 +1938,7 @@ pub fn findings(f: &v1::Findings, all: bool, named: bool, screen: &Screen) -> St
     let mut out: Vec<String> = Vec::new();
     let open = v1::FindingState::Open as i32;
     let state_of = |l: &v1::ListedFinding| l.finding.as_ref().map_or(open, |r| r.state);
-    // A state this build does not know is read as open, as the schema says.
-    let is_open_state = |s: i32| {
-        s == open
-            || v1::FindingState::try_from(s).is_err()
-            || s == v1::FindingState::Unspecified as i32
-    };
-    let is_open = |l: &v1::ListedFinding| is_open_state(state_of(l));
+    let is_open = |l: &v1::ListedFinding| crate::pages::findings_table::is_open(state_of(l));
     let urgent = |l: &v1::ListedFinding| l.finding.as_ref().is_some_and(|r| r.urgent);
     // Open findings first, each part in the answer's order, so a cut never hides an open
     // finding behind a closed one.
@@ -2274,7 +2268,7 @@ pub fn findings(f: &v1::Findings, all: bool, named: bool, screen: &Screen) -> St
     let (mut whole, whole_closed): (Vec<&v1::Finding>, Vec<&v1::Finding>) = f
         .whole
         .iter()
-        .partition(|w| is_open_state(w.finding.as_ref().map_or(open, |r| r.state)));
+        .partition(|w| crate::finding_text::state_of(w) == v1::FindingState::Open);
     if all || named {
         whole.extend(whole_closed);
     }

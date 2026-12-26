@@ -37,11 +37,10 @@ struct Listed<'a> {
     open: bool,
 }
 
-/// Whether a finding in this state is open: any state but expected, seen and cleared, so a state
-/// the reader does not know is read as open (`common.proto`). One predicate for every page.
+/// Whether a finding in this state is open, as `finding_text::state` reads it. One predicate for
+/// every page.
 pub(crate) fn is_open(state: i32) -> bool {
-    use v1::FindingState as S;
-    !matches!(S::try_from(state), Ok(S::Expected | S::Seen | S::Cleared))
+    crate::finding_text::state(state) == v1::FindingState::Open
 }
 
 impl<'a> Listed<'a> {
