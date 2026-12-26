@@ -368,8 +368,9 @@ fn run(
     let mut last_match: Option<Instant> = None;
     let mut last_conclusion: Option<Instant> = None;
     let (mut starts, mut state) = (0, None);
-    // Whether the level's state in the store is still that of a reading that failed.
-    let mut failed = false;
+    // Why the last reading that failed did, while the level's state in the store is still that
+    // reading's: until a write that concludes, whatever a pass wrote part way.
+    let mut failed: Option<String> = None;
     // How many readings in a row met a line this version cannot read, and when the next is made:
     // each walks the log from its oldest line for the memory of processes, and the line stays as
     // it is. A log that could not be opened is tried again at the next turn: it costs little, and
@@ -406,7 +407,7 @@ fn run(
         // A pass concludes once it reached the end of the log: one that stopped at its budget
         // writes what it read and reads on, and concludes when it is through. The first that reads
         // the log after one that failed concludes at once, so the failure stands no longer.
-        let again = failed && !reader.failed();
+        let again = failed.is_some() && !reader.failed();
         let conclude = (due || again) && !reader.more();
         let matched = reader.matched() > 0 && last_match.is_none_or(|t| t.elapsed() >= group);
         let idle = reader.owed() && (last_write.elapsed() >= IDLE || reader.more());
@@ -449,7 +450,10 @@ fn run(
             if out.matches > 0 {
                 last_match = Some(last_write);
             }
-            if !say(out.failed.clone()) {
+            if conclude || out.failed.is_some() {
+                failed = out.failed.clone();
+            }
+            if !say(failed.clone()) {
                 return;
             }
             if out.caught_up && !caught_up && out.failed.is_none() {
@@ -459,7 +463,6 @@ fn run(
                 }
             }
             starts += out.starts;
-            failed = out.failed.is_some();
             if out.unreadable_line {
                 again_at = Some(last_write + retry_delay(unread, TICK, RETRY_MAX));
                 unread = unread.saturating_add(1);

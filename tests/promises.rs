@@ -5263,6 +5263,31 @@ fn a_store_folder_that_cannot_be_made_is_named_in_the_error() {
 }
 
 #[test]
+fn a_check_whose_own_files_cannot_be_made_beside_the_store_says_the_store_is_not_writable() {
+    // The folder of the locks and the folder of raw inputs each refuse new files after a check
+    // that made them. The raw inputs did not change, so the list of lockfiles alone is written.
+    let dir = Dir::new("own-files");
+    let store = dir.store();
+    let run = || {
+        let out = immunity_run(&dir.0, &store).arg("--json").output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let outcome = v["errors"][0]["outcome"].as_str().map(String::from);
+        (out.status.code(), outcome)
+    };
+    let refused = (Some(3), Some("not_writable".to_string()));
+    std::fs::create_dir(dir.0.join("raw")).unwrap();
+    {
+        let _shut = common::Mode::set(dir.0.join("raw"), 0o555);
+        assert_eq!(run(), refused, "raw inputs");
+    }
+    assert_eq!(run(), (Some(0), None));
+    for folder in ["feeds", "raw"] {
+        let _shut = common::Mode::set(dir.0.join(folder), 0o555);
+        assert_eq!(run(), refused, "{folder}");
+    }
+}
+
+#[test]
 fn a_check_given_a_list_of_indicators_that_is_not_there_is_refused_before_it_starts() {
     // Ended as usual, a mistyped path reads as "nothing on the list is on this Mac".
     let dir = Dir::new("no-such-list");
