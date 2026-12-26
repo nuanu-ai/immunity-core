@@ -2091,7 +2091,13 @@ fn write_view_with(
                 true,
                 now,
             ),
-            statements: owner::statements_with(tx, now, Some(groups), Some(&state.standing))?,
+            statements: owner::statements_with(
+                tx,
+                now,
+                Some(groups),
+                Some(&state.standing),
+                &shared,
+            )?,
             machine: Box::new(|id, files_anywhere| {
                 Ok(machine::answer_with_cache(
                     tx,
