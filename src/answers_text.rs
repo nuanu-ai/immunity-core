@@ -2836,6 +2836,14 @@ mod tests {
             });
             assert_eq!(text.contains('✓'), calm, "{text}");
         }
+        // Nor while data a project uses is not current, with no package to be told for it.
+        let stale = totals(v1::VulnerabilityTotals {
+            projects_compared: 3,
+            projects_found: projects_found_all(),
+            feeds: vec![feed_freshness("npm", true, None, Some("invented: old"))],
+            ..Default::default()
+        });
+        assert!(!stale.contains('✓'), "{stale}");
         // From an older core, whether every project was found is not known: never the mark.
         let older = totals(v1::VulnerabilityTotals {
             projects_compared: 3,
