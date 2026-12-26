@@ -402,10 +402,19 @@ pub(crate) fn known_of_with_refs(
         crate::unit::place_of(at).is_some_and(|(m, path)| m == machine && same_place(path, rel))
     };
     let theirs = |at: &str| {
-        // A program in a place is where that place is.
-        let place = crate::events::group(at).and_then(|(place, _)| place);
+        // A program in a place is where that place is. Asked about a program, it is also that
+        // program where its own path lies in a folder the program has or had, or at the path
+        // asked.
+        let (place, program) = crate::events::group(at).unwrap_or_default();
+        let ran = |path: &str| {
+            let named = crate::events::in_home(path);
+            let rel = named.as_deref().unwrap_or(path);
+            let mut folders = q.places.iter().map(String::as_str).chain(q.place);
+            folders.any(|folder| same_place(rel, folder))
+        };
         let at = place.unwrap_or(at);
-        subjects.contains_key(at)
+        (q.question == v1::Question::Program && program.is_some_and(ran))
+            || subjects.contains_key(at)
             || own_ids.iter().any(|own| named_in(at, own))
             || q.folder
                 .is_some_and(|(machine, rel)| at_place(at, machine, rel))

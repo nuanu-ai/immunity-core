@@ -1648,13 +1648,14 @@ fn the_status_says_no_way_not_read_is_in_projects_only_when_every_known_project_
     assert_eq!(ways_meaning(&e), format!("{NONE_PART} Why: {why}."));
     e.go(None, &sessions);
     assert_eq!(ways_meaning(&e), NONE_WHOLE);
-    // Sessions that could not be read: the project only they lead to was not looked into.
+    // Sessions that could not be read: the project they led to is looked into all the same, and
+    // they may lead to others.
     use std::os::unix::fs::PermissionsExt;
     let mode = |m| std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(m));
     mode(0o000).unwrap();
     e.go(None, &sessions);
     mode(0o755).unwrap();
-    let why = "known checkouts were not looked into";
+    let why = "the reading of checkouts in agent working folders was not full";
     assert_eq!(ways_meaning(&e), format!("{NONE_PART} Why: {why}."));
     e.go(None, &sessions);
     assert_eq!(ways_meaning(&e), NONE_WHOLE);

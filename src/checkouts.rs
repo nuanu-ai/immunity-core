@@ -327,17 +327,26 @@ pub fn walk(root: &Path, home: &Path) -> Walk {
     }
     while let Some((dir, depth)) = stack.pop() {
         let top = dir == home;
-        if !top && std::fs::symlink_metadata(dir.join(".git")).is_ok() {
-            checkouts.push(Checkout {
-                rel: rel(home, &dir),
-                path: dir,
-            });
-            continue;
+        let said = |e: std::io::Error| (rel(home, &dir), e.to_string(), e.raw_os_error());
+        match still_there(&dir) {
+            _ if top => {}
+            Ok(true) => {
+                checkouts.push(Checkout {
+                    rel: rel(home, &dir),
+                    path: dir,
+                });
+                continue;
+            }
+            Ok(false) => {}
+            // It may be a checkout.
+            Err(e) => {
+                unlisted.push(said(e));
+                continue;
+            }
         }
         if depth == MAX_DEPTH {
             continue;
         }
-        let said = |e: std::io::Error| (rel(home, &dir), e.to_string(), e.raw_os_error());
         let found = match subfolders(&dir, top) {
             Ok(found) => found,
             Err(e) => {
@@ -484,6 +493,22 @@ pub mod tests {
         let why = std::io::Error::from_raw_os_error(libc::EACCES).to_string();
         let said = [("dev/shut".to_string(), why, Some(libc::EACCES))];
         assert_eq!(whole.unlisted, said);
+    }
+
+    #[test]
+    fn a_folder_whose_git_folder_could_not_be_looked_for_is_said_and_not_taken_for_no_checkout() {
+        use std::os::unix::fs::PermissionsExt;
+        // Its names can be listed and nothing in it looked at.
+        let base = crate::common::Scratch::new("walk-names-only");
+        let shut = base.join("dev/shop");
+        std::fs::create_dir_all(shut.join(".git")).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let whole = walk(&base, &base);
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(found(&whole).is_empty());
+        assert_eq!(whole.unlisted.len(), 1);
+        assert_eq!(whole.unlisted[0].0, "dev/shop");
+        assert!(!whole.listed.contains(&"dev/shop".to_string()));
     }
 
     #[test]

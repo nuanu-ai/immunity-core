@@ -2,6 +2,7 @@
 
 use super::Args;
 use crate::figures::now_secs;
+use crate::look::Absent;
 use crate::watched::{self, ToolReading};
 use crate::{
     accounts, agent_folders, brew, checkouts, covered, guarded, integrity, lockfiles, store, tools,
@@ -230,10 +231,11 @@ pub(super) fn held_agent_checkout(rel: &str, home: &Path, homes: &[&Path]) -> He
     match there {
         Ok(true) => HeldAgentCheckout::Present(path),
         // No part of the path leads into a guarded folder, so its own place may be looked at.
-        Ok(false) if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) => {
-            HeldAgentCheckout::Moved
-        }
-        Ok(false) => HeldAgentCheckout::Absent,
+        Ok(false) => match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_symlink() => HeldAgentCheckout::Moved,
+            Err(e) if Absent::on_the_way(&e).is_none() => HeldAgentCheckout::Unknown(e),
+            _ => HeldAgentCheckout::Absent,
+        },
         Err(e) => HeldAgentCheckout::Unknown(e),
     }
 }

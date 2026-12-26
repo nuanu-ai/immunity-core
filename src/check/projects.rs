@@ -282,24 +282,9 @@ pub(super) fn read_agent_folders(
             );
         }
     }
-    if let (false, ("none", reason)) = (read, look.completeness()) {
-        // No sessions were read: what was known from them stays as it was. A folder of them
-        // that leads into a folder macOS asks permission for was not given.
-        let gap = look.gap();
-        run.apply(
-            &reading,
-            agent_folders::BASIS,
-            "none",
-            reason.as_deref(),
-            &gap,
-            &[],
-        )?;
-        if gap.cause == Some(Cause::NotGiven) {
-            let folders: Vec<PathBuf> = not_entered.into_iter().map(|(_, g)| g).collect();
-            not_looked_into(run, agent_folders::READER, &folders, &args.home)?;
-        }
-        return Ok(Vec::new());
-    }
+    // Why no sessions were read, where some may be: the reading is then `none`, and the checkouts
+    // held before are still looked for on the disk, which alone says whether one is gone.
+    let unread_for = look.cause().filter(|_| !read);
     let mut s = sessions.unwrap_or_default();
     if read {
         // Where each file was read up to, in the run's transaction: committed with the facts
@@ -307,7 +292,10 @@ pub(super) fn read_agent_folders(
         agent_folders::keep(run.tx, &s.held)?;
     }
     // What this version has no reader for: sessions of other agents, named only by the agent.
-    let unread = agent_folders::unread_here(&args.home, &homes);
+    let unread = match unread_for {
+        None => agent_folders::unread_here(&args.home, &homes),
+        Some(_) => Vec::new(),
+    };
     if !unread.is_empty() {
         let why = format!("sessions of {} are not read", figures::listed(&unread));
         look.short(Cause::NoReader, why);
@@ -317,8 +305,11 @@ pub(super) fn read_agent_folders(
     }
     look.add(std::mem::take(&mut s.look));
     // A folder of sessions that leads into a folder macOS asks permission for is told as a
-    // session file that does, last, so that what comes before it names no folder.
-    let not_entered: BTreeSet<PathBuf> = not_entered.into_iter().map(|(_, g)| g).collect();
+    // session file that does, last, so that what comes before it names no folder. Where no
+    // sessions were read it is told above.
+    let not_entered: BTreeSet<PathBuf> = (not_entered.into_iter().filter(|_| read))
+        .map(|(_, g)| g)
+        .collect();
     for folder in not_entered {
         let unit = Unit::whole(folder.display().to_string());
         look.not_into_as(unit, folder, &args.home, look::Said::FilesInto);
@@ -380,9 +371,13 @@ pub(super) fn read_agent_folders(
         raw.push_str(&format!("kept, not looked into\t{rel}\n"));
     }
     let raw_file = run.keep_raw(agent_folders::READER, "agent-folders.txt", raw.as_bytes())?;
-    let mut guarded = look.guarded.clone();
-    guarded.sort();
-    not_looked_into(run, agent_folders::READER, &guarded, &args.home)?;
+    // Sessions that failed to be read may name working folders in the folders macOS asks
+    // permission for that the reading before named: that reading stays the latest.
+    if unread_for != Some(Cause::Failed) {
+        let mut guarded = look.guarded.clone();
+        guarded.sort();
+        not_looked_into(run, agent_folders::READER, &guarded, &args.home)?;
+    }
     let statements: Vec<Statement> = found
         .keys()
         .chain(&carried)
@@ -735,8 +730,8 @@ mod tests {
         read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT, BTreeMap::new()).unwrap();
         assert_eq!(said(&tx), ("partial".into(), "no_reader".into(), kept()));
 
-        // With no folder of sessions entered, nothing was read: the folders alone are named, as
-        // the rows of folders macOS asks permission for name them.
+        // With no folder of sessions entered, nothing was read: the folders alone are named, for
+        // each source, and once in the reading of folders macOS asks permission for.
         let args = Args {
             sessions_root: Some(home.join("Documents/kept/sessions")),
             ..args
@@ -762,7 +757,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(folders.matches("~/Documents").count(), 3, "{folders}");
+        assert_eq!(folders.matches("~/Documents").count(), 1, "{folders}");
     }
 
     #[test]

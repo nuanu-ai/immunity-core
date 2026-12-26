@@ -187,6 +187,15 @@ impl Kind {
         self.failed(shown, e.raw_os_error(), e.to_string());
     }
 
+    /// Whether the entry at `path` is a folder itself (`real_folder`); one that could not be
+    /// looked at may be, and is refused.
+    fn folder(&mut self, path: &Path, shown: &str) -> bool {
+        real_folder(path).unwrap_or_else(|e| {
+            self.refused(shown.to_string(), &e);
+            false
+        })
+    }
+
     /// A thing seen and not recorded, as `said` says, with why.
     fn not_recorded(&mut self, shown: String, said: Said, why: String) {
         self.look.unread_as(Unit::whole(shown), said, None, why);
@@ -722,9 +731,14 @@ fn list(dir: &Path) -> Option<std::io::Result<Vec<OsString>>> {
     }
 }
 
-/// Whether a path is a folder itself, not a link to one.
-fn real_folder(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+/// Whether a path is a folder itself, not a link to one; not when nothing is there. The error
+/// is what the system said when it could not be looked at.
+fn real_folder(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => Ok(m.is_dir()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// A path by what it resolves to, so that one folder reached through a link or a relative
@@ -867,10 +881,10 @@ fn find_bundles(roots: &Roots, kind: &mut Kind) -> Vec<Found> {
             crate::progress::mark(crate::progress::Place::Entry);
             let path = dir.join(&name);
             let text = name.to_string_lossy();
-            if !real_folder(&path) {
+            let here = format!("{shown}/{text}");
+            if !kind.folder(&path, &here) {
                 continue;
             }
-            let here = format!("{shown}/{text}");
             if text.ends_with(".app") {
                 found.push(Found { path, shown: here });
                 continue;
@@ -883,10 +897,11 @@ fn find_bundles(roots: &Roots, kind: &mut Kind) -> Vec<Found> {
                     for name in inner {
                         let text = name.to_string_lossy();
                         let inside = path.join(&name);
-                        if text.ends_with(".app") && real_folder(&inside) {
+                        let shown = format!("{here}/{text}");
+                        if text.ends_with(".app") && kind.folder(&inside, &shown) {
                             found.push(Found {
                                 path: inside,
-                                shown: format!("{here}/{text}"),
+                                shown,
                             });
                         }
                     }
@@ -1097,7 +1112,7 @@ fn kegs(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Kin
             crate::progress::mark(crate::progress::Place::Entry);
             let formula = cellar.join(&name);
             let here = format!("{shown}/{}", name.to_string_lossy());
-            if !real_folder(&formula) {
+            if !kind.folder(&formula, &here) {
                 continue;
             }
             let versions = match list(&formula) {
@@ -1111,7 +1126,7 @@ fn kegs(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Kin
             for version in versions {
                 let keg = formula.join(&version);
                 let shown = format!("{here}/{}", version.to_string_lossy());
-                if !real_folder(&keg) {
+                if !kind.folder(&keg, &shown) {
                     continue;
                 }
                 let subject = format!("file:{machine}/{shown}");
@@ -1180,7 +1195,7 @@ fn npm(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Kind
         for entry in entries {
             let text = entry.to_string_lossy().into_owned();
             let path = root.join(&entry);
-            if text.starts_with('.') || !real_folder(&path) {
+            if text.starts_with('.') || !kind.folder(&path, &format!("{shown}/{text}")) {
                 continue;
             }
             if !text.starts_with('@') {
@@ -1193,8 +1208,11 @@ fn npm(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Kind
                 Some(Ok(scoped)) => {
                     for name in scoped {
                         let inside = path.join(&name);
-                        if !name.as_bytes().starts_with(b".") && real_folder(&inside) {
-                            packages.push((format!("{text}/{}", name.to_string_lossy()), inside));
+                        let package = format!("{text}/{}", name.to_string_lossy());
+                        if !name.as_bytes().starts_with(b".")
+                            && kind.folder(&inside, &format!("{shown}/{package}"))
+                        {
+                            packages.push((package, inside));
                         }
                     }
                 }

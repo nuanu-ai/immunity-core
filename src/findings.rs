@@ -952,22 +952,43 @@ pub struct Held {
 }
 
 /// What each finding about a package was last found for (`Held::found`), by its id, from the
-/// latest `finding_raised` entry that says so. While a finding is `seen` such an entry is written
-/// only when it has none, so for one it is what was seen. A finding only a build that kept none
-/// held is not here: what it was found for is not known.
+/// latest `finding_raised` entry that says so; for one that stands `seen`, from the latest before
+/// that answer, so it is what was seen. One written after the answer, as a build that guessed
+/// what was seen did, says nothing of it. A finding with no such entry is not here: what it was
+/// found for is not known.
 pub fn found(conn: &Connection) -> rusqlite::Result<HashMap<String, BTreeSet<String>>> {
     let mut stmt = conn.prepare(
-        "SELECT subject, text FROM journal
-         WHERE entry = 'finding_raised' AND text LIKE '%\"found\":[%' ORDER BY seq",
+        "SELECT subject, text, entry FROM journal
+         WHERE entry IN ('finding_seen', 'finding_reopened')
+            OR (entry = 'finding_raised' AND text LIKE '%\"found\":[%') ORDER BY seq",
     )?;
     let mut rows = stmt.query([])?;
-    let mut out = HashMap::new();
+    let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
+    // What was known at the answer of each finding that stands `seen`.
+    let mut seen: HashMap<String, Option<BTreeSet<String>>> = HashMap::new();
     while let Some(r) = rows.next()? {
-        let text: Value = serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default();
-        if let Some(names) = text["found"].as_array() {
-            let names = names.iter().filter_map(Value::as_str).map(str::to_string);
-            out.insert(r.get(0)?, names.collect());
+        let id: String = r.get(0)?;
+        match r.get_ref(2)?.as_str()? {
+            "finding_seen" => {
+                seen.insert(id.clone(), out.get(&id).cloned());
+            }
+            "finding_reopened" => {
+                seen.remove(&id);
+            }
+            _ => {
+                let text: Value = serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default();
+                if let Some(names) = text["found"].as_array() {
+                    let names = names.iter().filter_map(Value::as_str).map(str::to_string);
+                    out.insert(id, names.collect());
+                }
+            }
         }
+    }
+    for (id, names) in seen {
+        match names {
+            Some(names) => out.insert(id, names),
+            None => out.remove(&id),
+        };
     }
     Ok(out)
 }
@@ -1008,11 +1029,11 @@ pub fn hold(
             )
             .optional()?;
         let last = latest.as_ref().and_then(|(id, ..)| before.get(id));
-        // Something the person has not seen. What a finding answered before this was kept was
-        // seen for is not known: one name is taken as the one seen, and of several any may be new.
+        // Something the person has not seen, or may not have: what a finding answered before this
+        // was kept was seen for is not known. A name removed as malicious has the one name.
         let unseen = match last {
             Some(seen) => !found.is_subset(seen),
-            None => found.len() > 1,
+            None => rule != MALICIOUS_NAME_REMOVED,
         };
         match latest {
             // A package back after it left is found again: one the person saw while it was gone
@@ -1022,7 +1043,7 @@ pub fn hold(
             {
                 // What was seen stays as it was answered, so a name that goes and comes back is
                 // not new. A package that is back is found anew, whatever it was found for.
-                let anew = last.is_none() || state != "seen" && (gone || last != Some(found));
+                let anew = state != "seen" && (gone || last != Some(found));
                 let ended = state == "expected" && until.is_some_and(|u| u <= at);
                 // A package that left and is back is found as it is now.
                 tx.execute(

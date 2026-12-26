@@ -1504,6 +1504,10 @@ fn another_agents_session_store_is_named_without_reading_inside_it() {
     let named = unread_here(&home, &homes);
     mode(0o755);
     assert_eq!(named, ["Gemini CLI"]);
+    // One the disk could not say of may be there.
+    let above = crate::common::Mode::set(home.join(".gemini"), 0o000);
+    assert_eq!(unread_here(&home, &homes), ["Gemini CLI"]);
+    drop(above);
 
     std::fs::create_dir_all(home.join("Documents/kept/sessions")).unwrap();
     std::os::unix::fs::symlink(home.join("Documents/kept"), home.join(".continue")).unwrap();
