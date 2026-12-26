@@ -4796,10 +4796,11 @@ fn a_deleted_checkout_is_let_go_and_one_still_there_is_read_while_no_sessions_co
     let named = a.home.join("Documents/notes");
     session(&a.sessions, "s1", &[&app, &kept, &shut, &named]);
     a.run();
-    let guarded = "SELECT completeness, reason FROM coverage
-         WHERE reader = 'agent-folders' AND kind = 'folders macOS asks permission for'
-         ORDER BY id DESC LIMIT 1";
-    let not_entered = ["none|not looked into: ~/Documents"];
+    let guarded = "SELECT c.completeness, c.cause, u.path FROM coverage c
+         JOIN coverage_unread u ON u.coverage = c.id
+         WHERE c.id = (SELECT MAX(id) FROM coverage WHERE reader = 'agent-folders'
+                       AND kind = 'folders macOS asks permission for')";
+    let not_entered = ["none|not_given|Documents"];
     assert_eq!(rows(&a.store(), guarded), not_entered);
 
     std::fs::remove_dir_all(&app).unwrap();

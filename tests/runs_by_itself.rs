@@ -1655,8 +1655,11 @@ fn the_status_says_no_way_not_read_is_in_projects_only_when_every_known_project_
     mode(0o000).unwrap();
     e.go(None, &sessions);
     mode(0o755).unwrap();
-    let why = "the reading of checkouts in agent working folders was not full";
-    assert_eq!(ways_meaning(&e), format!("{NONE_PART} Why: {why}."));
+    let sessions_read = "SELECT completeness, cause FROM coverage WHERE reader = 'agent-folders'
+         AND kind = 'checkouts in agent working folders' ORDER BY id DESC LIMIT 1";
+    assert_eq!(e.rows(sessions_read), ["none|failed"]);
+    assert_eq!(e.coverage(PRESENT_KIND), "full|");
+    assert_ne!(ways_meaning(&e), NONE_WHOLE);
     e.go(None, &sessions);
     assert_eq!(ways_meaning(&e), NONE_WHOLE);
 }
