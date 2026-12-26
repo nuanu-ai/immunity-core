@@ -166,6 +166,7 @@ pub(super) fn read_integrity(
             } else {
                 "full"
             },
+            places: false,
         };
         let may_go = |subject: &str| completeness == "full" || read.contains(subject);
         let tx = run.tx;
@@ -570,6 +571,7 @@ pub(super) fn read_indicators(
         reason: reason.as_deref(),
         gap: &gap,
         compared: "full",
+        places: false,
     };
     let with_basis: Vec<(&str, &Statement)> =
         statements.iter().map(|s| (indicators::BASIS, s)).collect();

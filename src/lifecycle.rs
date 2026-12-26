@@ -2,8 +2,8 @@
 //! Full: new assertions become live and those no longer made are retracted, unless the reading
 //! does not cover where they were (`may_go`): those are held back as they were.
 //! Partial: new assertions become live and nothing is retracted.
-//! A fact read again takes the place it was read at now, where its reference names a place and not
-//! a kept copy (`store::names_kept_copy`): the fact did not change, so nothing is journaled.
+//! A fact read again takes the place it was read at now, for a reading that says its references
+//! are places on the Mac: the fact did not change, so nothing is journaled.
 //! None: nothing changes. A missing reading is not evidence of absence.
 //!
 //! A container or checkout that is no longer anywhere takes what was read inside it along:
@@ -23,33 +23,30 @@ use rusqlite::{Transaction, params};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Objects of one subject and predicate, each with the id and the `source_ref` of one row that
-/// holds it.
-type Objects = BTreeMap<String, (i64, String)>;
-type Layer = BTreeMap<(String, String), Objects>;
+/// Objects per (subject, predicate), each with the id of one row that holds it.
+type Layer = BTreeMap<(String, String), BTreeMap<String, i64>>;
 
 fn load(tx: &Transaction, r: &Reading, layer: &str) -> rusqlite::Result<Layer> {
     // Draft holds only this run: promote empties it for the reading.
     let mut stmt = tx.prepare(
-        "SELECT id, subject, predicate, object, source_ref FROM assertion
+        "SELECT id, subject, predicate, object FROM assertion
          WHERE layer = ?1 AND reader = ?2 AND scope = ?3 AND kind = ?4",
     )?;
     let mut out = Layer::new();
     let rows = stmt.query_map(params![layer, r.reader, r.scope, r.kind], |row| {
-        let of = (row.get(0)?, row.get(4)?);
-        Ok((of, row.get(1)?, row.get(2)?, row.get(3)?))
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
     })?;
     for row in rows {
-        let (of, subject, predicate, object): ((i64, String), String, String, String) = row?;
+        let (id, subject, predicate, object): (i64, String, String, String) = row?;
         out.entry((subject, predicate))
             .or_default()
             .entry(object)
-            .or_insert(of);
+            .or_insert(id);
     }
     Ok(out)
 }
 
-fn joined(objects: &Objects) -> Option<String> {
+fn joined(objects: &BTreeMap<String, i64>) -> Option<String> {
     if objects.is_empty() {
         return None;
     }
@@ -64,15 +61,20 @@ pub type Held = (String, String, String);
 /// cover.
 /// A different set of objects for the same subject and predicate is one
 /// `changed` event, so a new version of a component is not a remove plus an add.
+/// With `places`, a live fact the draft repeats takes the draft's `source_ref` first.
 /// Under partial coverage only growth is seen: `added` and `changed`, never `removed`.
 pub fn promote(
     tx: &Transaction,
     r: &Reading,
     completeness: &str,
+    places: bool,
     may_go: &dyn Fn(&str) -> bool,
 ) -> rusqlite::Result<(Vec<Event>, Vec<Held>)> {
     let mut events = (Vec::new(), Vec::new());
     if completeness != "none" {
+        if places {
+            take_places(tx, r)?;
+        }
         events = compare(tx, r, completeness == "full", may_go)?;
     }
     // What is still draft was already live, repeated within the run, or not read.
@@ -82,6 +84,22 @@ pub fn promote(
         params![r.reader, r.scope, r.kind],
     )?;
     Ok(events)
+}
+
+/// Each `+` keeps SQLite on the range of `assertion_subject` for the live row of a draft, off the
+/// index by reading, which gives every live row of the reading for each draft.
+const TAKE_PLACES: &str = "
+    UPDATE assertion SET source_ref = d.source_ref FROM assertion d
+    WHERE d.layer = 'draft' AND d.reader = ?1 AND d.scope = ?2 AND d.kind = ?3
+      AND assertion.subject = d.subject AND assertion.predicate = d.predicate
+      AND assertion.object = d.object AND assertion.source_ref != d.source_ref
+      AND +assertion.layer = 'live' AND +assertion.reader = ?1 AND +assertion.scope = ?2
+      AND +assertion.kind = ?3";
+
+/// Gives each live fact of the reading that its draft repeats the place the draft has.
+fn take_places(tx: &Transaction, r: &Reading) -> rusqlite::Result<()> {
+    tx.execute(TAKE_PLACES, params![r.reader, r.scope, r.kind])?;
+    Ok(())
 }
 
 fn compare(
@@ -104,23 +122,14 @@ fn compare(
         "UPDATE assertion SET layer = 'retracted', retracted_at = ?1, retracted_by = ?2
          WHERE id = ?3",
     )?;
-    let mut moved = tx.prepare("UPDATE assertion SET source_ref = ?1 WHERE id = ?2")?;
     for key in keys {
         let old = live.get(&key).unwrap_or(&empty);
         let mut new = draft.get(&key).unwrap_or(&empty).clone();
-        for (object, (_, at)) in &new {
-            if let Some((id, was)) = old.get(object)
-                && was != at
-                && !crate::store::names_kept_copy(was)
-            {
-                moved.execute(params![at, id])?;
-            }
-        }
         if !(full && may_go(&key.0)) {
             // What a partial reading did not see, or a full one does not cover, stays as it was.
-            for (object, row) in old {
+            for (object, id) in old {
                 if let Entry::Vacant(v) = new.entry(object.clone()) {
-                    v.insert(row.clone());
+                    v.insert(*id);
                     held.push((key.0.clone(), key.1.clone(), object.clone()));
                 }
             }
@@ -129,12 +138,12 @@ fn compare(
         if new.keys().eq(old.keys()) {
             continue;
         }
-        for (object, (id, _)) in new {
+        for (object, id) in new {
             if !old.contains_key(object) {
                 activate.execute([id])?;
             }
         }
-        for (object, (id, _)) in old {
+        for (object, id) in old {
             if !new.contains_key(object) {
                 retract.execute(params![r.at, r.run_id, id])?;
             }
@@ -178,7 +187,7 @@ pub fn retire(tx: &Transaction, r: &Reading, why: &str) -> rusqlite::Result<()> 
     for scope in &scopes {
         let here = Reading { scope, ..*r };
         for ((subject, predicate), objects) in load(tx, &here, "live")? {
-            for (id, _) in objects.values() {
+            for id in objects.values() {
                 tx.execute(
                     "UPDATE assertion SET layer = 'retracted', retracted_at = ?1, retracted_by = ?2
                      WHERE id = ?3",
@@ -287,69 +296,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_fact_read_again_takes_its_new_place_and_one_held_back_or_read_from_a_kept_copy_keeps_its_own()
-     {
-        let dir = crate::common::Scratch::new("lifecycle-place");
-        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
-        let tx = conn.transaction().unwrap();
-        let machine = "machine:mac";
-        crate::store::put_entity(&tx, machine).unwrap();
-        let read = |run_id: &str, at: i64, facts: &[(&str, &str)]| {
-            let r = Reading {
-                reader: crate::lockfiles::READER,
-                scope: machine,
-                kind: crate::lockfiles::KIND,
-                run_id,
-                at,
-                observed_at: at,
-            };
-            let statements: Vec<_> = (facts.iter())
-                .map(|(name, source_ref)| crate::store::Statement {
-                    subject: format!("component:{machine}/npm/{name}"),
+    fn a_fact_read_again_takes_its_new_place_with_no_event_only_where_the_reading_gives_places() {
+        for (places, then) in [(true, "shop/app/a.lock:9"), (false, "shop/a.lock:9")] {
+            let dir = crate::common::Scratch::new("lifecycle-place");
+            let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+            let tx = conn.transaction().unwrap();
+            let scope = "machine:mac";
+            crate::store::put_entity(&tx, scope).unwrap();
+            let read = |run_id: &str, at: &str| {
+                let r = Reading {
+                    reader: crate::lockfiles::READER,
+                    scope,
+                    kind: crate::lockfiles::KIND,
+                    run_id,
+                    at: 100,
+                    observed_at: 100,
+                };
+                let fact = crate::store::Statement {
+                    subject: format!("component:{scope}/npm/example"),
                     predicate: "has_version",
                     object: "1.0.0".to_string(),
-                    source_ref: source_ref.to_string(),
-                })
-                .collect();
-            let rows: Vec<_> = statements.iter().map(|s| ("declared", s)).collect();
-            crate::store::put_drafts(&tx, &r, &rows).unwrap();
-            let (events, _) = promote(&tx, &r, "full", &|s| !s.ends_with("/held")).unwrap();
-            events.len()
-        };
-        let watched = crate::store::raw_path("watch-1795400000-000000001", "w.txt:3");
-        let first = [
-            ("copied", "raw/1795400000-000000001/list.txt:1"),
-            ("held", "shop/a.lock:7"),
-            ("moved", "shop/a.lock:9"),
-            ("raw", "raw/shop/a.lock:9"),
-            ("touched", &watched),
-        ];
-        let again = [
-            ("copied", "raw/1795400060-000000001/list.txt:2"),
-            ("moved", "shop/app/a.lock:9"),
-            ("raw", "raw/shop/app/a.lock:9"),
-            ("touched", "raw/1795400060-000000001/list.txt:3"),
-        ];
-        assert_eq!(read("r1", 100, &first), 5);
-        assert_eq!(read("r2", 200, &again), 0);
-        let live: Vec<(String, String, i64)> = tx
-            .prepare(
-                "SELECT subject, source_ref, observed_at FROM assertion WHERE layer = 'live'
-                 ORDER BY subject",
-            )
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        let expected = [first[0], first[1], again[1], again[2], first[4]].map(|(name, at)| {
-            (
-                format!("component:{machine}/npm/{name}"),
-                at.to_string(),
-                100,
-            )
-        });
-        assert_eq!(live, expected);
+                    source_ref: at.to_string(),
+                };
+                crate::store::put_drafts(&tx, &r, &[("declared", &fact)]).unwrap();
+                promote(&tx, &r, "full", places, &|_| true).unwrap().0.len()
+            };
+            assert_eq!(read("r1", "shop/a.lock:9"), 1);
+            assert_eq!(read("r2", "shop/app/a.lock:9"), 0);
+            let live: String = tx
+                .query_row("SELECT source_ref FROM assertion", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(live, then);
+        }
     }
 
     #[test]

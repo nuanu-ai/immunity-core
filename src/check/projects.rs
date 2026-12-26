@@ -193,6 +193,7 @@ pub(super) fn read_checkouts(
         reason: reason.as_deref(),
         gap: &gap,
         compared: "full",
+        places: false,
     };
     run.apply_found(&reading, checkouts::BASIS, &applied, &statements)?;
     // A folder that could not be listed is a unit not read, and one a listing shows is gone
@@ -399,6 +400,7 @@ pub(super) fn read_agent_folders(
         reason: reason.as_deref(),
         gap: &gap,
         compared: "full",
+        places: false,
     };
     run.apply_found(&reading, agent_folders::BASIS, &applied, &statements)?;
     Ok(found
@@ -528,6 +530,7 @@ pub(super) fn read_lockfiles(
             } else {
                 "full"
             },
+            places: true,
         };
         let statements: Vec<(&str, &Statement)> =
             (o.statements.iter().map(|s| (lockfiles::BASIS, s))).collect();
@@ -541,7 +544,7 @@ pub(super) fn read_lockfiles(
     }
     let guarded: Vec<PathBuf> = guarded.into_iter().collect();
     not_looked_into_when_met(run, lockfiles::READER, &guarded, &args.home)?;
-    let path = store::raw_path(&run_id, "lockfiles.txt");
+    let path = format!("raw/{run_id}/lockfiles.txt");
     super::write_raw(run.home, &path, manifest.as_bytes())?;
     Ok(used_walks)
 }

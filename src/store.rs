@@ -752,6 +752,7 @@ impl Gap {
     /// where none of them has the reading's cause, a row with no unit that has it.
     pub fn rows(&self) -> impl Iterator<Item = NotRead> + '_ {
         let worst = Cause::worst(self.not_read.iter().map(|n| n.cause));
+        debug_assert!(worst.is_none_or(|w| Some(w) >= self.cause), "{self:?}");
         let own = self.cause.filter(|own| worst != Some(*own));
         let own = own.map(|own| NotRead::short(None, own));
         self.not_read.iter().cloned().chain(own)

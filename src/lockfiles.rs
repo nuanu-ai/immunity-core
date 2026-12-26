@@ -235,24 +235,25 @@ pub fn partial_for(
 
 /// What a reading of the checkout `id` with this gap lets go of when it does not find it again,
 /// decided as what it leaves unknown is (`partial_for`), over the rows the store keeps of it
-/// (`Gap::rows`): a component when its ecosystem is not left in part unknown, and what is said
-/// of the checkout itself when nothing not read counts for every ecosystem, which is what an
-/// ecosystem of no lockfile, `""`, is left unknown by. Anything else is held.
+/// (`Gap::rows`): a component when its ecosystem is not left in part unknown. What is said of
+/// the checkout itself goes only when no ecosystem with a reader is: while packages may be held,
+/// every path known to have held a lockfile stays, since a walk that misses one is made again
+/// under the store (`walk_misses_held_lockfile`). An ecosystem with no reader has no packages
+/// to hold. Anything else is held.
 pub fn may_go(id: &str, gap: &Gap) -> impl Fn(&str) -> bool + use<> {
     let rows: Vec<_> = gap.rows().map(|n| crate::store::Unread::of(&n)).collect();
     let lacks: Vec<_> = gap.lacks.iter().map(|l| l.name.clone()).collect();
-    let known: BTreeSet<&str> = (FORMATS.iter().map(|(_, ecosystem, _)| *ecosystem))
-        .chain([""])
-        .filter(|ecosystem| !partial_for(&rows, &lacks, ecosystem))
-        .collect();
+    let (unknown, known): (BTreeSet<&str>, BTreeSet<&str>) =
+        (FORMATS.iter().map(|(_, ecosystem, _)| *ecosystem))
+            .partition(|ecosystem| partial_for(&rows, &lacks, ecosystem));
     let (checkout, components) = (id.to_string(), format!("component:{id}/"));
     move |subject| {
         if subject == checkout {
-            return known.contains("");
+            return unknown.is_empty();
         }
         (subject.strip_prefix(&components))
             .and_then(|rest| rest.split_once('/'))
-            .is_some_and(|(ecosystem, _)| !ecosystem.is_empty() && known.contains(ecosystem))
+            .is_some_and(|(ecosystem, _)| known.contains(ecosystem))
     }
 }
 

@@ -1287,7 +1287,8 @@ fn a_partial_reading_lets_go_only_of_what_it_does_not_leave_unknown() {
         ..Gap::of(Cause::NoReader)
     };
     assert_eq!(goes(&lack(Some("flake.lock"))), [true, true, true]);
-    assert_eq!(goes(&lack(Some("bun.lockb"))), [false, true, true]);
+    assert_eq!(goes(&lack(Some("bun.lockb"))), [false, true, false]);
+    assert_eq!(goes(&lack(Some("Gemfile.lock"))), [true, true, true]);
     assert_eq!(goes(&lack(None)), [false, false, false]);
     // A failure no row explains is the store's row with no unit: it counts for every ecosystem.
     assert_eq!(goes(&Gap::of(Cause::Failed)), [false, false, false]);
@@ -1295,7 +1296,7 @@ fn a_partial_reading_lets_go_only_of_what_it_does_not_leave_unknown() {
     let may_go = may_go(id, &Gap::default());
     for other in [
         "component:checkout:machine:mac/dev/other/npm/example",
-        "component:checkout:machine:mac/dev/npm/shop/Hex/example",
+        "component:checkout:machine:mac/dev/npm/shop/Invented/example",
         "component:checkout:machine:mac/dev/npm/shop//example",
         "file:machine:mac/dev/npm/shop/package-lock.json",
     ] {
