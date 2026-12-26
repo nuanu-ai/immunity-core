@@ -34,18 +34,26 @@ pub(super) fn apply_brew(
     match found {
         brew::Found::Output(raw) => {
             let raw_file = run.keep_raw(brew::READER, brew::RAW, raw.as_bytes())?;
-            let (statements, partial) = brew::statements(&raw, &machine, &raw_file);
-            let completeness = if partial.is_some() { "partial" } else { "full" };
+            let (statements, untapped) = brew::statements(&raw, &machine, &raw_file);
+            let partial = brew::partial(&untapped);
             // A package Homebrew names no tap for: the source does not give what it is.
             let gap = Gap::when(partial.is_some().then_some(Cause::NotGiven));
-            run.apply(
-                &reading,
-                brew::BASIS,
-                completeness,
-                partial.as_deref(),
-                &gap,
-                &statements,
-            )?;
+            // The list is whole, so a partial reading is compared whole too: only what may be one
+            // of those packages is held back (`brew::may_go`).
+            let applied = Applied {
+                completeness: if partial.is_some() { "partial" } else { "full" },
+                reason: partial.as_deref(),
+                gap: &gap,
+                compared: "full",
+                places: false,
+            };
+            let with_basis: Vec<(&str, &Statement)> =
+                statements.iter().map(|s| (brew::BASIS, s)).collect();
+            let may_go =
+                |subject: &str| partial.is_none() || brew::may_go(&machine, &untapped, subject);
+            run.apply_judged(&reading, &applied, &with_basis, &may_go, &mut |_| {
+                Ok(Verdict::Change)
+            })?;
         }
         // Not at the places this version looks: lost sight of when an earlier check read it,
         // else not installed, read in full with nothing there.

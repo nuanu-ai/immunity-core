@@ -638,14 +638,14 @@ fn a_formula_and_a_cask_with_one_token_and_a_tap_package_with_a_core_name_are_di
 #[test]
 fn a_package_homebrew_names_no_tap_for_is_not_taken_for_a_core_one_and_the_reading_is_partial() {
     // Without a tap Homebrew gives a package its bare name, the name of a core package. It
-    // is not recorded as one, and what is not recorded is not known to be gone.
+    // is not recorded as one, and the core package of that name is not known to be gone.
     let dir = Dir::new("brew-untapped");
     let store = dir.store();
     immunity(&store, &dir.input("brew.txt", SAMPLE));
     let input = with_package(
-        &without(SAMPLE, "git"),
+        &without(&without(SAMPLE, "git"), "node"),
         "formula",
-        "invented",
+        "git",
         None,
         &["1.0"],
     );
@@ -658,16 +658,19 @@ fn a_package_homebrew_names_no_tap_for_is_not_taken_for_a_core_one_and_the_readi
         ),
         // Homebrew was read; it does not give what the package is.
         [
-            "partial|Homebrew names no tap for invented, so it cannot be told from a core package and is not recorded|not_given"
+            "partial|Homebrew names no tap for git, so it cannot be told from a core package and is not recorded|not_given"
         ]
     );
     let live = rows(&store, LIVE);
-    assert!(!live.iter().any(|r| r.contains("/invented|")), "{live:?}");
-    assert!(
-        live.iter()
-            .any(|r| r.starts_with("component:machine:mac/brew/git|")),
-        "{live:?}"
+    let of = |name: &str| -> Vec<&String> {
+        let id = format!("component:machine:mac/brew/{name}|has_version|");
+        live.iter().filter(|r| r.starts_with(&id)).collect()
+    };
+    assert_eq!(
+        of("git"),
+        ["component:machine:mac/brew/git|has_version|2.47.0"]
     );
+    assert!(of("node").is_empty(), "{live:?}");
 }
 
 #[test]

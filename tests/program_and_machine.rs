@@ -2480,3 +2480,73 @@ fn a_program_asked_by_name_by_id_or_by_path_holds_the_same_findings() {
         }
     }
 }
+
+/// Homebrew's answer with these formulae and casks: full name, tap and version.
+fn homebrew(formulae: &[(&str, Option<&str>, &str)], casks: &[(&str, &str)]) -> String {
+    let formulae = formulae.iter().map(|(name, tap, version)| {
+        serde_json::json!({"full_name": name, "tap": tap, "installed": [{"version": version}]})
+    });
+    let casks = casks.iter().map(|(name, version)| {
+        serde_json::json!({"full_token": name, "tap": "homebrew/cask", "installed": version})
+    });
+    let (formulae, casks): (Vec<_>, Vec<_>) = (formulae.collect(), casks.collect());
+    serde_json::json!({ "formulae": formulae, "casks": casks }).to_string()
+}
+
+const CORE: Option<&str> = Some("homebrew/core");
+
+/// Whether the reading of Homebrew in the answer is partial.
+fn brew_in_part(k: &v1::Known) -> bool {
+    (k.coverage.iter()).any(|c| c.kind == BREW && c.completeness() == v1::Completeness::Partial)
+}
+
+/// The same packages give the same answers whether or not an earlier check saw the ones there
+/// before them, also when Homebrew names no tap for another package.
+#[test]
+fn beside_a_package_with_no_tap_homebrew_s_others_answer_as_if_never_seen_before() {
+    let [seen, never] = [true, false].map(|seen_before| {
+        let e = Estate::new(&format!("brew-histories-{seen_before}"));
+        if seen_before {
+            let formulae = [("tool", CORE, "1.0"), ("removed", CORE, "1.0")];
+            e.put("brew.json", &homebrew(&formulae, &[("editor", "1.0")]));
+            e.run();
+        }
+        let formulae = [("odd", None, "1.0"), ("tool", CORE, "2.0")];
+        e.put("brew.json", &homebrew(&formulae, &[("editor", "2.0")]));
+        e.run();
+        ["tool", "editor", "removed"].map(|name| {
+            let k = e.program(name);
+            assert!(brew_in_part(&k), "{name}");
+            let facts: Vec<_> = (k.facts.iter())
+                .map(|f| (f.predicate.clone(), f.object_text.clone()))
+                .collect();
+            (k.presence(), facts)
+        })
+    });
+    assert_eq!(seen, never);
+}
+
+/// No false calm: a package Homebrew names no tap for may be the one it named before, of the
+/// core or of a tap, so that one stays however often it is read so.
+#[test]
+fn a_package_that_may_be_one_homebrew_names_no_tap_for_stays_while_the_rest_goes() {
+    let e = Estate::new("brew-gap-holds");
+    let tapped = ("example/tap/kit", Some("example/tap"), "1.0");
+    let before = homebrew(&[("tool", CORE, "1.0"), tapped], &[("tool", "1.0")]);
+    e.put("brew.json", &before);
+    e.run();
+    let untapped = [("tool", None, "2.0"), ("kit", None, "2.0")];
+    e.put("brew.json", &homebrew(&untapped, &[]));
+    for _ in 0..2 {
+        e.run();
+        let held = |name: &str| {
+            let id = format!("component:machine:mac/{name}");
+            let k = e.program(&id);
+            assert!(brew_in_part(&k), "{id}");
+            has_fact(&k, &id, "has_version")
+        };
+        assert!(held("brew/tool"));
+        assert!(held("brew/example/tap/kit"));
+        assert!(!held("brew-cask/tool"));
+    }
+}
