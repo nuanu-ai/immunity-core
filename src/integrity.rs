@@ -1518,9 +1518,18 @@ pub fn message(s: &Summary) -> crate::contract::v1::Integrity {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, NPM, NPM_CANNOT, Said, Unit, bundle_version};
+    use super::{Kind, NPM, NPM_CANNOT, Said, Unit, bundle_version, real_folder};
     use crate::store::Cause;
     use std::path::Path;
+
+    #[test]
+    fn an_entry_gone_since_it_was_listed_is_no_folder_and_no_failed_look() {
+        // A package manager at work removes entries between the listing and the look at each:
+        // what is not there is not there, and only what the system refuses is a failure.
+        let gone = std::env::temp_dir().join(format!("immunity-gone-{}", std::process::id()));
+        assert!(matches!(real_folder(&gone), Ok(false)));
+        assert!(real_folder(&gone.join("\0")).is_err());
+    }
 
     #[test]
     fn a_thing_not_recorded_is_named_with_its_cause_and_the_reading_is_never_full() {
