@@ -8606,17 +8606,17 @@ HOME_URL=`touch '{m}'`
     let expected = "##os\nUbuntu 24.04.1 LTS \"x\" $HOME `id` a\\b\n##os_release\n\
                     ID\tubuntu\nVERSION_ID\t24.04\nVERSION_CODENAME\tnoble";
     let file = sh_word(&file);
-    let printed = ok(Command::new("/bin/sh")
-        .arg("-c")
-        .arg(part.replace("/etc/os-release", &file)));
+    // A part of the probe reaches the shell in a file: as an argument it would be a command line.
+    let text = part.replace("/etc/os-release", &file);
+    let printed = ok(Command::new("/bin/sh").arg(put(&dir.0, "part", &text)));
     assert!(!marker.exists(), "reading os-release ran a command from it");
     assert_eq!(printed, expected);
     // A system that keeps the file only in /usr/lib, as the format allows, is read the same.
     let missing = sh_word(&dir.0.join("missing"));
-    let printed = ok(Command::new("/bin/sh").arg("-c").arg(
-        part.replace("/etc/os-release", &missing)
-            .replace("/usr/lib/os-release", &file),
-    ));
+    let text = part
+        .replace("/etc/os-release", &missing)
+        .replace("/usr/lib/os-release", &file);
+    let printed = ok(Command::new("/bin/sh").arg(put(&dir.0, "part", &text)));
     assert_eq!(printed, expected);
 }
 
@@ -8734,9 +8734,8 @@ fn the_release_of_real_distributions_is_read_as_they_give_it_and_a_value_not_ful
     let mut servers = Vec::new();
     for (name, text) in &files {
         let file = put(&dir.0, &format!("os-release-{name}"), text);
-        let printed = ok(Command::new("/bin/sh")
-            .arg("-c")
-            .arg(part.replace("/etc/os-release", &sh_word(&file))));
+        let text = part.replace("/etc/os-release", &sh_word(&file));
+        let printed = ok(Command::new("/bin/sh").arg(put(&dir.0, "part", &text)));
         let fields = printed.split_once("##os_release\n").map_or("", |(_, f)| f);
         servers.push((
             *name,
@@ -8861,8 +8860,7 @@ fn the_probe_asks_dpkg_which_package_owns_the_running_kernel_and_the_reader_read
         // A part's last command may fail, as it may in the probe, which goes on. Nothing may
         // reach stderr: the sweep keeps its last line as the reason a failed visit failed.
         let out = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!("{part}true"))
+            .arg(put(&dir.0, "part", &format!("{part}true")))
             .env("PATH", &path)
             .env("OWNS", owns)
             .env("OWNER", "linux-image-6.8.0-45-generic")

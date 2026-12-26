@@ -794,6 +794,16 @@ pub fn checked_text(text: &str) -> String {
     text.to_string()
 }
 
+/// `/bin/sh` on the script `text`, which `checked_text` or `Scripts::ready_text` gave, written at
+/// `at` in the test's own folder; the script reads `at` as `$0`. It is never an argument: the whole
+/// text would be a command line, which published rules match on a Mac that is watched.
+pub fn shell(at: &Path, text: &str) -> Command {
+    std::fs::write(at, text).unwrap();
+    let mut command = Command::new("/bin/sh");
+    command.arg(at);
+    command
+}
+
 /// A connection as its writer gives it into the pipe, numbered `seq`, before the starts of `full`.
 pub fn connection(seq: u64) -> String {
     format!(
