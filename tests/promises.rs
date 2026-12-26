@@ -8991,6 +8991,239 @@ fn the_probe_asks_dpkg_which_package_owns_the_running_kernel_and_the_reader_read
     );
 }
 
+/// The whole probe against invented commands and nothing else: only their folder is in `PATH`,
+/// so none of this Mac's own `uname` or `sudo` can answer. What they print is invented too and is
+/// no sample of Linux. Each prints its rows and leaves with the status in the variable named as
+/// its row of `##results`, or 0; one named in `quiet` prints nothing.
+struct ProbeStand {
+    dir: Dir,
+    probe: PathBuf,
+}
+
+impl ProbeStand {
+    fn new(tag: &str) -> ProbeStand {
+        let dir = Dir::new(tag);
+        let bin = dir.0.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for tool in ["cut", "grep", "sed", "sort"] {
+            std::os::unix::fs::symlink(format!("/usr/bin/{tool}"), bin.join(tool)).unwrap();
+        }
+        let say = "say() { case \" $quiet \" in *\" $1 \"*) ;; *) printf \"$2\" ;; esac; }\n";
+        for (tool, body) in [
+            ("date", "echo 1700000000"),
+            (
+                "awk",
+                r#"/usr/bin/awk "$@"; r=$?
+case "$*" in *"keys=ID "*) exit ${os_release:-0} ;; *keys=PRETTY*) exit ${os:-0} ;; esac
+exit $r"#,
+            ),
+            (
+                "uname",
+                r#"case $1 in
+-r) say uname_r '6.1-invented\n'; exit ${uname_r:-0} ;;
+-n) say uname_n 'web\n'; exit ${uname_n:-0} ;; esac"#,
+            ),
+            (
+                "hostname",
+                r"say hostname_f 'web.invented.test\n'; exit ${hostname_f:-0}",
+            ),
+            (
+                "ip",
+                r"say ip '1: eth0 inet 192.0.2.7/24\n'; exit ${addresses:-0}",
+            ),
+            (
+                "ifconfig",
+                r"say ifconfig 'eth1: up\n inet 192.0.2.8\n'; exit ${ifconfig:-0}",
+            ),
+            (
+                "dpkg-query",
+                r#"if [ "$1" = -W ]; then say dpkg 'ii \tbash\t5\tbash\t5\n'; exit ${dpkg:-0}; fi
+[ "$2" = /boot/vmlinuz-6.1-invented ] && say kernel_package 'linux: /boot\n'
+exit ${kernel_package:-0}"#,
+            ),
+            (
+                "snap",
+                r"say snap 'Name Version\ncore 16\n'; exit ${snap:-0}",
+            ),
+            (
+                "docker",
+                r#"case "$1 $3" in
+"ps "*) say docker_ps 'c1\tinvented/web:1\tweb\tUp\nc2\tinvented/db:2\tdb\tUp\n'; exit ${docker_ps:-0} ;;
+"images "*) echo invented/web:1 ;;
+"inspect {{.Name}}") echo "/$4"; [ "$4" = c2 ] || exit ${inspect_name:-0} ;;
+"inspect "*) printf 'API_TOKEN=private\nAPP_VERSION=1\nVERSION_KEY=private\n'
+  [ "$4" = c2 ] || exit ${docker_inspect:-0} ;;
+esac"#,
+            ),
+            (
+                "sudo",
+                r#"[ "$1 $2" = "-n docker" ] && [ -z "$asks" ] || exit 1
+shift 2; docker_ps=$sudo_ps quiet=$sudo_quiet exec "${0%/bin/sudo}/root/docker" "$@""#,
+            ),
+        ] {
+            script(&bin.join(tool), &format!("{say}{body}"));
+        }
+        // sudo has a path of its own, and docker is in it also when `PATH` has none.
+        let root = dir.0.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::copy(bin.join("docker"), root.join("docker")).unwrap();
+        let release = put(&dir.0, "os-release", "ID=invented\nPRETTY_NAME=Invented\n");
+        let probe =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/probe.sh"));
+        let probe = probe
+            .unwrap()
+            .replace("/usr/lib/os-release", "/invented/none");
+        let probe = probe.replace("/etc/os-release", &sh_word(&release));
+        let probe = put(&dir.0, "probe.sh", &probe);
+        ProbeStand { dir, probe }
+    }
+
+    /// What the probe prints in dash and in bash, which has to be the same, given to the shell
+    /// as the sweep gives it: the text before `##results`, and the rows of that section.
+    fn run(&self, set: &[(&str, &str)]) -> (String, Vec<String>) {
+        let [dash, bash] = ["/bin/dash", "/bin/bash"].map(|shell| {
+            let out = Command::new(shell)
+                .arg("-s")
+                .stdin(std::fs::File::open(&self.probe).unwrap())
+                .env_clear()
+                .env("PATH", self.dir.0.join("bin"))
+                .envs(set.iter().copied())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{shell} {set:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        });
+        assert_eq!(dash, bash, "{set:?}");
+        assert!(!dash.contains("private"), "{set:?}: {dash}");
+        let (before, results) = dash.split_once("##results\n").unwrap();
+        let rows = results.strip_suffix("##end\n").unwrap();
+        (
+            before.to_string(),
+            rows.lines().map(str::to_string).collect(),
+        )
+    }
+
+    fn remove(&self, tools: &[&str]) {
+        for tool in tools {
+            std::fs::remove_file(self.dir.0.join("bin").join(tool)).unwrap();
+        }
+    }
+}
+
+const PROBE_ROWS: [&str; 10] = [
+    "os_release",
+    "uname_r",
+    "kernel_package",
+    "uname_n",
+    "hostname_f",
+    "addresses",
+    "dpkg",
+    "snap",
+    "docker_ps",
+    "docker_inspect",
+];
+
+#[test]
+fn the_probe_keeps_the_rows_of_a_command_that_failed_and_says_its_status() {
+    let stand = ProbeStand::new("probe-results");
+    let sections = "\
+##taken_at\n1700000000\n##os\nInvented\n##os_release\nID\tinvented\n##kernel\n6.1-invented
+##kernel_package\nlinux: /boot\n##package_managers\n##names\nweb\nweb.invented.test
+##addresses\neth0\t192.0.2.7/24\n##reboot_required\nno
+##dpkg_with_source\nii \tbash\t5\tbash\t5\n##snap\ncore\t16\n##docker_access\ndocker
+##docker_ps\ninvented/web:1\tweb\tUp\ninvented/db:2\tdb\tUp\n##docker_images\ninvented/web:1
+##container_versions\n/c1\tAPP_VERSION=1\n/c2\tAPP_VERSION=1\n";
+    let rows =
+        |failed: &str| PROBE_ROWS.map(|r| format!("{r}\t{}", if r == failed { 7 } else { 0 }));
+    let healthy = stand.run(&[]);
+    assert_eq!(healthy, (sections.to_string(), rows("").to_vec()));
+    for name in PROBE_ROWS {
+        let answer = stand.run(&[(name, "7")]);
+        assert_eq!(
+            answer,
+            (sections.to_string(), rows(name).to_vec()),
+            "{name}"
+        );
+    }
+    // os-release is read twice, and the first failure is the one said.
+    for set in [&[("os", "7"), ("os_release", "3")][..], &[("os", "7")]] {
+        let answer = stand.run(set);
+        assert_eq!(answer, (sections.to_string(), rows("os_release").to_vec()));
+    }
+}
+
+#[test]
+fn the_probe_says_which_tool_is_absent_and_whose_status_stands_when_another_was_tried() {
+    let stand = ProbeStand::new("probe-absent");
+    // What the probe says of one row, with the section it is about.
+    let says = |set: &[(&str, &str)], section: &str, row: &str| {
+        let (text, rows) = stand.run(set);
+        let of = |r: &String| Some(r.strip_prefix(row)?.strip_prefix('\t')?.to_string());
+        let (_, rest) = text.split_once(&format!("##{section}\n")).unwrap();
+        let body = rest.split("##").next().unwrap().to_string();
+        (body, rows.iter().find_map(of))
+    };
+    let is = |body: &str, status: &str| (body.to_string(), Some(status.to_string()));
+    let addresses = |set: &[(&str, &str)]| says(set, "addresses", "addresses");
+    let access = |set: &[(&str, &str)]| says(set, "docker_access", "docker_ps");
+
+    // An empty output prints no row, not even an empty one.
+    let empty = [("quiet", "snap"), ("snap", "7")];
+    assert_eq!(says(&empty, "snap", "snap"), is("", "7"));
+    let ifconfig = [("quiet", "ip"), ("addresses", "7"), ("ifconfig", "3")];
+    assert_eq!(addresses(&ifconfig), is("eth1\t192.0.2.8\n", "3"));
+    let neither = [("quiet", "ip ifconfig"), ("addresses", "7")];
+    assert_eq!(addresses(&neither), is("", "7"));
+    let neither = [("quiet", "ip ifconfig"), ("ifconfig", "3")];
+    assert_eq!(addresses(&neither), is("", "3"));
+
+    let refused = [("quiet", "docker_ps"), ("docker_ps", "7")];
+    assert_eq!(access(&refused), is("sudo -n docker\n", "0"));
+    let failing = [refused[0], refused[1], ("sudo_ps", "3")];
+    assert_eq!(access(&failing), is("sudo -n docker\n", "3"));
+    let empty = [refused[0], refused[1], ("sudo_quiet", "docker_ps")];
+    assert_eq!(access(&empty), is("sudo -n docker\n", "0"));
+    let refused = [refused[0], refused[1], ("asks", "yes")];
+    assert_eq!(access(&refused), is("no access\n", "7"));
+    assert_eq!(says(&refused, "docker_access", "docker_inspect").1, None);
+    let unnamed = says(&[("inspect_name", "7")], "docker_access", "docker_inspect");
+    assert_eq!(unnamed, is("docker\n", "7"));
+    let none_running = [("quiet", "docker_ps")];
+    assert_eq!(says(&none_running, "docker_ps", "docker_ps"), is("", "0"));
+    assert_eq!(
+        says(&none_running, "container_versions", "docker_inspect"),
+        is("", "0")
+    );
+
+    stand.remove(&["ip"]);
+    let only = [("quiet", "ifconfig"), ("ifconfig", "3")];
+    assert_eq!(addresses(&only), is("", "3"));
+    assert_eq!(
+        addresses(&[("ifconfig", "3")]),
+        is("eth1\t192.0.2.8\n", "3")
+    );
+    stand.remove(&["docker"]);
+    assert_eq!(access(&[]), is("sudo -n docker\n", "0"));
+    assert_eq!(access(&[("sudo_ps", "3")]), is("sudo -n docker\n", "3"));
+    assert_eq!(
+        access(&[("asks", "yes")]),
+        is("docker not installed\n", "absent")
+    );
+    stand.remove(&["hostname", "ifconfig", "dpkg-query", "snap", "sudo"]);
+    std::fs::remove_file(stand.dir.0.join("os-release")).unwrap();
+    let absent = PROBE_ROWS[..9].iter().map(|r| {
+        format!(
+            "{r}\t{}",
+            if r.starts_with("uname") {
+                "0"
+            } else {
+                "absent"
+            }
+        )
+    });
+    assert_eq!(stand.run(&[]).1, absent.collect::<Vec<_>>());
+}
+
 /// An invented Mac for watched places: the home folder and the system root are temporary
 /// folders, and brew is the sample, so that no real profile, launch item or key is read.
 struct Watch {
