@@ -914,3 +914,83 @@ fn a_finding_says_how_many_verdicts_there_are_and_how_many_are_suspicious_when_s
     assert!(page.contains("2 verdicts, none suspicious"), "{page}");
     assert!(!page.contains("the first and the latest"), "{page}");
 }
+
+#[test]
+fn a_row_never_says_harmless_while_the_responder_s_own_finding_about_the_same_thing_stands() {
+    // A harmless verdict names the core's finding; the suspicious one was about a match, so only
+    // the responder's own finding holds it.
+    let reference = |id: &str, rule: &str| v1::FindingRef {
+        id: id.to_string(),
+        rule: Some(rule.to_string()),
+        about_text: "thing".to_string(),
+        state: v1::FindingState::Open as i32,
+        ..Default::default()
+    };
+    let own = || reference("own", crate::verdict::RULE);
+    let said = |kind: v1::VerdictKind, at: i64, stands: bool| v1::Verdicts {
+        total: 1,
+        suspicious: u32::from(kind == v1::VerdictKind::Suspicious),
+        listed: vec![v1::RecordedVerdict {
+            verdict: Some(v1::Verdict {
+                kind: kind as i32,
+                ..Default::default()
+            }),
+            recorded_at: at,
+            ..Default::default()
+        }],
+        verdict_finding: stands.then(own),
+    };
+    let (harmless_at, suspicious_at) = (1_700_000_000, 1_600_000_000);
+    let draw = |stands: bool| {
+        let core = said(v1::VerdictKind::Harmless, harmless_at, stands);
+        let mut all = vec![v1::ListedFinding {
+            finding: Some(reference("core", "sigma:x")),
+            verdicts: Some(core.clone()),
+            ..Default::default()
+        }];
+        let mut wholes = vec![(
+            "core".to_string(),
+            v1::Finding {
+                verdicts: Some(core),
+                ..Default::default()
+            },
+        )];
+        if stands {
+            all.push(v1::ListedFinding {
+                finding: Some(own()),
+                ..Default::default()
+            });
+            wholes.push((
+                "own".to_string(),
+                v1::Finding {
+                    verdicts: Some(said(v1::VerdictKind::Suspicious, suspicious_at, false)),
+                    evidence: Some(v1::Evidence {
+                        body: Some(v1::evidence::Body::VerdictGiven(v1::VerdictGiven {
+                            rule: "sigma:x".to_string(),
+                            ..Default::default()
+                        })),
+                    }),
+                    ..Default::default()
+                },
+            ));
+        }
+        let page = drawn_with(all, wholes);
+        assert_eq!(rows(&page).len(), 1, "{page}");
+        let row = page.split("<details class=\"").nth(1).unwrap();
+        let word = row.split("<span class=\"fv\">").nth(1).unwrap();
+        (
+            row[..row.find('"').unwrap()].to_string(),
+            word[..word.find("</summary>").unwrap()].to_string(),
+        )
+    };
+    for (stands, class, not, at) in [
+        (false, "harmless", "suspicious", harmless_at),
+        (true, "suspicious", "harmless", suspicious_at),
+    ] {
+        let (classes, word) = draw(stands);
+        let has = |c: &str| classes.split_whitespace().any(|x| x == c);
+        assert!(has(class) && !has(not), "{classes}");
+        // Dated by the verdict that says it.
+        assert!(word.contains(&view::when(at, 0)), "{word}");
+    }
+}

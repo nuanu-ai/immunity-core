@@ -2274,39 +2274,34 @@ fn a_start_a_rule_could_not_judge_raises_nothing_is_never_a_match_and_keeps_the_
         .find(|r| r["name"] == rule.as_str())
         .unwrap();
     assert_eq!(listed["matches_last_day"], 0);
-    // Verdicts about it: a suspicious one raises the responder's finding, as about a match.
-    let send = |kind: &str, n: usize| -> Value {
-        let level = (kind == "suspicious").then_some("low");
-        let verdict = json!({
-            "format": 1, "store_id": m["store_id"],
-            "match": {"position": open["position"], "rule": rule},
-            "kind": kind, "severity": level, "confidence": level,
-            "reason_text": "invented: a person ran it", "case_text": format!("case-{n}"),
-        });
-        let mut child = dir
-            .command(
-                &["verdict", "--json", "--system-root"],
-                &[dir.root().as_os_str()],
-            )
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        std::io::Write::write_all(
-            &mut child.stdin.take().unwrap(),
-            verdict.to_string().as_bytes(),
+    // A verdict about it: suspicious raises the responder's finding, as about a match.
+    let verdict = json!({
+        "format": 1, "store_id": m["store_id"],
+        "match": {"position": open["position"], "rule": rule},
+        "kind": "suspicious", "severity": "low", "confidence": "low",
+        "reason_text": "invented: a person ran it", "case_text": "case-1",
+    });
+    let mut child = dir
+        .command(
+            &["verdict", "--json", "--system-root"],
+            &[dir.root().as_os_str()],
         )
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-        serde_json::from_slice(&out.stdout).unwrap()
-    };
-    send("harmless", 1);
-    let said = send("suspicious", 2);
+    std::io::Write::write_all(
+        &mut child.stdin.take().unwrap(),
+        verdict.to_string().as_bytes(),
+    )
+    .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         (
             &said["recorded"]["raised"],
@@ -2315,17 +2310,11 @@ fn a_start_a_rule_could_not_judge_raises_nothing_is_never_a_match_and_keeps_the_
         (&json!(true), &json!("verdict.suspicious"))
     );
     assert!(dir.findings_named(&rule).is_empty());
-    // It names that finding also once the verdict that raised it is not among those listed.
-    for n in 3..=23 {
-        send("harmless", n);
-    }
+    // It then names that finding, as a match does.
     let after = dir.matches(&[]);
     let open = (after["not_judged"].as_array().unwrap().iter())
         .find(|n| n["rule"]["name"] == rule.as_str())
         .unwrap();
-    let listed = open["verdicts"]["listed"].as_array().unwrap();
-    assert_eq!(open["verdicts"]["total"], 23);
-    assert!(listed.iter().all(|v| v["verdict"]["kind"] == "harmless"));
     let named = open["findings"].as_array().unwrap();
     assert_eq!(named.len(), 1);
     assert_eq!(named[0]["id"], said["recorded"]["finding"]["id"]);

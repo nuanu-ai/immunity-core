@@ -489,6 +489,8 @@ fn record(
     }
     // Read under the write lock: the tag has to be of the state the verdict is written against,
     // so nothing may change the finding in between. Only a `harmless` verdict counts by its tag.
+    // It cannot wait for the reading `answer` makes after the write: the tag is written in the
+    // verdict's journal entry, and `same` compares it before anything is written.
     let tag = match (&sent.about, sent.kind, &sent.shown_tag) {
         (About::Finding(id), Kind::Harmless, Some(_)) => {
             let found = findings::all(tx, now)?;
@@ -563,7 +565,7 @@ fn record(
                     (rule.clone(), about)
                 }
             };
-            let (finding, _) = findings::occur(
+            let (finding, opened) = findings::occur(
                 tx,
                 &format!("{PREFIX}{subject}"),
                 &about,
@@ -572,10 +574,11 @@ fn record(
                 now,
             )?;
             // The first verdict of the occurrence raised it. One that opened it again after its mark
-            // ended did not, so what `occur` opened does not say it.
-            let raised = !tx
-                .prepare("SELECT 1 FROM verdict WHERE finding = ?1")?
-                .exists([&finding])?;
+            // ended did not, though `occur` opened it too.
+            let raised = opened
+                && !tx
+                    .prepare("SELECT 1 FROM verdict WHERE finding = ?1")?
+                    .exists([&finding])?;
             if raised {
                 tx.execute(
                     "INSERT INTO finding_basis (finding, journal) VALUES (?1, ?2)",

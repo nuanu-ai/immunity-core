@@ -7162,11 +7162,13 @@ fn a_finding_is_not_judged_harmless_while_a_suspicious_verdict_is_later_or_its_f
 #[test]
 fn the_first_answer_to_a_harmless_verdict_is_what_the_finding_and_the_retry_say() {
     // The person saw two findings of the responder's about one sign-in, and opened none, the
-    // earlier or the later one again. No verdict names the core's finding before the harmless one.
-    for (again, counted) in [
-        (None, "yes"),
-        (Some(0), "suspicious_stands"),
-        (Some(1), "suspicious_stands"),
+    // earlier or the later one again, or then marked the earlier expected. No verdict names the
+    // core's finding before the harmless one.
+    for (again, expected, counted) in [
+        (None, false, "yes"),
+        (Some(0), false, "suspicious_stands"),
+        (Some(0), true, "suspicious_stands"),
+        (Some(1), false, "suspicious_stands"),
     ] {
         let mac = Mac::new("judged-first-answer");
         mac.append(&signed_in(1, true, "example", "192.0.2.10"));
@@ -7187,10 +7189,14 @@ fn the_first_answer_to_a_harmless_verdict_is_what_the_finding_and_the_retry_say(
         });
         assert_ne!(own[0], own[1]);
         if let Some(n) = again {
-            given(&mac, own[n].as_str().unwrap(), &["reopen"]);
+            let own = own[n].as_str().unwrap();
+            given(&mac, own, &["reopen"]);
+            if expected {
+                given(&mac, own, &["expected", "--reason", "invented"]);
+            }
         }
-        // With no verdict naming it, the core's finding names the one that is open, a later one
-        // seen or not, and none when both are seen.
+        // With no verdict naming it, the core's finding names the one that is open or expected, a
+        // later one seen or not, and none when both are seen.
         let stands = again.map_or(&Value::Null, |n| &own[n]);
         let list = mac.findings()["findings"].as_array().unwrap().clone();
         let listed = (list.into_iter())

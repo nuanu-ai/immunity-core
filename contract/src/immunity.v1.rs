@@ -1250,7 +1250,8 @@ pub struct RecordedVerdict {
     /// `harmless` one.
     #[prost(message, optional, tag = "3")]
     pub finding: ::core::option::Option<FindingRef>,
-    /// It raised that occurrence of the finding: no occurrence was open or expected when it came.
+    /// It raised that occurrence of the finding: it was the first verdict that went to it. One that
+    /// opened the finding again after its `expected` mark ended did not raise it.
     #[prost(bool, tag = "4")]
     pub raised: bool,
     /// What was cut out of `verdict.reason_text` because it held a secret, in order, one entry for
