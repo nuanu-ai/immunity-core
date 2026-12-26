@@ -332,7 +332,8 @@ pub(super) fn read_agent_folders(
                 found.insert(checkouts::rel(&home, &path), path);
             }
             agent_folders::OnDisk::Nothing => {}
-            agent_folders::OnDisk::Unknown(errno) => {
+            agent_folders::OnDisk::Unknown(errno, above) => {
+                found.extend(above.map(|path| (checkouts::rel(&home, &path), path)));
                 let why = "the disk could not say whether it is there".to_string();
                 look.unread_as(Unit::whole(folder), look::Said::WorkingFolder, errno, why);
             }

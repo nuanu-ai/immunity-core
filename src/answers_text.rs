@@ -22,6 +22,7 @@
 //! The short title of a finding's rule comes from this build's own catalogue of rules, by the
 //! rule's id the message gives, as the status's does.
 
+use crate::calm::{Grounds, calm};
 use crate::contract::v1;
 use crate::covered::Found;
 use crate::escaped;
@@ -546,6 +547,15 @@ fn about_asked(k: &v1::Known, c: &v1::Coverage) -> bool {
         && c.kind == crate::known::unread_kind(question)
 }
 
+/// Whether a reading speaks for now by its age. One the server check made says nothing by it: a
+/// server is read only when the person runs that check, and the answer gives the time of its last
+/// complete visit on a line of its own.
+fn read_lately(c: &v1::Coverage, now: i64) -> bool {
+    c.reader == crate::servers::READER
+        || (c.observed_at.and_then(|at| crate::store::age(at, now)))
+            .is_some_and(|age| age <= crate::store::FRESH_FOR)
+}
+
 /// A time as this screen shows it (`Screen::time`) and how many whole days ago, as the pages say
 /// it (`view::when_age`): "18 Nov 10:00 · 21 days ago". On a terminal a time less than a day old
 /// already says how long ago.
@@ -656,11 +666,15 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
         };
         out.extend(screen.headline(&format!("✗ {need}, {urgent}"), RED.bold(), None));
     } else if presence == v1::Presence::Held && not_full_all == 0 {
-        out.extend(screen.headline(
-            "✓ Nothing needs a look in what was read",
-            GREEN.bold(),
-            None,
-        ));
+        let grounds = Grounds {
+            fresh: (k.coverage.iter()).all(|c| read_lately(c, k.answered_at)),
+            whole: !k.coverage.is_empty(),
+        };
+        let (said, style) = match calm(&grounds) {
+            Some(leave) => screen::calm(leave, "Nothing needs a look in what was read"),
+            None => (crate::overview::IN_PART.to_string(), BOLD),
+        };
+        out.extend(screen.headline(&said, style, None));
     } else if presence == v1::Presence::Held {
         out.extend(screen.headline(
             &format!(
@@ -1036,7 +1050,13 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
     // What is said of the projects as a whole speaks only for those found while not all were.
     let (found, scope) = Found::of(t.projects_found.as_ref());
     // Calm only when a project was compared and nothing at all could not be told.
-    let calm = crate::text::Matched::of(t).all_compared();
+    let compared = calm(&Grounds {
+        // A package whose feed is not current now cannot be told, so what is not current among
+        // the data the comparison rests on is counted there. A feed no package here is of, which
+        // is downloaded all the same, takes nothing from the answer.
+        fresh: t.unknown_packages == 0,
+        whole: crate::text::Matched::of(t).all_compared(),
+    });
     let (said, style) = if t.affected_records > 0 {
         let mut said = format!(
             "✗ {} {} {}",
@@ -1064,19 +1084,16 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
             ));
         }
         (said, RED.bold())
-    } else if calm {
+    } else if let Some(leave) = compared {
         match found {
-            Found::All => (
-                "✓ No known vulnerability affects your projects".to_string(),
-                GREEN.bold(),
-            ),
+            Found::All => screen::calm(leave, "No known vulnerability affects your projects"),
             // Every project found was compared: they are the ones counted.
-            Found::NotEntered => (
-                format!(
-                    "✓ No known vulnerability affects the {} found",
+            Found::NotEntered => screen::calm(
+                leave,
+                &format!(
+                    "No known vulnerability affects the {} found",
                     count(t.projects_compared, "project", "projects")
                 ),
-                GREEN.bold(),
             ),
             Found::LookedAt => (
                 "No known vulnerability affects the projects that were looked at".to_string(),
@@ -1603,16 +1620,21 @@ pub fn vulnerability(m: &v1::Vulnerability, screen: &Screen) -> String {
                     said.push_str(&format!("; {} not affected", grouped(not_affected)));
                 }
                 (said, YELLOW.bold())
-            } else if not_affected > 0 {
+            } else if let Some(leave) = calm(&Grounds {
+                // A project not read lately, or compared with data that is not current, is among
+                // those it cannot be told for.
+                fresh: untold == 0,
+                whole: not_affected > 0,
+            }) {
                 let n = count(not_affected, "project", "projects");
                 match found {
-                    Found::All => (
-                        format!("✓ Affects none of the {n} whose lockfiles were compared"),
-                        GREEN.bold(),
+                    Found::All => screen::calm(
+                        leave,
+                        &format!("Affects none of the {n} whose lockfiles were compared"),
                     ),
-                    Found::NotEntered => (
-                        format!("✓ Affects none of the {n} found whose lockfiles were compared"),
-                        GREEN.bold(),
+                    Found::NotEntered => screen::calm(
+                        leave,
+                        &format!("Affects none of the {n} found whose lockfiles were compared"),
                     ),
                     Found::LookedAt => (
                         format!("Affects none of the {n} looked at whose lockfiles were compared"),
@@ -1903,6 +1925,20 @@ mod tests {
             "{calm}"
         );
         assert!(calm.contains("1, all full"), "{calm}");
+        // Full but too old to speak for now, ahead of the clock or with no time: never the mark.
+        for at in [
+            Some(NOW - crate::store::FRESH_FOR - 1),
+            Some(NOW + 3600),
+            None,
+        ] {
+            let mut old = project("~/dev/shop", v1::Presence::Held, true);
+            old.coverage[0].observed_at = at;
+            let text = known(&old, &Screen::pipe());
+            assert!(
+                !text.contains('✓') && text.contains("1, all full"),
+                "{text}"
+            );
+        }
         // A reading made by rule that is not full, such as a machine never visited, is counted
         // and keeps the answer from calm.
         let mut never = project("web-1", v1::Presence::Held, true);
@@ -2751,6 +2787,21 @@ mod tests {
             calm.starts_with("✓ No known vulnerability affects your projects\n"),
             "{calm}"
         );
+        // Every dependency is of npm, whose data is current: that PyPI's is not says nothing here.
+        // Nor does the mark stand once a package cannot be told, as one of a feed not current.
+        for (unknown_packages, calm) in [(0, true), (1, false)] {
+            let text = totals(v1::VulnerabilityTotals {
+                projects_compared: 3,
+                projects_found: projects_found_all(),
+                unknown_packages,
+                feeds: vec![
+                    feed_freshness("npm", true, Some(NOW - 60), None),
+                    feed_freshness("PyPI", true, None, Some("it has never been read")),
+                ],
+                ..Default::default()
+            });
+            assert_eq!(text.contains('✓'), calm, "{text}");
+        }
         // From an older core, whether every project was found is not known: never the mark.
         let older = totals(v1::VulnerabilityTotals {
             projects_compared: 3,

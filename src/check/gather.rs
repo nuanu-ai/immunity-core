@@ -256,7 +256,8 @@ fn lockfile_walk_candidates(
         }
     }
     for folder in session_folders {
-        if let agent_folders::OnDisk::Checkout(path) =
+        if let agent_folders::OnDisk::Checkout(path)
+        | agent_folders::OnDisk::Unknown(_, Some(path)) =
             agent_folders::checkout_of(folder, &start.real_home, &homes)
         {
             candidates

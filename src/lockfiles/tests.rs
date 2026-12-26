@@ -509,6 +509,24 @@ fn every_kind_with_a_reader_is_read_by_its_own_reader() {
 }
 
 #[test]
+fn an_empty_lockfile_is_a_failed_reading_for_every_kind_whose_tool_never_writes_one_empty() {
+    // An interrupted write leaves an empty file, and "read, and no package there" would be a
+    // false calm. Only a `requirements.txt` that is empty is whole: it requires nothing.
+    for (kind, _, _) in FORMATS.iter().filter(|(_, _, reader)| reader.is_some()) {
+        for text in ["", "\n"] {
+            let dir = Dir::new("empty", &[(kind, text)]);
+            let (o, said) = dir.read();
+            assert!(said.is_empty(), "{kind}: {said:?}");
+            let expected = match *kind {
+                "requirements.txt" => ("full", None),
+                _ => ("partial", Some(Cause::Failed)),
+            };
+            assert_eq!((o.completeness, o.gap.cause), expected, "{kind}");
+        }
+    }
+}
+
+#[test]
 fn every_ecosystem_a_lockfile_is_read_for_has_a_feed() {
     // Packages read and never compared would read as compared: no place, no lack and no
     // answer would say otherwise. So a reader comes only with data for its ecosystem.

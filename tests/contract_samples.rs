@@ -478,6 +478,8 @@ esac
         &seq,
     ]);
 
+    // `status.json` is the case with no watcher, so that a client has its conditions to draw: no
+    // rule watches, and none is named in `not_watching`.
     let status = mac.json(&["status"]);
     // An app that registered a background helper of its own, as macOS gave it.
     let items = include_str!("../rules/immunity/launch_item_registered.fires.jsonl");
@@ -627,7 +629,11 @@ fn a_client_has_a_status_of_real_size_to_be_drawn_from() {
     mac.put("home/.zshrc", "export INVENTED=2\n");
     mac.append(&log, &padding(2));
     mac.run();
+    // `status-real-size.json` is the case with a watcher that reads the event log, so that a client
+    // has the rules that watch and the entries of `not_watching` to draw.
+    let watcher = common::hold_as_watcher(&mac.0, &mac.0.join("system"));
     let mut status = mac.plain(&mac.json(&["status"]));
+    common::release(watcher);
     // Open again what is kept closed, so the folder can be removed.
     for rel in closed {
         mode(&mac, rel, 0o644);
@@ -715,8 +721,6 @@ fn a_client_has_a_status_of_real_size_to_be_drawn_from() {
         );
     }
     status["this_mac"]["live"] = json!(true);
-    status["event_level"]["evaluator_state"] = json!("current");
-    status["event_level"]["evaluator_behind"] = json!(null);
     status["this_mac"]["watched"] = kinds
         .iter()
         .map(|(what, count, how)| json!({"what": what, "count": count, "how": how}))

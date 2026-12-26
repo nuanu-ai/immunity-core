@@ -216,8 +216,10 @@ pub struct Seen {
     /// process ends is another process.
     pub start: i64,
     pub parent: i32,
-    /// `None` when the file is gone and nothing else said where it was.
+    /// `None` when neither the kernel nor the path it was started by said where its file is.
     pub executable: Option<String>,
+    /// The file it runs is gone from there: whatever is at its path now is another file.
+    pub gone: bool,
     /// The kernel's short name, to recognise an interpreter whose file is gone.
     pub name: String,
     /// It has a controlling terminal.
@@ -243,6 +245,8 @@ pub struct Around {
 pub struct Leader {
     pub pid: i32,
     pub executable: String,
+    /// As `Seen::gone`.
+    pub gone: bool,
 }
 
 /// One internet socket of a process, with a remote end.
@@ -283,6 +287,8 @@ pub struct Process {
     pub pid: i32,
     pub start: i64,
     pub executable: Option<String>,
+    /// As `Seen::gone`.
+    pub gone: bool,
     pub terminal: bool,
     /// Its parent was launchd or was gone.
     pub detached: bool,
@@ -313,7 +319,9 @@ pub struct Sample {
 
 /// Derives what the rules read from a reading. Every command line in it is dropped but that of a
 /// detached interpreter given code and of a process in `listed`, connected to a listed address,
-/// which are kept cut. A process in `listed` keeps its parent too.
+/// which are kept cut. A process in `listed` keeps its parent too. One a rule
+/// would tell of whose executable is not known cannot be named in a finding: it is counted among
+/// those that could not be read.
 pub fn derive(r: Reading, listed: &HashSet<(i32, i64)>) -> Sample {
     let alive: HashSet<i32> = r
         .processes
@@ -339,11 +347,12 @@ pub fn derive(r: Reading, listed: &HashSet<(i32, i64)>) -> Sample {
                 Leader {
                     pid: q.pid,
                     executable,
+                    gone: q.gone,
                 },
             ))
         })
         .collect();
-    let mut args_unreadable = 0;
+    let (mut args_unreadable, mut unreadable) = (0, r.unreadable);
     let processes = r
         .processes
         .into_iter()
@@ -364,11 +373,18 @@ pub fn derive(r: Reading, listed: &HashSet<(i32, i64)>) -> Sample {
                 _ => None,
             };
             let detached = p.parent == 1 || !alive.contains(&p.parent);
-            let kept = detached && shape.is_some() || listed.contains(&(p.pid, p.start));
+            let listed = listed.contains(&(p.pid, p.start));
+            let kept = detached && shape.is_some() || listed;
+            // What the rule of detached code never fires on (`fires`): a process with a terminal,
+            // and one too young to have been seen in two samples far enough apart.
+            let old = r.at - p.start / 1_000_000 >= MIN_APART;
+            let told = listed || kept && !p.terminal && old;
+            unreadable += usize::from(told && p.executable.is_none());
             Process {
                 pid: p.pid,
                 start: p.start,
                 executable: p.executable,
+                gone: p.gone,
                 terminal: p.terminal,
                 detached,
                 interpreter: kind,
@@ -387,7 +403,7 @@ pub fn derive(r: Reading, listed: &HashSet<(i32, i64)>) -> Sample {
         processes,
         connections: r.connections,
         other_users: r.other_users.len(),
-        unreadable: r.unreadable,
+        unreadable,
         ended: r.ended,
         sockets_unreadable: r.sockets_unreadable,
         args_unreadable,
@@ -582,7 +598,7 @@ pub fn take(
                         i.kind,
                         shape,
                         p.terminal,
-                        if inside.is_some() {
+                        if inside.is_some() || p.gone {
                             None
                         } else {
                             signers.of(path)
@@ -676,13 +692,15 @@ fn signer(
 
 /// What the entry `sampled` of a process holds: its identity, its command line as `derive` cut
 /// it, its folder, and its parent and the leaders of its session and group with who signed them,
-/// each where the sample has it. Nothing in it is bounded here: the arguments are bounded by the
+/// each where the sample has it. Of one whose file is gone nobody is said to have signed it: what
+/// is at its path is another file. Nothing in it is bounded here: the arguments are bounded by the
 /// cut, which withholds whole a command line longer than `secrets::LINE_CAP`, and the paths by
 /// the buffers the kernel fills.
 fn sampled(p: &Process, mut signed: impl FnMut(&str) -> Option<String>) -> Value {
     let mut leader = |l: &Option<Leader>| {
         l.as_ref().map(|l| {
-            json!({ "pid": l.pid, "executable": l.executable, "signed_by": signed(&l.executable) })
+            let signer = (!l.gone).then(|| signed(&l.executable)).flatten();
+            json!({ "pid": l.pid, "executable": l.executable, "signed_by": signer })
         })
     };
     json!({
@@ -987,6 +1005,7 @@ impl Reading {
             Some(Leader {
                 pid: l["pid"].as_i64()? as i32,
                 executable: l["executable"].as_str()?.to_string(),
+                gone: l["gone"] == true,
             })
         };
         let mut processes = Vec::new();
@@ -996,6 +1015,7 @@ impl Reading {
                 start: int(p, "start")?,
                 parent: int(p, "parent")? as i32,
                 executable: p["executable"].as_str().map(str::to_string),
+                gone: p["gone"] == true,
                 name: p["name"].as_str().unwrap_or_default().to_string(),
                 terminal: p["terminal"].as_bool().unwrap_or_default(),
                 args: p["args"].as_array().map(|a| {
@@ -1051,6 +1071,9 @@ const PROC_ALL_PIDS: u32 = 1;
 const PROC_UID_ONLY: u32 = 4;
 /// `PROC_FLAG_CONTROLT`, line 110: "Has a controlling terminal".
 const PROC_FLAG_CONTROLT: u32 = 0x80;
+/// `PROC_PIDREGIONPATHINFO`, line 738: the first region at or after an address, with the file
+/// mapped in it.
+const PROC_PIDREGIONPATHINFO: c_int = 8;
 /// `PROC_PIDFDSOCKETINFO`, line 777.
 const PROC_PIDFDSOCKETINFO: c_int = 3;
 /// `SOCKINFO_IN` and `SOCKINFO_TCP`, lines 529 and 530.
@@ -1073,6 +1096,14 @@ const TCP_STATES: [&str; 11] = [
     "fin wait 2",
     "time wait",
 ];
+
+/// `struct proc_regionwithpathinfo`, line 331, its `struct proc_regioninfo`, line 166, of 96
+/// bytes, not read.
+#[repr(C)]
+struct RegionWithPathInfo {
+    prp_prinfo: [u64; 12],
+    prp_vip: libc::vnode_info_path,
+}
 
 /// `struct proc_fileinfo`, line 248.
 #[repr(C)]
@@ -1170,6 +1201,8 @@ struct SocketFdinfo {
 // The SDK's own sizes and offsets, as clang gives them for these headers: a declaration that
 // does not match does not build.
 const _: () = {
+    assert!(size_of::<RegionWithPathInfo>() == 1272);
+    assert!(offset_of!(RegionWithPathInfo, prp_vip) == 96);
     assert!(size_of::<SocketFdinfo>() == 792);
     assert!(size_of::<SocketInfo>() == 768);
     assert!(size_of::<InSockinfo>() == 80);
@@ -1210,6 +1243,49 @@ fn path(pid: i32) -> Option<String> {
     // SAFETY: the buffer is valid for its length.
     let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
     (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+}
+
+/// The path a file mapped in the lowest region of a process had, when that file has no name left
+/// on the disk. That is nearly always the executable, and nothing says so: a caller takes it only
+/// when something else agrees.
+fn removed_file(pid: i32) -> Option<String> {
+    // SAFETY: all-zero is a valid value of this plain C structure.
+    let mut info: RegionWithPathInfo = unsafe { std::mem::zeroed() };
+    let want = size_of::<RegionWithPathInfo>() as c_int;
+    // SAFETY: `info` is valid for `want` bytes.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            PROC_PIDREGIONPATHINFO,
+            0,
+            (&mut info as *mut RegionWithPathInfo).cast(),
+            want,
+        )
+    };
+    let path = c_name(info.prp_vip.vip_path.as_flattened());
+    let removed = info.prp_vip.vip_vi.vi_stat.vst_nlink == 0;
+    (n == want && removed && path.starts_with('/')).then_some(path)
+}
+
+/// Where the executable of a process was before its file was removed, which `proc_pidpath` no
+/// longer says: `removed_file`, when its name is the kernel's name of the process, `name`,
+/// whatever path and folder the program was started from. The name is told apart from the
+/// arguments, which whoever starts a program sets.
+fn path_of_gone(pid: i32, name: &str) -> Option<String> {
+    removed_file(pid).filter(|path| named(path, name))
+}
+
+/// Whether the file at `path` bears the kernel's name of a process, `pbi_comm`: 15 bytes of the
+/// name of the file it runs.
+fn named(path: &str, name: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or_default();
+    file == name || name.len() == 15 && file.starts_with(name)
+}
+
+/// Whether the file a process runs is gone though another is at its path `executable` now, as
+/// after an update that replaced it: `proc_pidpath` gives that path all the same.
+fn replaced(pid: i32, executable: &str) -> bool {
+    removed_file(pid).as_deref() == Some(executable)
 }
 
 unsafe extern "C" {
@@ -1262,6 +1338,7 @@ fn leader(pid: i32, id: i32) -> Option<Leader> {
     }
     path(id).map(|executable| Leader {
         pid: id,
+        gone: replaced(id, &executable),
         executable,
     })
 }
@@ -1512,6 +1589,7 @@ pub fn read_system(at: i64) -> Reading {
         let start = info.pbi_start_tvsec as i64 * 1_000_000 + info.pbi_start_tvusec as i64;
         let name = c_name(&info.pbi_comm);
         let mut executable = path(pid);
+        let mut gone = executable.is_none();
         let file_name = executable
             .as_deref()
             .and_then(|e| e.rsplit('/').next())
@@ -1525,9 +1603,11 @@ pub fn read_system(at: i64) -> Reading {
         } else {
             None
         };
+        executable = executable.or_else(|| path_of_gone(pid, &name));
         let given_code = kind
             .zip(args.as_deref())
             .is_some_and(|(i, a)| inline_code(i, a));
+        gone = gone || given_code && executable.as_deref().is_some_and(|e| replaced(pid, e));
         let around = if given_code {
             // SAFETY: a plain call; it fails with -1 for a process that has ended.
             let sid = unsafe { libc::getsid(pid) };
@@ -1547,11 +1627,22 @@ pub fn read_system(at: i64) -> Reading {
             start,
             parent: info.pbi_ppid as i32,
             executable,
+            gone,
             name,
             terminal: info.pbi_flags & PROC_FLAG_CONTROLT != 0,
             args,
             around,
         });
+    }
+    // Who signed a program is asked of one given code, above, and of the parent of one that has a
+    // connection. Asking of every process would take a sample tens of milliseconds more.
+    let connected: HashSet<i32> = r.connections.iter().map(|c| c.pid).collect();
+    let parents: HashSet<i32> = (r.processes.iter())
+        .filter(|p| connected.contains(&p.pid))
+        .map(|p| p.parent)
+        .collect();
+    for p in (r.processes.iter_mut()).filter(|p| parents.contains(&p.pid)) {
+        p.gone = p.gone || p.executable.as_deref().is_some_and(|e| replaced(p.pid, e));
     }
     r
 }

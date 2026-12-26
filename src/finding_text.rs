@@ -750,7 +750,7 @@ pub fn answered(f: &v1::Finding, s: &Screen) -> String {
                     n + 1
                 ),
             });
-            format!("✓ Reopened {both}")
+            format!("Reopened {both}")
         }
         Some(a) => {
             match (v1::AnswerKind::try_from(a.given), a.until_at) {
@@ -775,7 +775,7 @@ pub fn answered(f: &v1::Finding, s: &Screen) -> String {
                 Ok(v1::Via::App) => body.push("Given in the app.".to_string()),
                 _ => {}
             }
-            format!("✓ Marked {both} {}", answer_said(s, a, now))
+            format!("Marked {both} {}", answer_said(s, a, now))
         }
     };
     if let Some(w) = with {
@@ -804,7 +804,8 @@ pub fn answered(f: &v1::Finding, s: &Screen) -> String {
             each.join(", ")
         ));
     }
-    let mut top = s.para(0, &headline, GREEN.bold());
+    let (said, style) = screen::done(&headline);
+    let mut top = s.para(0, &said, style);
     for b in &body {
         top.extend(s.para(2, b, PLAIN));
     }

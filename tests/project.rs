@@ -239,6 +239,24 @@ fn unknown_known_and_quiet_and_known_but_not_read_are_three_different_answers() 
     }
 }
 
+/// The calm mark stands on readings that speak for now: a check just made gives it to a project
+/// it read in full, and the same readings two hours later no longer do.
+#[test]
+fn a_project_the_last_check_read_in_full_is_calm_and_the_same_readings_grown_old_are_not() {
+    let h = Home::new("calm");
+    h.checkout("dev/shop");
+    h.put("dev/shop/package-lock.json", &package_lock("left-pad"));
+    // What a second check takes over unread is of that check, and as calm.
+    h.run(&[]);
+    h.run(&[]);
+    let text = || String::from_utf8(h.project("~/dev/shop", &[]).stdout).unwrap();
+    let calm = text();
+    assert!(calm.lines().nth(1).unwrap().starts_with('✓'), "{calm}");
+    common::step_back(&h.store(), 2 * 60 * 60 + 60);
+    let old = text();
+    assert!(!old.contains('✓') && old.contains(", all full"), "{old}");
+}
+
 /// A project the store held and that is no longer there is gone, not unknown: what was read of
 /// it is retracted, and the answer does not pass for one about a project never seen.
 #[test]

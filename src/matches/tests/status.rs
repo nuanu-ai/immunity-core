@@ -124,6 +124,84 @@ fn a_status_is_not_calm_while_lines_of_the_event_log_wait_unread() {
 }
 
 #[test]
+fn a_server_set_aside_is_no_fault_whatever_its_last_visit_left() {
+    // The check does not visit a machine the person retired or disowned, so a fault of its last
+    // visit would stand for good. The same of a server no statement covers stays a fault.
+    let (_dir, root, store, _watcher, _) = calm_scene("status-set-aside");
+    let web = "machine:web-1";
+    let read = |scope: &str, kind: &str, completeness: &str, cause| {
+        let mut conn = store::open(&store).unwrap();
+        let tx = conn.transaction().unwrap();
+        store::put_entity(&tx, scope).unwrap();
+        tx.execute(
+            "INSERT OR IGNORE INTO coverage_kind (name) VALUES (?1)",
+            [kind],
+        )
+        .unwrap();
+        let r = store::Reading {
+            reader: crate::servers::READER,
+            scope,
+            kind,
+            // The container's reading is of an earlier check, and this one did not repeat it.
+            run_id: if scope.starts_with("container:") {
+                "run-0"
+            } else {
+                "run-1"
+            },
+            at: NOW,
+            observed_at: NOW - 10,
+        };
+        let gap = store::Gap::of(cause);
+        store::put_coverage(&tx, &r, completeness, Some("not read"), &gap).unwrap();
+        tx.commit().unwrap();
+    };
+    let failed = store::Cause::Failed;
+    read(web, crate::servers::VISIT, "none", failed);
+    read(web, crate::servers::PACKAGES, "none", failed);
+    read(
+        &format!("container:{web}/blog"),
+        crate::servers::VARIABLES,
+        "none",
+        failed,
+    );
+    let status = || crate::status_answer(&store, &root, NOW).unwrap();
+    let gaps = |s: &v1::Status| {
+        let r = s.last_finished_run.as_ref().unwrap().readings.unwrap();
+        (r.failed, r.machines_unread, r.not_repeated)
+    };
+    assert_eq!(status().headline, v1::Headline::InPart as i32);
+    assert_eq!(gaps(&status()), (2, 1, 3));
+    let say = |at: i64| {
+        let mut conn = store::open(&store).unwrap();
+        let tx = conn.transaction().unwrap();
+        let machine = [web.to_string()];
+        let (said, via) = (crate::owner::RETIRED, store::Via::Command);
+        crate::owner::say(&tx, web, &machine, said, "moved", via, at, "owner-1").unwrap();
+        tx.commit().unwrap();
+    };
+    say(NOW);
+    let set_aside = status();
+    assert_eq!(
+        (set_aside.headline, set_aside.conditions.len()),
+        (v1::Headline::Calm as i32, 0),
+        "{:?}",
+        set_aside.conditions
+    );
+    // Nor is it a gap of the check that carries it: the two left are of this Mac.
+    assert_eq!(gaps(&set_aside), (0, 0, 2));
+    // Seen alive after the statement it is counted again and still not visited: no fault either.
+    say(NOW - 60);
+    read(web, crate::servers::PACKAGES, "partial", failed);
+    let seen = status();
+    let alive = seen.estate.unwrap().machines_seen_after_owner_word_text;
+    assert_eq!(alive, ["web-1"]);
+    assert_eq!(seen.headline, v1::Headline::Calm as i32);
+    // Another server's failed visit is a fault as before.
+    read("machine:web-2", crate::servers::VISIT, "none", failed);
+    assert_eq!(status().headline, v1::Headline::InPart as i32);
+}
+
+#[test]
 fn a_running_check_with_no_waiting_line_stays_calm() {
     let (dir, root, store, _watcher, quiet_log) = calm_scene("status-held-quiet");
     std::fs::create_dir_all(dir.join(crate::osv::FOLDER)).unwrap();
@@ -163,6 +241,17 @@ fn status_and_matches_agree_on_every_evaluator_state_and_reason() {
         let s = crate::status_answer(&dir.join("store.db"), root, now).unwrap();
         let got = status_evaluator(&s);
         assert_eq!(got, (Some(m.state), m_behind, m.reason_text), "{s:?}");
+        // The collector records all along: the rules watch only while something reads its log, so
+        // not before a watcher that starts has its evaluator, though it is catching up by then.
+        let unread = crate::watcher::Lock::read(dir).evaluator().is_none()
+            || got.0 == Some(v1::EvaluatorState::Failed as i32)
+            || [v1::BehindReason::NoWatcher, v1::BehindReason::NotAdvancing]
+                .iter()
+                .any(|why| got.1 == Some(*why as i32));
+        let rules = s.rules.unwrap();
+        let watching = rules.watching == Some(true) && rules.watching_rules > Some(0);
+        let judged = rules.judged != v1::Judged::None as i32;
+        assert_eq!((watching, judged), (!unread, !unread), "{got:?}");
         got
     };
     let late = NOW + STALLED + 1;
@@ -190,6 +279,20 @@ fn status_and_matches_agree_on_every_evaluator_state_and_reason() {
     std::fs::write(
         dir.join(store::WATCH_LOCK),
         format!("1791000000\nheartbeat 9 {}\nready", root.display()),
+    )
+    .unwrap();
+    assert_eq!(
+        same(&dir, &root, NOW),
+        (
+            Some(v1::EvaluatorState::Behind as i32),
+            Some(v1::BehindReason::CatchingUp as i32),
+            None
+        )
+    );
+    // The same of a watcher that starts and has no evaluator yet: nobody reads the log.
+    std::fs::write(
+        dir.join(store::WATCH_LOCK),
+        format!("1791000000\nheartbeat - {}\nready", root.display()),
     )
     .unwrap();
     assert_eq!(

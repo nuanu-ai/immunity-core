@@ -506,6 +506,16 @@ pub enum Case {
     NoWatcher,
 }
 
+impl Case {
+    /// Whether a watcher runs, or starts again in a moment.
+    pub fn runs(self) -> bool {
+        matches!(
+            self,
+            Case::Live | Case::LiveFailed | Case::Failing | Case::Starting | Case::Restarting
+        )
+    }
+}
+
 /// The watcher's case, from the message alone, in one order: a watcher that watches live (a
 /// live `this_mac` and a watcher on the store), then what failed in it, a watcher that starts,
 /// one restarting. With none of them the journal's latest of `turned_on` and `turned_off`

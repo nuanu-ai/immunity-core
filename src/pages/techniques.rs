@@ -15,9 +15,10 @@
 //! Whose rules. A published rule watches a technique only while the status says it watches
 //! (`happens::drawn`): checked in full, the level running, and not named among the rules that do
 //! not. The core's own rules (`CoreRule.technique` in the catalogue of `immunity rules`) watch
-//! what they name without the event level. While the status does not say the rules watch, one
-//! line above the grid says so in its words for the level's state, as the masthead's chart does,
-//! and no technique only published rules name is drawn as watched.
+//! what they name without the event level, while a watcher runs. While the status does not say the
+//! rules watch, one line above the grid says so in its words for the level's state, as the
+//! masthead's chart does, and no technique only published rules name is drawn as watched; while no
+//! watcher runs either, the line says that nothing is watched, and no technique is drawn so.
 //!
 //! A finding names the techniques of its rule (a published rule's `attack.t…` tags, a core rule's
 //! technique) and the one `immunity finding <id>` gives as its `technique_text`. Its tier is
@@ -166,7 +167,7 @@ pub(crate) struct Open<'a> {
 pub(crate) struct Known<'a> {
     /// Published rules watching now that name it.
     published: Vec<&'a Drawn<'a>>,
-    /// The core's own rules that name it.
+    /// The core's own rules watching now that name it.
     core: Vec<&'a v1::CoreRule>,
     /// Published rules that matched this week and name it, whether or not they watch now.
     matched: Vec<&'a Drawn<'a>>,
@@ -204,7 +205,16 @@ pub(crate) struct Context<'a> {
     pub(crate) rules: &'a [Drawn<'a>],
     pub(crate) core_count: usize,
     pub(crate) findings: &'a v1::Findings,
-    pub(crate) off: Option<&'a str>,
+    pub(crate) off: Option<Off<'a>>,
+}
+
+/// What does not watch now, said above the grid.
+#[derive(Clone, Copy)]
+pub(crate) enum Off<'a> {
+    /// No published rule: the event level's state, in the core's words.
+    Events(&'a str),
+    /// Nothing at all: no watcher runs.
+    All,
 }
 
 /// A technique id as the grid counts it: a sub-technique as its parent.
@@ -220,10 +230,11 @@ fn is_mitre_id(id: &str) -> bool {
 }
 
 /// Every technique a rule, a core rule or an open finding names, as parents, with what each says
-/// of it.
+/// of it. The core's own rules watch while a watcher runs (`core_watches`).
 pub(crate) fn known<'a>(
     rules: &'a [Drawn<'a>],
     core: &'a [v1::CoreRule],
+    core_watches: bool,
     open: &'a [Open<'a>],
 ) -> BTreeMap<&'a str, Known<'a>> {
     let mut out: BTreeMap<&str, Known<'a>> = BTreeMap::new();
@@ -245,7 +256,10 @@ pub(crate) fn known<'a>(
     for c in core {
         if let Some(t) = c.technique.as_deref() {
             let t = parent(t);
-            out.entry(t).or_default().core.push(c);
+            let k = out.entry(t).or_default();
+            if core_watches {
+                k.core.push(c);
+            }
             rule_techs.entry(c.id.as_str()).or_default().push(t);
         }
     }
@@ -327,13 +341,18 @@ pub(crate) fn section(out: &mut String, r: &v1::Status, a: &Answers) -> Result<(
     let rules = drawn(&a.rules, rules_now);
     let core = a.rules.catalogue.as_ref().map_or(&[][..], |c| &c.rules);
     let open = open(a);
-    let known = known(&rules, core, &open);
+    let runs = live || crate::watcher::case(r).runs();
+    let known = known(&rules, core, runs, &open);
     let ctx = Context {
         sources: &a.rules.sources,
         rules: &rules,
         core_count: core.len(),
         findings: &a.findings,
-        off: (!live).then(|| off_words(r.event_level.as_ref()).0),
+        off: match (runs, live) {
+            (false, _) => Some(Off::All),
+            (true, false) => Some(Off::Events(off_words(r.event_level.as_ref()).0)),
+            (true, true) => None,
+        },
     };
     draw(out, &known, &ctx)?;
     Ok(())
@@ -402,12 +421,15 @@ pub(crate) fn draw(out: &mut String, known: &BTreeMap<&str, Known<'_>>, ctx: &Co
         out,
         "<section id=\"{ANCHOR}\">\n<div class=\"wsh\"><h2>{TITLE}</h2><span class=\"n\">{note}</span></div>",
     )?;
-    if let Some(state) = ctx.off {
-        writeln!(
-            out,
-            "<p class=\"tqo\"><strong>Events: {}.</strong> No published rule is watching now, so only techniques Immunity Core's own rules watch, recent matches or open findings are shown.</p>",
-            esc(state)
-        )?;
+    if let Some(off) = ctx.off {
+        let said = match off {
+            Off::Events(state) => format!(
+                "<strong>Events: {}.</strong> No published rule is watching now.",
+                esc(state)
+            ),
+            Off::All => "<strong>Nothing is watched now.</strong>".to_string(),
+        };
+        writeln!(out, "<p class=\"tqo\">{said}</p>")?;
     }
     let grid = grid(attack, known);
     if grid.is_empty() {

@@ -888,6 +888,73 @@ fn a_connection_to_a_listed_address_is_a_finding_once_and_a_listed_name_is_never
     assert!(rows(&dir, "SELECT indicator FROM matched_connection").is_empty());
 }
 
+#[test]
+fn a_program_that_cannot_be_named_leaves_the_sample_partial_only_when_a_rule_would_tell_of_it() {
+    // Its executable is not known, so no finding can name it: one connected to a listed address,
+    // and an interpreter given code whose parent is gone, are counted as not read. Any other is
+    // nothing a rule tells of, and the sample stays full: such an interpreter with a terminal, or
+    // one started less than a minute ago, among them.
+    let dir = listed("unnamed");
+    let unnamed = |pid, name: &str, args: &[&str]| json!({ "pid": pid, "start": 7, "parent": 1, "name": name, "args": args });
+    let feed = |at: i64, process: Value, connections: Value| {
+        let input = dir.0.join(format!("unnamed-{at}.json"));
+        let reading = json!({ "at": at, "processes": [process], "connections": connections });
+        std::fs::write(&input, reading.to_string()).unwrap();
+        let input = input.to_str().unwrap();
+        let said = contract(&dir, &["sample", "--sample-input", input]);
+        assert_eq!(said["findings_opened"], 0);
+        rows(
+            &dir,
+            "SELECT completeness FROM coverage WHERE reader = 'processes'
+               AND kind = 'running programs of this user, sampled'",
+        )
+    };
+    let elsewhere = json!({ "pid": 60, "start": 7, "transport": "tcp",
+                            "address": "198.51.100.8", "port": 80 });
+    let agent = || unnamed(60, "agent", &[]);
+    let node = unnamed(61, "node", &["node", "-e", "x"]);
+    assert_eq!(feed(T, agent(), json!([elsewhere])), ["full"]);
+    assert_eq!(feed(T + 30, agent(), json!([to_listed(60)])), ["partial"]);
+    assert_eq!(feed(T + 60, node.clone(), json!([])), ["partial"]);
+    let mut shown = node.clone();
+    shown["terminal"] = json!(true);
+    assert_eq!(feed(T + 90, shown, json!([])), ["full"]);
+    let mut young = node;
+    young["start"] = json!((T + 120 - 59) * 1_000_000);
+    assert_eq!(feed(T + 120, young, json!([])), ["full"]);
+}
+
+#[test]
+fn nobody_is_said_to_have_signed_a_program_whose_file_is_gone_whatever_is_at_its_path_now() {
+    // `/bin/zsh` stands for the file that took the place of the one that runs.
+    let dir = listed("gone-signer");
+    let mut zsh = process(4242, 7, 1, "/bin/zsh", &["zsh", "-c", "sleep 600"], false);
+    zsh["gone"] = json!(true);
+    zsh["group_leader"] = json!({ "pid": 812, "executable": "/bin/zsh", "gone": true });
+    zsh["session_leader"] = json!({ "pid": 400, "executable": "/bin/zsh" });
+    let tool = process(60, 7, 4242, "/opt/tools/bin/agent", &["agent"], false);
+    let table = [zsh, tool];
+    sample_with(&dir, T, &table, &[to_listed(60)]);
+    sample_with(&dir, T + 60, &table, &[]);
+    let signed = "SELECT COALESCE(code_signature, 'nobody') FROM tracked_process";
+    assert_eq!(rows(&dir, signed), ["nobody"]);
+    let all = findings(&dir);
+    assert_eq!(all.len(), 2, "{all:?}");
+    for f in &all {
+        let p = match &f["evidence"]["detached_process"] {
+            Value::Null => &f["evidence"]["indicator_matched"]["process"],
+            detached => detached,
+        };
+        for leader in ["process_group_leader", "parent"] {
+            assert!(p[leader]["signed_by_text"].is_null(), "{leader}: {p}");
+        }
+        if !p["session_leader"].is_null() {
+            let signer = p["session_leader"]["signed_by_text"].as_str().unwrap();
+            assert!(signer.starts_with("apple"), "{signer}");
+        }
+    }
+}
+
 /// A store whose indicator list holds 203.0.113.7, as a full run leaves it.
 fn listed(tag: &str) -> Dir {
     let dir = Dir::new(tag);

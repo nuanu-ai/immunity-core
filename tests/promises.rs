@@ -14466,14 +14466,36 @@ fn an_account_given_an_administrator_s_identifier_is_a_new_administrator() {
     dscl_users(&w, &[(PEOPLE[0], ROOT_ID), (OTHER, A)]);
     w.run();
     assert_eq!(open_of(&w, "accounts.administrator"), [OTHER.0]);
-    // Nor when a new account shares it with the administrator that stays.
-    let w = Watch::new("accounts-admin-shared");
-    administrators_by_identifier(&w);
-    let twin = ("example-twin", "503", false);
-    let users = [(PEOPLE[0], ROOT_ID), (PEOPLE[1], A), (OTHER, B), (twin, A)];
-    dscl_users(&w, &users);
-    w.run();
-    assert_eq!(open_of(&w, "accounts.administrator"), [twin.0]);
+}
+
+#[test]
+fn each_account_that_shares_an_administrator_s_identifier_is_an_administrator_whatever_its_name() {
+    // The group names the one that stays by its identifier alone, or by its name too. The new
+    // account comes before it by name, or after it: both hold the rights, and only the new one
+    // is told.
+    let named = [&["root"][..], &ADMINS];
+    let twins = ["example-a-twin", "example-z-twin"];
+    for (admins, name) in named.iter().flat_map(|n| twins.map(|t| (n, t))) {
+        let w = Watch::new("accounts-admin-twins");
+        let mut users = vec![(PEOPLE[0], ROOT_ID), (PEOPLE[1], A), (OTHER, B)];
+        dscl_users(&w, &users);
+        admin_group(&w, admins, &[ROOT_ID, A]);
+        dscl_record_of(&w, "root", &[("Password", &["*"])]);
+        dscl_answers(&w, "");
+        w.run();
+        users.push(((name, "503", false), A));
+        dscl_users(&w, &users);
+        w.run();
+        assert_eq!(open_of(&w, "accounts.administrator"), [name]);
+        let held = rows(
+            &w.store(),
+            "SELECT subject FROM assertion WHERE layer = 'live' AND reader = 'accounts'
+               AND object = 'GroupMembers' ORDER BY subject",
+        );
+        let mut names = ["root", PEOPLE[1].0, name];
+        names.sort();
+        assert_eq!(held, names.map(|n| format!("account:machine:mac/{n}")));
+    }
 }
 
 #[test]
@@ -16487,7 +16509,9 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     // summary says so first, with one named line in place of the numbers, the rules and the grid.
     let text = &page[page.find("<main>").unwrap()..];
     assert!(
-        text.contains("It is not on, so none of them is watching."),
+        text.contains(
+            "No rule is watching now. The event level is not running, so no event is judged now."
+        ),
         "{text}"
     );
     assert_eq!(text.matches("watch").count(), 1, "{text}");
@@ -16506,6 +16530,13 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         "{quiet_summary}"
     );
 
+    /// What `f` gives while a watcher reads the event log.
+    fn read_by_a_watcher<T>(w: &Watch, f: impl FnOnce() -> T) -> T {
+        let watcher = common::hold_as_watcher(w.home(), &w.sys);
+        let got = f();
+        common::release(watcher);
+        got
+    }
     // The event level runs, installed before file events were collected, with 4 program starts:
     // one high match (dd), two medium matches (sw_vers), and one quiet start (git). Rules that
     // read a parent or file events are named as not watching with why, and the matched rules say so.
@@ -16534,7 +16565,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         .join("Library/Application Support/ai.nuanu.immunity.core/event-level/log");
     put(&log_dir, "exec-20261004T00.jsonl", &format!("{log}\n"));
     w.run();
-    let status = status_json_at(&w.store(), &w.sys);
+    let status = read_by_a_watcher(&w, || status_json_at(&w.store(), &w.sys));
     let r = &status["rules"];
     let e = &status["event_level"];
     // Beside the rules for files, the rules that read a program start's parent or a signer, or
@@ -16612,7 +16643,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         "/bin/dd"
     );
 
-    let pages = view_pages_at(&w.store(), &w.sys);
+    let pages = read_by_a_watcher(&w, || view_pages_at(&w.store(), &w.sys));
     let page = &pages
         .iter()
         .find(|(p, _)| p.ends_with("view/rules.html"))
@@ -16730,7 +16761,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         &format!("{log}\n{again}\n"),
     );
     w.run();
-    let pages = view_pages_at(&w.store(), &w.sys);
+    let pages = read_by_a_watcher(&w, || view_pages_at(&w.store(), &w.sys));
     let second = section(&pages[0].1, "as-it-happens").to_string();
     let top = section(&pages[0].1, "this-mac").to_string();
     assert!(
@@ -16759,14 +16790,14 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         &format!("{log}\n{again}\n{kept}\n{created}\n"),
     );
     w.run();
-    let r = status_json_at(&w.store(), &w.sys)["rules"].clone();
+    let r = read_by_a_watcher(&w, || status_json_at(&w.store(), &w.sys))["rules"].clone();
     assert_eq!(
         (&r["watching_rules"], &r["file_events_collected"]),
         (&r["evaluated"], &serde_json::json!(true)),
         "{r}"
     );
     assert_eq!(r["not_watching"], serde_json::json!([]));
-    let pages = view_pages_at(&w.store(), &w.sys);
+    let pages = read_by_a_watcher(&w, || view_pages_at(&w.store(), &w.sys));
     let page = &pages
         .iter()
         .find(|(p, _)| p.ends_with("view/rules.html"))

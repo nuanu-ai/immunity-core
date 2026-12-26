@@ -21,6 +21,7 @@ mod background;
 mod baseline;
 mod beyond;
 mod brew;
+mod calm;
 mod check;
 mod checkouts;
 mod closed;
@@ -1233,36 +1234,39 @@ fn rules_cmd(args: &RulesArgs) -> ExitCode {
         }
     };
     let read = match present {
-        false => Ok((None, None)),
+        false => Ok((None, false, None)),
         // The level as `immunity status` serves it, by a look at the collector's files and the
-        // watcher's latest reading of it.
+        // watcher's latest reading of it, and whether anyone reads its log.
         true => store::read(&args.store, |c| {
-            let watcher = crate::watcher::Lock::read(&store::home(&args.store));
+            let home = store::home(&args.store);
+            let watcher = crate::watcher::Lock::read(&home);
             let failed = crate::watcher::failures(c, &watcher)?;
             let level = events::level(c, now)?;
             let look = match &level {
                 Some(_) => Some(events::source_now(c, &args.system_root, now)?),
                 None => None,
             };
-            Ok((
-                events::serve(
-                    level,
-                    crate::watcher::events_failed(&failed),
-                    look.as_ref(),
-                    now,
-                ),
-                Some(store::id(c)?),
-            ))
+            let failed = crate::watcher::events_failed(&failed);
+            let level = events::serve(level, failed, look.as_ref(), now);
+            let log_read = match &look {
+                Some(look) => {
+                    let (state, behind, _) =
+                        matches::evaluator(c, &home, &watcher, level.as_ref(), look, now)?;
+                    matches::log_read(state, behind, &watcher)
+                }
+                None => false,
+            };
+            Ok((level, log_read, Some(store::id(c)?)))
         }),
     };
-    let (level, store_id) = match read {
+    let (level, log_read, store_id) = match read {
         Ok(read) => read,
         Err(o) => {
             let error = o.error("rules", "immunity rules --json");
             return command_output::fail("rules", args.form, error, o.exit());
         }
     };
-    let m = rules_answer::rules_answer(level.as_ref(), store_id, present, now);
+    let m = rules_answer::rules_answer(level.as_ref(), log_read, store_id, present, now);
     command_output::print("rules", args.form, &m, |m| {
         lists::rules(m, args.all, &screen::Screen::of_stdout())
     })
@@ -2080,7 +2084,13 @@ fn write_view_with(
             )?,
             finding: Box::new(|id| Ok(prepared.of(tx, id)?)),
             technique: Box::new(|id| prepared.technique(id)),
-            rules: rules_answer::rules_answer(level, result.store_id.clone(), true, now),
+            rules: rules_answer::rules_answer(
+                level,
+                state.log_read(),
+                result.store_id.clone(),
+                true,
+                now,
+            ),
             statements: owner::statements_with(tx, now, Some(groups), Some(&state.standing))?,
             machine: Box::new(|id, files_anywhere| {
                 Ok(machine::answer_with_cache(

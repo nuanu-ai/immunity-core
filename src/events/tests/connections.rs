@@ -96,7 +96,7 @@ fn no_rule_about_connections_watches_before_a_writer_came_once_it_went_or_in_a_n
         assert_eq!(told(conn).collected, collected, "{stage}");
         assert_eq!(told(conn).since_at, since, "{stage}");
         assert_eq!(told(conn).not_collected_reason.is_none(), collected);
-        let now = crate::status::rules_now_of(rules, Some(&now(conn)));
+        let now = crate::status::rules_now_of(rules, Some(&now(conn)), true);
         assert_eq!(now.connection_rules, 1);
         let watching = u64::from(collected);
         assert_eq!(now.watching_connection_rules, Some(watching), "{stage}");
@@ -154,7 +154,8 @@ fn a_gap_in_the_numbering_and_a_writer_started_again_are_a_loss_until_a_check() 
     whole(&mut conn, &root, rules);
     assert_eq!(day(&conn), (2, 2, 0, 0));
     assert!(now(&conn).lost_since_check());
-    let judged = |conn: &Connection| crate::status::rules_now_of(rules, Some(&now(conn))).judged;
+    let judged =
+        |conn: &Connection| crate::status::rules_now_of(rules, Some(&now(conn)), true).judged;
     assert_eq!(judged(&conn), v1::Judged::Part as i32);
     // Started again: a loss of unknown size, and its own numbering is whole.
     let again = [

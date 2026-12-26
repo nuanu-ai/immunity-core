@@ -606,7 +606,7 @@ fn whether_file_events_are_collected_stays_as_the_last_conclusion_said_until_the
         write_at(&root, &named(2), &plain(3), NOW - 100);
         let said = |conn: &Connection| {
             let l = level(conn, NOW).unwrap().unwrap();
-            let rules = crate::status::rules_now(Some(&l));
+            let rules = crate::status::rules_now(Some(&l), true);
             let partly = rules.judged == crate::contract::v1::Judged::Part as i32;
             let status = concluded_at(conn, &dir, &root, NOW);
             let files = message(&l).file_events.unwrap();

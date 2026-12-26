@@ -18,13 +18,12 @@
 //! it, a cause of class `failed`, a failed download) is always a line of the default status,
 //! never dim.
 
+use crate::calm::{Grounds, calm};
 use crate::contract::v1;
 use crate::escaped;
 use crate::figures::{count, unstopped, utc};
 use crate::findings::SHORT_MAX;
-use crate::screen::{
-    self, BOLD, CYAN, Cell, Column, Cut, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW,
-};
+use crate::screen::{self, BOLD, CYAN, Cell, Column, Cut, DIM, PLAIN, RED, Screen, Style, YELLOW};
 use crate::secrets::{Name, Said};
 use crate::text::word;
 
@@ -767,20 +766,12 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
     .filter(|_| !findings && !s.running);
     // An answer that is not fresh is said beside what was found, by the reason the message gives.
     if findings && !fresh {
-        let no_watcher = !matches!(
-            crate::watcher::case(s),
-            crate::watcher::Case::Live
-                | crate::watcher::Case::LiveFailed
-                | crate::watcher::Case::Failing
-                | crate::watcher::Case::Starting
-                | crate::watcher::Case::Restarting
-        );
         let reason = m.and_then(|m| m.stale_reason.as_deref());
         faults.insert(
             0,
             Fault::new("This answer is not fresh")
                 .ours(reason, Cut::End)
-                .run(command(if no_watcher {
+                .run(command(if !crate::watcher::case(s).runs() {
                     Step::TurnOn
                 } else {
                     Step::CheckNow
@@ -888,12 +879,12 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
             YELLOW.bold(),
             checking(None),
         )
-    } else if headline == Ok(H::Calm) {
-        (
-            "✓ Nothing needs a look".to_string(),
-            GREEN.bold(),
-            checking(checked(screen, s)),
-        )
+    } else if let Some(leave) = calm(&Grounds {
+        fresh,
+        whole: headline == Ok(H::Calm),
+    }) {
+        let (said, style) = screen::calm(leave, "Nothing needs a look");
+        (said, style, checking(checked(screen, s)))
     } else if headline == Ok(H::CatchingUp) {
         (
             "… Nothing needed a look at the latest check, and Immunity Core is catching up"
@@ -903,11 +894,8 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
         )
     } else if headline == Ok(H::InPart) {
         // Not calm: the claim is only of what was read, and never in calm's colour.
-        (
-            format!("✓ {IN_PART}"),
-            YELLOW.bold(),
-            checking(checked(screen, s)),
-        )
+        let (said, style) = screen::in_part(IN_PART);
+        (said, style, checking(checked(screen, s)))
     } else {
         (
             "? Whether this Mac is watched is not known".to_string(),
@@ -915,9 +903,11 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
             None,
         )
     };
-    // In part never shows a bare ✓: a fault line says what was not read in full, or this one does
-    // where none says it. A limit never holds it in part (`fault.rs`).
-    if said.starts_with('✓') && headline == Ok(H::InPart) && faults.is_empty() {
+    // Whether the headline was reached: nothing above it was said first.
+    let reached = !findings && off.is_none() && look.is_some() && finished && fresh;
+    // In part never shows a bare mark: a fault line says what was not read in full, or this one
+    // does where none says it. A limit never holds it in part (`fault.rs`).
+    if reached && headline == Ok(H::InPart) && faults.is_empty() {
         faults.push(
             Fault::new("Something was not read in full").run(Some("immunity status --coverage")),
         );
@@ -927,8 +917,9 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
         crate::watcher::case(s),
         crate::watcher::Case::Live | crate::watcher::Case::LiveFailed
     );
-    let calm = said.starts_with('✓') || headline == Ok(H::CatchingUp);
-    if state.is_none() && live && (findings || calm) {
+    let nothing_open = matches!(headline, Ok(H::CatchingUp))
+        || reached && matches!(headline, Ok(H::Calm | H::InPart));
+    if state.is_none() && live && (findings || nothing_open) {
         let projects = s.estate.as_ref().map_or(0, |e| e.checkouts);
         let what = match projects {
             0 => "this Mac".to_string(),
@@ -1738,13 +1729,12 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
             8,
             "Readings",
             &format!(
-                "{} at the latest check: {} full, {} failed, {} with no reader, {} where the source does not give it, {} with nothing to read, {} implied by {}",
+                "{} at the latest check: {} full, {} failed, {} with no reader, {} where the source does not give it, {} implied by {}",
                 grouped(c.readings),
-                grouped(c.full),
+                grouped(c.full + c.read_nothing),
                 grouped(c.failed),
                 grouped(c.no_reader),
                 grouped(c.not_given),
-                grouped(c.read_nothing),
                 grouped(c.implied_by_unreached),
                 count(
                     c.unreached_total,
@@ -2007,17 +1997,18 @@ pub fn findings(f: &v1::Findings, all: bool, named: bool, screen: &Screen) -> St
     if !by_level.is_empty() {
         answer.push_str(&format!(": {}", by_level.join(", ")));
     }
-    let checked_at = f
+    let last_run = f
         .latest_run_at
-        .map(|at| format!("checked {}", screen.time(at, f.answered_at)));
+        .map(|at| format!("last run {}", screen.time(at, f.answered_at)));
     const NO_CHECK: &str = "No full check has finished. Only findings recorded so far are shown.";
     if open_count > 0 {
-        out.extend(screen.headline(&format!("✗ {answer}"), RED.bold(), checked_at.as_deref()));
+        out.extend(screen.headline(&format!("✗ {answer}"), RED.bold(), last_run.as_deref()));
         if f.latest_run_at.is_none() {
             out.push(screen.paint(YELLOW, NO_CHECK));
         }
     } else if f.latest_run_at.is_some() {
-        out.extend(screen.headline(&format!("✓ {answer}"), GREEN.bold(), checked_at.as_deref()));
+        // A list, never a calm answer: whether this Mac is well is what the status says.
+        out.extend(screen.headline(&answer, BOLD, last_run.as_deref()));
     } else {
         // Nothing open and nothing has looked: what is missing comes first, never a calm line.
         out.extend(screen.headline(NO_CHECK, YELLOW.bold(), None));
@@ -2273,7 +2264,12 @@ pub fn findings(f: &v1::Findings, all: bool, named: bool, screen: &Screen) -> St
         }
     }
     out.push(String::new());
-    out.push(screen.next("immunity finding <id>", "shows one and how to answer it"));
+    if !shown.is_empty() {
+        out.push(screen.next("immunity finding <id>", "shows one and how to answer it"));
+    }
+    if open_count == 0 {
+        out.push(screen.next("immunity status", "whether this Mac is watched"));
+    }
     let mut text = joined(&out);
     let (mut whole, whole_closed): (Vec<&v1::Finding>, Vec<&v1::Finding>) = f
         .whole
@@ -2936,6 +2932,13 @@ pub(crate) mod tests {
 
     #[test]
     fn coverage_prints_the_listed_places_and_counts_the_unlisted_ones() {
+        // A full reading with a note is one of the full.
+        let mut noted = status_of("x");
+        let c = noted.coverage.as_mut().unwrap();
+        (c.readings, c.full, c.read_nothing) = (47, 30, 12);
+        let text = status(&noted, &Screen::pipe(), true);
+        let line = text.lines().find(|l| l.starts_with("  Readings ")).unwrap();
+        assert_eq!(crate::text::test_v1::numbers(line)[..2], [47, 42], "{line}");
         let text = status(&status_of("x"), &Screen::pipe(), true);
         // Each list whole, as the message holds it, and what it does not hold counted.
         assert!(text.contains("50 of 1,234,567"), "{text}");

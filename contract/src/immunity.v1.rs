@@ -5149,7 +5149,9 @@ pub struct RulesNow {
     /// What the rules do now rests on the event level's latest reading. Before any reading of it,
     /// `watching`, `watching_rules`, `watching_file_rules`, `file_events_collected` and
     /// `matched_last_day_total` are absent: not known, never false or 0.
-    /// True only while the event level's latest state is `running`.
+    /// True only while the event level's latest state is `running` and the evaluator reads the event
+    /// log: it is current, or behind and catching up or waiting for a check. False while nothing reads
+    /// it, as with no watcher.
     #[prost(bool, optional, tag = "6")]
     pub watching: ::core::option::Option<bool>,
     /// The rules that watch now: evaluated in full, their events collected, and what they read
@@ -5165,7 +5167,7 @@ pub struct RulesNow {
     /// Absent too while the level does not run.
     #[prost(bool, optional, tag = "10")]
     pub file_events_collected: ::core::option::Option<bool>,
-    /// The rules evaluated in full that do not watch while the level runs, each with why.
+    /// The rules evaluated in full that do not watch while the level runs and is read, each with why.
     #[prost(message, repeated, tag = "11")]
     pub not_watching: ::prost::alloc::vec::Vec<NotWatching>,
     /// How much of the last day the watching rules judged.
@@ -6137,7 +6139,8 @@ pub struct NoReader {
     #[prost(uint64, tag = "3")]
     pub where_count: u64,
 }
-/// The latest reading of each reader, scope and kind, counted by class and by completeness.
+/// The latest reading of each reader, scope and kind, counted by class and by completeness. What the
+/// server check read of a machine under a statement of the person's (retired, not theirs) is left out.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -6738,7 +6741,7 @@ pub enum Judged {
     /// Some were lost, could not be read or were deleted before they were read.
     #[serde(rename = "part")]
     Part = 2,
-    /// The event level is not running, so nothing is judged now.
+    /// The event level is not running, or nothing reads the event log, so nothing is judged now.
     #[serde(rename = "none")]
     None = 3,
 }
@@ -6978,7 +6981,7 @@ pub enum ReadingClass {
     NoReader = 2,
     #[serde(rename = "not_given")]
     NotGiven = 3,
-    /// Full, with a note: there was nothing to read.
+    /// Full, with a note, which can say that there was nothing to read.
     #[serde(rename = "read_nothing")]
     ReadNothing = 4,
 }

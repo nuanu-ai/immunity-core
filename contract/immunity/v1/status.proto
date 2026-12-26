@@ -290,7 +290,9 @@ message RulesNow {
   // What the rules do now rests on the event level's latest reading. Before any reading of it,
   // `watching`, `watching_rules`, `watching_file_rules`, `file_events_collected` and
   // `matched_last_day_total` are absent: not known, never false or 0.
-  // True only while the event level's latest state is `running`.
+  // True only while the event level's latest state is `running` and the evaluator reads the event
+  // log: it is current, or behind and catching up or waiting for a check. False while nothing reads
+  // it, as with no watcher.
   optional bool watching = 6;
   // The rules that watch now: evaluated in full, their events collected, and what they read
   // arriving. A rule evaluated in part or not at all is never among them.
@@ -301,7 +303,7 @@ message RulesNow {
   // Whether the collector installed here is established to record files created and renamed.
   // Absent too while the level does not run.
   optional bool file_events_collected = 10;
-  // The rules evaluated in full that do not watch while the level runs, each with why.
+  // The rules evaluated in full that do not watch while the level runs and is read, each with why.
   repeated NotWatching not_watching = 11;
   // How much of the last day the watching rules judged.
   Judged judged = 12;
@@ -328,7 +330,7 @@ enum Judged {
   JUDGED_ALL = 1;
   // Some were lost, could not be read or were deleted before they were read.
   JUDGED_PART = 2;
-  // The event level is not running, so nothing is judged now.
+  // The event level is not running, or nothing reads the event log, so nothing is judged now.
   JUDGED_NONE = 3;
 }
 
@@ -989,7 +991,8 @@ message NoReader {
   uint64 where_count = 3;
 }
 
-// The latest reading of each reader, scope and kind, counted by class and by completeness.
+// The latest reading of each reader, scope and kind, counted by class and by completeness. What the
+// server check read of a machine under a statement of the person's (retired, not theirs) is left out.
 message CoverageSummary {
   uint64 readings = 1;
   // Full with no note.
@@ -1018,7 +1021,7 @@ enum ReadingClass {
   READING_CLASS_FAILED = 1;
   READING_CLASS_NO_READER = 2;
   READING_CLASS_NOT_GIVEN = 3;
-  // Full, with a note: there was nothing to read.
+  // Full, with a note, which can say that there was nothing to read.
   READING_CLASS_READ_NOTHING = 4;
 }
 
