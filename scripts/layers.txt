@@ -32,8 +32,8 @@ layer rules: events findings parents sequences sigma verdict vulnerabilities
 layer answers: answer beyond covered fault finding_answer headline history known matches owner rules_answer status view_paths vulnerability_answer watcher
 
 # The text and the pages for a person.
-layer text: after_run answers_text finding_text happens history_text lists not_read_here overview pages text
-layer text: usage view
+layer text: after_run answers_text finding_evidence finding_text happens history_text lists not_read_here
+layer text: overview pages text usage view
 
 # The commands, the watcher and the background checks: what runs the rest.
 layer commands: background check command_output evaluator history_command machine main matches_command program project service verdict_command watch

@@ -178,7 +178,7 @@ fn process_image_lines(s: &Screen, img: &v1::ProgramStart, index: usize, now: i6
             &[(&Name::given(folder).bare(), PLAIN)],
         ));
     }
-    if let Some(signed) = proc.and_then(signer) {
+    if let Some(signed) = proc.and_then(|p| signer(s, p)) {
         out.extend(field(s, indent, "Signer", &[(&signed, PLAIN)]));
     }
     let mut ids = Vec::new();
@@ -261,7 +261,7 @@ pub fn history(m: &v1::History, screen: &Screen) -> String {
             }
             let asked_by = if by_path { actor_of } else { instance_of };
             let mark = asked_by(event).map_or(String::new(), |w| format!(", instance {w}"));
-            out.extend(event_lines(screen, &[event], m.answered_at, &mark));
+            out.extend(event_lines(screen, event, m.answered_at, &mark));
         }
     }
 

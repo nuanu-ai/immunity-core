@@ -7268,7 +7268,7 @@ fn each_check_with_first_readings_raises_its_own_item_whatever_was_answered_abou
     let text = String::from_utf8(out.stdout).unwrap();
     // The place by the name a person knows it by, never its entity id.
     assert!(
-        text.contains("\n    First read   ~/.tools/helper, 1 thing runs by itself\n"),
+        text.contains("\n    First read   \"~/.tools/helper\", 1 thing runs by itself\n"),
         "{text}"
     );
     assert!(text.contains("\n  1 project on \"mac\"   "), "{text}");

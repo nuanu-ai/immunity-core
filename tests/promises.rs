@@ -16101,7 +16101,7 @@ fn the_summary_page_says_what_status_says_with_each_item_in_full_and_no_markup_f
     for item in looks(&r).as_array().unwrap() {
         if let Some(said) = item["value_text"].as_str() {
             assert!(
-                page.contains(&format!("<span class=\"said\">{said}</span>")),
+                page.contains(&format!("<bdi class=\"src\">{said}</bdi>")),
                 "{said}"
             );
         }

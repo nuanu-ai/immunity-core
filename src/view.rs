@@ -604,8 +604,13 @@ bdi.src .sg { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .in .own { flex: 1 1 100%; display: flex; flex-direction: column; gap: 8px; padding: 4px 0 4px 12px; }
 dl.facts { display: grid; grid-template-columns: 96px minmax(0, 1fr); column-gap: 12px; row-gap: 4px; margin: 0; align-content: start; }
 dl.facts dt { font: 12px/20px var(--font); color: var(--t2); }
-dl.facts dd { margin: 0; font: var(--data); overflow-wrap: anywhere; min-width: 0; }
-dl.facts dd .w { font: 12px/20px var(--font); }
+dl.facts dd { grid-column: 2; margin: 0; font: var(--data); overflow-wrap: anywhere; min-width: 0; }
+dl.facts dd .w, .ev .w { font: 12px/20px var(--font); }
+.fx .w.strong { font-weight: 600; color: var(--t1); }
+.fx .w.quiet { color: var(--t2); }
+/* An event under the facts, by what it is and when; a step of a sequence stands closer. */
+.ev { margin: 16px 0 4px; font: 12px/20px var(--font); color: var(--t2); }
+.ev.step { margin-top: 8px; }
 .arg { background: var(--bg); border-radius: 4px; padding: 0 4px; }
 .wsh2 { font: 600 12px/16px var(--font); color: var(--t2); margin: 0 0 8px; }
 .voices { display: flex; flex-direction: column; gap: 12px; }

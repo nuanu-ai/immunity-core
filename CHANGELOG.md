@@ -6,6 +6,9 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+- A finding on the pages of `immunity view` shows what `immunity finding <id>` shows, under the same labels. New on the page: each event under a head with what it is and when, repeated events as one, with the script, the responsible program, the signer and the process; the steps of the sequence that raised the finding; a published rule's file and licence; a vulnerable package's ecosystem, the labels and other names of its records and whether CISA lists it as used in attacks; who wrote the files of a program changed in place; and the project, the tool, the rule and how sure it is. The checksums before and after are no longer on the page; `rests_on` of `--json` has them.
+- The text of `immunity finding <id>` says `Content  checksum only` for a watched file, how a published rule's authors rate it, and what the source said (`value_text`) where no other line says it. For a rule over a sequence it shows the completion that raised the finding and when the latest was, and `--json` keeps the others. The responsible program has a line only when another program started the one shown. A published rule's matches are counted as `8 times since it was raised` whatever they are; matches of connections, sign-ins and items set to start by themselves were called file events.
+
 ## 0.5.2 (2026-12-26)
 
 `main` at `857ee0a`. Contract 1.86.1, store format 15.

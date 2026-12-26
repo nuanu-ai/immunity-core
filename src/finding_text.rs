@@ -18,10 +18,11 @@
 
 use crate::contract::v1;
 use crate::figures::{count, unstopped};
+use crate::finding_evidence::{self as blocks, Block, Part, Row, Tone};
 use crate::overview::{level, words};
 use crate::screen::{self, BOLD, CYAN, DIM, GREEN, PLAIN, RED, Screen, Style};
 use crate::secrets::{Name, Said};
-use crate::{escaped, findings, store, view};
+use crate::{escaped, store, view};
 
 /// The labels beside the core's words and the person's answer: "Your answer" is the widest.
 const LABEL: usize = 11;
@@ -60,7 +61,7 @@ fn head(s: &Screen, text: &str) -> String {
 
 /// The state a finding's reference gives, a value this build does not know read as open, as the
 /// schema says.
-fn state_of(f: &v1::Finding) -> v1::FindingState {
+pub(crate) fn state_of(f: &v1::Finding) -> v1::FindingState {
     match f
         .finding
         .as_ref()
@@ -223,38 +224,10 @@ pub fn project_gone(why: Option<i32>) -> bool {
     why == Some(v1::NoLongerFound::ProjectGone as i32)
 }
 
-/// The project a finding belongs to, as a person recognises it, and whether it is no longer on
-/// this Mac with when, when the message holds them.
-fn project_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(project) = &f.project_text {
-        let place = Name::given(&findings::place(project, None)).bare();
-        out.extend(field(s, 2, LABEL, "Project", &[(&place, PLAIN)]));
-    }
-    if project_gone(f.no_longer_found) {
-        let label = if out.is_empty() { "Project" } else { "" };
-        let since = f
-            .no_longer_found_at
-            .map(|at| format!(", since {}", s.time(at, f.answered_at)))
-            .unwrap_or_default();
-        out.extend(field(
-            s,
-            2,
-            LABEL,
-            label,
-            &[("deleted", PLAIN), (&since, PLAIN)],
-        ));
-    }
-    out
-}
-
 /// The core's three sentences: what happened, when it is normal, what to do. A title that only
 /// says again what the short title said is not said twice.
 fn words_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
-    let mut out = project_lines(s, f);
-    if let Some(tool) = &f.tool {
-        out.extend(field(s, 2, LABEL, "Tool", &[(tool, PLAIN)]));
-    }
+    let mut out = rows_lines(s, &blocks::belongs(f), 2, LABEL, f.answered_at);
     let same = unstopped(&f.title).eq_ignore_ascii_case(short_of(f));
     for (label, text) in [
         ("What it is", if same { "" } else { f.title.as_str() }),
@@ -289,370 +262,97 @@ pub(crate) fn command_line(args: &[String]) -> String {
 }
 
 /// Who signed a process's program, as far as the event says.
-pub(crate) fn signer(p: &v1::Process) -> Option<String> {
-    let mut said: Vec<String> = Vec::new();
-    if let Some(id) = &p.signing_id_text {
-        said.push(Name::given(id).quoted());
-    }
-    if let Some(team) = &p.team_id_text {
-        said.push(format!("team {}", Name::given(team).quoted()));
-    }
-    if p.platform_binary == Some(true) {
-        said.push("part of macOS".to_string());
-    }
-    (!said.is_empty()).then(|| said.join(", "))
+pub(crate) fn signer(s: &Screen, p: &v1::Process) -> Option<String> {
+    let said = blocks::signer(p);
+    (!said.is_empty()).then(|| {
+        (value(s, &said, PLAIN, 0).into_iter())
+            .map(|(text, _)| text)
+            .collect()
+    })
 }
 
-/// The pids and users of the processes of a group of events, and their parents' pids, each value
-/// said once in the order met: `pid 4242, user 501, parent pid 1` for one event.
-fn process_ids(of: &[(Option<&v1::Process>, Option<i64>)]) -> Option<String> {
-    let distinct = |values: Vec<i64>| {
-        let mut out: Vec<i64> = Vec::new();
-        for v in values {
-            if !out.contains(&v) {
-                out.push(v);
-            }
-        }
-        out
-    };
-    let said = |name: &str, values: Vec<i64>| -> Option<String> {
-        let values = distinct(values);
-        let listed = values
-            .iter()
-            .map(i64::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        match values.len() {
-            0 => None,
-            1 => Some(format!("{name} {listed}")),
-            _ => Some(format!("{name}s {listed}")),
-        }
-    };
-    let said: Vec<String> = [
-        said(
-            "pid",
-            of.iter()
-                .filter_map(|(p, _)| p.and_then(|p| p.pid))
-                .collect(),
-        ),
-        said(
-            "user",
-            of.iter()
-                .filter_map(|(p, _)| p.and_then(|p| p.user_id))
-                .collect(),
-        ),
-        said(
-            "parent pid",
-            of.iter().filter_map(|(_, parent)| *parent).collect(),
-        ),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    (!said.is_empty()).then(|| said.join(", "))
-}
-
-/// An event with what differs between two runs of the same thing cleared: when it happened, and
-/// the ids of its processes (pids, pid versions, start times, the parent, the responsible
-/// process and the process group).
-fn without_ids(e: &v1::Event) -> v1::Event {
-    use v1::event::Body;
-    let clear = |p: &mut v1::Process| {
-        (
-            p.pid,
-            p.pid_version,
-            p.started_at,
-            p.started_nanos,
-            p.instance,
-        ) = (None, None, None, None, None);
-    };
-    let mut e = e.clone();
-    match &mut e.body {
-        Some(Body::ProgramStart(p)) => {
-            (p.happened_at, p.happened_nanos) = (None, None);
-            (p.parent_pid, p.parent, p.responsible, p.process_group_id) = (None, None, None, None);
-            p.process.as_mut().map(clear);
-            p.instigator.as_mut().map(clear);
-        }
-        Some(Body::FileEvent(f)) => {
-            (f.happened_at, f.happened_nanos) = (None, None);
-            f.instigator.as_mut().map(clear);
-        }
-        Some(Body::SshSignIn(s)) => {
-            (s.happened_at, s.happened_nanos) = (None, None);
-            s.instigator.as_mut().map(clear);
-        }
-        Some(Body::Connection(c)) => {
-            (c.happened_at, c.happened_nanos, c.local_port) = (None, None, None);
-            c.process.as_mut().map(clear);
-        }
-        None => {}
-    }
-    e
-}
-
-/// The events of a finding in groups, each the events equal but for their times and process
-/// ids, in the order the first of each was met. Every event is in exactly one group.
-fn grouped(events: &[v1::Event]) -> Vec<Vec<&v1::Event>> {
-    let mut keys: Vec<v1::Event> = Vec::new();
-    let mut out: Vec<Vec<&v1::Event>> = Vec::new();
-    for e in events {
-        let key = without_ids(e);
-        match keys.iter().position(|k| *k == key) {
-            Some(i) => out[i].push(e),
-            None => {
-                keys.push(key);
-                out.push(vec![e]);
-            }
-        }
-    }
-    out
-}
-
-/// What a person is told of an item added to what starts by itself, in the text and on the pages:
-/// what it is, in the core's words, and, as the event gives them, where, what it starts, and the app that registered it, or, where macOS names none,
-/// the program that asked. The program that asked is otherwise a service of macOS.
-pub(crate) fn launch_item<'a>(
-    i: &'a v1::LaunchItem,
-    path: &'a str,
-) -> (&'static str, Vec<(&'static str, &'a str)>) {
-    use v1::LaunchItemType as T;
-    let what = match T::try_from(i.r#type) {
-        Ok(T::App) => "an app opened at login",
-        Ok(T::UserItem | T::LoginItem) => "an item opened at login",
-        Ok(T::Agent) => "a background helper that runs while you are logged in (an agent)",
-        Ok(T::Daemon) => "a background helper that runs for the whole Mac (a daemon)",
-        _ => "something that starts by itself",
-    };
-    let mut out = vec![("Where", path)];
-    if let Some(program) = &i.program_text {
-        out.push(("Starts", program.as_str()));
-    }
-    let by = i.app.as_ref().or(i.instigator.as_ref());
-    if let Some(by) = by {
-        out.push(("Added by", by.executable_text.as_str()));
-        if let Some(team) = &by.team_id_text {
-            out.push(("Signed by", team.as_str()));
-        }
-    }
-    (what, out)
-}
-
-/// What a person is told of a sign-in over SSH, in the text and on the pages: how it ended, in the
-/// core's words, and, as the event gives them, the account or the name asked for and where from.
-pub(crate) fn ssh_sign_in(
-    s: &v1::SshSignIn,
-) -> (&'static str, impl Iterator<Item = (&'static str, &str)>) {
-    use v1::SshSignInResult as R;
-    let what = match R::try_from(s.result) {
-        _ if s.accepted => "accepted",
-        Ok(R::LoginExceedMaxtries) => "refused: too many attempts",
-        Ok(R::LoginRootDenied) => "refused: root may not sign in this way",
-        Ok(R::AuthFailNone) => "refused: nothing was given to prove who it was",
-        Ok(R::AuthFailPasswd) => "refused: the password was not accepted",
-        Ok(R::AuthFailKbdint) => "refused: what was typed was not accepted",
-        Ok(R::AuthFailPubkey) => "refused: the key was not accepted",
-        Ok(R::AuthFailHostbased) => "refused: the other computer was not accepted",
-        Ok(R::AuthFailGssapi) => "refused: the Kerberos sign-in was not accepted",
-        Ok(R::InvalidUser) => "refused: no account has this name",
-        _ => "refused",
-    };
-    let name = if s.accepted { "Account" } else { "Name given" };
-    let given = [(name, &s.account_text), ("From", &s.source_address_text)];
-    let given = (given.into_iter()).filter_map(|(label, text)| Some((label, text.as_deref()?)));
-    (what, given)
-}
-
-/// What a person is told of a connection, in the text and on the pages: which way it went, in the
-/// core's words, and, as the event gives them, the other side, the program and its command line.
-pub(crate) fn connection(
-    c: &v1::Connection,
-) -> (&'static str, impl Iterator<Item = (&'static str, String)>) {
-    let what = match v1::ConnectionDirection::try_from(c.direction) {
-        Ok(v1::ConnectionDirection::In) => "came in",
-        Ok(v1::ConnectionDirection::Out) => "went out",
-        _ => "not known which way it went",
-    };
-    let program = c.process.as_ref().map(|p| p.executable_text.clone());
-    let given = [
-        ("Address", Some(c.remote_address_text.clone())),
-        ("Port", Some(c.remote_port.to_string())),
-        ("Name", c.remote_name_text.clone()),
-        ("Program", program.filter(|p| !p.is_empty())),
-        (
-            "Command",
-            (!c.args_text.is_empty()).then(|| c.args_text.join(" ")),
-        ),
-    ];
-    let given = (given.into_iter()).filter_map(|(label, text)| Some((label, text?)));
-    (what, given)
-}
-
-/// The blocks of a finding's events, a blank line before each, repeated events one block.
-fn events_lines(s: &Screen, events: &[v1::Event], now: i64) -> Vec<String> {
-    let mut out = Vec::new();
-    for group in grouped(events) {
-        out.push(String::new());
-        out.extend(event_lines(s, &group, now, ""));
-    }
-    out
-}
-
-/// A group of events equal but for their times and process ids, as one block: what they are and
-/// when, with how many times and the first and the last when there are more than one, then the
-/// fields of the first, one a line, and the process ids of all of them in one line. `mark` follows
-/// what they are, in the same style.
-pub(crate) fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str) -> Vec<String> {
-    use v1::event::Body;
-    let when = |at: Option<i64>| at.map_or("time not known".to_string(), |at| s.time(at, now));
-    let times: Vec<i64> = group
-        .iter()
-        .filter_map(|e| match &e.body {
-            Some(Body::ProgramStart(p)) => p.happened_at,
-            Some(Body::FileEvent(f)) => f.happened_at,
-            Some(Body::SshSignIn(s)) => s.happened_at,
-            Some(Body::Connection(c)) => c.happened_at,
-            None => None,
+/// The parts of a value as the screen shows them, each with its style; `base` is the style of
+/// what has none of its own.
+fn value(s: &Screen, parts: &[Part], base: Style, now: i64) -> Vec<(String, Style)> {
+    let alone = parts.len() == 1;
+    (parts.iter())
+        .map(|part| match part {
+            Part::Own(text, tone) => (text.to_string(), style_of(*tone, base)),
+            Part::Name(n) if alone => (n.bare(), base),
+            Part::Name(n) | Part::Quoted(n) => (n.quoted(), base),
+            Part::Said(t) if alone => (t.bare(), base),
+            Part::Said(t) => (t.quoted(), base),
+            Part::Args(args) => (command_line(args), base),
+            Part::At(at) => (s.time(*at, now), base),
         })
-        .collect();
-    let said_when = match (group.len(), times.iter().min(), times.iter().max()) {
-        (1, at, _) => when(at.copied()),
-        (n, Some(first), Some(last)) => format!(
-            "{n} times, first {}, last {}",
-            s.time(*first, now),
-            s.time(*last, now)
-        ),
-        (n, _, _) => format!("{n} times, time not known"),
-    };
-    let headed = |what: &str| {
-        let what = format!("{what}{mark}");
-        s.parts_line(4, &[(&what, BOLD), (" · ", PLAIN), (&said_when, DIM)])
-    };
-    let f = |label: &str, value: &str| field(s, 6, EVENT_LABEL, label, &[(value, PLAIN)]);
-    // A value from a source alone beside its label.
-    let from = |label: &str, value: &str| f(label, &Name::given(value).bare());
+        .collect()
+}
+
+/// A tone in the colours of a screen, where `base` is what is plain.
+fn style_of(tone: Tone, base: Style) -> Style {
+    match tone {
+        Tone::Plain => base,
+        Tone::Quiet => DIM,
+        Tone::Strong => BOLD,
+        Tone::Bad => RED,
+        Tone::Good => GREEN,
+    }
+}
+
+/// `value` as the screen takes it.
+fn styled(parts: &[(String, Style)]) -> Vec<(&str, Style)> {
+    parts
+        .iter()
+        .map(|(text, style)| (text.as_str(), *style))
+        .collect()
+}
+
+/// Rows as labelled fields, `indent` columns in.
+fn rows_lines(s: &Screen, rows: &[Row], indent: usize, width: usize, now: i64) -> Vec<String> {
+    (rows.iter())
+        .flat_map(|r| {
+            let said = value(s, &r.parts, style_of(r.tone, PLAIN), now);
+            field(s, indent, width, r.label, &styled(&said))
+        })
+        .collect()
+}
+
+/// One block of what a finding rests on: its head, when it has one, and its rows under it.
+fn block_lines(s: &Screen, b: &Block, now: i64) -> Vec<String> {
+    if b.head.is_empty() {
+        return rows_lines(s, &b.rows, 4, EVIDENCE_LABEL, now);
+    }
+    let mut out = s.parts_line(4, &styled(&value(s, &b.head, DIM, now)));
+    out.extend(rows_lines(s, &b.rows, 6, EVENT_LABEL, now));
+    out
+}
+
+/// Blocks one after another, a blank line before each with a head but a step, which goes on with
+/// its sequence.
+fn blocks_lines(s: &Screen, all: impl IntoIterator<Item = Block>, now: i64) -> Vec<String> {
     let mut out = Vec::new();
-    let Some(e) = group.first() else {
-        return out;
-    };
-    match &e.body {
-        Some(Body::ProgramStart(p)) => {
-            out.extend(headed("Program start"));
-            let process = p.process.as_ref();
-            out.extend(f(
-                "Program",
-                &process.map_or("not known".to_string(), |p| {
-                    Name::given(&p.executable_text).bare()
-                }),
-            ));
-            if !p.args_text.is_empty() {
-                out.extend(f("Command", &command_line(&p.args_text)));
-            }
-            if let Some(script) = &p.script_text {
-                out.extend(from("Script", script));
-            }
-            if let Some(folder) = &p.working_directory_text {
-                out.extend(from("Folder", folder));
-            }
-            if let Some(by) = &p.instigator {
-                out.extend(from("Started by", &by.executable_text));
-            }
-            if let Some(responsible) = &p.responsible_program_text {
-                out.extend(from("Responsible", responsible));
-            }
-            if let Some(signed) = process.and_then(signer) {
-                out.extend(f("Signer", &signed));
-            }
-            let ids: Vec<_> = group
-                .iter()
-                .filter_map(|e| match &e.body {
-                    Some(Body::ProgramStart(p)) => Some((p.process.as_ref(), p.parent_pid)),
-                    _ => None,
-                })
-                .collect();
-            if let Some(ids) = process_ids(&ids) {
-                out.extend(f("Process", &ids));
-            }
+    for b in all {
+        if !b.head.is_empty() && !b.step {
+            out.push(String::new());
         }
-        Some(Body::FileEvent(e)) if let Some(item) = &e.launch_item => {
-            out.extend(headed("Set to start by itself"));
-            let (what, given) = launch_item(item, &e.path_text);
-            out.extend(f("What", what));
-            for (label, text) in given {
-                out.extend(from(label, text));
-            }
-        }
-        Some(Body::SshSignIn(e)) => {
-            out.extend(headed("Sign-in over SSH"));
-            let (what, given) = ssh_sign_in(e);
-            out.extend(f("What", what));
-            for (label, text) in given {
-                out.extend(from(label, text));
-            }
-        }
-        Some(Body::Connection(e)) => {
-            out.extend(headed("Network connection"));
-            let (what, given) = connection(e);
-            out.extend(f("What", what));
-            for (label, text) in given {
-                out.extend(from(label, &text));
-            }
-        }
-        Some(Body::FileEvent(e)) => {
-            out.extend(headed("File event"));
-            out.extend(from("File", &e.path_text));
-            match v1::FileAction::try_from(e.action) {
-                Ok(v1::FileAction::Create) => out.extend(f("Action", "created")),
-                Ok(v1::FileAction::Rename) => {
-                    out.extend(f("Action", "renamed"));
-                    match e.source_text.as_deref() {
-                        Some(source) => out.extend(from("From", source)),
-                        None => out.extend(f("From", "not known")),
-                    }
-                }
-                Ok(v1::FileAction::Deleteextattr) => {
-                    out.extend(f("Action", "extended attribute removed"));
-                    if let Some(attr) = e.attribute_text.as_deref() {
-                        out.extend(from("Attribute", attr));
-                    }
-                }
-                Ok(v1::FileAction::GatekeeperUserOverride) => {
-                    out.extend(f("Action", "Gatekeeper override"));
-                }
-                _ => out.extend(f("Action", "an action this build does not know")),
-            }
-            if let Some(by) = &e.instigator {
-                out.extend(from("Program", &by.executable_text));
-                if let Some(signed) = signer(by) {
-                    out.extend(f("Signer", &signed));
-                }
-            }
-            let ids: Vec<_> = group
-                .iter()
-                .filter_map(|e| match &e.body {
-                    Some(Body::FileEvent(f)) => Some((f.instigator.as_ref(), None)),
-                    _ => None,
-                })
-                .collect();
-            if let Some(ids) = process_ids(&ids) {
-                out.extend(f("Process", &ids));
-            }
-        }
-        None => out.push("    An event of a kind this build does not know.".to_string()),
+        out.extend(block_lines(s, &b, now));
     }
     out
 }
 
-/// The reason the latest occurrence of a watched place could not be read, as its `not_read`
-/// journal entry gives it.
-pub fn unread(f: &v1::Finding) -> Option<&str> {
-    let latest = f.rests_on.last()?;
-    f.rests_on
-        .iter()
-        .rev()
-        .take_while(|b| b.run_id == latest.run_id)
-        .find(|b| b.entry == "not_read")
-        .and_then(|b| b.new_value_text.as_deref())
+/// One event of `immunity history`, with `mark` after what it is.
+pub(crate) fn event_lines(s: &Screen, event: &v1::Event, now: i64, mark: &str) -> Vec<String> {
+    block_lines(s, &blocks::event(&[event], mark), now)
+}
+
+/// The ancestor chain and why it ends, as labelled lines under `"Ancestors"`.
+pub(crate) fn ancestors_lines(
+    s: &Screen,
+    ancestors: &[v1::ProgramStart],
+    cause: Option<i32>,
+) -> Vec<String> {
+    let rows = blocks::ancestors(ancestors, cause);
+    rows_lines(s, &rows, 4, EVIDENCE_LABEL, 0)
 }
 
 /// What happened to a watched place, in the words a person reads wherever the core says it: the
@@ -668,677 +368,12 @@ pub fn change_said(change: i32) -> &'static str {
     }
 }
 
-/// What `PlaceChanged.read_as_before_at` says, in the text and on the page, before and after its
-/// time: what the finding's two entries say of that reading, and nothing of the file since.
-pub const READ_AS_BEFORE: (&str, &str) = (
-    "the reading of",
-    "read the content with the checksum it had before the first change of content this finding rests on",
-);
-
-/// How the store holds a tie between a startup item and its program, in the text and on the
-/// page, before the time of its journal entry: never whether the program is there now. A value
-/// this build does not know is `retracted`, as the schema says.
-pub fn tie_said(state: i32) -> &'static str {
-    match v1::TieState::try_from(state) {
-        Ok(v1::TieState::InForce) => "held since the reading of",
-        Ok(v1::TieState::SetAside) => "set aside, not read again, by the reading of",
-        _ => "held until the reading of",
-    }
-}
-
-/// The finding's latest `signed_by` entry in `rests_on`: the one statement of who signed a
-/// startup program that the text and the page make, its value before and its value after, each
-/// with that entry's time and nothing of an earlier entry.
-pub fn signer_entry(f: &v1::Finding) -> Option<&v1::JournalEntry> {
-    (f.rests_on.iter())
-        .rev()
-        .find(|b| b.predicate.as_deref() == Some("signed_by"))
-}
-
-/// When the finding's latest `executable` entry in `rests_on` says a git hook became executable;
-/// `None` when it says anything else, or there is none.
-pub fn became_executable(f: &v1::Finding) -> Option<i64> {
-    (f.rests_on.iter())
-        .rev()
-        .find(|b| b.predicate.as_deref() == Some(crate::watched::EXECUTABLE))
-        .filter(|b| {
-            b.entry == "changed" && b.new_value_text.as_deref() == Some(crate::watched::YES)
-        })
-        .map(|b| b.recorded_at)
-}
-
-/// What the text and the page say of a hook that became executable, before when.
-pub const NOW_EXECUTABLE: &str =
-    "it became executable, as a hook has to be for Git to run it, from the reading of";
-
-/// What the signer's entry says of its value before and of its value after, before its time.
-pub const SIGNER_SAID: (&str, &str) = ("until the reading of", "from the reading of");
-
-/// What a proxy is, each with its label, in the text and on the page: the service it is set on,
-/// its kind by its name in System Settings, and its server and port or its URL.
-pub fn proxy_said(p: &v1::ProxySet) -> Vec<(&'static str, Name)> {
-    let given = |text: &Option<String>| text.as_deref().map(Name::given);
-    let known = [
-        ("Service", given(&p.service_text)),
-        ("Kind", Some(Name::of(crate::proxies::kind_name(p.kind)))),
-        ("Server", given(&p.server_text)),
-        ("Port", p.port.map(|n| Name::of(&n.to_string()))),
-        ("Address", given(&p.url_text)),
-    ];
-    (known.into_iter())
-        .filter_map(|(label, value)| Some((label, value?)))
-        .collect()
-}
-
-/// The evidence of a watched place: what happened to it in words, and when; how it is watched;
-/// that its content is not kept; why it could not be read; the places read for the first time.
-fn place_lines(s: &Screen, f: &v1::Finding, p: &v1::PlaceChanged) -> Vec<String> {
-    let e = |label: &str, parts: &[(&str, Style)]| field(s, 4, EVIDENCE_LABEL, label, parts);
-    let change = v1::Change::try_from(p.change).unwrap_or(v1::Change::Unspecified);
-    let said = change_said(p.change);
-    let at = format!(", {}", s.time(f.last_seen_at, f.answered_at));
-    // What could not be read keeps its word, in red, and is never dim.
-    let style = if change == v1::Change::NotRead {
-        RED
-    } else {
-        PLAIN
-    };
-    let mut out = e("Change", &[(said, style), (&at, PLAIN)]);
-    if change == v1::Change::NotRead {
-        match unread(f) {
-            Some(why) => out.extend(e("Why", &[(&Said::given(why).bare(), PLAIN)])),
-            None => out.extend(e("Why", &[("the store gives no reason", PLAIN)])),
-        }
-    }
-    if let Some(at) = became_executable(f) {
-        let at = format!(" {}", s.time(at, f.answered_at));
-        out.extend(e("Executable", &[(NOW_EXECUTABLE, PLAIN), (&at, PLAIN)]));
-    }
-    if let Some(at) = p.read_as_before_at {
-        let at = format!(" {} ", s.time(at, f.answered_at));
-        let (before, after) = READ_AS_BEFORE;
-        out.extend(e(
-            "Read back",
-            &[(before, PLAIN), (&at, PLAIN), (after, PLAIN)],
-        ));
-    }
-    for (label, value) in p.proxy.iter().flat_map(proxy_said) {
-        out.extend(e(label, &[(&value.bare(), PLAIN)]));
-    }
-    if p.presence_only == Some(true) {
-        out.extend(e("Watched", &[(crate::watched::PRESENCE_ONLY, PLAIN)]));
-    } else if p.attributes_only == Some(true) {
-        out.extend(e("Watched", &[(crate::watched::ATTRIBUTES_ONLY, PLAIN)]));
-    } else if p.proxy.is_none() && matches!(change, v1::Change::New | v1::Change::Changed) {
-        out.extend(e(
-            "Content",
-            &[(
-                "not kept: Immunity Core keeps a checksum of it, so the change itself is not shown here",
-                PLAIN,
-            )],
-        ));
-    }
-    // The other side of each tie last, so no path reads as the core's words.
-    for (label, t) in
-        (p.runs.iter().map(|t| ("Runs", t))).chain(p.started_by.iter().map(|t| ("Run by", t)))
-    {
-        let said = format!(
-            "{} {}: ",
-            tie_said(t.state),
-            s.time(t.recorded_at, f.answered_at)
-        );
-        let path = Name::given(&t.path_text).quoted();
-        out.extend(e(label, &[(&said, PLAIN), (&path, PLAIN)]));
-        if let Some(signer) = &t.signed_by_text {
-            out.extend(e("Signer", &[(&Said::given(signer).bare(), PLAIN)]));
-        }
-    }
-    if let Some(b) = signer_entry(f) {
-        let at = s.time(b.recorded_at, f.answered_at);
-        let mut label = "Signer";
-        for (said, value) in [
-            (SIGNER_SAID.0, &b.old_value_text),
-            (SIGNER_SAID.1, &b.new_value_text),
-        ] {
-            if let Some(value) = value {
-                let said = format!("{said} {at}: ");
-                let value = Said::given(value).quoted();
-                out.extend(e(label, &[(&said, PLAIN), (&value, PLAIN)]));
-                label = "";
-            }
-        }
-    }
-    for b in f.rests_on.iter().filter(|b| b.entry == "place_first_read") {
-        let place = b
-            .subject_text
-            .as_deref()
-            .map_or("not known".to_string(), |id| findings::place(id, None));
-        let things = b
-            .new_value_text
-            .as_deref()
-            .and_then(|n| n.parse::<u64>().ok())
-            .map(|n| {
-                format!(
-                    ", {}",
-                    count(n, "thing runs by itself", "things run by themselves")
-                )
-            })
-            .unwrap_or_default();
-        out.extend(e("First read", &[(&place, PLAIN), (&things, PLAIN)]));
-    }
-    out
-}
-
-/// Why a finding about a package no longer finds it, in the words a person reads in the finding
-/// and on the pages. A value this build does not know is said to be one.
-pub fn no_longer_found_said(why: i32) -> &'static str {
-    match v1::NoLongerFound::try_from(why) {
-        Ok(v1::NoLongerFound::NotDeclared) => "the project's lockfiles no longer declare it",
-        Ok(v1::NoLongerFound::ProjectGone) => "the project is no longer on this Mac",
-        Ok(v1::NoLongerFound::NotNamed) => {
-            "its project's lockfiles still declare it and this rule no longer finds it"
-        }
-        _ => "no longer found, for a reason this version does not know",
-    }
-}
-
-/// What the evidence of a package no longer found is: what the finding was about then, or
-/// nothing when nothing of it was kept.
-pub fn as_then(p: &v1::VulnerablePackage) -> &'static str {
-    if p.package_text.is_some() {
-        "; what follows is what the finding was about then"
-    } else {
-        "; nothing of what it was about then was kept"
-    }
-}
-
-/// What is new since the person answered the earlier finding, while this one waits for an answer
-/// of its own.
-pub(crate) fn new_since_answer<'a>(f: &v1::Finding, p: &'a v1::VulnerablePackage) -> &'a [String] {
-    match state_of(f) {
-        v1::FindingState::Open => &p.new_since_answer_text,
-        _ => &[],
-    }
-}
-
-/// The evidence of a package a project depends on: what is new since an earlier answer, the
-/// package and its releases, where they are declared when that is not the place the finding
-/// names, each record, and the release each is fixed in, set apart as the thing to do.
-fn package_lines(s: &Screen, f: &v1::Finding, p: &v1::VulnerablePackage) -> Vec<String> {
-    let e = |label: &str, parts: &[(&str, Style)]| field(s, 4, EVIDENCE_LABEL, label, parts);
-    let mut out = Vec::new();
-    let new = new_since_answer(f, p);
-    if !new.is_empty() {
-        let new = crate::text::names(new, ", ");
-        out.extend(e("New since you answered", &[(&new, PLAIN)]));
-    }
-    // Why it is no longer found, before the rest: what follows is then what the finding was about.
-    if let Some(why) = p.no_longer_found {
-        let label = match state_of(f) {
-            v1::FindingState::Cleared => "Cleared",
-            _ => "Now",
-        };
-        let since = (p.no_longer_found_at)
-            .map(|at| format!(", since {}", s.time(at, f.answered_at)))
-            .unwrap_or_default();
-        let said = no_longer_found_said(why);
-        out.extend(e(
-            label,
-            &[(said, PLAIN), (&since, PLAIN), (as_then(p), DIM)],
-        ));
-    }
-    if let Some(name) = &p.package_text {
-        let mut said = Name::given(name).quoted();
-        let versions: Vec<&str> = p.releases.iter().map(|r| r.version_text.as_str()).collect();
-        if !versions.is_empty() {
-            said = format!("{said} {}", crate::text::names(&versions, ", "));
-        }
-        if let Some(eco) = &p.ecosystem {
-            said = format!("{said} ({eco})");
-        }
-        out.extend(e("Package", &[(&said, PLAIN)]));
-    }
-    // Where each release is declared, said once: the place the finding names is on its second
-    // line already.
-    for r in p.releases.iter().filter(|r| r.at_text != f.where_text) {
-        let at = if p.releases.len() > 1 {
-            format!(
-                "{} at {}",
-                Name::given(&r.version_text).quoted(),
-                Name::given(&r.at_text).quoted()
-            )
-        } else {
-            Name::given(&r.at_text).bare()
-        };
-        out.extend(e("Declared", &[(&at, PLAIN)]));
-    }
-    for r in &p.records {
-        let mut said = Name::given(&r.id_text).quoted();
-        if !r.label.is_empty() {
-            said = format!("{said}, {}", r.label);
-        }
-        said = format!("{said}, from {}", r.source);
-        if !r.aliases_text.is_empty() {
-            said = format!("{said}; also {}", crate::text::names(&r.aliases_text, ", "));
-        }
-        out.extend(e("Record", &[(&said, PLAIN)]));
-        if r.exploited == Some(true) {
-            out.extend(e("", &[("CISA lists it as used in attacks", RED.bold())]));
-        }
-        if let Some(summary) = &r.summary_text {
-            out.extend(e("", &[(&Said::given(summary).bare(), PLAIN)]));
-        }
-        // Each release with its own first fix, never a lower one, or that the record names none
-        // above it. Every fix the record names only when no release's first fix is known, as in
-        // an answer of a core before 1.60.0: plain, and never as the fix of a release, since one
-        // of them may be below it.
-        if r.release_fixes.is_empty() && !r.fixed_text.is_empty() {
-            let fixed = crate::text::names(&r.fixed_text, ", ");
-            out.extend(e("Fixes named", &[(&fixed, PLAIN)]));
-        }
-        for (n, f) in r.release_fixes.iter().enumerate() {
-            let label = if n == 0 { "Fix" } else { "" };
-            let style = if f.first_fixed_text.is_some() {
-                GREEN
-            } else {
-                PLAIN
-            };
-            let said = release_fix_said(f, |s| Name::given(s).quoted());
-            out.extend(e(label, &[(&said, style)]));
-        }
-    }
-    out
-}
-
-/// One release's first fix in words, each name as `name` gives it: the fix for the release, or
-/// that the record names no fix above it.
-pub(crate) fn release_fix_said(f: &v1::ReleaseFix, name: impl Fn(&str) -> String) -> String {
-    let release = name(&f.version_text);
-    match &f.first_fixed_text {
-        Some(fix) => format!("{} for {release}", name(fix)),
-        None => format!("no fix named above {release}"),
-    }
-}
-
-/// The evidence of a published rule's finding: the rule by its own title with its name dim, its
-/// author, its set and its file in the set, how many events it matched, and the events kept:
-/// the one that raised it on its own and marked, when the message holds it beside the latest,
-/// then the latest, newest first, with how many more there are. For a sequence rule, the same of
-/// its completions, each with its steps in order and a step whose line left said so.
-fn published_lines(s: &Screen, f: &v1::Finding, p: &v1::PublishedRuleMatched) -> Vec<String> {
-    let e = |label: &str, parts: &[(&str, Style)]| field(s, 4, EVIDENCE_LABEL, label, parts);
-    let rule = p.rule.clone().unwrap_or_default();
-    let mut out = e(
-        "Rule",
-        &[
-            (&Name::given(&rule.title_text).quoted(), PLAIN),
-            ("  ", PLAIN),
-            (&rule.name, DIM),
-        ],
-    );
-    if let Some(author) = &rule.author_text {
-        out.extend(e("Author", &[(&Name::given(author).bare(), PLAIN)]));
-    }
-    let licence = crate::sigma::SOURCES
-        .iter()
-        .find(|s| s.name == rule.source)
-        .map_or(p.licence.as_str(), |s| s.licence_name);
-    let set = format!("{}, under the {licence}", rule.set);
-    out.extend(e("Set", &[(&set, PLAIN)]));
-    if !rule.file.is_empty() {
-        out.extend(e("File", &[(&crate::escaped::whole(&rule.file), PLAIN)]));
-    }
-    let (one, many) = match (rule.steps, f.kind == findings::PUBLISHED_FILE_KIND) {
-        (0, true) => ("file event", "file events"),
-        (0, false) => ("program start", "program starts"),
-        _ => ("completed sequence", "completed sequences"),
-    };
-    let matched = match p.matches {
-        Some(n) => format!("{} since it was raised", count(n, one, many)),
-        None => "the store keeps no count of its matches".to_string(),
-    };
-    out.extend(e("Matched", &[(&matched, PLAIN)]));
-    const RAISED: &str = ", the one that raised the finding";
-    let raised = |kept: usize, i: usize| match i == 0 && kept > crate::events::EVIDENCE {
-        true => RAISED,
-        false => "",
-    };
-    // A sequence rule's completions, each with its steps in order.
-    for (i, o) in p.occurrences.iter().enumerate() {
-        out.push(String::new());
-        let heading = format!("Completed sequence{}", raised(p.occurrences.len(), i));
-        out.extend(s.parts_line(4, &[(&heading, BOLD)]));
-        let n = o.steps.len();
-        for (k, step) in o.steps.iter().enumerate() {
-            let at = format!(", step {} of {n}", k + 1);
-            out.extend(match &step.event {
-                Some(event) => event_lines(s, &[event], f.answered_at, &at),
-                None => {
-                    let gone = "its line had left the log when the sequence was recorded";
-                    let step = format!("Step {} of {n}", k + 1);
-                    s.parts_line(4, &[(&step, BOLD), (" · ", PLAIN), (gone, DIM)])
-                }
-            });
-        }
-    }
-    let shown = match p.occurrences.is_empty() {
-        true => &p.events[..],
-        false => &[],
-    };
-    let latest = match shown.split_first() {
-        Some((first, latest)) if !raised(shown.len(), 0).is_empty() => {
-            out.push(String::new());
-            out.extend(event_lines(s, &[first], f.answered_at, RAISED));
-            latest
-        }
-        _ => shown,
-    };
-    out.extend(events_lines(s, latest, f.answered_at));
-    let kept = p.events.len() as u64;
-    if let Some(more) = p.matches.filter(|n| *n > kept).map(|n| n - kept) {
-        out.push(String::new());
-        let said = format!("… {} more, not kept", count(more, "", "").trim_end());
-        out.extend(s.para(4, &said, PLAIN));
-    }
-    out
-}
-
-/// Why the ancestor chain of a detached process ends where it ends, in plain words for a person,
-/// after the ancestors shown (`shown`) or in place of them. A chain ending at launchd is never
-/// called whole: macOS gives a process whose parent has exited to launchd.
-pub fn ancestors_cause_said(cause: i32, shown: bool) -> String {
-    use v1::AncestorsCause as C;
-    let why = match C::try_from(cause) {
-        Ok(C::ReachedLaunchd) => {
-            return "ends at launchd (macOS also gives orphans to launchd)".into();
-        }
-        Ok(C::ParentNotFound) => "no start line in the event log can be taken as the parent's",
-        Ok(C::ProcessNotInLog) => "no start line for this process was found in the event log",
-        Ok(C::ProcessAmbiguous) => "more than one start in the event log could be this process",
-        Ok(C::NoEventLog) => "there is no event log",
-        Ok(C::EventLogUnreadable) => "the event log could not be read",
-        Ok(C::ChainTooLong) => "the chain is longer than is kept",
-        Ok(C::EventLogNotReadInTime) => "the event log could not be read in time",
-        _ => "not known why (a cause this build does not know)",
-    };
-    match shown {
-        true => format!("ends here: {why}"),
-        false => format!("not shown: {why}"),
-    }
-}
-
-/// The ancestor chain and its ending cause, as labelled lines under `"Ancestors"`.
-pub(crate) fn ancestors_lines(
-    s: &Screen,
-    ancestors: &[v1::ProgramStart],
-    cause: Option<i32>,
-) -> Vec<String> {
-    let e = |label: &str, parts: &[(&str, Style)]| field(s, 4, EVIDENCE_LABEL, label, parts);
-    let mut out = Vec::new();
-    let mut label = "Ancestors";
-    for a in ancestors {
-        let proc = a.process.as_ref();
-        let pid_prefix = proc
-            .and_then(|pr| pr.pid)
-            .map_or(String::new(), |pid| format!("pid {pid}: "));
-        let exe = proc.map_or("not known".to_string(), |pr| {
-            Name::given(&pr.executable_text).quoted()
-        });
-        let cmd = (!a.args_text.is_empty()).then(|| command_line(&a.args_text));
-        let mut parts: Vec<(&str, Style)> = Vec::new();
-        if !pid_prefix.is_empty() {
-            parts.push((&pid_prefix, PLAIN));
-        }
-        parts.push((&exe, PLAIN));
-        if let Some(cmd) = &cmd {
-            parts.push((" · ", DIM));
-            parts.push((cmd, PLAIN));
-        }
-        out.extend(e(label, &parts));
-        label = "";
-    }
-    if let Some(cause) = cause {
-        let said = ancestors_cause_said(cause, !ancestors.is_empty());
-        out.extend(e(label, &[(&said, DIM)]));
-    }
-    out
-}
-
-/// A process a sample saw, as `DetachedProcess` gives it: its identity, its command line, its
-/// folder, the processes tied to it, and its ancestor chain when known, each line only where the
-/// finding has it.
-fn process_lines(s: &Screen, f: &v1::Finding, p: &v1::DetachedProcess) -> Vec<String> {
-    let e = |label: &str, parts: &[(&str, Style)]| field(s, 4, EVIDENCE_LABEL, label, parts);
-    let mut said: Vec<String> = Vec::new();
-    if let Some(pid) = p.pid {
-        said.push(format!("pid {pid}"));
-    }
-    if let Some(start) = p.start_micros {
-        said.push(format!(
-            "started {}",
-            s.time(start.div_euclid(1_000_000), f.answered_at)
-        ));
-    }
-    if said.is_empty() {
-        said.push("not known".to_string());
-    }
-    let mut out = e("Process", &[(&said.join(", "), PLAIN)]);
-    if !p.args_text.is_empty() {
-        out.extend(e("Command", &[(&command_line(&p.args_text), PLAIN)]));
-    }
-    if let Some(folder) = &p.working_directory_text {
-        out.extend(e("Folder", &[(&Name::given(folder).bare(), PLAIN)]));
-    }
-    for (label, l, led) in [
-        ("Parent", &p.parent, ""),
-        ("Session", &p.session_leader, "led by "),
-        ("Group", &p.process_group_leader, "led by "),
-    ] {
-        if let Some(l) = l {
-            let signed = l
-                .signed_by_text
-                .as_ref()
-                .map_or("signer not known".to_string(), |s| {
-                    format!("signed by {}", Said::given(s).quoted())
-                });
-            let said = format!(
-                "{led}pid {}, {signed}: {}",
-                l.pid,
-                Name::given(&l.executable_text).quoted()
-            );
-            out.extend(e(label, &[(&said, PLAIN)]));
-        }
-    }
-    out.extend(ancestors_lines(s, &p.ancestors, p.ancestors_cause));
-    out
-}
-
-/// Which files of a package or of an app's code outside its bundle changed: the counts on one
-/// line, with how many of each the entries leave out when they do, then the entries, each kind
-/// under its word, a folder with a trailing `/` and its number of files, a file by its path. No
-/// line of its own says how many are left out: an entry sits at the same indent and could be
-/// made to read like one.
-fn files_lines(s: &Screen, p: &v1::FilesChanged) -> Vec<String> {
-    let e = |label: &str, parts: &[(&str, Style)]| field(s, 4, EVIDENCE_LABEL, label, parts);
-    let (counts, entries) = files_said(p);
-    let mut out = e("Files", &[(&counts, PLAIN)]);
-    for (label, x) in entries {
-        let shown = match x.folder {
-            true => format!(
-                "{} ({})",
-                Name::given(&format!("{}/", x.path_text)).quoted(),
-                count(x.files, "file", "files")
-            ),
-            false => Name::given(&x.path_text).bare(),
-        };
-        out.extend(e(label, &[(&shown, PLAIN)]));
-    }
-    out
-}
-
-/// Who the event log says created or renamed the files added and changed, under the files: what
-/// it rests on on one line, the time asked and how far back the log reached, with how many
-/// writers are not listed; then one line a writer, its counts in the core's words and
-/// its program and signer quoted as data; then the files no writer is named for. Absent, one line
-/// says it is not known, never that nobody wrote them.
-fn written_lines(s: &Screen, w: Option<&v1::FilesWritten>, now: i64) -> Vec<String> {
-    let e = |label: &str, parts: &[(&str, Style)]| field(s, 4, EVIDENCE_LABEL, label, parts);
-    let Some(w) = w else {
-        return e(
-            "Written",
-            &[("who created or renamed them is not known", PLAIN)],
-        );
-    };
-    let n = crate::overview::grouped;
-    let mut said = vec![format!(
-        "by the event log since {}",
-        s.time(w.since_at, now)
-    )];
-    match w.log_from_at {
-        None => said.push("it held no file event".to_string()),
-        Some(from) if from > w.since_at => {
-            said.push(format!("it reaches back only to {}", s.time(from, now)));
-        }
-        Some(_) => {}
-    }
-    if w.writers_left_out > 0 {
-        said.push(format!(
-            "{} not listed",
-            count(w.writers_left_out, "writer", "writers")
-        ));
-    }
-    let mut out = e("Written", &[(&said.join("; "), PLAIN)]);
-    for (i, writer) in w.writers.iter().enumerate() {
-        let mut counts = vec![format!("{} created or renamed", n(writer.created))];
-        if writer.moved_into_place > 0 {
-            counts.push(format!(
-                "{} came with a folder it renamed into place",
-                n(writer.moved_into_place)
-            ));
-        }
-        let program = writer.program.clone().unwrap_or_default();
-        let mut who = Name::given(&program.executable_text).quoted();
-        if let Some(signed) = signer(&program) {
-            who.push_str(&format!(" ({signed})"));
-        }
-        let team = match writer.application_team {
-            Some(true) => ", the application's team",
-            Some(false) => ", not the application's team",
-            None => "",
-        };
-        let counts = format!("{}: ", counts.join(", "));
-        let label = if i == 0 { "By" } else { "" };
-        out.extend(e(label, &[(&counts, PLAIN), (&who, PLAIN), (team, PLAIN)]));
-    }
-    let mut nobody = Vec::new();
-    if w.from_outside > 0 {
-        nobody.push(format!(
-            "{} came with a folder renamed in from outside",
-            n(w.from_outside)
-        ));
-    }
-    if w.no_record > 0 {
-        nobody.push(format!("{} no record names", n(w.no_record)));
-    }
-    if !nobody.is_empty() {
-        out.extend(e("No writer", &[(&nobody.join(", "), PLAIN)]));
-    }
-    out
-}
-
-/// The files of an installed thing that changed, as the text and the page say them: the line of
-/// counts, with how many of each kind the entries leave out, and every entry the message holds,
-/// in its order, the first of each kind with the kind's label.
-pub fn files_said(p: &v1::FilesChanged) -> (String, Vec<(&'static str, &v1::ChangedPath)>) {
-    let n = crate::overview::grouped;
-    let kinds = [
-        ("added", "Added", p.added, &p.added_paths),
-        ("removed", "Removed", p.removed, &p.removed_paths),
-        ("changed", "Changed", p.changed, &p.changed_paths),
-    ];
-    let counts: Vec<String> = kinds
-        .iter()
-        .map(|(word, _, total, paths)| {
-            let listed = paths
-                .iter()
-                .fold(0u64, |sum, x| sum.saturating_add(x.files));
-            match total.saturating_sub(listed) {
-                0 => format!("{} {word}", n(*total)),
-                left => format!("{} {word} ({} not listed)", n(*total), n(left)),
-            }
-        })
-        .collect();
-    let counts = format!(
-        "changed while the version stayed the same, since the reading before: {}",
-        counts.join(", ")
-    );
-    let entries = kinds
-        .into_iter()
-        .flat_map(|(_, label, _, paths)| {
-            let labels = std::iter::once(label).chain(std::iter::repeat(""));
-            labels.zip(paths)
-        })
-        .collect();
-    (counts, entries)
-}
-
 /// What the finding rests on, by its kind; none for a kind this build does not shape.
 fn evidence_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
-    use v1::evidence::Body;
-    let e = |label: &str, parts: &[(&str, Style)]| field(s, 4, EVIDENCE_LABEL, label, parts);
-    let Some(body) = f.evidence.as_ref().and_then(|e| e.body.as_ref()) else {
-        return Vec::new();
-    };
-    let lines = match body {
-        Body::PlaceChanged(p) => place_lines(s, f, p),
-        Body::ChangedInPlace(p) => match (&p.became_text, &p.files) {
-            (Some(became), _) => e("Became", &[(&Said::given(became).bare(), PLAIN)]),
-            (None, Some(files)) => {
-                let mut out = files_lines(s, files);
-                out.extend(written_lines(s, p.written.as_ref(), f.answered_at));
-                out
-            }
-            (None, None) => e(
-                "Files",
-                &[(
-                    "changed while the version stayed the same: one checksum covers them all, so which file changed is not shown",
-                    PLAIN,
-                )],
-            ),
-        },
-        Body::IndicatorMatched(p) => {
-            let matched = p.indicators_text.as_deref();
-            let gone = "not known: the entry that held it is gone";
-            let matched = matched.map_or(gone.to_string(), |m| Said::given(m).bare());
-            let mut out = e("Matched", &[(&matched, PLAIN)]);
-            let port = p.port.map(|n| format!("port {n}"));
-            let said: Vec<String> = port.into_iter().chain(p.transport.clone()).collect();
-            if !said.is_empty() {
-                out.extend(e("Connection", &[(&said.join(", "), PLAIN)]));
-            }
-            if let Some(p) = &p.process {
-                out.extend(process_lines(s, f, p));
-            }
-            out
-        }
-        Body::DetachedProcess(p) => process_lines(s, f, p),
-        Body::VulnerablePackage(p) => package_lines(s, f, p),
-        Body::PublishedRuleMatched(p) => published_lines(s, f, p),
-        Body::VerdictGiven(v) => {
-            let mut out = e("About rule", &[(&v.rule, PLAIN)]);
-            out.extend(events_lines(s, &v.events, f.answered_at));
-            out
-        }
-        // The name or identifier as the directory gives it, and the lists it is in, by their
-        // names in the directory.
-        Body::AccountChanged(a) => {
-            let mut out = e("Entry", &[(&Said::given(&a.entry_text).bare(), PLAIN)]);
-            if !a.lists.is_empty() {
-                out.extend(e("Administrators", &[(&a.lists.join(", "), PLAIN)]));
-            }
-            out
-        }
-    };
+    let lines = blocks_lines(s, blocks::evidence(f), f.answered_at);
+    if lines.is_empty() {
+        return lines;
+    }
     let mut out = vec![head(s, "Evidence")];
     out.extend(lines);
     out
@@ -1551,28 +586,22 @@ fn answer_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
     out
 }
 
-/// The dim line of what the finding's rule is: the rule (a published rule's is named in the
-/// evidence, once), the confidence and the technique.
+/// The dim line of what the finding's rule is: the rule, the confidence and the technique.
 fn rule_line(s: &Screen, f: &v1::Finding) -> Vec<String> {
-    let r = f.finding.clone().unwrap_or_default();
-    let published = matches!(
-        f.evidence.as_ref().and_then(|e| e.body.as_ref()),
-        Some(v1::evidence::Body::PublishedRuleMatched(_))
-    );
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(rule) = r.rule.as_deref().filter(|_| !published) {
-        parts.push(format!("rule {rule}"));
+    let parts: Vec<String> = (blocks::found_by(f).iter())
+        .map(|r| {
+            let said = value(s, &r.parts, DIM, f.answered_at).into_iter();
+            let said: String = said.map(|(text, _)| text).collect();
+            match r.label {
+                "ATT&CK" => format!("ATT&CK {said}"),
+                label => format!("{} {said}", label.to_lowercase()),
+            }
+        })
+        .collect();
+    match parts.is_empty() {
+        true => Vec::new(),
+        false => s.para(2, &parts.join(" · "), DIM),
     }
-    if let Some(c) = r.confidence {
-        parts.push(format!("confidence {}", words::<v1::Level>(c)));
-    }
-    if let Some(t) = &f.technique_text {
-        parts.push(format!("ATT&CK {}", Name::given(t).quoted()));
-    }
-    if parts.is_empty() {
-        return Vec::new();
-    }
-    s.para(2, &parts.join(" · "), DIM)
 }
 
 /// The next commands, each after `→` in cyan with what it does beside it, the columns of what
@@ -1820,12 +849,12 @@ pub fn answered(f: &v1::Finding, s: &Screen) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::figures;
     use crate::screen::visible;
     use crate::text::test_v1::{
         self, MARK, NOW, assert_lines_fit, assert_styles_own, finding_ref, pkg_record, release,
         rule, screens, visible_lines,
     };
+    use crate::{figures, findings};
     use v1::evidence::Body;
 
     /// What a file on the Mac or a feed may hold: a style, a C1 control, a right-to-left
@@ -2414,7 +1443,6 @@ mod tests {
                     "Program start, step 1 of 3",
                     "Step 2 of 3 · its line had left the log",
                     "File event, step 3 of 3",
-                    "… 1 more",
                 ],
             ),
             (
@@ -2457,12 +1485,6 @@ mod tests {
                 "→ immunity finding f1e26d7c725 expected",
                 "→ immunity finding f1e26d7c725 seen --with f7a76b7b86f --journal-seq 57",
             ]);
-            if kind == "sequence" {
-                assert!(
-                    text.contains("7 completed sequences since it was raised"),
-                    "{text}"
-                );
-            }
             let at = order_of(&text, &wanted);
             assert!(
                 at.windows(2).all(|w| w[0] < w[1]),
@@ -2932,8 +1954,7 @@ mod tests {
     fn each_detail_is_said_where_the_message_holds_it_and_only_there() {
         let s = Screen::terminal(200, false);
         let with = |body: Body| finding(&finding_of(body, "odd"), &s);
-        // An added place: its content is not kept, and is said not to be; a removed one says
-        // nothing of content.
+        // An added place says how its content is kept; a removed one says nothing of content.
         let place = |change: v1::Change, presence_only| {
             with(Body::PlaceChanged(v1::PlaceChanged {
                 change: change as i32,
@@ -2946,7 +1967,10 @@ mod tests {
             added.contains("    Change       added, 2 h ago\n"),
             "{added}"
         );
-        assert!(added.contains("    Content      not kept"), "{added}");
+        assert!(
+            added.contains("    Content      checksum only\n"),
+            "{added}"
+        );
         assert!(!added.contains("    Why "), "{added}");
         let gone = place(v1::Change::Gone, None);
         assert!(
@@ -2981,12 +2005,22 @@ mod tests {
             ),
             "{with_responsible}"
         );
+        // A program macOS came with says so in the core's words, and one whose own name says the
+        // same is quoted, so the two never read alike.
+        let signed = |p: v1::Process| signer(&s, &p);
         assert_eq!(
-            signer(&v1::Process {
+            signed(v1::Process {
                 platform_binary: Some(true),
                 ..Default::default()
             }),
             Some("part of macOS".to_string())
+        );
+        assert_eq!(
+            signed(v1::Process {
+                signing_id_text: Some("part of macOS".to_string()),
+                ..Default::default()
+            }),
+            Some("\"part of macOS\"".to_string())
         );
         // A process the message does not name is said not to be known.
         let unknown = with(Body::DetachedProcess(v1::DetachedProcess::default()));
@@ -3172,13 +2206,6 @@ mod tests {
             }
             events.push(e);
         }
-        let groups = grouped(&events);
-        assert_eq!(
-            groups.iter().map(Vec::len).collect::<Vec<_>>(),
-            [5, 1, 2],
-            "{groups:?}"
-        );
-        assert_eq!(groups.iter().map(Vec::len).sum::<usize>(), events.len());
         let mut f = finding_of(bodies("odd").remove(5).1, "odd");
         if let Some(Body::PublishedRuleMatched(p)) =
             f.evidence.as_mut().and_then(|e| e.body.as_mut())
@@ -3254,8 +2281,8 @@ mod tests {
             f.happened_at = None;
         }
         let both = [timeless.clone(), timeless];
-        let lines = event_lines(&Screen::pipe(), &grouped(&both)[0], NOW, "");
-        assert_eq!(lines[0], "    File event · 2 times, time not known");
+        let lines = blocks_lines(&Screen::pipe(), blocks::events(&both), NOW);
+        assert_eq!(lines[1], "    File event · 2 times, time not known");
     }
 
     /// One invented event: a program start (0) or a file event (1), the same for every `tag`
@@ -3274,46 +2301,21 @@ mod tests {
     }
 
     #[test]
-    fn a_published_finding_counts_in_its_own_unit_and_marks_the_one_that_raised_it_once_and_only_beside_the_latest_five()
-     {
+    fn a_published_finding_marks_the_one_that_raised_it_once_and_only_beside_the_latest_five() {
         let s = Screen::terminal(80, false);
         let count = |text: &str| text.matches("the one that raised the finding").count();
-        let ([(_, published), (_, sequence)], kind) = (
-            ["published", "sequence"]
-                .map(|name| (bodies("odd").into_iter().find(|(n, _)| *n == name)).unwrap()),
-            findings::PUBLISHED_FILE_KIND,
-        );
-        let Body::PublishedRuleMatched(mut p) = published else {
+        let Body::PublishedRuleMatched(mut p) = bodies("odd").remove(5).1 else {
             panic!("a published rule's evidence");
         };
-        // Two events: none is marked; a rule about file events counts file events.
-        let mut f = finding_of(Body::PublishedRuleMatched(p.clone()), "odd");
-        f.kind = kind.to_string();
-        let text = finding(&f, &s);
-        assert_eq!(count(&text), 0, "{text}");
-        assert!(
-            text.contains("1,234,567 file events since it was raised"),
-            "{text}"
+        // Two events: none is marked.
+        let text = finding(
+            &finding_of(Body::PublishedRuleMatched(p.clone()), "odd"),
+            &s,
         );
+        assert_eq!(count(&text), 0, "{text}");
         // Exactly the latest five: still none is marked.
         p.events = vec![p.events[0].clone(); crate::events::EVIDENCE];
         let text = finding(&finding_of(Body::PublishedRuleMatched(p), "odd"), &s);
-        assert_eq!(count(&text), 0, "{text}");
-        assert!(
-            text.contains("1,234,567 program starts since it was raised"),
-            "{text}"
-        );
-        // Six completions: the first alone is marked.
-        let Body::PublishedRuleMatched(mut q) = sequence else {
-            panic!("a published rule's evidence");
-        };
-        let text = finding(
-            &finding_of(Body::PublishedRuleMatched(q.clone()), "odd"),
-            &s,
-        );
-        assert_eq!(count(&text), 1, "{text}");
-        q.occurrences.truncate(crate::events::EVIDENCE);
-        let text = finding(&finding_of(Body::PublishedRuleMatched(q), "odd"), &s);
         assert_eq!(count(&text), 0, "{text}");
     }
 

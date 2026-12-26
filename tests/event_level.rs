@@ -5530,7 +5530,7 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
             "Set",
             "SigmaHQ's rule set, under the Detection Rule License 1.1",
         ),
-        ("Matched", "8 program starts since it was raised"),
+        ("Matched", "8 times since it was raised"),
         // An argument that holds a quote is quoted, so where it ends is seen, and its line
         // break is written out, so it never starts a field of its own.
         (
@@ -6798,7 +6798,7 @@ fn a_file_a_high_rule_names_raises_one_finding_with_the_file_and_its_program_and
             "Set",
             "SigmaHQ's rule set, under the Detection Rule License 1.1",
         ),
-        ("Matched", "7 file events since it was raised"),
+        ("Matched", "7 times since it was raised"),
         ("File", daemon),
         ("Action", "renamed"),
         ("From", "/private/tmp/x7.plist"),

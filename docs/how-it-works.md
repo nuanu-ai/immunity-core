@@ -13,7 +13,7 @@ The store is the sole seam between parts, so any part can be replaced by another
 
 Inside the binary the modules under `src/` are named in seven layers, lowest first: helpers, the store, readers, rules, answers, text and commands (`scripts/layers.txt`). A module uses its own layer and the layers below. These layers rank the modules and set which way uses go; they add no interface and are unrelated to the external responder. `scripts/lint.sh` refuses a new use of a layer above and a module in no layer. The uses of a layer above that exist today are listed in that file, each with the number of places it stands at, and the list and its numbers only shrink.
 
-The optional menu-bar app and the HTML pages written by `immunity view` draw solely from the contract messages and add no knowledge (`scripts/lint.sh` forbids store or internal status imports in page code). The app polls status and findings, notifies only on urgent findings, shows non-app answers with Take back, and opens the report ([reference.md](reference.md#commands)).
+The optional menu-bar app and the HTML pages written by `immunity view` draw solely from the contract messages and add no knowledge (`scripts/lint.sh` forbids store or internal status imports in page code). What a finding rests on is turned into labelled rows in one place (`src/finding_evidence.rs`), and the text and the page each print those rows. A test comparing the two was turned down: it finds a gap only after it is made. The app polls status and findings, notifies only on urgent findings, shows non-app answers with Take back, and opens the report ([reference.md](reference.md#commands)).
 
 ```mermaid
 flowchart TD

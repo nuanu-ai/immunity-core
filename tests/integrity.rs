@@ -1433,7 +1433,7 @@ fn without_a_list_from_the_reading_before_or_with_one_gone_or_damaged_nothing_is
     let unsaid = |e: &Estate| {
         let (evidence, text) = e.changed(KEG);
         assert!(evidence["files"].is_null(), "{evidence}");
-        assert!(text.contains("which file changed is not shown"), "{text}");
+        assert!(text.contains("which ones changed is not known"), "{text}");
         assert!(!text.contains("0 added"), "{text}");
     };
     append(&tool, "b\n");
