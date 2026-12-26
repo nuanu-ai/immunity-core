@@ -17,8 +17,8 @@ use common::{answer, looks};
 
 use collector::{
     CAP, CWD, FILTER, INSTALLED, LIB, SCRIPTS, SENSORS_STARTED, Scripts, TIDY, checked_text,
-    collector_at, ended, full, installed, process, put_filter, shipped, stat, tidy_args, token,
-    with_args, with_cap,
+    collector_at, ended, full, installed, process, put_filter, shell, shipped, stat, tidy_args,
+    token, with_args, with_cap,
 };
 use serde_json::{Value, json};
 use std::io::Write;
@@ -4355,10 +4355,8 @@ fn both_event_level_scripts_parse_and_refuse_a_non_root_caller() {
         let (entry, _) = text.split_once("\nfi\n").unwrap();
         assert!(entry.contains("id_)"), "{script}");
         let code = format!("id_() {{ echo 501; }}\n{entry}\nfi\nexit 97");
-        let out = Command::new("/bin/sh")
+        let out = shell(&scripts.ready(&path), &scripts.ready_text(&code))
             .env_clear()
-            .args(["-c", &scripts.ready_text(&code)])
-            .arg(scripts.ready(&path))
             .output()
             .unwrap();
         let err = String::from_utf8(out.stderr).unwrap();
@@ -6836,10 +6834,10 @@ fn cap_code(script: &str) -> (i32, String, String) {
         .find("# END the arguments\n")
         .expect("the cap's code ends");
     let code = format!("here='{SCRIPTS}'\n{}\n{script}\n", &install[from..to]);
-    let out = Command::new("/bin/sh")
+    let dir = Dir::new("cap-code");
+    let out = shell(&dir.0.join("script"), &checked_text(&code))
         .env_clear()
         .env("PATH", "/nonexistent")
-        .args(["-c", &checked_text(&code)])
         .output()
         .unwrap();
     (
@@ -6948,10 +6946,9 @@ echo "left=[$left]" >>"$T/log"
         filter = FILTER,
     );
     let code = scripts.ready_text(&scripts.text(&code, &[]));
-    let out = Command::new("/bin/sh")
+    let out = shell(&t.join("script"), &code)
         .env_clear()
         .env("PATH", "/nonexistent")
-        .args(["-c", &code])
         .output()
         .unwrap();
     let log = std::fs::read_to_string(t.join("log")).unwrap_or_default();
@@ -7586,10 +7583,9 @@ fn verdict_of(dir: &Dir, err_before: &str, err_after: &str, old: &str, new: &str
         daemons = daemons.display(),
         after = dir.0.join("after").display(),
     );
-    let out = Command::new("/bin/sh")
+    let out = shell(&dir.0.join("script"), &checked_text(&code))
         .env_clear()
         .env("PATH", "/nonexistent")
-        .args(["-c", &checked_text(&code)])
         .output()
         .unwrap();
     let said = String::from_utf8(out.stdout).unwrap();
@@ -8054,18 +8050,12 @@ fn a_cap_that_is_not_a_whole_number_of_gib_from_one_is_refused_before_anything_i
     // Use the entry point through its privilege check, with a stand-in for /usr/bin/id.
     let preflight =
         install_part("# BEGIN the arguments\n", "\nname_ok() {").replace("/usr/bin/id", "id_");
-    let out = Command::new("/bin/sh")
+    let dir = Dir::new("preflight");
+    let code = format!("id_() {{ echo privilege-check >&2; echo 501; }}\n{preflight}");
+    let out = shell(&dir.0.join("install"), &checked_text(&code))
         .env_clear()
         .env("PATH", "/nonexistent")
-        .args([
-            "-c",
-            &checked_text(&format!(
-                "id_() {{ echo privilege-check >&2; echo 501; }}\n{preflight}"
-            )),
-            "install",
-            "--log-gib",
-            "0",
-        ])
+        .args(["--log-gib", "0"])
         .output()
         .unwrap();
     let err = String::from_utf8(out.stderr).unwrap();
@@ -8153,12 +8143,14 @@ step() {{
         folders = install_part("\nfor d in \"$TOP:", "\nif [ ! -p \"$FIFO\" ]",),
     );
     let scripts = Scripts::new(&dir.0, &top, &dir.0.join("daemons"));
-    let out = Command::new("/bin/sh")
-        .env_clear()
-        .env("PATH", "/nonexistent")
-        .args(["-c", &scripts.ready_text(&scripts.text(&code, &[]))])
-        .output()
-        .unwrap();
+    let out = shell(
+        &dir.0.join("script"),
+        &scripts.ready_text(&scripts.text(&code, &[])),
+    )
+    .env_clear()
+    .env("PATH", "/nonexistent")
+    .output()
+    .unwrap();
     assert!(out.status.success(), "{out:?}");
     let modes = String::from_utf8(out.stdout).unwrap();
     let paths = [
@@ -8228,10 +8220,9 @@ step() {{
         chosen = install_part("TIDY=\"$DAEMONS/", "\ncapw="),
         filter = FILTER,
     );
-    let out = Command::new("/bin/sh")
+    let out = shell(&root.with_extension("script"), &checked_text(&code))
         .env_clear()
         .env("PATH", "/nonexistent")
-        .args(["-c", &checked_text(&code)])
         .output()
         .unwrap();
     (

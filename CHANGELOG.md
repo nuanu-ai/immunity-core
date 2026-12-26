@@ -13,6 +13,9 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 - `immunity vulnerabilities` and the pages no longer lay vulnerability data that is not current on the projects when no project uses its ecosystem: "None is known" and "compared at every check" stand, and the command does not name that data. `immunity status` still says it. The time beside the command's answer is that of the oldest data the projects use, no longer the newest of all. New in each feed of `totals.feeds`: `used_here`, whether a project here has its ecosystem. Contract 1.87.0.
 - `immunity project`, `immunity program` and `immunity machine` name the reading that keeps the green mark away by its age, with when it was made.
 - The page of a finding says how many verdicts the responder sent and how many are suspicious, that only the first and the latest are listed when some are left out, and the severity each gave.
+- A failed reading of the event log is lifted once the log is read through, also when the recorder left more than one file or more than 4 MiB to read. It stood until the next scheduled conclusion.
+- While the watcher's evaluator has not caught up, or a watcher that starts has none yet, `immunity status` and `immunity matches` say that it has yet to confirm that it is current. They said the watcher was reading the events.
+- `immunity run` whose lock file or copies of raw input cannot be made in the store's folder exits 3 with `not_writable` and says what to do. It was exit 1 with `run_failed`.
 
 ## 0.5.2 (2026-12-26)
 

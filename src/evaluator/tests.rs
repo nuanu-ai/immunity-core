@@ -1416,5 +1416,18 @@ fn a_failed_reading_stands_only_until_the_log_is_read_again_not_until_the_next_c
     mode(0o700);
     marked(false);
     assert_eq!(state(), events::RUNNING);
+    // Two files to read after a failure are two batches: the failure stands until both are read,
+    // and no longer. The folder takes files while it cannot be listed.
+    mode(0o300);
+    marked(true);
+    assert_eq!(state(), events::FAILED);
+    for (hour, seq) in [(1, 2), (2, 3)] {
+        let name = format!("exec-20261004T000013-20261004T0{hour}0000.jsonl");
+        let line = with_seq(HIGH, seq) + "\n";
+        std::fs::write(root.join(events::LOG).join(name), line).unwrap();
+    }
+    mode(0o700);
+    marked(false);
+    assert_eq!((state().as_str(), match_rows(&store)), (events::RUNNING, 3));
     e.stop();
 }
