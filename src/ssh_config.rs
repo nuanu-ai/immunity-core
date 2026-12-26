@@ -956,6 +956,8 @@ mod tests {
                 std::fs::create_dir(home.join("Documents")).unwrap();
                 std::fs::write(home.join("Documents/more"), "Host web\n").unwrap();
                 symlink(home.join("Documents/more"), ssh.join("linked")).unwrap();
+                // A link to itself is there and cannot be followed.
+                symlink("looped", ssh.join("looped")).unwrap();
             });
             let hosts = seen.hosts.iter();
             let names = hosts.flat_map(|h| h.known_as.iter().map(|(name, _)| name.clone()));
@@ -971,6 +973,7 @@ mod tests {
             "closed",
             "shut/*",
             "linked",
+            "looped",
             "~/Documents/*",
         ] {
             let include = format!("Include {not_read}\n");
