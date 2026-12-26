@@ -610,7 +610,7 @@ impl Run<'_> {
         {
             return Ok(path);
         }
-        let path = format!("raw/{}/{input}", self.run_id);
+        let path = store::raw_path(self.run_id, input);
         write_raw(self.home, &path, bytes)?;
         store::set_raw(self.tx, reader, input, &path, self.run_id)?;
         Ok(path)

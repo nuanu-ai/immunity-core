@@ -1,6 +1,6 @@
 //! Facts, readings, the journal and the history a check keeps.
 
-use super::{Cause, Event, Gap, Latest, NotRead, Reading, Statement, this_machine};
+use super::{Cause, Event, Gap, Latest, Reading, Statement, this_machine};
 use crate::resolver;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::BTreeSet;
@@ -108,8 +108,7 @@ pub fn put_coverage(
     };
     let worst = Cause::worst(gap.not_read.iter().map(|n| n.cause));
     debug_assert!(worst.is_none_or(|w| w >= own), "{} {}", r.reader, r.kind);
-    let source = (worst != Some(own)).then(|| NotRead::short(None, own));
-    for n in gap.not_read.iter().chain(&source) {
+    for n in gap.rows() {
         let (path, part) = n
             .unit
             .as_ref()
@@ -515,6 +514,34 @@ pub fn last_raw(conn: &Connection, reader: &str, input: &str) -> rusqlite::Resul
     .or_else(|e| match e {
         rusqlite::Error::QueryReturnedNoRows => Ok(None),
         e => Err(e),
+    })
+}
+
+/// Where a run keeps its copy of a raw input, relative to the store's folder: what `last_raw`
+/// gives back and references to the copy begin with.
+pub fn raw_path(run_id: &str, input: &str) -> String {
+    format!("raw/{run_id}/{input}")
+}
+
+/// The run and the rest of a path `raw_path` made; `None` for a path of another shape.
+pub fn raw_parts(path: &str) -> Option<(&str, &str)> {
+    path.strip_prefix("raw/")?.split_once('/')
+}
+
+/// Whether a `source_ref` names a kept copy of what was read, which stays as it was, so the
+/// reference stays true. Any other names a place on the Mac, true only for the latest reading
+/// that saw the fact there. A folder of the home folder may be named `raw` too, so the run is
+/// told by the shape of its id, `<seconds>-<nine digits>` after what a watcher or a sample puts
+/// before it.
+pub fn names_kept_copy(source_ref: &str) -> bool {
+    raw_parts(source_ref).is_some_and(|(run, _)| {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        [WATCH_RUN, SAMPLE_RUN]
+            .iter()
+            .find_map(|prefix| run.strip_prefix(prefix))
+            .unwrap_or(run)
+            .split_once('-')
+            .is_some_and(|(secs, nanos)| digits(secs) && digits(nanos) && nanos.len() == 9)
     })
 }
 

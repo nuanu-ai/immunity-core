@@ -2,6 +2,7 @@
 
 use super::gather::{GatheredValue, HeldAgentCheckout, held_agent_checkout, session_dir};
 use super::{Applied, Args, Run, carry_failed, not_looked_into, not_looked_into_when_met};
+use crate::baseline::Verdict;
 use crate::store::{Cause, Gap, Lack, Reading, Statement};
 use crate::unit::Unit;
 use crate::{
@@ -516,21 +517,31 @@ pub(super) fn read_lockfiles(
             continue;
         }
         let o = found.read(&id);
-        run.apply(
-            &reading,
-            lockfiles::BASIS,
-            o.completeness,
-            o.reason.as_deref(),
-            &o.gap,
-            &o.statements,
-        )?;
+        // What a partial reading read in full is compared whole: a lockfile with no reader or
+        // of another ecosystem beside it holds nothing back (`lockfiles::may_go`).
+        let applied = Applied {
+            completeness: o.completeness,
+            reason: o.reason.as_deref(),
+            gap: &o.gap,
+            compared: if o.completeness == "none" {
+                "none"
+            } else {
+                "full"
+            },
+        };
+        let statements: Vec<(&str, &Statement)> =
+            (o.statements.iter().map(|s| (lockfiles::BASIS, s))).collect();
+        let may_go = lockfiles::may_go(&id, &o.gap);
+        run.apply_judged(&reading, &applied, &statements, &may_go, &mut |_| {
+            Ok(Verdict::Change)
+        })?;
         if let (Some(files), "full") = (&files, o.completeness) {
             unchanged::record(run.tx, &reading, files)?;
         }
     }
     let guarded: Vec<PathBuf> = guarded.into_iter().collect();
     not_looked_into_when_met(run, lockfiles::READER, &guarded, &args.home)?;
-    let path = format!("raw/{run_id}/lockfiles.txt");
+    let path = store::raw_path(&run_id, "lockfiles.txt");
     super::write_raw(run.home, &path, manifest.as_bytes())?;
     Ok(used_walks)
 }

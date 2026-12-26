@@ -24,11 +24,8 @@ pub fn changes_input(subject: &str) -> String {
 /// holds it: only of the shape `Run::keep_raw` writes, `raw/<one folder>/<input>`. Another
 /// program can write that table, so a path of any other shape, absolute or with `..`, is none.
 pub fn kept_file(folder: &Path, path: &str, input: &str) -> Option<PathBuf> {
-    let run = path
-        .strip_prefix("raw/")?
-        .strip_suffix(input)?
-        .strip_suffix('/')?;
-    let one = !run.is_empty() && !run.contains('/') && run != "." && run != "..";
+    let (run, rest) = crate::store::raw_parts(path)?;
+    let one = rest == input && !run.is_empty() && run != "." && run != "..";
     one.then(|| folder.join(path))
 }
 
