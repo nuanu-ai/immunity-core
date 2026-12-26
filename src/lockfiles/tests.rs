@@ -1,12 +1,12 @@
 use super::{
     CACHE_SIGNATURE, Checkout, FORMATS, HAS_LOCKFILE, LINKED, LOCKFILE_KIND, NOT_TOLD,
-    ecosystem_of, has_reader, lockfile_kind, partial_for, read, read_as_text, read_within,
+    ecosystem_of, has_reader, lockfile_kind, may_go, partial_for, read, read_as_text, read_within,
 };
 
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
-use crate::store::{Cause, Unread};
+use crate::store::{Cause, Gap, Lack, NotRead, Unread};
 use crate::unit::Unit;
 use std::path::PathBuf;
 
@@ -1268,6 +1268,39 @@ fn what_a_reading_did_not_open_is_decided_from_its_lacks_and_never_from_its_rows
             !partial_for(&rows, &[Some("flake.lock".to_string())], eco),
             "{eco}"
         );
+    }
+}
+
+#[test]
+fn a_partial_reading_lets_go_only_of_what_it_does_not_leave_unknown() {
+    // A wrong yes here is a package taken for gone that a lockfile not read still declares.
+    let id = "checkout:machine:mac/dev/npm/shop";
+    let npm = format!("component:{id}/npm/@example/flight");
+    let crates = format!("component:{id}/crates.io/example");
+    let goes = |gap: &Gap| {
+        let may_go = may_go(id, gap);
+        [&npm, &crates, id].map(may_go)
+    };
+    let lack = |name| Gap {
+        lacks: vec![Lack::new(LOCKFILE_KIND, name)],
+        not_read: vec![NotRead::short(None, Cause::NoReader)],
+        ..Gap::of(Cause::NoReader)
+    };
+    assert_eq!(goes(&lack(Some("flake.lock"))), [true, true, true]);
+    assert_eq!(goes(&lack(Some("bun.lockb"))), [false, true, false]);
+    assert_eq!(goes(&lack(Some("Gemfile.lock"))), [true, true, true]);
+    assert_eq!(goes(&lack(None)), [false, false, false]);
+    // A failure no row explains is the store's row with no unit: it counts for every ecosystem.
+    assert_eq!(goes(&Gap::of(Cause::Failed)), [false, false, false]);
+    // What is no fact of a lockfile's is held whatever was read.
+    let may_go = may_go(id, &Gap::default());
+    for other in [
+        "component:checkout:machine:mac/dev/other/npm/example",
+        "component:checkout:machine:mac/dev/npm/shop/Invented/example",
+        "component:checkout:machine:mac/dev/npm/shop//example",
+        "file:machine:mac/dev/npm/shop/package-lock.json",
+    ] {
+        assert!(!may_go(other), "{other}");
     }
 }
 

@@ -1,6 +1,6 @@
 //! Facts, readings, the journal and the history a check keeps.
 
-use super::{Cause, Event, Gap, Latest, NotRead, Reading, Statement, this_machine};
+use super::{Cause, Event, Gap, Latest, Reading, Statement, this_machine};
 use crate::resolver;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::BTreeSet;
@@ -103,13 +103,10 @@ pub fn put_coverage(
             params![id, lack.what, lack.name],
         )?;
     }
-    let Some(own) = gap.cause else {
+    if gap.cause.is_none() {
         return Ok(());
-    };
-    let worst = Cause::worst(gap.not_read.iter().map(|n| n.cause));
-    debug_assert!(worst.is_none_or(|w| w >= own), "{} {}", r.reader, r.kind);
-    let source = (worst != Some(own)).then(|| NotRead::short(None, own));
-    for n in gap.not_read.iter().chain(&source) {
+    }
+    for n in gap.rows() {
         let (path, part) = n
             .unit
             .as_ref()

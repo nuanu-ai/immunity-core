@@ -2,6 +2,8 @@
 //! Full: new assertions become live and those no longer made are retracted, unless the reading
 //! does not cover where they were (`may_go`): those are held back as they were.
 //! Partial: new assertions become live and nothing is retracted.
+//! A fact read again takes the place it was read at now, for a reading that says its references
+//! are places on the Mac: the fact did not change, so nothing is journaled.
 //! None: nothing changes. A missing reading is not evidence of absence.
 //!
 //! A container or checkout that is no longer anywhere takes what was read inside it along:
@@ -59,15 +61,20 @@ pub type Held = (String, String, String);
 /// cover.
 /// A different set of objects for the same subject and predicate is one
 /// `changed` event, so a new version of a component is not a remove plus an add.
+/// With `places`, a live fact the draft repeats takes the draft's `source_ref` first.
 /// Under partial coverage only growth is seen: `added` and `changed`, never `removed`.
 pub fn promote(
     tx: &Transaction,
     r: &Reading,
     completeness: &str,
+    places: bool,
     may_go: &dyn Fn(&str) -> bool,
 ) -> rusqlite::Result<(Vec<Event>, Vec<Held>)> {
     let mut events = (Vec::new(), Vec::new());
     if completeness != "none" {
+        if places {
+            take_places(tx, r)?;
+        }
         events = compare(tx, r, completeness == "full", may_go)?;
     }
     // What is still draft was already live, repeated within the run, or not read.
@@ -77,6 +84,22 @@ pub fn promote(
         params![r.reader, r.scope, r.kind],
     )?;
     Ok(events)
+}
+
+/// Each `+` keeps SQLite on the range of `assertion_subject` for the live row of a draft, off the
+/// index by reading, which gives every live row of the reading for each draft.
+const TAKE_PLACES: &str = "
+    UPDATE assertion SET source_ref = d.source_ref FROM assertion d
+    WHERE d.layer = 'draft' AND d.reader = ?1 AND d.scope = ?2 AND d.kind = ?3
+      AND assertion.subject = d.subject AND assertion.predicate = d.predicate
+      AND assertion.object = d.object AND assertion.source_ref != d.source_ref
+      AND +assertion.layer = 'live' AND +assertion.reader = ?1 AND +assertion.scope = ?2
+      AND +assertion.kind = ?3";
+
+/// Gives each live fact of the reading that its draft repeats the place the draft has.
+fn take_places(tx: &Transaction, r: &Reading) -> rusqlite::Result<()> {
+    tx.execute(TAKE_PLACES, params![r.reader, r.scope, r.kind])?;
+    Ok(())
 }
 
 fn compare(
@@ -271,6 +294,41 @@ pub(crate) fn placements(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fact_read_again_takes_its_new_place_with_no_event_only_where_the_reading_gives_places() {
+        for (places, then) in [(true, "shop/app/a.lock:9"), (false, "shop/a.lock:9")] {
+            let dir = crate::common::Scratch::new("lifecycle-place");
+            let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+            let tx = conn.transaction().unwrap();
+            let scope = "machine:mac";
+            crate::store::put_entity(&tx, scope).unwrap();
+            let read = |run_id: &str, at: &str| {
+                let r = Reading {
+                    reader: crate::lockfiles::READER,
+                    scope,
+                    kind: crate::lockfiles::KIND,
+                    run_id,
+                    at: 100,
+                    observed_at: 100,
+                };
+                let fact = crate::store::Statement {
+                    subject: format!("component:{scope}/npm/example"),
+                    predicate: "has_version",
+                    object: "1.0.0".to_string(),
+                    source_ref: at.to_string(),
+                };
+                crate::store::put_drafts(&tx, &r, &[("declared", &fact)]).unwrap();
+                promote(&tx, &r, "full", places, &|_| true).unwrap().0.len()
+            };
+            assert_eq!(read("r1", "shop/a.lock:9"), 1);
+            assert_eq!(read("r2", "shop/app/a.lock:9"), 0);
+            let live: String = tx
+                .query_row("SELECT source_ref FROM assertion", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(live, then);
+        }
+    }
 
     #[test]
     fn retire_closes_live_facts_and_journals_retired_entry() {

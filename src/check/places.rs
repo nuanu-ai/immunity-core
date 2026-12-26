@@ -518,6 +518,7 @@ fn read_watched(
             reason: reason.as_deref(),
             gap: &gap,
             compared: "full",
+            places: false,
         };
         // Collector launch daemons in `/Library/LaunchDaemons` whose read bytes match what this
         // build's `install` writes: journaled with a note and not raised by `watched.autostart`.
@@ -728,6 +729,7 @@ fn read_watched(
                 reason,
                 gap: &gap,
                 compared: completeness,
+                places: false,
             };
             let own_daemon = own_collector.contains(&id);
             let (events, _) = run.apply_noted(
@@ -797,6 +799,7 @@ fn read_watched(
                     reason: None,
                     gap: &Gap::default(),
                     compared: "full",
+                    places: false,
                 };
                 let (differs, _) = run.apply_judged(
                     &reading,
@@ -979,6 +982,7 @@ pub(super) fn read_other_autoruns(
         reason: missed.map(|(why, _)| why),
         gap: &gap,
         compared: "full",
+        places: false,
     };
     // The ways a checkout found in this run holds are judged as finding it was.
     let tx = run.tx;

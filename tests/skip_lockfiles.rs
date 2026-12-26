@@ -714,19 +714,21 @@ fn a_project_is_read_again_when_a_file_its_reading_opens_changes_appears_or_goes
     // No false calm: a vulnerability not found is a lockfile changed and skipped. Each change is
     // made after a version was set by hand, so a reading done again is told by the versions in
     // the files coming back. A reading done again says what a full reading says: a lockfile
-    // found and not opened, or a folder that cannot be listed, leaves it partial, so what was
-    // set by hand is held beside what the files say.
+    // found and not opened, or a folder that cannot be listed, leaves it partial. What was set by
+    // hand is held beside what the files say only where what was not read may hold it: in the
+    // folder, not in a lockfile of another ecosystem.
     use std::os::unix::fs::PermissionsExt;
     let estate = Estate::new("skip-changed");
     let mut first = estate.store("first");
     estate.check(&mut first, 1);
     type Change = fn(&Estate);
-    let cases: [(&str, &str, Change, &[&str]); 8] = [
+    let cases: [(&str, &str, Change, &[&str], &str); 8] = [
         (
             "one byte, the size kept",
             "npm",
             |e| e.put("npm/package-lock.json", &npm_lock("1.3.1")),
             &["1.3.1"],
+            "full",
         ),
         (
             "a nested lockfile changed",
@@ -738,6 +740,7 @@ fn a_project_is_read_again_when_a_file_its_reading_opens_changes_appears_or_goes
                 );
             },
             &["0.8.6", "1.3.0"],
+            "full",
         ),
         (
             "a lockfile appeared",
@@ -746,6 +749,7 @@ fn a_project_is_read_again_when_a_file_its_reading_opens_changes_appears_or_goes
                 e.put("nested/tools/b/Cargo.lock", CARGO);
             },
             &["0.8.5", "1.3.0"],
+            "full",
         ),
         (
             "a lockfile went",
@@ -754,12 +758,14 @@ fn a_project_is_read_again_when_a_file_its_reading_opens_changes_appears_or_goes
                 std::fs::remove_file(e.dev("pylock/pylock.dev.toml")).unwrap();
             },
             &["1.2.0"],
+            "full",
         ),
         (
             "a named lock appeared beside",
             "pylock",
             |e| e.put("pylock/pylock.new.toml", &pylock()),
             &["1.2.0"],
+            "full",
         ),
         (
             "a folder that cannot be listed",
@@ -770,30 +776,31 @@ fn a_project_is_read_again_when_a_file_its_reading_opens_changes_appears_or_goes
                 std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
             },
             &["0.0.1", "1.3.0"],
+            "partial",
         ),
         (
             "a lockfile appeared below four folders",
             "npm",
             |e| e.put("npm/a/b/c/d/e/package-lock.json", &npm_lock("1.3.0")),
             &["1.3.0"],
+            "full",
         ),
         (
             "a lockfile with no reader appeared",
             "npm",
             |e| e.put("npm/Gemfile.lock", "GEM\n"),
-            &["0.0.1", "1.3.0"],
+            &["1.3.0"],
+            "partial",
         ),
     ];
-    for (i, (what, project, change, now)) in cases.iter().enumerate() {
+    for (i, (what, project, change, now, completeness)) in cases.iter().enumerate() {
         estate.lay();
         let mut store = first.copy(&estate, &format!("s{i}"));
         tamper(&store, project);
         change(&estate);
         estate.check(&mut store, 2);
         assert_eq!(versions(&store, project), *now, "{what}");
-        let partial = now.contains(&"0.0.1");
-        let completeness = latest(&store, project).0;
-        assert_eq!(completeness == "partial", partial, "{what}: {completeness}");
+        assert_eq!(latest(&store, project).0, *completeness, "{what}");
     }
 }
 

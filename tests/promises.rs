@@ -963,10 +963,6 @@ fn under_partial_coverage_new_assertions_become_live_and_nothing_is_retracted() 
             .any(|r| r.contains("lockfile dependencies")),
         "{coverage}"
     );
-    assert!(
-        coverage.contains("1 of them was partial: what they saw was added, but what disappeared there cannot be seen. Removals there are unknown."),
-        "{coverage}"
-    );
 }
 
 #[test]

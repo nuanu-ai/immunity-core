@@ -58,6 +58,7 @@ pub(super) fn read_accounts(
         reason: None,
         gap: &Gap::default(),
         compared: "full",
+        places: false,
     };
     run.apply_judged(&reading, &applied, &with_basis, &|_| true, &mut |_| {
         Ok(verdict)
