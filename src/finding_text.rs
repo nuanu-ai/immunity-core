@@ -1742,11 +1742,11 @@ mod tests {
     #[test]
     fn the_next_commands_are_whole_and_are_those_the_state_of_the_finding_allows() {
         let open = finding_of(bodies("odd").remove(1).1, "odd");
-        // The pair's other finding is open beside the open one, and answered beside the answered.
+        // The pair's other finding is open beside the open one, and expected beside the answered.
         let alone = answered_of(open.clone(), "odd");
         let mut answered = alone.clone();
         let other = answered.verdicts.as_mut().unwrap().verdict_finding.as_mut();
-        other.unwrap().state = v1::FindingState::Seen as i32;
+        other.unwrap().state = v1::FindingState::Expected as i32;
         let mut cleared = open.clone();
         cleared.finding.as_mut().unwrap().state = v1::FindingState::Cleared as i32;
         for s in screens() {

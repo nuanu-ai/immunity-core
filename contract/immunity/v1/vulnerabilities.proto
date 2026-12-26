@@ -195,6 +195,11 @@ message FeedFreshness {
   bool current = 5;
   // Why it is not current, in the core's words. Absent when it is.
   optional string not_current_why = 6;
+  // Whether a project here has its ecosystem, by the latest check: a lockfile of it was found in
+  // one, with packages in it or not, or a project was not wholly read and may hold one. While
+  // false, nothing said of the projects rests on this feed. Absent from an older core, and then
+  // read as not known, never as false. Since 1.87.0.
+  optional bool used_here = 7;
 }
 
 // A package a project's lockfiles declare, and a record that affects it.

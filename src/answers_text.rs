@@ -905,13 +905,6 @@ fn reason_said(reason: &str) -> String {
     }
 }
 
-/// Whether a listed package of the feed's ecosystem cannot be told. Every package of an ecosystem
-/// whose data is not current is one, so a feed not current with none is one no project uses. Of a
-/// list that is cut, only the packages listed speak.
-pub(crate) fn untold_of(m: &v1::Vulnerabilities, f: &v1::FeedFreshness) -> bool {
-    (m.unknown.iter().flat_map(|u| &u.items)).any(|p| p.ecosystem == f.ecosystem)
-}
-
 /// Why a project's lockfiles of an ecosystem were not all read, in words.
 fn unread_said(p: &v1::UnreadPlace) -> String {
     let word = match p.lockfiles.as_str() {
@@ -1087,10 +1080,10 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
     let (found, scope) = Found::of(t.projects_found.as_ref());
     // Calm only when a project was compared and nothing at all could not be told.
     let compared = calm(&Grounds {
-        // A package whose feed is not current now cannot be told, so what is not current among
-        // the data the comparison rests on is counted there. A feed no package here is of, which
-        // is downloaded all the same, takes nothing from the answer.
-        fresh: t.unknown_packages == 0,
+        // A feed no project here uses, which is downloaded all the same, takes nothing from the
+        // answer. A package whose feed is not current now cannot be told; a lockfile with no
+        // package has none to be counted there.
+        fresh: t.unknown_packages == 0 && crate::text::feeds_used(t).all(|f| f.current),
         whole: crate::text::Matched::of(t).all_compared(),
     });
     let (said, style) = if t.affected_records > 0 {
@@ -1150,14 +1143,8 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
             YELLOW.bold(),
         )
     };
-    // The oldest reading an answer can rest on. Which ecosystems the projects have the message
-    // does not say; one not current is of them only by its packages that cannot be told.
-    let read_at = t
-        .feeds
-        .iter()
-        .filter(|f| f.matched && (f.current || untold_of(m, f)))
-        .filter_map(|f| f.read_at)
-        .min();
+    // The oldest reading the answer rests on.
+    let read_at = crate::text::feeds_used(t).filter_map(|f| f.read_at).min();
     let right = read_at.map(|at| format!("data read {}", screen.time(at, m.answered_at)));
     out.extend(screen.headline(&said, style, right.as_deref()));
     // The opening counts: what was compared, and what was not, always.
@@ -1192,8 +1179,8 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
     if let Some(line) = &scope {
         out.extend(sentence(screen, 2, line, PLAIN));
     }
-    // Only data an answer rests on: a feed no package here is of is told in the status alone.
-    for f in t.feeds.iter().filter(|f| untold_of(m, f)) {
+    // Only data the answer rests on: a feed no project uses is told in the status alone.
+    for f in crate::text::feeds_used(t) {
         if let Some(why) = &f.not_current_why {
             out.extend(sentence(
                 screen,
@@ -1806,6 +1793,7 @@ mod tests {
             read_at,
             current: read_at.is_some() && not_current_why.is_none(),
             not_current_why: not_current_why.map(str::to_string),
+            used_here: Some(matched),
             ..Default::default()
         }
     }
@@ -2839,7 +2827,10 @@ mod tests {
                 unknown_packages,
                 feeds: vec![
                     feed_freshness("npm", true, Some(NOW - 60), None),
-                    feed_freshness("PyPI", true, None, Some("it has never been read")),
+                    v1::FeedFreshness {
+                        used_here: Some(false),
+                        ..feed_freshness("PyPI", true, None, Some("it has never been read"))
+                    },
                 ],
                 ..Default::default()
             });
@@ -2932,30 +2923,22 @@ mod tests {
                 "{text}"
             );
         }
-        // A feed not current is said where a package of it cannot be told, and one no project
-        // uses is not, nor is its time; the time the data was read is at the right.
-        let m = v1::Vulnerabilities {
-            totals: Some(v1::VulnerabilityTotals {
-                projects_compared: 1,
-                unknown_packages: 1,
-                feeds: vec![
-                    feed_freshness("crates.io", true, None, Some("it has never been read")),
-                    feed_freshness("PyPI", true, Some(1_794_700_000), Some("invented: old")),
-                    feed_freshness("npm", true, Some(1_794_800_000), None),
-                    feed_freshness("", false, Some(1_794_900_000), None),
-                ],
-                ..Default::default()
-            }),
-            unknown: Some(v1::UnknownPackages {
-                items: vec![v1::UnknownPackage {
-                    ecosystem: "crates.io".to_string(),
-                    ..Default::default()
-                }],
-                total: 1,
-            }),
+        // A feed a project uses that is not current is said, and one no project uses is not. At
+        // the right is the time of the oldest reading among those used.
+        let text = totals(v1::VulnerabilityTotals {
+            projects_compared: 1,
+            feeds: vec![
+                feed_freshness("crates.io", true, None, Some("it has never been read")),
+                v1::FeedFreshness {
+                    used_here: Some(false),
+                    ..feed_freshness("PyPI", true, Some(1_794_700_000), Some("invented: old"))
+                },
+                feed_freshness("Go", true, Some(1_794_850_000), None),
+                feed_freshness("npm", true, Some(1_794_800_000), None),
+                feed_freshness("", false, Some(1_794_600_000), None),
+            ],
             ..Default::default()
-        };
-        let text = vulnerabilities(&m, false, &Screen::pipe());
+        });
         assert!(
             text.contains("it has never been read") && !text.contains("PyPI"),
             "{text}"

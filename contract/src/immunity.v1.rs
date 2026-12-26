@@ -4598,6 +4598,12 @@ pub struct FeedFreshness {
     /// Why it is not current, in the core's words. Absent when it is.
     #[prost(string, optional, tag = "6")]
     pub not_current_why: ::core::option::Option<::prost::alloc::string::String>,
+    /// Whether a project here has its ecosystem, by the latest check: a lockfile of it was found in
+    /// one, with packages in it or not, or a project was not wholly read and may hold one. While
+    /// false, nothing said of the projects rests on this feed. Absent from an older core, and then
+    /// read as not known, never as false. Since 1.87.0.
+    #[prost(bool, optional, tag = "7")]
+    pub used_here: ::core::option::Option<bool>,
 }
 /// A package a project's lockfiles declare, and a record that affects it.
 #[derive(serde::Serialize, serde::Deserialize)]
