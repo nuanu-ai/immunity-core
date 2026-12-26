@@ -1,6 +1,7 @@
 //! Server sweep files, local server traces and machine identity resolution.
 
-use super::{Args, Run, not_looked_into, not_looked_into_when_met, tool_not_found};
+use super::{Applied, Args, Run, not_looked_into, not_looked_into_when_met, tool_not_found};
+use crate::baseline::Verdict;
 use crate::store::{Cause, Gap, Reading, Statement};
 use crate::{
     guarded, known_hosts, lifecycle, resolver, servers, ssh_config, store, tailnet, traces,
@@ -163,14 +164,21 @@ pub(super) fn read_traces(run: &mut Run, args: &Args) -> Result<(), Box<dyn Erro
                 } else {
                     "full"
                 };
-                run.apply(
-                    &reading,
-                    basis,
+                // A partial reading is compared whole too: what its gap leaves unknown is held
+                // back (`traces::Seen::may_go`).
+                let applied = Applied {
                     completeness,
-                    seen.partial.as_deref(),
-                    &seen.gap,
-                    &statements,
-                )?;
+                    reason: seen.partial.as_deref(),
+                    gap: &seen.gap,
+                    compared: "full",
+                    places: false,
+                };
+                let with_basis: Vec<(&str, &Statement)> =
+                    statements.iter().map(|s| (basis, s)).collect();
+                let may_go = |subject: &str| seen.may_go(subject);
+                run.apply_judged(&reading, &applied, &with_basis, &may_go, &mut |_| {
+                    Ok(Verdict::Change)
+                })?;
             }
             traces::Found::Failed(reason, errno) => {
                 let gap = Gap::failed(errno);

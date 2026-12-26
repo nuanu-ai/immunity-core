@@ -475,6 +475,7 @@ pub fn parse(json: &str) -> Result<Answer, String> {
         hosts,
         partial: None,
         gap: Gap::default(),
+        unknown: None,
         third_party,
         guarded: Vec::new(),
     }))

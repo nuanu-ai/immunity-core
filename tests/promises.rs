@@ -2237,8 +2237,7 @@ fn only_a_literal_alias_of_a_host_line_as_openssh_reads_it_is_ever_visited() {
 /// folder that cannot be read, and `Match` blocks that cannot be evaluated without running
 /// ssh. `{ABS}` is replaced with an absolute folder, quoted as ssh reads a path with a space.
 const SSH_CONFIG_RESOLVED: &str = "\
-Include hosts/*/config conf[0-9] ~/.ssh/home.d/* locked.d/* \"{ABS}/*\"
-Include %d/extra ${EXTRA}/config ~nobody/config
+Include hosts/*/config conf[0-9] ~/.ssh/home.d/* \"{ABS}/*\"
 Host pat*
     HostName %h.example.org
 Host patterned
@@ -2255,6 +2254,9 @@ Host * !late
     User deploy
 Host never-*
     Include never.d/*
+Host sealed
+    Include sealed[0-9] locked.d/*
+    Include %d/extra ${EXTRA}/config ~nobody/config
 Match exec \"test -e /nonexistent\"
     HostName 192.0.2.60
     User admin
@@ -2283,7 +2285,9 @@ fn an_alias_is_known_by_the_host_name_ssh_would_use_and_what_is_not_resolved_mak
         ".ssh/home.d/box",
         "Host home-box\n    HostName 192.0.2.90\n",
     );
-    let _file = lock_mode(put(&h.home, ".ssh/conf2", "Host hidden-1\n"));
+    // One pattern matches a file that is read and one that cannot be.
+    put(&h.home, ".ssh/sealed1", "HostName 192.0.2.100\n");
+    let _file = lock_mode(put(&h.home, ".ssh/sealed2", "Host hidden-1\n"));
     put(&h.home, ".ssh/locked.d/box", "Host hidden-2\n");
     let _folder = lock_mode(h.home.join(".ssh/locked.d"));
     put(
@@ -2329,6 +2333,8 @@ fn an_alias_is_known_by_the_host_name_ssh_would_use_and_what_is_not_resolved_mak
             "machine:late|late",
             "machine:patterned|patterned",
             "machine:patterned|patterned.example.org",
+            "machine:sealed|192.0.2.100",
+            "machine:sealed|sealed",
             "machine:web-1|192.0.2.40",
             "machine:web-1|web-1",
         ]
@@ -2340,11 +2346,11 @@ fn an_alias_is_known_by_the_host_name_ssh_would_use_and_what_is_not_resolved_mak
         ),
         // Files that could not be read failed, which is worse than what has no reader.
         [
-            "partial|failed|could not read conf2, locked.d; config:2 Include %d/extra was not read: \
-             % tokens and ${} variables are not expanded; config:2 Include ${EXTRA}/config was \
-             not read: % tokens and ${} variables are not expanded; config:2 Include \
-             ~nobody/config was not read: only ~/ is expanded; the Match at config:19 was not \
-             applied; it may decide the HostName or User of late; the Match at config:24 was \
+            "partial|failed|could not read sealed2, locked.d; config:20 Include %d/extra was not read: \
+             % tokens and ${} variables are not expanded; config:20 Include ${EXTRA}/config was \
+             not read: % tokens and ${} variables are not expanded; config:20 Include \
+             ~nobody/config was not read: only ~/ is expanded; the Match at config:21 was not \
+             applied; it may decide the HostName or User of late; the Match at config:26 was \
              not applied; it may decide the HostName or User of maybe-box"
         ]
     );
