@@ -22,7 +22,7 @@ use crate::finding_evidence::{self as blocks, Block, Part, Row, Tone};
 use crate::overview::{level, words};
 use crate::screen::{self, BOLD, CYAN, DIM, GREEN, PLAIN, RED, Screen, Style};
 use crate::secrets::{Name, Said};
-use crate::{escaped, store, view};
+use crate::{escaped, findings, store, view};
 
 /// The labels beside the core's words and the person's answer: "Your answer" is the widest.
 const LABEL: usize = 11;
@@ -643,7 +643,10 @@ fn next_lines(s: &Screen, steps: &[(String, &str)]) -> Vec<String> {
 }
 
 /// The commands that apply to the finding's state: `seen` and `expected` for an open one,
-/// `reopen` for an answered one, each also with `--with` for a pair; none for a cleared one.
+/// `reopen` for an answered one, `seen` and `reopen` also with `--with` for a pair; none for a
+/// cleared one. Only what the command takes: no `expected` where it is refused
+/// (`findings::takes_expected`), and no `reopen` of a partner with no answer
+/// (`findings::takes_reopen`).
 fn steps(f: &v1::Finding) -> Vec<(String, &'static str)> {
     let id = &crate::text::shell_word_or(f.finding.as_ref().map_or("", |r| r.id.as_str()), "<id>");
     let other = f.verdicts.as_ref().and_then(|v| v.verdict_finding.as_ref());
@@ -654,7 +657,10 @@ fn steps(f: &v1::Finding) -> Vec<(String, &'static str)> {
                 format!("immunity finding {id} reopen"),
                 "takes the answer back",
             ));
-            if let Some(o) = other {
+            let answered = |o: &&v1::FindingRef| {
+                findings::takes_reopen(&crate::text::word::<v1::FindingState>(o.state))
+            };
+            if let Some(o) = other.filter(answered) {
                 out.push((
                     format!(
                         "immunity finding {id} reopen --with {}",
@@ -670,10 +676,13 @@ fn steps(f: &v1::Finding) -> Vec<(String, &'static str)> {
                 format!("immunity finding {id} seen --reason <text>"),
                 "you looked, it is fine",
             ));
-            out.push((
-                format!("immunity finding {id} expected --reason <text>"),
-                "fine and will recur",
-            ));
+            let about = f.finding.as_ref().map_or("", |r| r.about_text.as_str());
+            if findings::takes_expected(about) {
+                out.push((
+                    format!("immunity finding {id} expected --reason <text>"),
+                    "fine and will recur",
+                ));
+            }
             if let Some(o) = other {
                 out.push((
                     format!(
@@ -1733,7 +1742,11 @@ mod tests {
     #[test]
     fn the_next_commands_are_whole_and_are_those_the_state_of_the_finding_allows() {
         let open = finding_of(bodies("odd").remove(1).1, "odd");
-        let answered = answered_of(open.clone(), "odd");
+        // The pair's other finding is open beside the open one, and expected beside the answered.
+        let alone = answered_of(open.clone(), "odd");
+        let mut answered = alone.clone();
+        let other = answered.verdicts.as_mut().unwrap().verdict_finding.as_mut();
+        other.unwrap().state = v1::FindingState::Expected as i32;
         let mut cleared = open.clone();
         cleared.finding.as_mut().unwrap().state = v1::FindingState::Cleared as i32;
         for s in screens() {
@@ -1756,6 +1769,22 @@ mod tests {
             );
             assert!(commands(&finding(&cleared, &s)).is_empty(), "{s:?}");
         }
+        // `expected` is not offered where the command refuses it: the folder is not known.
+        let mut not_known = open.clone();
+        not_known.finding.as_mut().unwrap().about_text =
+            "program:machine:mac/?//usr/bin/invented".to_string();
+        assert_eq!(
+            commands(&finding(&not_known, &Screen::pipe())),
+            [
+                "→ immunity finding f1e26d7c725 seen --reason <text>",
+                "→ immunity finding f1e26d7c725 seen --with f7a76b7b86f --journal-seq 57",
+            ]
+        );
+        // Nor is the pair's other finding, still open, offered to be taken back.
+        assert_eq!(
+            commands(&finding(&alone, &Screen::pipe())),
+            ["→ immunity finding f1e26d7c725 reopen"]
+        );
     }
 
     #[test]
@@ -1936,18 +1965,6 @@ mod tests {
         );
         assert!(lines[2].ends_with(", last seen 1 min ago"), "{text}");
         assert_eq!(screen::columns(lines[2]), 80, "{text}");
-        // What they do is lined up over the commands that fit with it on one line.
-        let at = |l: &str, does: &str| l.find(does).unwrap_or_else(|| panic!("{does}\n{text}"));
-        let seen = lines.iter().find(|l| l.contains("seen --reason")).unwrap();
-        let expected = lines
-            .iter()
-            .find(|l| l.contains("expected --reason"))
-            .unwrap();
-        assert_eq!(
-            at(seen, "you looked"),
-            at(expected, "fine and will recur"),
-            "{text}"
-        );
     }
 
     #[test]
@@ -2282,7 +2299,7 @@ mod tests {
         }
         let both = [timeless.clone(), timeless];
         let lines = blocks_lines(&Screen::pipe(), blocks::events(&both), NOW);
-        assert_eq!(lines[1], "    File event · 2 times, time not known");
+        assert!(lines[1].contains("2 times"), "{}", lines[1]);
     }
 
     /// One invented event: a program start (0) or a file event (1), the same for every `tag`

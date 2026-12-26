@@ -301,6 +301,12 @@ impl Matched {
     }
 }
 
+/// The feeds of vulnerability data an answer about the projects rests on: matched, and of an
+/// ecosystem a project here has, or of which that is not known.
+pub fn feeds_used(t: &v1::VulnerabilityTotals) -> impl Iterator<Item = &v1::FeedFreshness> {
+    (t.feeds.iter()).filter(|f| f.matched && f.used_here != Some(false))
+}
+
 /// What an answer tells a person when there is no store at the path, in the words a failure
 /// gives (`store::NO_STORE`): the sentence, then what makes one. Every command says it so.
 pub fn no_store(screen: &Screen) -> Vec<String> {

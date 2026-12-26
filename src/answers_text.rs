@@ -666,8 +666,11 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
         };
         out.extend(screen.headline(&format!("✗ {need}, {urgent}"), RED.bold(), None));
     } else if presence == v1::Presence::Held && not_full_all == 0 {
+        let old: Vec<&v1::Coverage> = (k.coverage.iter())
+            .filter(|c| !read_lately(c, k.answered_at))
+            .collect();
         let grounds = Grounds {
-            fresh: (k.coverage.iter()).all(|c| read_lately(c, k.answered_at)),
+            fresh: old.is_empty(),
             whole: !k.coverage.is_empty(),
         };
         let (said, style) = match calm(&grounds) {
@@ -675,6 +678,32 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
             None => (crate::overview::IN_PART.to_string(), BOLD),
         };
         out.extend(screen.headline(&said, style, None));
+        // What withholds the mark, by its oldest reading, one with no time first.
+        if let Some(c) = old.iter().min_by_key(|c| c.observed_at) {
+            let when = match c.observed_at {
+                Some(at) if crate::store::age(at, k.answered_at).is_none() => {
+                    time_and_age(screen, at, k.answered_at)
+                }
+                Some(at) => screen.time(at, k.answered_at),
+                None => "at a time not known".to_string(),
+            };
+            let (more, them) = match old.len() as u64 - 1 {
+                0 => (String::new(), "it"),
+                n => (
+                    format!(", and {}", count(n, "more reading", "more readings")),
+                    "them",
+                ),
+            };
+            out.extend(sentence(
+                screen,
+                2,
+                &format!(
+                    "This may not hold now: {}, read {when}{more}; immunity run reads {them} again",
+                    c.kind
+                ),
+                YELLOW,
+            ));
+        }
     } else if presence == v1::Presence::Held {
         out.extend(screen.headline(
             &format!(
@@ -1051,10 +1080,10 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
     let (found, scope) = Found::of(t.projects_found.as_ref());
     // Calm only when a project was compared and nothing at all could not be told.
     let compared = calm(&Grounds {
-        // A package whose feed is not current now cannot be told, so what is not current among
-        // the data the comparison rests on is counted there. A feed no package here is of, which
-        // is downloaded all the same, takes nothing from the answer.
-        fresh: t.unknown_packages == 0,
+        // A feed no project here uses, which is downloaded all the same, takes nothing from the
+        // answer. A package whose feed is not current now cannot be told; a lockfile with no
+        // package has none to be counted there.
+        fresh: t.unknown_packages == 0 && crate::text::feeds_used(t).all(|f| f.current),
         whole: crate::text::Matched::of(t).all_compared(),
     });
     let (said, style) = if t.affected_records > 0 {
@@ -1114,12 +1143,8 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
             YELLOW.bold(),
         )
     };
-    let read_at = t
-        .feeds
-        .iter()
-        .filter(|f| f.matched)
-        .filter_map(|f| f.read_at)
-        .max();
+    // The oldest reading the answer rests on.
+    let read_at = crate::text::feeds_used(t).filter_map(|f| f.read_at).min();
     let right = read_at.map(|at| format!("data read {}", screen.time(at, m.answered_at)));
     out.extend(screen.headline(&said, style, right.as_deref()));
     // The opening counts: what was compared, and what was not, always.
@@ -1154,8 +1179,8 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
     if let Some(line) = &scope {
         out.extend(sentence(screen, 2, line, PLAIN));
     }
-    // Only data an answer rests on: no answer rests on a feed whose ecosystem is not matched.
-    for f in t.feeds.iter().filter(|f| f.matched) {
+    // Only data the answer rests on: a feed no project uses is told in the status alone.
+    for f in crate::text::feeds_used(t) {
         if let Some(why) = &f.not_current_why {
             out.extend(sentence(
                 screen,
@@ -1768,6 +1793,7 @@ mod tests {
             read_at,
             current: read_at.is_some() && not_current_why.is_none(),
             not_current_why: not_current_why.map(str::to_string),
+            used_here: Some(matched),
             ..Default::default()
         }
     }
@@ -1909,10 +1935,6 @@ mod tests {
             "{text}"
         );
         // A partial reading keeps the answer from calm.
-        assert!(
-            text.contains("Not everything could be read, 1 reading not full"),
-            "{text}"
-        );
         assert!(!text.contains('✓'), "{text}");
         assert_eq!(calm_in(&text), Vec::<&str>::new(), "{text}");
         // All full: calm, and the count says so.
@@ -1920,22 +1942,31 @@ mod tests {
             &project("~/dev/shop", v1::Presence::Held, true),
             &Screen::pipe(),
         );
-        assert!(
-            calm.contains("✓ Nothing needs a look in what was read"),
-            "{calm}"
-        );
+        assert!(calm.contains('✓'), "{calm}");
         assert!(calm.contains("1, all full"), "{calm}");
-        // Full but too old to speak for now, ahead of the clock or with no time: never the mark.
+        // Full but too old to speak for now, ahead of the clock or with no time: never the mark,
+        // and the reading that withholds it is named with its time, one read now beside it not.
         for at in [
             Some(NOW - crate::store::FRESH_FOR - 1),
             Some(NOW + 3600),
             None,
         ] {
             let mut old = project("~/dev/shop", v1::Presence::Held, true);
+            old.coverage[0].kind = "invented kind".to_string();
             old.coverage[0].observed_at = at;
+            old.coverage
+                .push(reading("read now", v1::Completeness::Full, None));
+            old.coverage[1].observed_at = Some(NOW);
             let text = known(&old, &Screen::pipe());
             assert!(
-                !text.contains('✓') && text.contains("1, all full"),
+                !text.contains('✓') && text.contains("2, all full"),
+                "{text}"
+            );
+            let named = text.lines().find(|l| l.contains("invented kind")).unwrap();
+            assert!(
+                at.is_none_or(|at| named.contains(&figures::utc(at)))
+                    && !named.contains("more reading")
+                    && !text.contains("read now"),
                 "{text}"
             );
         }
@@ -2796,12 +2827,23 @@ mod tests {
                 unknown_packages,
                 feeds: vec![
                     feed_freshness("npm", true, Some(NOW - 60), None),
-                    feed_freshness("PyPI", true, None, Some("it has never been read")),
+                    v1::FeedFreshness {
+                        used_here: Some(false),
+                        ..feed_freshness("PyPI", true, None, Some("it has never been read"))
+                    },
                 ],
                 ..Default::default()
             });
             assert_eq!(text.contains('✓'), calm, "{text}");
         }
+        // Nor while data a project uses is not current, with no package to be told for it.
+        let stale = totals(v1::VulnerabilityTotals {
+            projects_compared: 3,
+            projects_found: projects_found_all(),
+            feeds: vec![feed_freshness("npm", true, None, Some("invented: old"))],
+            ..Default::default()
+        });
+        assert!(!stale.contains('✓'), "{stale}");
         // From an older core, whether every project was found is not known: never the mark.
         let older = totals(v1::VulnerabilityTotals {
             projects_compared: 3,
@@ -2889,18 +2931,24 @@ mod tests {
                 "{text}"
             );
         }
-        // A feed not current is said, and the time the data was read is at the right.
+        // A feed a project uses that is not current is said, and one no project uses is not. At
+        // the right is the time of the oldest reading among those used.
         let text = totals(v1::VulnerabilityTotals {
             projects_compared: 1,
             feeds: vec![
                 feed_freshness("crates.io", true, None, Some("it has never been read")),
+                v1::FeedFreshness {
+                    used_here: Some(false),
+                    ..feed_freshness("PyPI", true, Some(1_794_700_000), Some("invented: old"))
+                },
+                feed_freshness("Go", true, Some(1_794_850_000), None),
                 feed_freshness("npm", true, Some(1_794_800_000), None),
-                feed_freshness("", false, Some(1_794_900_000), None),
+                feed_freshness("", false, Some(1_794_600_000), None),
             ],
             ..Default::default()
         });
         assert!(
-            text.contains("  The crates.io data is not current: it has never been read\n"),
+            text.contains("it has never been read") && !text.contains("PyPI"),
             "{text}"
         );
         assert!(

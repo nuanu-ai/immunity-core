@@ -34,7 +34,7 @@ fn label_words(label: &str) -> &'static str {
 }
 
 /// What the list cannot claim, as safe HTML: the places whose lockfiles were not read, with why,
-/// cut where it is printed, and each matched feed of vulnerability data that is not current.
+/// cut where it is printed, and each feed of vulnerability data not current that a project uses.
 /// `None` when nothing is short.
 fn gap(v: &v1::Vulnerabilities, t: &v1::VulnerabilityTotals) -> Option<String> {
     let empty_unread = v1::UnreadPlaces::default();
@@ -53,14 +53,10 @@ fn gap(v: &v1::Vulnerabilities, t: &v1::VulnerabilityTotals) -> Option<String> {
     if more > 0 {
         said.push(format!("and {more} more"));
     }
-    said.extend(
-        (t.feeds.iter())
-            .filter(|f| f.matched && !f.current)
-            .map(|f| {
-                let why = f.not_current_why.as_deref().unwrap_or("not current");
-                esc(&format!("the {} vulnerability data ({why})", f.ecosystem))
-            }),
-    );
+    said.extend(crate::text::feeds_used(t).filter(|f| !f.current).map(|f| {
+        let why = f.not_current_why.as_deref().unwrap_or("not current");
+        esc(&format!("the {} vulnerability data ({why})", f.ecosystem))
+    }));
     (!said.is_empty()).then(|| {
         format!(
             "Not read in full, so this list may not be whole: {}.",
@@ -503,6 +499,19 @@ mod tests {
             ..Default::default()
         };
         assert!(drawn(&calm).contains(none), "{}", drawn(&calm));
+        // Data of an ecosystem no project uses is not current: nothing here rests on it.
+        let mut unused = calm.clone();
+        unused.totals.as_mut().unwrap().feeds = vec![v1::FeedFreshness {
+            ecosystem: "PyPI".to_string(),
+            matched: true,
+            used_here: Some(false),
+            ..Default::default()
+        }];
+        assert!(drawn(&unused).contains(none), "{}", drawn(&unused));
+        // Once a project uses it, "none" is not said.
+        let mut used = unused;
+        used.totals.as_mut().unwrap().feeds[0].used_here = Some(true);
+        assert!(!drawn(&used).contains(none), "{}", drawn(&used));
         // Records known, and none in the cut list.
         let cut = v1::Vulnerabilities {
             totals: Some(totals(2)),
