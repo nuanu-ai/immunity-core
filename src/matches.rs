@@ -266,8 +266,6 @@ fn answered(
         Some(&source),
         now,
     );
-    let refs = finding_refs(tx, now)?;
-    let checkouts = checkouts(tx)?;
     let mut answer = v1::Matches {
         format: FORMAT,
         answered_at: now,
@@ -277,6 +275,13 @@ fn answered(
     };
     // The rows after the place, one more than asked to tell whether more are left.
     let rows = events::recorded_after(tx, seq, args.limit + 1)?;
+    // Polling an empty page still reports the frontier and losses, but has no
+    // events or verdicts to link to projects and findings.
+    let (refs, checkouts) = if rows.is_empty() {
+        (BTreeMap::new(), Checkouts::new())
+    } else {
+        (finding_refs(tx, now)?, checkouts(tx)?)
+    };
     let mut last = seq;
     let mut bytes = 0;
     let mut gone = removed > seq;
