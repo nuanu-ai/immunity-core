@@ -6,6 +6,7 @@ use super::{
     not_looked_into_when_met_at, tool_not_found,
 };
 use crate::baseline::Verdict;
+use crate::lifecycle::Fact;
 use crate::store::{Cause, Gap, Lack, Reading, Statement};
 use crate::unit::Unit;
 use crate::{
@@ -50,7 +51,7 @@ pub(super) fn apply_brew(
             let with_basis: Vec<(&str, &Statement)> =
                 statements.iter().map(|s| (brew::BASIS, s)).collect();
             let may_go =
-                |subject: &str| partial.is_none() || brew::may_go(&machine, &untapped, subject);
+                |f: &Fact| partial.is_none() || brew::may_go(&machine, &untapped, f.subject);
             run.apply_judged(&reading, &applied, &with_basis, &may_go, &mut |_| {
                 Ok(Verdict::Change)
             })?;
@@ -176,7 +177,7 @@ pub(super) fn read_integrity(
             },
             places: false,
         };
-        let may_go = |subject: &str| completeness == "full" || read.contains(subject);
+        let may_go = |f: &Fact| completeness == "full" || read.contains(f.subject);
         let tx = run.tx;
         run.apply_judged(&reading, &applied, &with_basis, &may_go, &mut |e| {
             Ok(match integrity::only_let_go(tx, &reading, e)? {

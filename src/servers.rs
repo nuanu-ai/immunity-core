@@ -5,7 +5,11 @@
 //! line, as `scripts/probe.sh` prints them. A file is a complete read only if it reaches
 //! `##end`. `##taken_at` is when the probe ran, in UTC seconds. A visit that failed leaves
 //! `<name>.failed` next to it, and the earlier `<name>.txt` as it was.
+//!
+//! `##results` says what each command of the probe returned. A reading a failed command feeds is
+//! not full, and what was known from that command alone stays (`Outcome::may_go`).
 
+use crate::lifecycle::Fact;
 use crate::open::{Reach, UNCAPPED};
 use crate::store::{Cause, Gap, Lack, Statement};
 use std::collections::BTreeMap;
@@ -56,16 +60,16 @@ pub const NOT_COMPLETE: &str = "the sweep of this server did not complete";
 /// The sections of what is installed that `scripts/probe.sh` prints on every server, whatever
 /// is installed there. A complete file that lacks one came from an earlier probe, which printed
 /// another shape, and this build does not read it.
-const SECTIONS: [&str; 5] = [
+const SECTIONS: [&str; 6] = [
     "os_release",
     "kernel_package",
     "package_managers",
     DPKG,
     "docker_access",
+    "results",
 ];
-/// What every reading of a file from an earlier probe says.
-pub const OLDER_PROBE: &str =
-    "the file came from an earlier probe, which this version does not read; run the probe again";
+/// What every reading of a file from an earlier probe says; the script on this Mac is that one too.
+pub const OLDER_PROBE: &str = "the file came from an earlier probe, which this version does not read; run `immunity servers`, which writes the server check again, and then run the server check";
 /// dpkg's list with each package's status and source.
 const DPKG: &str = "dpkg_with_source";
 const NO_RIGHTS: &str = "no rights to list containers";
@@ -193,6 +197,12 @@ pub fn complete(text: &str) -> bool {
     sections(text).contains_key("end")
 }
 
+/// Whether a complete file came from an earlier probe.
+pub fn from_earlier_probe(text: &str) -> bool {
+    let s = sections(text);
+    !SECTIONS.iter().all(|k| s.contains_key(k))
+}
+
 /// What one reading of one server, or of one container on it, found.
 pub struct Outcome {
     /// The server's or the container's entity id.
@@ -203,6 +213,65 @@ pub struct Outcome {
     /// Why the reading is incomplete, and what this build has no reader for in it.
     pub gap: Gap,
     pub statements: Vec<Statement>,
+    /// What the reading leaves unknown, else it is compared whole. `None`: nothing to compare.
+    unknown: Option<Vec<Unknown>>,
+}
+
+/// What a reading that is not whole leaves unknown.
+enum Unknown {
+    /// All that is said of these ids, and of all under one that ends in `/`.
+    Under(Vec<String>),
+    /// What these predicates say.
+    Says(&'static [&'static str]),
+    /// The names a server gives itself, and its addresses.
+    Names,
+    Addresses,
+}
+
+impl Outcome {
+    /// Whether what is known is compared with this reading at all.
+    pub fn compared(&self) -> bool {
+        self.unknown.is_some()
+    }
+
+    /// Whether a fact goes when the reading does not find it again.
+    pub fn may_go(&self, f: &Fact) -> bool {
+        let address = f.object.parse::<std::net::IpAddr>().is_ok();
+        let holds = |u: &Unknown| match u {
+            Unknown::Under(ids) => ids
+                .iter()
+                .any(|id| f.subject == id || id.ends_with('/') && f.subject.starts_with(id)),
+            Unknown::Says(predicates) => predicates.contains(&f.predicate),
+            Unknown::Names => !address,
+            Unknown::Addresses => address,
+        };
+        (self.unknown.as_ref()).is_some_and(|unknown| !unknown.iter().any(holds))
+    }
+}
+
+/// Why a reading is not full, and what that leaves unknown.
+type Miss = (Cause, String, Unknown);
+
+/// What the commands of the probe returned, by their names in `##results`.
+struct Results<'a>(BTreeMap<&'a str, &'a str>);
+
+impl Results<'_> {
+    /// Whether the server has no such tool, which is no failure.
+    fn absent(&self, name: &str) -> bool {
+        self.0.get(name) == Some(&"absent")
+    }
+
+    /// What is not read when the command failed, or when the probe left no result of it.
+    /// `command` is how a person knows it. A status that is no number is not repeated.
+    fn failed(&self, name: &str, command: &str, unknown: Unknown) -> Option<Miss> {
+        let status = self.0.get(name).copied().unwrap_or_default();
+        let why = match status.parse::<u8>() {
+            _ if ["0", "absent"].contains(&status) => return None,
+            Ok(n) => format!("`{command}` failed on the server with status {n}"),
+            Err(_) => format!("the probe left no result of `{command}`"),
+        };
+        Some((Cause::Failed, why, unknown))
+    }
 }
 
 /// Every server in the folder by name: each `<name>.txt`, except the sweep's own `skip.txt`,
@@ -297,9 +366,8 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
     if !s.contains_key("end") {
         return nothing_read(machine, NOT_COMPLETE);
     }
-    if !SECTIONS.iter().all(|k| s.contains_key(k)) {
-        return nothing_read(machine, OLDER_PROBE);
-    }
+    let results = pairs(&s, "results").into_iter();
+    let results = Results(results.map(|(_, name, status)| (name, status)).collect());
     let at = |n: usize| format!("{raw_file}:{n}");
     let say = |out: &mut Vec<Statement>, subject: &str, predicate, object: &str, n| {
         out.push(Statement {
@@ -314,7 +382,8 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
     // The server's own names and addresses. Loopback, link-local and bridge addresses are
     // the same on unrelated servers and are left out: they would join them into one.
     // A name printed twice, as `uname -n` and `hostname -f` often are, is kept once by the
-    // lifecycle, which promotes one of the repeated statements.
+    // lifecycle, which promotes one of the repeated statements. The status of `hostname -f`
+    // decides nothing: it fails for good on a healthy server whose name has no domain.
     if s.contains_key("names") {
         let mut st: Vec<Statement> = Vec::new();
         for (n, line) in s.get("names").map(Vec::as_slice).unwrap_or_default() {
@@ -329,23 +398,30 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
                 say(&mut st, machine, "known_as", &address, *n);
             }
         }
-        out.push(if addresses.is_empty() {
-            // The probe ran and its section of addresses holds none.
-            Outcome {
-                scope: machine.to_string(),
-                kind: IDENTITY,
-                completeness: "partial",
-                reason: Some("the server's addresses could not be listed".to_string()),
-                gap: Gap::of(Cause::NotGiven),
-                statements: st,
-            }
-        } else {
-            full(machine, IDENTITY, st)
+        // A server is reached at an address, so a list with none beyond loopback is not whole.
+        let listed = |a: &(_, _, &str)| ip(a.2).is_some_and(|ip| !ip.is_loopback());
+        let unlisted = (!addresses.iter().any(listed)).then(|| {
+            let why = "the server's addresses could not be listed".to_string();
+            (Cause::NotGiven, why, Unknown::Addresses)
         });
+        let addresses = results.failed("addresses", "ip addr", Unknown::Addresses);
+        let names = results.failed("uname_n", "uname -n", Unknown::Names);
+        let misses = names.into_iter().chain(addresses.or(unlisted));
+        out.push(reading(machine, IDENTITY, misses, st));
+    }
+    if from_earlier_probe(text) {
+        // Its names are not compared: they tell `immunity servers` which files are of one machine.
+        let statements = out.pop().map(|o| o.statements).unwrap_or_default();
+        out = nothing_read(machine, OLDER_PROBE);
+        out.push(Outcome {
+            statements,
+            ..not_read(machine, IDENTITY, Cause::Failed, OLDER_PROBE)
+        });
+        return out;
     }
 
     // The release, as the os-release file gives it. Never derived from the pretty name.
-    out.push(release(machine, &s, raw_file));
+    out.push(release(machine, &s, &results, raw_file));
 
     // System packages, with the system itself, the sources they were built from and the
     // package that owns the running kernel. These three are read only through dpkg.
@@ -365,6 +441,10 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
         .iter()
         .map(|m| Lack::new(PACKAGE_MANAGER, Some(m)))
         .collect();
+    let snaps = || Unknown::Under(vec![format!("component:{machine}/snap/")]);
+    let debs = || Unknown::Under(vec![format!("component:{machine}/deb/")]);
+    let dpkg_failed = || results.failed("dpkg", "dpkg-query -W", debs());
+    let uname = |unknown| results.failed("uname_r", "uname -r", unknown);
     let failed = if no_reader && unread.is_empty() {
         let lack = vec![Lack::new(OTHER_MANAGER, None)];
         Some((
@@ -387,7 +467,7 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
                 unread.join(", ")
             ),
         ))
-    } else if dpkg.is_empty() {
+    } else if dpkg.is_empty() && dpkg_failed().is_none() {
         // An empty list is a missing dpkg, not a server with nothing installed.
         Some((
             Gap::of(Cause::NotGiven),
@@ -398,20 +478,26 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
     };
     if let Some((gap, reason)) = failed {
         for kind in [PACKAGES, SOURCES, KERNEL_PACKAGE] {
+            // A server without dpkg has none of its packages, whatever it has of another's.
+            let unknown = (no_reader && results.absent("dpkg")).then(|| {
+                let system = Unknown::Says(&["runs_os", "runs_kernel"]);
+                let snaps = (!results.absent("snap")).then(snaps);
+                [system].into_iter().chain(snaps).collect()
+            });
             out.push(Outcome {
+                unknown,
                 gap: gap.clone(),
                 ..not_read(machine, kind, Cause::Failed, &reason)
             });
         }
     } else {
-        // Packages of another manager next to dpkg are not read: nothing may be retracted
-        // for them, and what is read is not all there is.
-        let partial = (!unread.is_empty()).then(|| {
-            format!(
-                "only dpkg is read; packages of {} are not",
-                unread.join(", ")
-            )
-        });
+        // Packages of another manager next to dpkg are not read: what is read is not all there
+        // is. What dpkg and snap list is, so a package they list no more goes.
+        let others = |without| {
+            let others = unread.join(", ");
+            let why = format!("only dpkg is read; packages of {others} are not");
+            (!unread.is_empty()).then_some((Cause::NoReader, why, Unknown::Under(without)))
+        };
         let mut st = Vec::new();
         if let Some((n, os)) = first_line(&s, "os") {
             say(&mut st, machine, "runs_os", os, n);
@@ -429,17 +515,17 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
             say(&mut st, &component, "part_of", machine, n);
             say(&mut st, &component, "has_version", version, n);
         }
-        let no_reader = Gap {
-            cause: Some(Cause::NoReader),
-            lacks,
-            ..Gap::default()
-        };
-        let gap = if partial.is_some() {
-            no_reader.clone()
-        } else {
-            Gap::default()
-        };
-        out.push(reading(machine, PACKAGES, partial.clone(), gap, st));
+        let os = Unknown::Says(&["runs_os"]);
+        let misses = [
+            results.failed("os_release", "cat /etc/os-release", os),
+            uname(Unknown::Says(&["runs_kernel"])),
+            dpkg_failed(),
+            results.failed("snap", "snap list", snaps()),
+            others(Vec::new()),
+        ];
+        let mut packages = reading(machine, PACKAGES, misses.into_iter().flatten(), st);
+        packages.gap.lacks = lacks.clone();
+        out.push(packages);
 
         let mut st = Vec::new();
         for d in &dpkg {
@@ -454,28 +540,39 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
                 );
             }
         }
-        let missing = dpkg.iter().filter(|d| d.source.is_none()).count();
+        let without: Vec<String> = (dpkg.iter().filter(|d| d.source.is_none()))
+            .map(|d| format!("component:{machine}/deb/{}", d.name))
+            .collect();
+        let none = (!without.is_empty()).then(|| {
+            let why = format!("{} of the packages give no source", without.len());
+            (Cause::NotGiven, why, Unknown::Under(without.clone()))
+        });
         // Packages of a manager without a reader are worse than packages dpkg gives no
         // source for, and only the worse is said.
-        let (reason, gap) = match (&partial, missing) {
-            (Some(p), _) => (Some(p.clone()), no_reader),
-            (None, 0) => (None, Gap::default()),
-            (None, _) => (
-                Some(format!("{missing} of the packages give no source")),
-                Gap::of(Cause::NotGiven),
-            ),
-        };
-        out.push(reading(machine, SOURCES, reason, gap, st));
+        let miss = dpkg_failed().or(others(without)).or(none);
+        let mut sources = reading(machine, SOURCES, miss, st);
+        if sources.completeness == "none" && !dpkg.is_empty() {
+            sources.completeness = "partial";
+        }
+        sources.gap.lacks = lacks;
+        out.push(sources);
 
         let mut st = Vec::new();
         for (n, package) in kernel_packages(&s) {
             say(&mut st, machine, "runs_kernel_package", package, n);
         }
-        out.push(full(machine, KERNEL_PACKAGE, st));
+        // Status 1 says that no package owns the kernel. Without its name nothing was asked.
+        let owner = || Unknown::Says(&["runs_kernel_package"]);
+        let asked = results.failed("kernel_package", "dpkg-query -S", owner());
+        let asked = asked.filter(|_| results.0.get("kernel_package") != Some(&"1"));
+        let miss = uname(owner()).or(asked);
+        out.push(reading(machine, KERNEL_PACKAGE, miss, st));
     }
 
     // Containers. Docker that is not installed has nothing to list: that is a full read.
     let access = first_line(&s, "docker_access").map(|(_, a)| a);
+    let there = Unknown::Under(vec![format!("container:{machine}/")]);
+    let listing = results.failed("docker_ps", "docker ps", there);
     let mut containers = Vec::new();
     match access {
         None => out.push(not_read(
@@ -486,7 +583,7 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
         )),
         // Docker refused the probe: it tried and could not.
         Some(REFUSED) => out.push(not_read(machine, CONTAINERS, Cause::Failed, NO_RIGHTS)),
-        Some(NOT_INSTALLED) => out.push(full(machine, CONTAINERS, Vec::new())),
+        Some(NOT_INSTALLED) if listing.is_none() => out.push(full(machine, CONTAINERS, Vec::new())),
         Some(_) if !s.contains_key("docker_ps") => out.push(not_read(
             machine,
             CONTAINERS,
@@ -508,7 +605,7 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
                 say(&mut st, &container, "runs_image", image, *n);
                 containers.push((container, name));
             }
-            out.push(full(machine, CONTAINERS, st));
+            out.push(reading(machine, CONTAINERS, listing, st));
         }
     }
 
@@ -539,7 +636,10 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
                     say(&mut st, &component, "part_of", container, *n);
                     say(&mut st, &component, "has_version", value.trim(), *n);
                 }
-                out.push(full(container, VARIABLES, st));
+                // One status for all containers: any of them may be the one not read.
+                let inside = Unknown::Under(vec![format!("component:{container}/")]);
+                let miss = results.failed("docker_inspect", "docker inspect", inside);
+                out.push(reading(container, VARIABLES, miss, st));
             }
         }
         out.push(Outcome {
@@ -553,6 +653,7 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
                 ..Gap::default()
             },
             statements: Vec::new(),
+            unknown: None,
         });
     }
     out
@@ -624,7 +725,7 @@ fn kernel_packages<'a>(s: &Sections<'a>) -> Vec<(usize, &'a str)> {
 /// The probe unquotes a value only when it is one quoted word. A value it left holding a
 /// quote, as with text after the closing quote, or holding a blank, which an unquoted shell
 /// value cannot, was not read the way the shell reads it: it is taken as not given.
-fn release(machine: &str, s: &Sections, raw_file: &str) -> Outcome {
+fn release(machine: &str, s: &Sections, results: &Results, raw_file: &str) -> Outcome {
     let fields = pairs(s, "os_release");
     let plain = |v: &str| !v.contains(['"', '\'']) && !v.contains(char::is_whitespace);
     let field = |key: &str| {
@@ -635,7 +736,12 @@ fn release(machine: &str, s: &Sections, raw_file: &str) -> Outcome {
             .map(|r| (r.0, r.2))
     };
     let (id, version, codename) = (field("ID"), field("VERSION_ID"), field("VERSION_CODENAME"));
+    let unknown = Unknown::Says(&["runs_release", "release_codename"]);
+    let failed = results.failed("os_release", "cat /etc/os-release", unknown);
     let (Some((_, id)), Some((n, version))) = (id, version) else {
+        if failed.is_some() {
+            return reading(machine, RELEASE, failed, Vec::new());
+        }
         let missing: Vec<&str> = [("ID", id), ("VERSION_ID", version)]
             .into_iter()
             .filter(|(_, v)| v.is_none())
@@ -658,7 +764,7 @@ fn release(machine: &str, s: &Sections, raw_file: &str) -> Outcome {
     if let Some((n, codename)) = codename {
         st.push(say("release_codename", codename.to_string(), n));
     }
-    full(machine, RELEASE, st)
+    reading(machine, RELEASE, failed, st)
 }
 
 /// An address the server has on one of its interfaces, in its canonical form, or
@@ -668,13 +774,18 @@ fn own_address(interface: &str, address: &str) -> Option<String> {
     if BRIDGES.iter().any(|b| interface.starts_with(b)) {
         return None;
     }
-    let address = address.split(['/', '%']).next().unwrap_or(address);
-    let ip = address.parse::<std::net::IpAddr>().ok()?.to_canonical();
+    let ip = ip(address)?;
     let local = match ip {
         std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_link_local(),
         std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unicast_link_local(),
     };
     (!local).then(|| ip.to_string())
+}
+
+/// An address as the probe prints it, with its prefix length or its zone, in its canonical form.
+fn ip(address: &str) -> Option<std::net::IpAddr> {
+    let address = address.split(['/', '%']).next().unwrap_or(address);
+    Some(address.parse::<std::net::IpAddr>().ok()?.to_canonical())
 }
 
 /// The readings of a file that could not be read at all.
@@ -715,24 +826,31 @@ fn not_read(scope: &str, kind: &'static str, cause: Cause, reason: &str) -> Outc
         reason: Some(reason.to_string()),
         gap: Gap::of(cause),
         statements: Vec::new(),
+        unknown: None,
     }
 }
 
-/// Full, or partial for the reason and with the gap given.
+/// Full with no misses, else partial when it still read something, and none when it did not.
 fn reading(
     scope: &str,
     kind: &'static str,
-    partial: Option<String>,
-    gap: Gap,
+    misses: impl IntoIterator<Item = Miss>,
     statements: Vec<Statement>,
 ) -> Outcome {
+    let misses: Vec<Miss> = misses.into_iter().collect();
+    let Some(cause) = Cause::worst(misses.iter().map(|m| m.0)) else {
+        return full(scope, kind, statements);
+    };
+    let why: Vec<&str> = misses.iter().map(|m| m.1.as_str()).collect();
+    let nothing = not_read(scope, kind, cause, &why.join("; "));
+    if statements.is_empty() {
+        return nothing;
+    }
     Outcome {
-        scope: scope.to_string(),
-        kind,
-        completeness: if partial.is_some() { "partial" } else { "full" },
-        reason: partial,
-        gap,
+        completeness: "partial",
+        unknown: Some(misses.into_iter().map(|m| m.2).collect()),
         statements,
+        ..nothing
     }
 }
 
@@ -744,6 +862,7 @@ fn full(scope: &str, kind: &'static str, statements: Vec<Statement>) -> Outcome 
         reason: None,
         gap: Gap::default(),
         statements,
+        unknown: Some(Vec::new()),
     }
 }
 

@@ -824,6 +824,17 @@ wordpress:6.6-php8.2-apache
 ##container_versions
 /shop\tNGINX_VERSION=1.27.1
 /blog\tPHP_VERSION=8.2.24
+##results
+os_release\t0
+uname_r\t0
+kernel_package\t1
+uname_n\t0
+hostname_f\t0
+addresses\t0
+dpkg\t0
+snap\t0
+docker_ps\t0
+docker_inspect\t0
 ##end
 ";
 
@@ -2615,15 +2626,15 @@ fn a_server_whose_addresses_could_not_be_listed_keeps_the_addresses_read_before(
             "SELECT object FROM assertion WHERE layer = 'live'
              AND subject = 'machine:a' AND predicate = 'known_as' ORDER BY object"
         ),
-        ["203.0.113.10", "web-host", "web-host.example.org"]
+        ["203.0.113.10", "web-host"]
     );
     assert_eq!(
         rows(
             &dir.store(),
-            "SELECT completeness, reason FROM coverage WHERE kind = 'own names and addresses'
+            "SELECT completeness, cause FROM coverage WHERE kind = 'own names and addresses'
              ORDER BY id DESC LIMIT 1"
         ),
-        ["partial|the server's addresses could not be listed"]
+        ["partial|not_given"]
     );
 }
 
@@ -2649,7 +2660,7 @@ docker not installed
 ";
 
 #[test]
-fn a_file_from_an_earlier_probe_is_a_failed_reading_that_says_to_run_the_probe_again() {
+fn a_file_from_an_earlier_probe_is_a_failed_reading_and_retracts_nothing() {
     // This build reads only what the probe of this version prints. A complete file from an
     // earlier probe is not read in part: every reading of it fails with the reason and what to
     // do, it claims nothing, and it retracts nothing an earlier reading found.
@@ -2659,20 +2670,20 @@ fn a_file_from_an_earlier_probe_is_a_failed_reading_that_says_to_run_the_probe_a
     put(&servers, "a.txt", WEB_1);
     put(&servers, "b.txt", WEB_1_EARLIER_PROBE);
     immunity_all(&dir.store(), &brew, &servers, &absent);
-    let earlier = "the file came from an earlier probe, which this version does not read; run the probe again";
     assert_eq!(
         rows(
             &dir.store(),
-            "SELECT kind, completeness, COALESCE(cause, 'NULL'), COALESCE(reason, '')
+            "SELECT kind, completeness, COALESCE(cause, 'NULL')
              FROM coverage WHERE reader = 'servers' AND scope = 'machine:b' ORDER BY kind"
         ),
         [
-            format!("containers|none|failed|{earlier}"),
-            format!("running kernel package|none|failed|{earlier}"),
-            "sweep visit|full|NULL|".to_string(),
-            format!("system package sources|none|failed|{earlier}"),
-            format!("system packages|none|failed|{earlier}"),
-            format!("system release|none|failed|{earlier}"),
+            "containers|none|failed",
+            "own names and addresses|none|failed",
+            "running kernel package|none|failed",
+            "sweep visit|full|NULL",
+            "system package sources|none|failed",
+            "system packages|none|failed",
+            "system release|none|failed",
         ]
     );
     assert!(
@@ -2696,8 +2707,366 @@ fn a_file_from_an_earlier_probe_is_a_failed_reading_that_says_to_run_the_probe_a
             .iter()
             .filter(|c| c.starts_with("machine:a|"))
             .count(),
-        5
+        6
     );
+}
+
+/// What the probe printed on a real Linux system (`tests/answers/probe/NOTICE`).
+fn probed(name: &str) -> String {
+    std::fs::read_to_string(common::answer(&format!("probe/{name}.txt"))).unwrap()
+}
+
+/// A probe's file in which this command returned `status`, or has no row, and these sections
+/// have no lines.
+fn returned(file: &str, command: &str, status: Option<&str>, emptied: &[&str]) -> String {
+    let (mut out, mut section) = (String::new(), "");
+    for line in file.lines() {
+        if let Some(name) = line.strip_prefix("##") {
+            section = name;
+        } else if emptied.contains(&section) {
+            continue;
+        } else if section == "results" && line.split('\t').next() == Some(command) {
+            if let Some(status) = status {
+                out.push_str(&format!("{command}\t{status}\n"));
+            }
+            continue;
+        }
+        out.push_str(&format!("{line}\n"));
+    }
+    assert_ne!(out, file, "{command}");
+    out
+}
+
+/// Every live fact of the server check: subject, predicate and object.
+fn server_facts(store: &Path) -> std::collections::BTreeSet<String> {
+    let live = "SELECT subject, predicate, object FROM assertion
+                WHERE layer = 'live' AND reader = 'servers'";
+    rows(store, live).into_iter().collect()
+}
+
+/// The latest reading of each scope and kind of the server check that is not full, but what no
+/// version reads: scope, kind, completeness and cause.
+fn not_full(store: &Path) -> Vec<String> {
+    rows(
+        store,
+        "SELECT scope, kind, completeness, cause FROM coverage
+         WHERE id IN (SELECT MAX(id) FROM coverage WHERE reader = 'servers' GROUP BY scope, kind)
+           AND completeness != 'full' AND kind != 'container contents' ORDER BY scope, kind",
+    )
+}
+
+/// The kinds of `not_full`, each once.
+fn kinds_not_full(store: &Path) -> Vec<String> {
+    let mut kinds: Vec<String> = (not_full(store).iter())
+        .map(|r| r.split('|').nth(1).unwrap().to_string())
+        .collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
+}
+
+#[test]
+fn a_command_that_failed_on_a_server_retracts_nothing_and_leaves_no_reading_it_feeds_full() {
+    // A command that failed prints little or nothing. Taken for what the server has, installed
+    // software reads as removed, and a reading that read nothing as whole: false calm.
+    let dir = Dir::new("probe-command-failed");
+    let whole = probed("whole");
+    run_servers(&dir, &[("web", &whole)]);
+    let store = dir.store();
+    let before = server_facts(&store);
+    assert_eq!(not_full(&store), [""; 0]);
+    let (packages, kernel) = ("system packages", "running kernel package");
+    let variables = "container version variables";
+    let own = "own names and addresses";
+    let commands: [(&str, &[&str], &[&str]); 9] = [
+        (
+            "os_release",
+            &["os", "os_release"],
+            &[packages, "system release"],
+        ),
+        (
+            "uname_r",
+            &["kernel", "kernel_package"],
+            &[kernel, packages],
+        ),
+        ("kernel_package", &["kernel_package"], &[kernel]),
+        ("uname_n", &["names"], &[own]),
+        ("addresses", &["addresses"], &[own]),
+        (
+            "dpkg",
+            &["dpkg_with_source"],
+            &["system package sources", packages],
+        ),
+        ("snap", &["snap"], &[packages]),
+        ("docker_ps", &["docker_ps"], &["containers"]),
+        ("docker_inspect", &["container_versions"], &[variables]),
+    ];
+    for (command, sections, feeds) in commands {
+        for status in [Some("7"), None] {
+            for emptied in [sections, &[]] {
+                run_servers(
+                    &dir,
+                    &[("web", &returned(&whole, command, status, emptied))],
+                );
+                let what = format!("{command} {status:?} {emptied:?}");
+                assert_eq!(server_facts(&store), before, "{what}");
+                assert_eq!(kinds_not_full(&store), feeds, "{what}");
+                assert!(
+                    not_full(&store).iter().all(|r| r.ends_with("|failed")),
+                    "{what}"
+                );
+            }
+        }
+    }
+    run_servers(&dir, &[("web", &whole)]);
+    assert_eq!(not_full(&store), [""; 0]);
+}
+
+#[test]
+fn a_command_that_failed_on_the_first_visit_leaves_its_reading_not_full() {
+    let dir = Dir::new("probe-first-visit");
+    let files = ["dpkg-damaged", "snap-stopped", "container-gone"].map(|n| (n, probed(n)));
+    run_servers(&dir, &files.each_ref().map(|(n, f)| (*n, f.as_str())));
+    assert_eq!(
+        not_full(&dir.store()),
+        [
+            "container:machine:container-gone/steady|container version variables|partial|failed",
+            "container:machine:container-gone/vanishing|container version variables|none|failed",
+            "machine:dpkg-damaged|running kernel package|none|failed",
+            "machine:dpkg-damaged|system package sources|none|failed",
+            "machine:dpkg-damaged|system packages|partial|failed",
+            "machine:snap-stopped|system packages|partial|failed",
+        ]
+    );
+}
+
+#[test]
+fn a_tool_that_is_not_on_the_server_is_no_failure_and_what_it_listed_goes() {
+    let dir = Dir::new("probe-absent-tool");
+    let store = dir.store();
+    let on_it = |kinds: &str| {
+        let facts = server_facts(&store).into_iter();
+        let (container, component) = ("container:machine:web/", "component:machine:web/");
+        facts
+            .filter(|f| match kinds {
+                "container" => f.contains(container),
+                _ => f.starts_with(&format!("{component}{kinds}/")),
+            })
+            .count()
+    };
+    run_servers(&dir, &[("web", &probed("whole"))]);
+    assert!(on_it("snap") > 0 && on_it("container") > 0 && on_it("deb") > 0);
+    run_servers(&dir, &[("web", &probed("debian"))]);
+    assert_eq!((on_it("snap"), on_it("container")), (0, 0));
+    assert!(on_it("deb") > 0);
+    // No tool lists the addresses there, which is said and is no failure.
+    let addresses = "machine:web|own names and addresses|partial|not_given";
+    assert_eq!(not_full(&store), [addresses]);
+
+    // A server of another distribution under the same name has none of the earlier one's.
+    run_servers(&dir, &[("web", &probed("whole"))]);
+    run_servers(&dir, &[("web", &probed("fedora"))]);
+    assert_eq!((on_it("snap"), on_it("container"), on_it("deb")), (0, 0, 0));
+    assert!(
+        !server_facts(&store)
+            .iter()
+            .any(|f| f.contains("|runs_kernel_package|"))
+    );
+    assert!(not_full(&store).iter().all(|r| !r.ends_with("|failed")));
+}
+
+#[test]
+fn a_command_that_failed_holds_nothing_that_another_command_read_whole() {
+    let dir = Dir::new("probe-others-whole");
+    let store = dir.store();
+    let whole = probed("whole");
+    let row = |of: &str| {
+        let mut lines = whole.lines().filter(|l| l.contains(of));
+        let row = lines.next().unwrap().to_string();
+        assert_eq!(lines.next(), None);
+        row
+    };
+    // The whole file without one row, and with one command that failed or one more manager.
+    let bash = row("ii \tbash\t");
+    let snap = row("hello-world\t");
+    let less = |gone: &str| whole.replace(&format!("{gone}\n"), "");
+    let has = |id: &str| {
+        let part_of = format!("{id}|part_of|");
+        server_facts(&store).iter().any(|f| f.starts_with(&part_of))
+    };
+    let (deb_bash, snap_hello) = (
+        "component:machine:web/deb/bash",
+        "component:machine:web/snap/hello-world",
+    );
+    for (file, gone, stays) in [
+        (
+            returned(&less(&bash), "snap", Some("1"), &["snap"]),
+            deb_bash,
+            snap_hello,
+        ),
+        (
+            returned(&less(&snap), "dpkg", Some("2"), &["dpkg_with_source"]),
+            snap_hello,
+            deb_bash,
+        ),
+        // Another package manager beside dpkg: its packages are not read, and dpkg's are.
+        (
+            less(&bash).replace(
+                "##package_managers\ndpkg\n",
+                "##package_managers\ndpkg\nrpm\n",
+            ),
+            deb_bash,
+            snap_hello,
+        ),
+    ] {
+        run_servers(&dir, &[("web", &whole)]);
+        assert!(has(gone) && has(stays), "{gone}");
+        run_servers(&dir, &[("web", &file)]);
+        assert!(!has(gone) && has(stays), "{gone}");
+        assert!(
+            !server_facts(&store)
+                .iter()
+                .any(|f| f.starts_with(&format!("{gone}|")))
+        );
+    }
+    // A package dpkg gives no source for keeps the source known, and another's goes with it.
+    let no_source = whole.replace(&bash, bash.rsplitn(3, '\t').last().unwrap());
+    run_servers(&dir, &[("web", &whole)]);
+    let built = |f: &&String| f.contains("|built_from|");
+    let sources = |facts: &std::collections::BTreeSet<String>| facts.iter().filter(built).count();
+    let before = sources(&server_facts(&store));
+    let other = row("ii \tbash-completion\t");
+    let file = no_source.replace(&format!("{other}\n"), "");
+    run_servers(&dir, &[("web", &file)]);
+    assert_eq!(sources(&server_facts(&store)), before - 1);
+
+    // The system not read, and another kernel running: the kernel known before goes.
+    run_servers(&dir, &[("web", &whole)]);
+    let kernel = whole.replace("##kernel\n7.0.0-56-", "##kernel\n7.0.0-57-");
+    let file = returned(&kernel, "os_release", Some("1"), &["os", "os_release"]);
+    run_servers(&dir, &[("web", &file)]);
+    let system = "SELECT predicate, object FROM assertion WHERE layer = 'live'
+                  AND predicate IN ('runs_os', 'runs_kernel') ORDER BY predicate";
+    let now = ["runs_kernel|7.0.0-57-generic", "runs_os|Ubuntu 24.04.5 LTS"];
+    assert_eq!(rows(&store, system), now);
+
+    // A listing that failed after one row: the other container and what is known in it stay.
+    run_servers(&dir, &[("web", &whole)]);
+    let one = less(&row("\tsteady\tUp")).replace("/steady\tTRIAL_VERSION=4.7.1\n", "");
+    let before = server_facts(&store);
+    run_servers(
+        &dir,
+        &[("web", &returned(&one, "docker_ps", Some("1"), &[]))],
+    );
+    assert_eq!(server_facts(&store), before);
+    assert_eq!(not_full(&store), ["machine:web|containers|partial|failed"]);
+}
+
+#[test]
+fn a_file_without_the_results_of_its_commands_changes_no_fact_and_is_an_earlier_probes_for_all_of_it()
+ {
+    let dir = Dir::new("probe-no-results");
+    let store = dir.store();
+    let whole = probed("whole");
+    run_servers(&dir, &[("web", &whole)]);
+    let before = server_facts(&store);
+    // What is not covered, by its id, with its count.
+    let told = |store: &Path| -> std::collections::BTreeMap<String, i64> {
+        let r = status_json(store);
+        let items = r["not_covered"].as_array().unwrap().iter();
+        items
+            .map(|u| {
+                (
+                    u["id"].as_str().unwrap().to_string(),
+                    u["count"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let told_before = told(&store);
+    let (head, _) = whole.split_once("##results\n").unwrap();
+    // Less than the server had, so a reading of it would let something go.
+    let earlier = format!("{}##end\n", head.replace("hello-world\t6.4\n", ""));
+    run_servers(&dir, &[("web", &earlier)]);
+    assert_eq!(server_facts(&store), before);
+    assert_eq!(
+        not_full(&store),
+        [
+            "machine:web|containers|none|failed",
+            "machine:web|own names and addresses|none|failed",
+            "machine:web|running kernel package|none|failed",
+            "machine:web|system package sources|none|failed",
+            "machine:web|system packages|none|failed",
+            "machine:web|system release|none|failed",
+        ]
+    );
+    // Told once, as a server to check again, and never as readings that failed.
+    let mut after = told(&store);
+    assert_eq!(after.remove("servers-not-checked"), Some(1));
+    assert_eq!(
+        after.get("could-not-read"),
+        told_before.get("could-not-read")
+    );
+}
+
+#[test]
+fn names_and_addresses_hold_nothing_of_each_other_and_a_full_name_not_given_holds_nothing() {
+    // The samples' server with a domain, or with one more address, before. One without a domain
+    // never gives a full name: a name held for it would tie the server to another machine for
+    // good once it is renamed.
+    let dir = Dir::new("probe-name-offline");
+    let store = dir.store();
+    let whole = probed("whole");
+    let name = "web-1.example.org";
+    let named = whole
+        .replace(
+            "##names\nweb-1\nweb-1\n",
+            &format!("##names\nweb-1\n{name}\n"),
+        )
+        .replace("##addresses\n", "##addresses\nenp0s2\t203.0.113.9/24\n");
+    let known = |file: &str| {
+        run_servers(&dir, &[("web", &named)]);
+        run_servers(&dir, &[("web", file)]);
+        let known = "SELECT object FROM assertion WHERE layer = 'live' AND reader = 'servers'
+                     AND predicate = 'known_as' ORDER BY object";
+        rows(&store, known)
+    };
+    let absent = returned(&probed("name-offline"), "hostname_f", Some("absent"), &[]);
+    for file in [&probed("name-offline"), &absent] {
+        assert_eq!(known(file), ["192.0.2.18", "web-1"]);
+        assert_eq!(not_full(&store), [""; 0]);
+    }
+
+    // Addresses that could not be listed hold no name; loopback alone is no list of them.
+    let only_loopback: String = (whole.lines())
+        .filter(|l| {
+            !["enp0s1\t", "docker0\t", "veth"]
+                .iter()
+                .any(|i| l.starts_with(i))
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let not_listed = "machine:web|own names and addresses|partial|not_given";
+    assert_eq!(
+        known(&only_loopback),
+        ["192.0.2.18", "203.0.113.9", "web-1"]
+    );
+    assert_eq!(not_full(&store), [not_listed]);
+
+    // Names that could not be read hold no address.
+    let no_name = returned(&whole, "uname_n", Some("1"), &["names"]);
+    assert_eq!(known(&no_name), ["192.0.2.18", "web-1", name]);
+}
+
+#[test]
+fn a_server_where_docker_gives_no_access_says_so_once_and_keeps_its_containers() {
+    let dir = Dir::new("probe-docker-denied");
+    let store = dir.store();
+    run_servers(&dir, &[("web", &probed("whole"))]);
+    let before = server_facts(&store);
+    run_servers(&dir, &[("web", &probed("docker-denied"))]);
+    assert_eq!(server_facts(&store), before);
+    assert_eq!(not_full(&store), ["machine:web|containers|none|failed"]);
 }
 
 #[test]
@@ -2715,11 +3084,7 @@ fn immunity_servers_and_immunity_run_count_the_same_servers() {
     put(&sweep, "old-db.txt", WEB_1);
     let tailscale = fake(&h.dir.0.join("bin").join("tailscale"), TAILNET);
 
-    let printed = ok(immunity_cmd(&h.home)
-        .args(["servers", "--store"])
-        .arg(h.store())
-        .arg("--tailscale")
-        .arg(&tailscale));
+    let printed = h.servers_with(&tailscale);
     h.run(&sweep, &tailscale);
     assert_eq!(status_json(&h.store())["estate"]["servers"], 7);
 
@@ -2737,6 +3102,18 @@ fn immunity_servers_and_immunity_run_count_the_same_servers() {
         web.contains("web-old") && web.contains("read, taken"),
         "{web}"
     );
+
+    // Files of an earlier probe, which the check does not read and lets nothing go for, still
+    // say which of them are one machine.
+    for name in ["web-1", "web-old"] {
+        let file = with_identity("web-host", "10.0.0.5");
+        let (head, _) = file.split_once("##results\n").unwrap();
+        put(&sweep, &format!("{name}.txt"), &format!("{head}##end\n"));
+    }
+    let printed = h.servers_with(&tailscale);
+    h.run(&sweep, &tailscale);
+    assert_eq!(status_json(&h.store())["estate"]["servers"], 7);
+    assert!(printed.contains("\n  7 servers known,"), "{printed}");
 }
 
 /// `tailscale status --json` of a tailnet shared with other people, cut to the fields that
@@ -8331,7 +8708,8 @@ fn server(os_release: &str, kernel_package: &str, managers: &str, dpkg: &str) ->
         "##taken_at\n1767323045\n##os\nInvented Linux\n##os_release\n{os_release}##kernel\n\
          6.8.0-45-generic\n##kernel_package\n{kernel_package}##package_managers\n{managers}\
          ##reboot_required\nno\n##dpkg_with_source\n{dpkg}##snap\n\
-         ##docker_access\ndocker not installed\n##end\n"
+         ##docker_access\ndocker not installed\n{}##end\n",
+        common::RESULTS
     )
 }
 
@@ -8447,7 +8825,11 @@ ii \tbash\t5.2.21-2ubuntu4\tbash\t5.2.21-2ubuntu4
     let file = server(UBUNTU, "", "dpkg\n", dpkg);
     run_servers(
         &dir,
-        &[("a", &file), ("b", &server(UBUNTU, "", "dpkg\n", &without))],
+        &[
+            ("a", &file),
+            ("b", &server(UBUNTU, "", "dpkg\n", &without)),
+            ("c", &server(UBUNTU, "", "dpkg\n", "ii \tmawk\t1.3.4\t\t\n")),
+        ],
     );
 
     // Each source reference must point back to that package's row in the probe output.
@@ -8475,6 +8857,10 @@ ii \tbash\t5.2.21-2ubuntu4\tbash\t5.2.21-2ubuntu4
     assert_eq!(reading_of(&store, "a", "system package sources"), "full|");
     assert_eq!(
         reading_of(&store, "b", "system package sources"),
+        "partial|1 of the packages give no source"
+    );
+    assert_eq!(
+        reading_of(&store, "c", "system package sources"),
         "partial|1 of the packages give no source"
     );
     // The package with no source is still a component.
@@ -8978,9 +9364,10 @@ fn the_probe_asks_dpkg_which_package_owns_the_running_kernel_and_the_reader_read
 
     let dpkg = probe_part("echo \"##dpkg_with_source\"", "echo \"##dpkg_with_source\"");
     let file = format!(
-        "##os_release\n{}\n##package_managers\ndpkg\n{}\n##docker_access\ndocker not installed\n##end\n",
+        "##os_release\n{}\n##package_managers\ndpkg\n{}\n##docker_access\ndocker not installed\n{}##end\n",
         run(&kernel, "/boot/vmlinuz-6.8.0-45-generic"),
-        run(&dpkg, "")
+        run(&dpkg, ""),
+        common::RESULTS
     );
     run_servers(&dir, &[("web", &file)]);
     assert_eq!(
@@ -12643,6 +13030,17 @@ ii \topenssl\t3.0.13-0ubuntu3.4\t\t
 core22\t20240823
 ##docker_access
 docker not installed
+##results
+os_release\t0
+uname_r\t0
+kernel_package\t1
+uname_n\t0
+hostname_f\t0
+addresses\t0
+dpkg\t0
+snap\t0
+docker_ps\t0
+docker_inspect\t0
 ##end
 ";
 

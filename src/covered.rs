@@ -451,7 +451,7 @@ pub const SERVERS_NOT_CHECKED: Cause = Cause {
     ],
     meaning: "Servers are checked only when you run the server check yourself. The last one did not finish on these, or left a file an earlier version of the check wrote, so changes on them go unseen for now.",
     meaning_none: None,
-    advice: "Run the server check again when it suits you.",
+    advice: "Run `immunity servers`, which writes the server check again, and then run the server check when it suits you.",
 };
 
 pub const SERVERS_NOT_OPENED: Cause = Cause {

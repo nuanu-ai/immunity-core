@@ -534,7 +534,8 @@ pub(super) fn read_lockfiles(
         };
         let statements: Vec<(&str, &Statement)> =
             (o.statements.iter().map(|s| (lockfiles::BASIS, s))).collect();
-        let may_go = lockfiles::may_go(&id, &o.gap);
+        let goes = lockfiles::may_go(&id, &o.gap);
+        let may_go = |f: &crate::lifecycle::Fact| goes(f.subject);
         run.apply_judged(&reading, &applied, &statements, &may_go, &mut |_| {
             Ok(Verdict::Change)
         })?;

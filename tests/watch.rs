@@ -23,7 +23,7 @@ const WAIT: Duration = common::GIVE_UP;
 const EVENT_LOG: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/log";
 
 /// A server file the probe of this version printed, with nothing in its sections.
-const SERVER: &str = "##os_release\n##kernel_package\n##package_managers\ndpkg\n##dpkg_with_source\n##docker_access\n##end\n";
+const SERVER: &str = "##os_release\n##kernel_package\n##package_managers\ndpkg\n##dpkg_with_source\n##docker_access\n##results\nos_release\t0\nuname_r\t0\nkernel_package\t1\nuname_n\t0\nhostname_f\t0\naddresses\t0\ndpkg\t0\nsnap\t0\ndocker_ps\t0\ndocker_inspect\t0\n##end\n";
 
 /// An invented Mac: a home folder, a system root and a store folder, all temporary.
 struct Mac {

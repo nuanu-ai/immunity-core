@@ -20,7 +20,6 @@
 
 use crate::store::{Cause, Event, Gap, Reading};
 use rusqlite::{Transaction, params};
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Objects per (subject, predicate), each with the id of one row that holds it.
@@ -56,6 +55,13 @@ fn joined(objects: &BTreeMap<String, i64>) -> Option<String> {
 /// What a reading held back as it was, not having read it now: subject, predicate and object.
 pub type Held = (String, String, String);
 
+/// A live fact, as a reading says whether it may go.
+pub struct Fact<'a> {
+    pub subject: &'a str,
+    pub predicate: &'a str,
+    pub object: &'a str,
+}
+
 /// Compares this run's draft with live and returns the differences as events, and what was
 /// held back: all a partial reading did not see, and what `may_go` says a full one does not
 /// cover.
@@ -68,7 +74,7 @@ pub fn promote(
     r: &Reading,
     completeness: &str,
     places: bool,
-    may_go: &dyn Fn(&str) -> bool,
+    may_go: &dyn Fn(&Fact) -> bool,
 ) -> rusqlite::Result<(Vec<Event>, Vec<Held>)> {
     let mut events = (Vec::new(), Vec::new());
     if completeness != "none" {
@@ -106,7 +112,7 @@ fn compare(
     tx: &Transaction,
     r: &Reading,
     full: bool,
-    may_go: &dyn Fn(&str) -> bool,
+    may_go: &dyn Fn(&Fact) -> bool,
 ) -> rusqlite::Result<(Vec<Event>, Vec<Held>)> {
     let draft = load(tx, r, "draft")?;
     let live = load(tx, r, "live")?;
@@ -125,13 +131,16 @@ fn compare(
     for key in keys {
         let old = live.get(&key).unwrap_or(&empty);
         let mut new = draft.get(&key).unwrap_or(&empty).clone();
-        if !(full && may_go(&key.0)) {
+        let fact = |object| Fact {
+            subject: &key.0,
+            predicate: &key.1,
+            object,
+        };
+        for (object, id) in old {
             // What a partial reading did not see, or a full one does not cover, stays as it was.
-            for (object, id) in old {
-                if let Entry::Vacant(v) = new.entry(object.clone()) {
-                    v.insert(*id);
-                    held.push((key.0.clone(), key.1.clone(), object.clone()));
-                }
+            if !new.contains_key(object) && !(full && may_go(&fact(object))) {
+                new.insert(object.clone(), *id);
+                held.push((key.0.clone(), key.1.clone(), object.clone()));
             }
         }
         let new = &new;
