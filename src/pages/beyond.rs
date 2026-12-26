@@ -325,14 +325,8 @@ fn block(
     if word.is_none() {
         write!(out, " <span class=\"badge {class}\">{state}</span>")?;
     }
-    // A finding in a state this build does not know is read as open.
-    let closed = [
-        v1::FindingState::Expected,
-        v1::FindingState::Seen,
-        v1::FindingState::Cleared,
-    ];
     let open = (k.findings.iter())
-        .filter(|f| !closed.iter().any(|s| *s as i32 == f.state))
+        .filter(|f| super::findings_table::is_open(f.state))
         .count();
     if open > 0 {
         write!(

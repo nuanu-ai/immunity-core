@@ -59,17 +59,18 @@ fn head(s: &Screen, text: &str) -> String {
     format!("  {}", s.paint(BOLD, text))
 }
 
-/// The state a finding's reference gives, a value this build does not know read as open, as the
-/// schema says.
-pub(crate) fn state_of(f: &v1::Finding) -> v1::FindingState {
-    match f
-        .finding
-        .as_ref()
-        .and_then(|r| v1::FindingState::try_from(r.state).ok())
-    {
-        Some(v1::FindingState::Unspecified) | None => v1::FindingState::Open,
-        Some(s) => s,
+/// A finding's state, one that is not stated or that this build does not know read as open, as
+/// the schema says (`common.proto`). The one place that decides it.
+pub(crate) fn state(value: i32) -> v1::FindingState {
+    match v1::FindingState::try_from(value) {
+        Ok(v1::FindingState::Unspecified) | Err(_) => v1::FindingState::Open,
+        Ok(s) => s,
     }
+}
+
+/// The state a finding's reference gives (`state`); open without a reference.
+pub(crate) fn state_of(f: &v1::Finding) -> v1::FindingState {
+    (f.finding.as_ref()).map_or(v1::FindingState::Open, |r| state(r.state))
 }
 
 /// Whether the finding is the responder's, raised by a `suspicious` verdict.
