@@ -2354,26 +2354,7 @@ fn survey(args: &ServersArgs) -> Result<Survey, Box<dyn Error>> {
     let word = owner_word(&args.store)?;
     let stored = word.is_some();
     let standing = word.unwrap_or_default();
-    let traces = [
-        (
-            ssh_config::READER,
-            ssh_config::KIND,
-            ssh_config::BASIS,
-            ssh_config::read(&args.home),
-        ),
-        (
-            known_hosts::READER,
-            known_hosts::KIND,
-            known_hosts::BASIS,
-            known_hosts::read(&args.home),
-        ),
-        (
-            tailnet::READER,
-            tailnet::KIND,
-            tailnet::BASIS,
-            tailnet::read(args.tailscale.as_deref(), &args.home),
-        ),
-    ];
+    let traces = check::local_traces(&args.home, args.tailscale.as_deref());
     let mut known = Vec::new();
     let mut traces_of: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();
     let mut names_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
