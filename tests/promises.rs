@@ -5023,6 +5023,22 @@ fn a_checkout_with_a_link_that_leads_nowhere_in_its_place_is_kept() {
 }
 
 #[test]
+fn a_folder_that_stays_and_is_no_checkout_any_more_is_removed() {
+    // The folder is looked at and holds no repository: that is known, where a link is not.
+    let a = Agents::new("agent-no-repository");
+    let app = checkout(&a.outside, "app");
+    session(&a.sessions, "s1", &[&app]);
+    a.run();
+    let id = a.outside_id("app");
+    assert!(rows(&a.store(), LIVE).iter().any(|r| r.starts_with(&id)));
+
+    std::fs::remove_dir_all(app.join(".git")).unwrap();
+    a.run();
+
+    assert!(!rows(&a.store(), LIVE).iter().any(|r| r.contains(&id)));
+}
+
+#[test]
 fn a_store_whose_positions_were_deleted_reads_every_session_once_and_nothing_changes() {
     // Deleting the rows of `session_file` makes the next run read every session from the first
     // byte, and it finds what it found before: nothing is added, changed or removed.
