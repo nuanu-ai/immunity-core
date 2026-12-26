@@ -1208,10 +1208,7 @@ mod tests {
 
     /// An executable shell script in `dir` named `name`.
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
+        crate::common::script(&dir.join(name), body)
     }
 
     /// Creates a FIFO-backed `PipeWatch` and a script whose own process holds the FIFO open

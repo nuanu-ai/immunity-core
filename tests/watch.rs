@@ -18,7 +18,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long a test waits for a line it expects.
-const WAIT: Duration = Duration::from_secs(30);
+const WAIT: Duration = common::GIVE_UP;
 /// Where the event level's log is, under the system root.
 const EVENT_LOG: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/log";
 
@@ -839,24 +839,7 @@ fn an_atomic_replace_is_seen() {
 #[test]
 fn a_thousand_changes_are_each_found_once() {
     // However macOS groups their events, every item is found, and none twice: that they make
-    // one reading is the quiet period's, tested on deadlines given to it (`merge_due`). Writing
-    // the burst takes about a quarter of a second, but its reading came 7 s after it at
-    // background priority, and later still on a loaded machine, past WAIT. Its waits here are
-    // longer.
-    const LONG: Duration = Duration::from_secs(300);
-    let next_read = |w: &mut Watcher| {
-        let end = Instant::now() + LONG;
-        loop {
-            let left = end.saturating_duration_since(Instant::now());
-            let v =
-                w.rx.recv_timeout(left)
-                    .unwrap_or_else(|_| panic!("no read line in {LONG:?}; saw {:?}", w.seen));
-            w.seen.push(v.clone());
-            if v["event"] == "read" {
-                return v;
-            }
-        }
-    };
+    // one reading is the quiet period's, tested on deadlines given to it (`merge_due`).
     let mac = Mac::new("burst");
     let mut w = mac.watch().started();
     for i in 0..1000 {
@@ -867,7 +850,7 @@ fn a_thousand_changes_are_each_found_once() {
     }
     let mut new = 0;
     while new < 1000 {
-        let read = next_read(&mut w);
+        let read = w.next("read");
         assert_eq!(count(&read, "changed"), 0, "{read}");
         new += count(&read, "new");
     }

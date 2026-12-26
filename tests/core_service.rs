@@ -292,8 +292,7 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 fn tool(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    common::script(path, body);
 }
 
 /// The `Service` a command answered with in JSON, which must be all it printed.

@@ -1375,7 +1375,7 @@ fn a_checkout_that_comes_under_the_home_folder_is_watched_with_no_stream_started
 
     // A hook written in the new checkout arrives through the existing FSEvents stream.
     let hook = hooks.join("pre-commit");
-    let end = Instant::now() + Duration::from_secs(30);
+    let end = Instant::now() + crate::common::GIVE_UP;
     let mut saw_hook = false;
     while Instant::now() < end {
         std::fs::write(&hook, "#!/bin/sh\necho hi\n").unwrap();

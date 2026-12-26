@@ -375,18 +375,18 @@ fn a_feeds_folder_that_cannot_be_read_is_never_told_as_what_the_server_sent() {
 
 #[test]
 fn a_listing_that_goes_on_arriving_is_read_whole_however_long_it_takes() {
-    use std::{os::unix::fs::PermissionsExt, time::Duration};
+    use std::time::Duration;
     let dir = Dir::new("slow-listing");
     let good = npm_zip(&dir.0, "good.zip", vec![]);
     let bsdtar = |name: &str, each: &str| {
         let slow = dir.0.join(name);
         // The real command's own answer, slowed.
-        let script = format!(
-            "#!/bin/sh\n/usr/bin/bsdtar \"$@\" | while read -r l; do {each}; echo \"$l\"; done\n"
-        );
-        std::fs::write(&slow, script).unwrap();
-        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
-        slow.to_str().unwrap().to_string()
+        let script =
+            format!("/usr/bin/bsdtar \"$@\" | while read -r l; do {each}; echo \"$l\"; done");
+        crate::common::script(&slow, &script)
+            .to_str()
+            .unwrap()
+            .to_string()
     };
     let wait = Duration::from_secs(3);
     let begun = std::time::Instant::now();
