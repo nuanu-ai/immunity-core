@@ -503,11 +503,7 @@ mod tests {
 
     /// A fake `tailscale` with this shell body.
     fn command(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join("tailscale");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
+        crate::common::script(&dir.join("tailscale"), body)
     }
 
     /// What the real command says when it finds no daemon on the socket it was given.
@@ -684,13 +680,7 @@ exit 1";
     fn when_default_socket_fails_and_process_list_does_not_answer_both_are_named() {
         let dir = folder("ps-failed");
         let cli = command(&dir, UNREACHABLE);
-        let hung_ps = dir.join("ps-hung");
-        std::fs::write(&hung_ps, "#!/bin/sh\nexec /bin/sleep 5\n").unwrap();
-        std::fs::set_permissions(
-            &hung_ps,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        let hung_ps = crate::common::script(&dir.join("ps-hung"), "exec /bin/sleep 5");
         let Found::Failed(reason, _) = read_from(Some(&cli), || {
             processes_from(&hung_ps, Duration::from_millis(200))
         }) else {

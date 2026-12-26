@@ -531,11 +531,8 @@ mod tests {
         false
     }
 
-    /// How long a test waits on fseventsd. It delivers late when the Mac is busy: measured
-    /// on a busy build Mac, every event 14 s late for minutes on end, and under heavy writing
-    /// over 40 s. A passing test returns as soon as its batch is in, so the bound costs only
-    /// a failing run.
-    const DEADLINE: Duration = Duration::from_secs(120);
+    /// How long a test waits on fseventsd, which delivers late when the Mac is busy.
+    const DEADLINE: Duration = crate::common::GIVE_UP;
 
     /// Waits for a batch with an event. `write` runs
     /// first and again after every second without one: under load a single write can arrive

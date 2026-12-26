@@ -533,16 +533,14 @@ mod tests {
     /// the cap and stays, ends the download at once with the cap as its reason.
     #[test]
     fn a_curl_that_fills_its_error_stream_or_passes_the_cap_does_not_hold_the_download() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = crate::common::Scratch::new("threats-fetch-stand-in");
         let curl = dir.join("curl");
         let script = format!(
-            "#!/bin/sh\n/usr/bin/head -c 262144 /dev/zero >&2\n\
-             /usr/bin/head -c {} /dev/zero\nexec /bin/sleep 60\n",
+            "/usr/bin/head -c 262144 /dev/zero >&2\n\
+             /usr/bin/head -c {} /dev/zero\nexec /bin/sleep 60",
             MAX_BYTES + 1
         );
-        std::fs::write(&curl, script).unwrap();
-        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::common::script(&curl, &script);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let reason = match fetch(&curl, None) {
@@ -552,7 +550,7 @@ mod tests {
             let _ = tx.send(reason);
         });
         let reason = rx
-            .recv_timeout(std::time::Duration::from_secs(30))
+            .recv_timeout(crate::common::GIVE_UP)
             .expect("the download was held");
         assert!(reason.contains("larger than the cap"), "{reason}");
     }
