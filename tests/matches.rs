@@ -2310,6 +2310,14 @@ fn a_start_a_rule_could_not_judge_raises_nothing_is_never_a_match_and_keeps_the_
         (&json!(true), &json!("verdict.suspicious"))
     );
     assert!(dir.findings_named(&rule).is_empty());
+    // It then names that finding, as a match does.
+    let after = dir.matches(&[]);
+    let open = (after["not_judged"].as_array().unwrap().iter())
+        .find(|n| n["rule"]["name"] == rule.as_str())
+        .unwrap();
+    let named = open["findings"].as_array().unwrap();
+    assert_eq!(named.len(), 1);
+    assert_eq!(named[0]["id"], said["recorded"]["finding"]["id"]);
 }
 
 #[test]

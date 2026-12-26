@@ -25,6 +25,7 @@ use crate::{
 };
 use event_level::read_events;
 use gather::gather;
+pub(crate) use machines::local_traces;
 use machines::{read_servers, read_traces, resolve};
 use outside::{get_catalogue, get_feeds, match_dependencies, read_feeds, read_threats};
 use places::read_other_autoruns;

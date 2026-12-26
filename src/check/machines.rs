@@ -96,30 +96,38 @@ pub(super) fn read_servers(run: &mut Run, dir: Option<&Path>) -> Result<(), Box<
     Ok(())
 }
 
-/// The three local traces of servers, each its own reading of this machine.
-pub(super) fn read_traces(run: &mut Run, args: &Args) -> Result<(), Box<dyn Error>> {
-    let traces = [
+/// The three local traces of servers as they are now, for the check and for `immunity servers`:
+/// each with its reader, kind and basis.
+pub(crate) fn local_traces(
+    home: &Path,
+    tailscale: Option<&Path>,
+) -> [(&'static str, &'static str, &'static str, traces::Found); 3] {
+    [
         (
             ssh_config::READER,
             ssh_config::KIND,
             ssh_config::BASIS,
-            ssh_config::read(&args.home),
+            ssh_config::read(home),
         ),
         (
             known_hosts::READER,
             known_hosts::KIND,
             known_hosts::BASIS,
-            known_hosts::read(&args.home),
+            known_hosts::read(home),
         ),
         (
             tailnet::READER,
             tailnet::KIND,
             tailnet::BASIS,
-            tailnet::read(args.tailscale.as_deref(), &args.home),
+            tailnet::read(tailscale, home),
         ),
-    ];
+    ]
+}
+
+/// The three local traces of servers, each its own reading of this machine.
+pub(super) fn read_traces(run: &mut Run, args: &Args) -> Result<(), Box<dyn Error>> {
     let (run_id, machine) = (run.run_id.to_string(), run.machine.to_string());
-    for (reader, kind, basis, found) in traces {
+    for (reader, kind, basis, found) in local_traces(&args.home, args.tailscale.as_deref()) {
         let reading = Reading {
             reader,
             scope: &machine,

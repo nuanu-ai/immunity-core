@@ -1671,6 +1671,39 @@ fn an_answer_lists_the_first_verdict_and_the_latest_twenty_with_the_total() {
     assert_eq!(listed[20]["verdict"]["case_text"], "case-24");
 }
 
+#[test]
+fn a_match_names_the_finding_of_its_latest_suspicious_verdict_whatever_part_of_them_is_listed() {
+    let mac = Mac::new("bound-match");
+    let at = mac.append(&sw_vers(1));
+    mac.run();
+    let (store, position) = (mac.store_id(), mac.position(at));
+    let send = |kind: &str, n: usize| {
+        let v = about_match(&store, &position, SW_VERS, kind);
+        mac.send(&with_id(v, &format!("v-{n}")))["recorded"]["finding"]["id"].clone()
+    };
+    send("harmless", 1);
+    let earlier = send("suspicious", 2);
+    given(&mac, earlier.as_str().unwrap(), &["seen"]);
+    let latest = send("suspicious", 3);
+    assert_ne!(latest, earlier);
+    for n in 4..=24 {
+        send("harmless", n);
+    }
+    let m = &mac.matches()["matches"][0];
+    let listed = m["verdicts"]["listed"].as_array().unwrap();
+    assert_eq!(
+        (&m["verdicts"]["total"], &m["verdicts"]["suspicious"]),
+        (&json!(24), &json!(2))
+    );
+    assert_eq!(listed.len(), 21);
+    assert!(listed.iter().all(|v| v["verdict"]["kind"] == "harmless"));
+    let own: Vec<&Value> = (m["findings"].as_array().unwrap().iter())
+        .filter(|f| f["rule"] == "verdict.suspicious")
+        .map(|f| &f["id"])
+        .collect();
+    assert_eq!(own, [&latest]);
+}
+
 // ---- A verdict the responder names, and one that comes after its line left the log. ----
 
 /// A verdict with the responder's own name for it.
@@ -5067,6 +5100,29 @@ fn after_one_answer_expected_the_responder_s_finding_stays_expected_until_the_ma
         (&shown["state"], &shown["urgent"]),
         (&json!("open"), &json!(true))
     );
+    // It opened the finding again and did not raise it: one verdict did, the one the list shows.
+    assert_eq!(r["raised"], false);
+    let raised = |listed: &Value| -> Vec<Value> {
+        (listed.as_array().unwrap().iter())
+            .filter(|v| v["raised"] == true)
+            .map(|v| v["verdict"]["case_text"].clone())
+            .collect()
+    };
+    assert_eq!(
+        raised(&mac.finding(&verdict)["verdicts"]["listed"]),
+        ["case-2"]
+    );
+    assert_eq!(raised(&shown["verdicts"]["listed"]), ["case-2"]);
+    // Seen, the next one raises a finding of its own.
+    given(&mac, &verdict, &["seen"]);
+    let r = send("case-next");
+    let next = r["finding"]["id"].as_str().unwrap();
+    assert_ne!(next, verdict);
+    assert_eq!(r["raised"], true);
+    assert_eq!(
+        raised(&mac.finding(next)["verdicts"]["listed"]),
+        ["case-next"]
+    );
 }
 
 /// What needs a look, by id, with the two counts.
@@ -7101,6 +7157,64 @@ fn a_finding_is_not_judged_harmless_while_a_suspicious_verdict_is_later_or_its_f
     // An earlier occurrence of it opened again stands too.
     given(&mac, &first, &["reopen"]);
     assert!(!judged(&mac, &id));
+}
+
+#[test]
+fn the_first_answer_to_a_harmless_verdict_is_what_the_finding_and_the_retry_say() {
+    // The person saw two findings of the responder's about one sign-in, and opened none, the
+    // earlier or the later one again, or then marked the earlier expected. No verdict names the
+    // core's finding before the harmless one.
+    for (again, expected, counted) in [
+        (None, false, "yes"),
+        (Some(0), false, "suspicious_stands"),
+        (Some(0), true, "suspicious_stands"),
+        (Some(1), false, "suspicious_stands"),
+    ] {
+        let mac = Mac::new("judged-first-answer");
+        mac.append(&signed_in(1, true, "example", "192.0.2.10"));
+        mac.run();
+        let id = mac.latest(SSH_ACCEPTED).unwrap();
+        let store = mac.store_id();
+        let position = mac.matches()["matches"][0]["position"].clone();
+        let own = ["v-1", "v-2"].map(|n| {
+            let v = about_match(
+                &store,
+                position.as_str().unwrap(),
+                SSH_ACCEPTED,
+                "suspicious",
+            );
+            let own = mac.send(&with_id(v, n))["recorded"]["finding"]["id"].clone();
+            given(&mac, own.as_str().unwrap(), &["seen"]);
+            own
+        });
+        assert_ne!(own[0], own[1]);
+        if let Some(n) = again {
+            let own = own[n].as_str().unwrap();
+            given(&mac, own, &["reopen"]);
+            if expected {
+                given(&mac, own, &["expected", "--reason", "invented"]);
+            }
+        }
+        // With no verdict naming it, the core's finding names the one that is open or expected, a
+        // later one seen or not, and none when both are seen.
+        let stands = again.map_or(&Value::Null, |n| &own[n]);
+        let list = mac.findings()["findings"].as_array().unwrap().clone();
+        let listed = (list.into_iter())
+            .find(|f| f["finding"]["id"] == id.as_str())
+            .unwrap();
+        for f in [listed, mac.shown(&id).unwrap(), mac.finding(&id)] {
+            assert_eq!(&f["verdicts"]["verdict_finding"]["id"], stands, "{again:?}");
+        }
+        let mut v = with_id(about_finding(&store, &id, "harmless", "case-1"), "v-3");
+        v["shown_tag"] = tag(&mac, &id);
+        let first = mac.send(&v);
+        assert_eq!(first["already_recorded"], false);
+        assert_eq!(first["counted"], counted, "{again:?}");
+        assert_eq!(judged(&mac, &id), counted == "yes", "{again:?}");
+        let retry = mac.send(&v);
+        assert_eq!(retry["already_recorded"], true);
+        assert_eq!(retry["counted"], first["counted"], "{again:?}");
+    }
 }
 
 #[test]

@@ -333,8 +333,8 @@ fn answered(
         // The responder's verdicts about the match, read by the match; the finding its
         // latest suspicious one went to is named after the core's.
         let said = verdict::listed(tx, "position = ?1 AND rule = ?2", &[&position, &row.rule])?;
-        if let Some(f) = said.2.iter().rev().find_map(|v| v.finding.as_ref())
-            && let Some(r) = refs.get(f)
+        if let Some(f) = verdict::finding_of_match(tx, &position, &row.rule)?
+            && let Some(r) = refs.get(&f)
         {
             findings.push(r.clone());
         }
