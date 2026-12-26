@@ -1644,7 +1644,9 @@ fn a_verdict_about_a_completion_is_taken_as_for_any_match_and_never_writes_into_
     assert!(!recorded.already_recorded);
     assert_eq!(rows_of(&conn, "finding"), 2, "the verdict's own finding");
     let answer = ask(rules, &store_db, &root, None);
-    assert_eq!(answer.matches[0].verdicts.as_ref().unwrap().suspicious, 1);
+    let verdicts = answer.matches[0].verdicts.as_ref().unwrap();
+    assert_eq!(verdicts.suspicious, 1);
+    assert_eq!(verdicts.listed, [recorded.recorded.unwrap()]);
     let (_, after) = finding_of(&conn, rules, "elastic:v").unwrap();
     assert_eq!(after, before, "the core's finding is as it was");
     let open: String = conn

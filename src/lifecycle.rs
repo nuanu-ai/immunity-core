@@ -91,6 +91,14 @@ fn compare(
     let keys: BTreeSet<_> = draft.keys().chain(live.keys()).cloned().collect();
     let (mut events, mut held) = (Vec::new(), Vec::new());
 
+    if keys.is_empty() {
+        return Ok((events, held));
+    }
+    let mut activate = tx.prepare("UPDATE assertion SET layer = 'live' WHERE id = ?1")?;
+    let mut retract = tx.prepare(
+        "UPDATE assertion SET layer = 'retracted', retracted_at = ?1, retracted_by = ?2
+         WHERE id = ?3",
+    )?;
     for key in keys {
         let old = live.get(&key).unwrap_or(&empty);
         let mut new = draft.get(&key).unwrap_or(&empty).clone();
@@ -109,16 +117,12 @@ fn compare(
         }
         for (object, id) in new {
             if !old.contains_key(object) {
-                tx.execute("UPDATE assertion SET layer = 'live' WHERE id = ?1", [id])?;
+                activate.execute([id])?;
             }
         }
         for (object, id) in old {
             if !new.contains_key(object) {
-                tx.execute(
-                    "UPDATE assertion SET layer = 'retracted', retracted_at = ?1, retracted_by = ?2
-                     WHERE id = ?3",
-                    params![r.at, r.run_id, id],
-                )?;
+                retract.execute(params![r.at, r.run_id, id])?;
             }
         }
         let kind = match (old.is_empty(), new.is_empty()) {
