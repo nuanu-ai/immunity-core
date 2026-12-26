@@ -687,13 +687,10 @@ mod tests {
         for (name, answer) in ["users", "admin", "root"].iter().zip(answers) {
             std::fs::write(dir.join(name), answer).unwrap();
         }
-        let path = dir.join("dscl");
         let body = format!(
-            "#!/bin/sh\n{also}\nd=\"$(dirname \"$0\")\"\ncase \"$*\" in\n*-readall*/Users*) exec /bin/cat \"$d/users\" ;;\n*/Groups/admin*) exec /bin/cat \"$d/admin\" ;;\n*/Users/root*) exec /bin/cat \"$d/root\" ;;\nesac\nexit 1\n"
+            "{also}\nd=\"$(dirname \"$0\")\"\ncase \"$*\" in\n*-readall*/Users*) exec /bin/cat \"$d/users\" ;;\n*/Groups/admin*) exec /bin/cat \"$d/admin\" ;;\n*/Users/root*) exec /bin/cat \"$d/root\" ;;\nesac\nexit 1"
         );
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
+        crate::common::script(&dir.join("dscl"), &body)
     }
 
     fn read_answers(answers: &[String; 3]) -> Found {
@@ -814,8 +811,9 @@ mod tests {
                 "<dict><key>dsAttrTypeStandard:RecordName</key><array><string>example-person</string></array><key>{prefix}IsHidden</key><array><string>1</string></array></dict>"
             );
             let [_, admin, root] = answers();
-            let Found::Read(seen) = read_answers(&[users(&[record]), admin, root]) else {
-                panic!("{prefix}: not read")
+            let found = read_answers(&[users(&[record]), admin, root]);
+            let Found::Read(seen) = found else {
+                panic!("{prefix}: {found:?}")
             };
             let person = seen.accounts.iter().find(|a| a.name == "example-person");
             assert!(person.unwrap().hidden, "{prefix}");

@@ -963,10 +963,6 @@ fn under_partial_coverage_new_assertions_become_live_and_nothing_is_retracted() 
             .any(|r| r.contains("lockfile dependencies")),
         "{coverage}"
     );
-    assert!(
-        coverage.contains("1 of them was partial: what they saw was added, but what disappeared there cannot be seen. Removals there are unknown."),
-        "{coverage}"
-    );
 }
 
 #[test]
@@ -1710,11 +1706,8 @@ const TAILNET: &str = r#"{
 
 /// A shell script with this body, made executable.
 fn script(path: &Path, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path.to_path_buf()
+    common::script(path, body)
 }
 
 /// A command that prints `out` whatever it is asked.

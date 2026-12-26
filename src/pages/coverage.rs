@@ -202,7 +202,7 @@ fn body(out: &mut String, r: &v1::Status, now: i64) -> Out {
     if c.partial > 0 {
         writeln!(
             out,
-            "<p class=\"alert\">{} of them {} partial: what they saw was added, but what disappeared there cannot be seen. Removals there are unknown.</p>",
+            "<p class=\"alert\">{} of them {} partial: what they did not read is kept as it was last seen.</p>",
             grouped(c.partial as i64),
             if c.partial == 1 { "was" } else { "were" }
         )?;

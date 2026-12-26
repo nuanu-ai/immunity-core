@@ -2,6 +2,7 @@
 
 use super::gather::{GatheredValue, HeldAgentCheckout, held_agent_checkout, session_dir};
 use super::{Applied, Args, Run, carry_failed, not_looked_into, not_looked_into_when_met};
+use crate::baseline::Verdict;
 use crate::store::{Cause, Gap, Lack, Reading, Statement};
 use crate::unit::Unit;
 use crate::{
@@ -192,6 +193,7 @@ pub(super) fn read_checkouts(
         reason: reason.as_deref(),
         gap: &gap,
         compared: "full",
+        places: false,
     };
     run.apply_found(&reading, checkouts::BASIS, &applied, &statements)?;
     // A folder that could not be listed is a unit not read, and one a listing shows is gone
@@ -398,6 +400,7 @@ pub(super) fn read_agent_folders(
         reason: reason.as_deref(),
         gap: &gap,
         compared: "full",
+        places: false,
     };
     run.apply_found(&reading, agent_folders::BASIS, &applied, &statements)?;
     Ok(found
@@ -516,14 +519,25 @@ pub(super) fn read_lockfiles(
             continue;
         }
         let o = found.read(&id);
-        run.apply(
-            &reading,
-            lockfiles::BASIS,
-            o.completeness,
-            o.reason.as_deref(),
-            &o.gap,
-            &o.statements,
-        )?;
+        // What a partial reading read in full is compared whole: a lockfile with no reader or
+        // of another ecosystem beside it holds nothing back (`lockfiles::may_go`).
+        let applied = Applied {
+            completeness: o.completeness,
+            reason: o.reason.as_deref(),
+            gap: &o.gap,
+            compared: if o.completeness == "none" {
+                "none"
+            } else {
+                "full"
+            },
+            places: true,
+        };
+        let statements: Vec<(&str, &Statement)> =
+            (o.statements.iter().map(|s| (lockfiles::BASIS, s))).collect();
+        let may_go = lockfiles::may_go(&id, &o.gap);
+        run.apply_judged(&reading, &applied, &statements, &may_go, &mut |_| {
+            Ok(Verdict::Change)
+        })?;
         if let (Some(files), "full") = (&files, o.completeness) {
             unchanged::record(run.tx, &reading, files)?;
         }

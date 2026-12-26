@@ -681,7 +681,6 @@ impl Unread {
     }
 
     /// The row a reading writes for `n`, as it is read back.
-    #[cfg(test)]
     pub fn of(n: &NotRead) -> Unread {
         Unread {
             path: n.unit.as_ref().map(|u| u.path.clone()),
@@ -747,6 +746,16 @@ impl Gap {
             cause,
             ..Gap::default()
         }
+    }
+
+    /// The rows the store keeps of what the reading did not read (`put_coverage`): `not_read`, and
+    /// where none of them has the reading's cause, a row with no unit that has it.
+    pub fn rows(&self) -> impl Iterator<Item = NotRead> + '_ {
+        let worst = Cause::worst(self.not_read.iter().map(|n| n.cause));
+        debug_assert!(worst.is_none_or(|w| Some(w) >= self.cause), "{self:?}");
+        let own = self.cause.filter(|own| worst != Some(*own));
+        let own = own.map(|own| NotRead::short(None, own));
+        self.not_read.iter().cloned().chain(own)
     }
 }
 

@@ -348,6 +348,7 @@ fn read_trust(
         reason: None,
         gap: &Gap::default(),
         compared: "full",
+        places: false,
     };
     let (events, _) = run.apply_judged(
         &reading,
@@ -447,6 +448,7 @@ impl Run<'_> {
             reason,
             gap,
             compared: completeness,
+            places: false,
         };
         self.apply_judged(r, &reading, statements, &|_| true, &mut |_| {
             Ok(Verdict::Change)
@@ -507,7 +509,7 @@ impl Run<'_> {
         }
         store::put_coverage(self.tx, r, a.completeness, a.reason, a.gap)?;
         let of = || [r.reader, r.scope, r.kind].map(str::to_string);
-        let (events, held) = lifecycle::promote(self.tx, r, a.compared, may_go)?;
+        let (events, held) = lifecycle::promote(self.tx, r, a.compared, a.places, may_go)?;
         if events.is_empty() {
             return Ok((Vec::new(), held));
         }
@@ -764,6 +766,9 @@ pub(super) struct Applied<'a> {
     pub(super) reason: Option<&'a str>,
     pub(super) gap: &'a Gap,
     pub(super) compared: &'a str,
+    /// Whether its statements' references are places on the Mac, true only for the latest reading
+    /// that saw the fact there, and not places in a kept copy (`lifecycle::promote`).
+    pub(super) places: bool,
 }
 
 /// Watched-place change tags counted by the watcher (`"new"`, `"changed"`, `"gone"`).

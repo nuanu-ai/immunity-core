@@ -82,8 +82,7 @@ fn a_home_without_a_stand_in_launchctl_is_a_misuse() {
 }
 
 fn write_stand_in(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::script(path, body);
 }
 
 /// A stand-in launchctl and a temporary home folder: the stand-in keeps whether the job is
