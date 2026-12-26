@@ -111,6 +111,7 @@ pub fn parse(text: &str) -> Seen {
         partial: (!reasons.is_empty()).then(|| reasons.join("; ")),
         // Each reason is an entry that does not give the names of its hosts.
         gap: Gap::when((!reasons.is_empty()).then_some(Cause::NotGiven)),
+        unknown: None,
         third_party,
         guarded: Vec::new(),
     }

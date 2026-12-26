@@ -25,8 +25,10 @@
 //! What is not resolved is said, never guessed. A `Match` block is not evaluated: when one
 //! could give an alias its `HostName` or `User` first, that value is not recorded and the
 //! reading is partial with the place of the `Match`. An `Include` argument with `%` tokens,
-//! `${}` variables or `~user` is not expanded, and the reading is partial naming it. So is
-//! one that ssh refuses: an unclosed quote, or includes more than 16 deep.
+//! `${}` variables or `~user` is not expanded, and the reading is partial naming it. A
+//! `HostName` after an `Include` that was not read, and that ssh would read for the alias, is
+//! not recorded either. Partial too is a configuration ssh refuses: an unclosed quote, or
+//! includes more than 16 deep.
 
 use crate::store::{Cause, Gap, Lack};
 use crate::traces::{Extract, Found, Seen, code_hosting, note};
@@ -96,6 +98,8 @@ enum Line {
     /// An included file starts and ends: ssh restores the block state after it.
     Enter,
     Leave,
+    /// An `Include`, or a part of one, that was not read here.
+    NotRead,
 }
 
 struct Parser<'a> {
@@ -155,6 +159,7 @@ impl Parser<'_> {
                     "{at} Include {arg} was not read: % tokens and ${{}} variables are not expanded"
                 ),
             ));
+            self.lines.push(Line::NotRead);
             return;
         }
         let pattern = if let Some(rest) = arg.strip_prefix("~/") {
@@ -165,6 +170,7 @@ impl Parser<'_> {
                 Cause::NoReader,
                 format!("{at} Include {arg} was not read: only ~/ is expanded"),
             ));
+            self.lines.push(Line::NotRead);
             return;
         } else if arg.starts_with('/') {
             arg.to_string()
@@ -175,6 +181,7 @@ impl Parser<'_> {
         for dir in failed {
             let label = self.label(&dir);
             self.unread.push(label);
+            self.lines.push(Line::NotRead);
         }
         for path in paths {
             // A file the pattern matched may be a link into a guarded folder. It is opened by
@@ -212,7 +219,10 @@ impl Parser<'_> {
                 }
                 // ssh skips an include that is not there, a link to nothing among them.
                 Err(Refused::Look(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => self.unread.push(label),
+                Err(_) => {
+                    self.unread.push(label);
+                    self.lines.push(Line::NotRead);
+                }
             }
         }
     }
@@ -266,6 +276,7 @@ impl Parser<'_> {
 
     /// An `Include` that leads into a guarded folder: not read, and said.
     fn guard(&mut self, at: &str, arg: &str, folder: PathBuf) {
+        self.lines.push(Line::NotRead);
         let said = format!(
             "{at} Include {arg} was not read: {}",
             crate::guarded::leads_into(&folder, self.home)
@@ -341,7 +352,7 @@ impl Parser<'_> {
                 continue;
             }
             note(&mut hosts, alias, alias, add(host_line));
-            if let Some((value, at, raw)) = host_name {
+            if let Some((value, at, raw)) = host_name.filter(|_| !r.not_read_first) {
                 note(
                     &mut hosts,
                     alias,
@@ -356,6 +367,14 @@ impl Parser<'_> {
             reasons.push((Cause::Failed, unread));
         }
         reasons.append(&mut self.problems);
+        // A `Match` leaves unknown what it says of the aliases it may apply to and nothing else:
+        // "Restricts the following declarations (up to the next Host or Match keyword) to be used
+        // only when the conditions following the Match keyword are satisfied" (ssh_config(5)).
+        // Any other gap may hide a `Host` line of any alias.
+        let unknown = reasons.is_empty().then(|| {
+            let aliases = not_applied.iter().flat_map(|(_, aliases)| aliases);
+            aliases.map(|alias| alias.to_string()).collect()
+        });
         for (at, aliases) in not_applied {
             // Evaluating a Match would run its commands: this build has no reader for it.
             self.lacks.push(Lack::new(MATCH, None));
@@ -381,6 +400,7 @@ impl Parser<'_> {
             hosts,
             partial: (!reasons.is_empty()).then(|| reasons.join("; ")),
             gap,
+            unknown,
             third_party,
             guarded: std::mem::take(&mut self.guarded),
         }
@@ -440,6 +460,10 @@ struct Resolved<'a> {
     /// and patterns.
     applied: Option<(State<'a>, &'a str, &'a [String])>,
     host_name: Value<'a>,
+    /// An `Include` that was not read stands before any `HostName` of the alias, where ssh would
+    /// read it: "for each parameter, the first obtained value will be used" (ssh_config(5)), so
+    /// it may set another one.
+    not_read_first: bool,
     user: Value<'a>,
 }
 
@@ -451,6 +475,7 @@ fn resolve<'a>(lines: &'a [Line], alias: &str) -> Resolved<'a> {
     let mut r = Resolved {
         applied: None,
         host_name: Value::Unset,
+        not_read_first: false,
         user: Value::Unset,
     };
     let (mut active, mut never) = (State::Yes, State::No);
@@ -482,6 +507,9 @@ fn resolve<'a>(lines: &'a [Line], alias: &str) -> Resolved<'a> {
             }
             Line::HostName { at, value } => r.host_name.offer(value, at, active),
             Line::User { value } => r.user.offer(value, "", active),
+            Line::NotRead => {
+                r.not_read_first |= active != State::No && matches!(r.host_name, Value::Unset);
+            }
             Line::Enter => {
                 stack.push((active, never));
                 never = match (never, active) {
@@ -856,6 +884,113 @@ mod tests {
                 "{input:?} against {pattern:?}"
             );
         }
+    }
+
+    /// What the reader finds in this configuration, in a home folder prepared by `prepare`.
+    fn seen(config: &str, prepare: impl Fn(&Path)) -> Seen {
+        let home = crate::common::Scratch::new("ssh-seen");
+        std::fs::create_dir(home.join(".ssh")).unwrap();
+        std::fs::write(home.join(".ssh/config"), config).unwrap();
+        prepare(&home);
+        match read(&home) {
+            Found::Read(seen) => seen,
+            _ => panic!("not read"),
+        }
+    }
+
+    #[test]
+    fn only_an_alias_a_match_may_apply_to_is_held_and_every_alias_beside_another_gap() {
+        // A wrong yes here is a server taken for gone that the configuration still names.
+        let goes = |config: &str, alias: &str| {
+            let seen = seen(config, |home| {
+                std::fs::write(home.join(".ssh/more"), "Host inner\n").unwrap();
+            });
+            assert!(seen.partial.is_some(), "{config}");
+            seen.may_go(&format!("machine:{alias}"))
+        };
+        let host = "Host web\nHostName 192.0.2.1\nUser admin\nMatch exec true\nHostName 192.0.2.2\n\
+                    Host late\nHostName 192.0.2.3\nHost other\nHostName 192.0.2.4\n";
+        let user = "Host web\nUser admin\nMatch exec true\nUser git\nHost late\nUser admin\n";
+        let included = "Match exec true\nInclude more\nHost web\n";
+        for (config, alias, expected) in [
+            (host, "web", true),
+            (host, "removed", true),
+            (host, "late", false),
+            (host, "other", false),
+            (user, "web", true),
+            (user, "late", false),
+            (included, "web", true),
+            (included, "inner", false),
+        ] {
+            assert_eq!(goes(config, alias), expected, "{alias} in {config}");
+        }
+        for gap in [
+            "Include ~nobody/extra\n",
+            "Include ${EXTRA}/config\n",
+            "Host \"open\n",
+        ] {
+            for config in [gap.to_string(), format!("{host}{gap}")] {
+                for alias in ["web", "late", "removed"] {
+                    assert!(!goes(&config, alias), "{alias} in {config}");
+                }
+            }
+        }
+        // What is no machine is not this reader's to let go of.
+        assert!(!seen(host, |_| ()).may_go("component:machine:web/deb/bash"));
+        assert!(seen("Host web\n", |_| ()).may_go("machine:removed"));
+    }
+
+    #[test]
+    fn a_host_name_after_an_include_that_was_not_read_is_not_said_to_be_the_one_ssh_uses() {
+        // ssh takes the first value it obtains: the file that was not read may give another
+        // one, and a wrong HostName joins the alias to a machine it is not.
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let mode = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
+        let names = |config: &str| {
+            let seen = seen(config, |home| {
+                let ssh = home.join(".ssh");
+                std::fs::write(ssh.join("closed"), "Host web\nHostName 192.0.2.9\n").unwrap();
+                mode(&ssh.join("closed"), 0o000).unwrap();
+                std::fs::create_dir(ssh.join("shut")).unwrap();
+                mode(&ssh.join("shut"), 0o000).unwrap();
+                std::fs::create_dir(home.join("Documents")).unwrap();
+                std::fs::write(home.join("Documents/more"), "Host web\n").unwrap();
+                symlink(home.join("Documents/more"), ssh.join("linked")).unwrap();
+            });
+            let hosts = seen.hosts.iter();
+            let names = hosts.flat_map(|h| h.known_as.iter().map(|(name, _)| name.clone()));
+            (names.collect::<Vec<_>>(), seen.third_party)
+        };
+        let web = "Host web\nHostName 192.0.2.1\n";
+        let alone = (vec!["web".to_string()], 0);
+        let known = (vec!["web".to_string(), "192.0.2.1".to_string()], 0);
+        for not_read in [
+            "${EXTRA}/config",
+            "%d/extra",
+            "~nobody/extra",
+            "closed",
+            "shut/*",
+            "linked",
+            "~/Documents/*",
+        ] {
+            let include = format!("Include {not_read}\n");
+            for before in [
+                include.clone(),
+                format!("Host w*\n{include}"),
+                format!("Match exec true\n{include}"),
+            ] {
+                assert_eq!(names(&format!("{before}{web}")), alone, "{before}");
+            }
+            // After the HostName, or where ssh does not read it for this alias, it changes nothing.
+            assert_eq!(names(&format!("{web}{include}")), known, "{include}");
+            let elsewhere = format!("Host db-*\n{include}{web}");
+            assert_eq!(names(&elsewhere), known, "{include}");
+        }
+        // ssh passes over a file that is not there.
+        assert_eq!(names(&format!("Include absent\n{web}")), known);
+        // Code hosting stays left out by the HostName that was read.
+        let hosting = "Include closed\nHost gh\nHostName github.com\n";
+        assert_eq!(names(hosting), (Vec::new(), 1));
     }
 
     #[test]

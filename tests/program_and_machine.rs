@@ -1422,6 +1422,40 @@ fn a_machine_no_longer_named_is_gone_not_unknown() {
     }
 }
 
+/// A `Match` this program cannot evaluate leaves unknown only the aliases it may apply to: one
+/// removed from the configuration is no longer held, and one whose `HostName` changed has the new
+/// one alone, as on a store that never saw the earlier configuration. What the `Match` may decide
+/// stays as it was known. The removed one is unknown and not gone, since the reading is partial.
+#[test]
+fn beside_a_match_not_evaluated_a_removed_alias_is_let_go_and_a_changed_one_has_its_new_name() {
+    let e = Estate::new("machine-match");
+    e.put(
+        "home/.ssh/config",
+        "Host web\n  HostName 192.0.2.1\nHost old\n  HostName 192.0.2.2\n\
+         Host late\n  HostName 192.0.2.3\n",
+    );
+    e.run();
+    e.put(
+        "home/.ssh/config",
+        "Host web\n  HostName 192.0.2.9\nMatch exec true\n  HostName 192.0.2.60\n\
+         Host late\n  HostName 192.0.2.3\n",
+    );
+    e.run();
+    let names = |what: &str| {
+        let k = e.machine(Some(what));
+        let facts = k.facts.iter().filter(|f| f.predicate == "known_as");
+        let names: Vec<String> = facts.map(|f| f.object_text.clone()).collect();
+        (k.presence(), names)
+    };
+    let held = |names: &[&str]| {
+        let names = names.iter().map(|n| n.to_string()).collect();
+        (v1::Presence::Held, names)
+    };
+    assert_eq!(names("web"), held(&["192.0.2.9", "web"]));
+    assert_eq!(names("old"), (v1::Presence::Unknown, Vec::new()));
+    assert_eq!(names("late"), held(&["192.0.2.3", "late"]));
+}
+
 /// Another machine answers with what was read on it and what was not: its packages with their
 /// versions, and the reading of packages partial for the package manager this build has no
 /// reader for, named. Nothing of this Mac is in it.
