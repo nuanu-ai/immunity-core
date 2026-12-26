@@ -145,6 +145,9 @@ pub fn listed(
         args,
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    if total == 0 {
+        return Ok((total, suspicious, Vec::new()));
+    }
     let list = conn
         .prepare(&format!(
             "SELECT {COLUMNS} FROM verdict WHERE {cond}

@@ -503,25 +503,27 @@ impl Run<'_> {
         note_for: &dyn Fn(&Event) -> Option<&'static str>,
     ) -> rusqlite::Result<Judged> {
         if a.compared != "none" {
-            for (basis, s) in statements {
-                store::put_draft(self.tx, r, basis, s)?;
-            }
+            store::put_drafts(self.tx, r, statements)?;
         }
         store::put_coverage(self.tx, r, a.completeness, a.reason, a.gap)?;
         let of = || [r.reader, r.scope, r.kind].map(str::to_string);
         let (events, held) = lifecycle::promote(self.tx, r, a.compared, may_go)?;
-        let mut out = Vec::new();
+        if events.is_empty() {
+            return Ok((Vec::new(), held));
+        }
+        let mut journal = store::Journal::new(self.tx)?;
+        let mut out = Vec::with_capacity(events.len());
         for e in events {
             let verdict = judge(&e)?;
             match (e.kind, e.predicate.as_str()) {
                 ("removed", "watched_as") => self.settle.departures.push((of(), e.clone())),
                 ("added", "watched_as") if self.placed_at_start(r, &e.subject)? => {
                     let note = Some(watched::HOOK_ALREADY_WATCHED);
-                    store::journal_event(self.tx, r, &e, note)?;
+                    journal.record(r, &e, note)?;
                 }
                 _ => {
                     let note = verdict.text().or_else(|| note_for(&e));
-                    store::journal_event(self.tx, r, &e, note)?;
+                    journal.record(r, &e, note)?;
                 }
             }
             if (e.kind, e.predicate.as_str()) == ("removed", "located_on") {

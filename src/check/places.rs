@@ -220,26 +220,28 @@ fn read_watched(
             checkouts: vec![c.rel.clone()],
         });
     }
-    // A checkout the store holds that is still there in another form, as a link where its
-    // folder was: it is not gone, and its hooks are not looked at through the link.
-    let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);
-    for rel in checkouts::moved(run.tx, &machine, &start)? {
-        progress::mark(progress::Place::Checkout);
-        let scope = format!("checkout:{machine}/{rel}");
-        if !wanted(&scope, watched::HOOK_KIND) {
-            continue;
+    if only.is_none_or(|places| places.iter().any(|(_, kind)| kind == watched::HOOK_KIND)) {
+        // A checkout the store holds that is still there in another form, as a link where its
+        // folder was: it is not gone, and its hooks are not looked at through the link.
+        let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);
+        for rel in checkouts::moved(run.tx, &machine, &start)? {
+            progress::mark(progress::Place::Checkout);
+            let scope = format!("checkout:{machine}/{rel}");
+            if !wanted(&scope, watched::HOOK_KIND) {
+                continue;
+            }
+            let (look, elsewhere) = elsewhere(Cause::Failed, format!("{rel} {}", checkouts::MOVED));
+            placed.push(Placed {
+                scope,
+                watched_as: watched::HOOK,
+                kind: watched::HOOK_KIND.to_string(),
+                look,
+                elsewhere,
+                git_file: false,
+                coverage: None,
+                checkouts: vec![rel],
+            });
         }
-        let (look, elsewhere) = elsewhere(Cause::Failed, format!("{rel} {}", checkouts::MOVED));
-        placed.push(Placed {
-            scope,
-            watched_as: watched::HOOK,
-            kind: watched::HOOK_KIND.to_string(),
-            look,
-            elsewhere,
-            git_file: false,
-            coverage: None,
-            checkouts: vec![rel],
-        });
     }
     if let Some(git) = git {
         *parsed = git.kept();
@@ -709,8 +711,6 @@ fn read_watched(
                     source_ref: source_ref.clone(),
                 });
             }
-            let read_before =
-                store::read_before(tx, watched::READER, &id, watched::CONTENT, &run_id)?;
             let (completeness, reason, gap) =
                 watched::content_coverage(&e.content, e.link.is_some());
             let reading = Reading {
@@ -729,6 +729,8 @@ fn read_watched(
                 gap: &gap,
                 compared: completeness,
             };
+            let read_before =
+                || store::read_before(tx, watched::READER, &id, watched::CONTENT, &run_id);
             let own_daemon = own_collector.contains(&id);
             let (events, _) = run.apply_noted(
                 &reading,
@@ -741,7 +743,7 @@ fn read_watched(
                 &mut |ev| {
                     Ok(match (ev.kind, entry) {
                         ("added", Some(v)) => v,
-                        ("added", None) if !read_before => Verdict::FirstRead,
+                        ("added", None) if !read_before()? => Verdict::FirstRead,
                         _ => Verdict::Change,
                     })
                 },

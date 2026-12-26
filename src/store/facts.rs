@@ -5,38 +5,43 @@ use crate::resolver;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::BTreeSet;
 
+const INSERT_ENTITY: &str = "INSERT OR IGNORE INTO entity (id, type) VALUES (?1, ?2)";
+
 /// The entity type is the part of the id before the first colon.
-pub fn put_entity(tx: &Transaction, id: &str) -> rusqlite::Result<()> {
+fn entity(insert: &mut rusqlite::Statement, id: &str) -> rusqlite::Result<()> {
     let entity_type = id.split(':').next().unwrap_or(id);
-    tx.execute(
-        "INSERT OR IGNORE INTO entity (id, type) VALUES (?1, ?2)",
-        params![id, entity_type],
-    )?;
+    insert.execute(params![id, entity_type])?;
     Ok(())
 }
 
-/// Writes one draft assertion, and the entities it names: the subject, and the object
-/// when the vocabulary says the predicate points at an entity.
-pub fn put_draft(
+pub fn put_entity(tx: &Transaction, id: &str) -> rusqlite::Result<()> {
+    entity(&mut tx.prepare(INSERT_ENTITY)?, id)
+}
+
+/// Write the reading's drafts in order. Even a large lockfile needs only three
+/// statements, prepared once for this reading.
+pub fn put_drafts(
     tx: &Transaction,
     r: &Reading,
-    basis: &str,
-    s: &Statement,
+    rows: &[(&str, &Statement)],
 ) -> rusqlite::Result<()> {
-    put_entity(tx, &s.subject)?;
-    let points_at_entity: bool = tx.query_row(
-        "SELECT object_kind = 'entity' FROM predicate WHERE name = ?1",
-        [s.predicate],
-        |row| row.get(0),
-    )?;
-    if points_at_entity {
-        put_entity(tx, &s.object)?;
+    if rows.is_empty() {
+        return Ok(());
     }
-    tx.execute(
+    let mut entities = tx.prepare(INSERT_ENTITY)?;
+    let mut kind = tx.prepare("SELECT object_kind = 'entity' FROM predicate WHERE name = ?1")?;
+    let mut insert = tx.prepare(
         "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
                                 source_ref, basis, observed_at, run_id)
          VALUES ('draft', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![
+    )?;
+    for &(basis, s) in rows {
+        entity(&mut entities, &s.subject)?;
+        let points_at_entity: bool = kind.query_row([s.predicate], |row| row.get(0))?;
+        if points_at_entity {
+            entity(&mut entities, &s.object)?;
+        }
+        insert.execute(params![
             s.subject,
             s.predicate,
             s.object,
@@ -47,11 +52,10 @@ pub fn put_draft(
             basis,
             r.observed_at,
             r.run_id
-        ],
-    )?;
-    // A row written is progress. Its statements are too short for the handler of `connect` to
-    // count, so a reading of many thousands of rows would otherwise mark nothing while it writes.
-    crate::progress::mark(crate::progress::Place::Row);
+        ])?;
+        // These statements can be too short for the connection's progress handler.
+        crate::progress::mark(crate::progress::Place::Row);
+    }
     Ok(())
 }
 
@@ -601,19 +605,21 @@ pub fn journal_owner(
     Ok(())
 }
 
-/// One difference a reading found, with `text` when it is not a change: `FIRST_READING` or
-/// `READ_FIRST`.
-pub fn journal_event(
-    tx: &Transaction,
-    r: &Reading,
-    e: &Event,
-    text: Option<&str>,
-) -> rusqlite::Result<()> {
-    tx.execute(
-        "INSERT INTO journal (at, run_id, entry, reader, scope, kind, subject, predicate,
+/// The journal insert shared by the differences of a reading.
+pub struct Journal<'a>(rusqlite::Statement<'a>);
+
+impl<'a> Journal<'a> {
+    pub fn new(tx: &'a Transaction) -> rusqlite::Result<Self> {
+        Ok(Self(tx.prepare(
+            "INSERT INTO journal (at, run_id, entry, reader, scope, kind, subject, predicate,
                               old_value, new_value, text)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![
+        )?))
+    }
+
+    /// Record a difference with its note, including FIRST_READING or READ_FIRST.
+    pub fn record(&mut self, r: &Reading, e: &Event, text: Option<&str>) -> rusqlite::Result<()> {
+        self.0.execute(params![
             r.at,
             r.run_id,
             e.kind,
@@ -625,9 +631,18 @@ pub fn journal_event(
             e.old,
             e.new,
             text
-        ],
-    )?;
-    Ok(())
+        ])?;
+        Ok(())
+    }
+}
+
+pub fn journal_event(
+    tx: &Transaction,
+    r: &Reading,
+    e: &Event,
+    text: Option<&str>,
+) -> rusqlite::Result<()> {
+    Journal::new(tx)?.record(r, e, text)
 }
 
 /// One entry about the threat list: `threat_added` with the threat's name, `threat_gone`

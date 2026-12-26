@@ -268,7 +268,7 @@ fn a_row_of_a_reading_marks_progress_as_it_is_written() {
         source_ref: String::new(),
     };
     let before = marks.count();
-    store::put_draft(&tx, &reading, "observed", &row).unwrap();
+    store::put_drafts(&tx, &reading, &[("observed", &row)]).unwrap();
     crate::progress::clear(&marks);
     assert_eq!(marks.count(), before + 1);
     assert_eq!(marks.place(), crate::progress::Place::Row);

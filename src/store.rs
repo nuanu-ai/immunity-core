@@ -1615,14 +1615,17 @@ fn shape(conn: &Connection) -> rusqlite::Result<Shape> {
 /// holds no `--`, no run of blank space and no blank space beside those characters inside a
 /// quoted string, which a test pins, so this changes no string.
 fn normal(sql: &str) -> String {
-    sql.lines()
-        .map(|line| line.split_once("--").map_or(line, |(code, _)| code))
-        .flat_map(str::split_whitespace)
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace(" ,", ",")
-        .replace(" )", ")")
-        .replace("( ", "(")
+    let mut out = String::with_capacity(sql.len());
+    for line in sql.lines() {
+        let code = line.split_once("--").map_or(line, |(code, _)| code);
+        for word in code.split_whitespace() {
+            if !out.is_empty() && !out.ends_with('(') && !word.starts_with([',', ')']) {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+    }
+    out
 }
 
 /// The first way a store's schema is not the one this format makes, with its cause and in words;

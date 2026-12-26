@@ -128,6 +128,12 @@ pub(super) fn put_files(
     }
     let mut ids = BTreeMap::new();
     for (name, at) in now {
+        // The writer checked the stored positions in this transaction. An unchanged
+        // file still has its id unless the name was let go above.
+        if !gone.contains(name) && stored.get(name) == Some(at) {
+            ids.insert(name.clone(), at.id);
+            continue;
+        }
         let updated = tx.execute(
             "UPDATE event_file SET head_len = ?2, head = ?3, offset = ?4, ended = ?5, gone = ?6
              WHERE name = ?1",
