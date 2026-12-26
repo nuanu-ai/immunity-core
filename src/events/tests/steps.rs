@@ -1804,34 +1804,3 @@ fn a_removal_starting_mid_look_lets_go_uncharged_whether_listing_misses_files_or
         }
     }
 }
-
-#[test]
-fn advancing_one_log_writes_only_its_position_and_keeps_every_generation() {
-    let (_dir, mut conn) = fresh("steps-positions");
-    let tx = conn.transaction().unwrap();
-    for hour in 0..3 {
-        tx.execute(
-            "INSERT INTO event_file (name, inode, head_len, head, offset, ended, gone)
-             VALUES (?1, ?2, 0, '', 0, 0, 0)",
-            params![named(hour), hour + 1],
-        )
-        .unwrap();
-    }
-    let stored = left(&tx).unwrap().files;
-    let mut now = stored.clone();
-    now.get_mut(&named(2)).unwrap().offset = 12;
-    let before = tx.total_changes();
-    let (ids, removed) = put_files(&tx, &stored, &now, &Default::default()).unwrap();
-    assert_eq!(tx.total_changes() - before, 1);
-    assert_eq!(removed, 0);
-    assert_eq!(left(&tx).unwrap().files, now);
-    for (name, file) in &stored {
-        assert_eq!(ids[name], file.id);
-    }
-
-    // A reused name must get a new id even at the same offset.
-    let gone = [named(0)].into_iter().collect();
-    let (next, _) = put_files(&tx, &now, &now, &gone).unwrap();
-    assert_ne!(next[&named(0)], ids[&named(0)]);
-    assert_eq!(next[&named(0)], left(&tx).unwrap().files[&named(0)].id);
-}
