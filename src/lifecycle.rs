@@ -20,7 +20,6 @@
 
 use crate::store::{Cause, Event, Gap, Reading};
 use rusqlite::{Transaction, params};
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Objects per (subject, predicate), each with the id of one row that holds it.
@@ -57,8 +56,8 @@ fn joined(objects: &BTreeMap<String, i64>) -> Option<String> {
 pub type Held = (String, String, String);
 
 /// Compares this run's draft with live and returns the differences as events, and what was
-/// held back: all a partial reading did not see, and what `may_go` says a full one does not
-/// cover.
+/// held back: all a partial reading did not see, and what `may_go`, given a fact's subject and
+/// object, says a full one does not cover.
 /// A different set of objects for the same subject and predicate is one
 /// `changed` event, so a new version of a component is not a remove plus an add.
 /// With `places`, a live fact the draft repeats takes the draft's `source_ref` first.
@@ -68,7 +67,7 @@ pub fn promote(
     r: &Reading,
     completeness: &str,
     places: bool,
-    may_go: &dyn Fn(&str) -> bool,
+    may_go: &dyn Fn(&str, &str) -> bool,
 ) -> rusqlite::Result<(Vec<Event>, Vec<Held>)> {
     let mut events = (Vec::new(), Vec::new());
     if completeness != "none" {
@@ -106,7 +105,7 @@ fn compare(
     tx: &Transaction,
     r: &Reading,
     full: bool,
-    may_go: &dyn Fn(&str) -> bool,
+    may_go: &dyn Fn(&str, &str) -> bool,
 ) -> rusqlite::Result<(Vec<Event>, Vec<Held>)> {
     let draft = load(tx, r, "draft")?;
     let live = load(tx, r, "live")?;
@@ -125,13 +124,11 @@ fn compare(
     for key in keys {
         let old = live.get(&key).unwrap_or(&empty);
         let mut new = draft.get(&key).unwrap_or(&empty).clone();
-        if !(full && may_go(&key.0)) {
-            // What a partial reading did not see, or a full one does not cover, stays as it was.
-            for (object, id) in old {
-                if let Entry::Vacant(v) = new.entry(object.clone()) {
-                    v.insert(*id);
-                    held.push((key.0.clone(), key.1.clone(), object.clone()));
-                }
+        // What a partial reading did not see, or a full one does not cover, stays as it was.
+        for (object, id) in old {
+            if !(new.contains_key(object) || full && may_go(&key.0, object)) {
+                new.insert(object.clone(), *id);
+                held.push((key.0.clone(), key.1.clone(), object.clone()));
             }
         }
         let new = &new;
@@ -319,7 +316,10 @@ mod tests {
                     source_ref: at.to_string(),
                 };
                 crate::store::put_drafts(&tx, &r, &[("declared", &fact)]).unwrap();
-                promote(&tx, &r, "full", places, &|_| true).unwrap().0.len()
+                promote(&tx, &r, "full", places, &|_, _| true)
+                    .unwrap()
+                    .0
+                    .len()
             };
             assert_eq!(read("r1", "shop/a.lock:9"), 1);
             assert_eq!(read("r2", "shop/app/a.lock:9"), 0);

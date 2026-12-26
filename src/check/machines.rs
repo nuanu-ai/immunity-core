@@ -83,13 +83,12 @@ pub(super) fn read_servers(run: &mut Run, dir: Option<&Path>) -> Result<(), Box<
                 at: run.at,
                 observed_at,
             };
-            run.apply(
+            run.apply_whole(
                 &reading,
                 servers::BASIS,
-                o.completeness,
-                o.reason.as_deref(),
-                &o.gap,
+                (o.completeness, o.reason.as_deref(), &o.gap),
                 &o.statements,
+                &|subject, object| o.may_go(subject, object),
             )?;
         }
     }

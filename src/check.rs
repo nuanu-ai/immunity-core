@@ -354,7 +354,7 @@ fn read_trust(
         &reading,
         &applied,
         &[("observed", &fact)],
-        &|_| true,
+        &|_, _| true,
         &mut |e| {
             Ok(if e.kind == "added" {
                 Verdict::Baseline
@@ -450,7 +450,36 @@ impl Run<'_> {
             compared: completeness,
             places: false,
         };
-        self.apply_judged(r, &reading, statements, &|_| true, &mut |_| {
+        self.apply_judged(r, &reading, statements, &|_, _| true, &mut |_| {
+            Ok(Verdict::Change)
+        })?;
+        Ok(())
+    }
+
+    /// The same, for a reading compared whole also when it is partial: what it did not find again
+    /// goes where the reader's `may_go` says that what was not read cannot hold it.
+    pub(super) fn apply_whole(
+        &mut self,
+        r: &Reading,
+        basis: &str,
+        (completeness, reason, gap): (&str, Option<&str>, &Gap),
+        statements: &[Statement],
+        may_go: &dyn Fn(&str, &str) -> bool,
+    ) -> rusqlite::Result<()> {
+        let with_basis: Vec<(&str, &Statement)> = statements.iter().map(|s| (basis, s)).collect();
+        let reading = Applied {
+            completeness,
+            reason,
+            gap,
+            compared: if completeness == "none" {
+                "none"
+            } else {
+                "full"
+            },
+            places: false,
+        };
+        let may_go = |s: &str, o: &str| completeness != "partial" || may_go(s, o);
+        self.apply_judged(r, &reading, &with_basis, &may_go, &mut |_| {
             Ok(Verdict::Change)
         })?;
         Ok(())
@@ -468,7 +497,7 @@ impl Run<'_> {
         let with_basis: Vec<(&str, &Statement)> = statements.iter().map(|s| (basis, s)).collect();
         let (tx, run_id) = (self.tx, r.run_id);
         let prefix = format!("checkout:{}/", self.machine);
-        self.apply_judged(r, reading, &with_basis, &|_| true, &mut |e| match (
+        self.apply_judged(r, reading, &with_basis, &|_, _| true, &mut |e| match (
             e.kind,
             e.subject.strip_prefix(&prefix),
         ) {
@@ -487,7 +516,7 @@ impl Run<'_> {
         r: &Reading,
         a: &Applied,
         statements: &[(&str, &Statement)],
-        may_go: &dyn Fn(&str) -> bool,
+        may_go: &dyn Fn(&str, &str) -> bool,
         judge: &mut dyn FnMut(&Event) -> rusqlite::Result<Verdict>,
     ) -> rusqlite::Result<Judged> {
         self.apply_noted(r, a, statements, may_go, judge, &|_| None)
@@ -500,7 +529,7 @@ impl Run<'_> {
         r: &Reading,
         a: &Applied,
         statements: &[(&str, &Statement)],
-        may_go: &dyn Fn(&str) -> bool,
+        may_go: &dyn Fn(&str, &str) -> bool,
         judge: &mut dyn FnMut(&Event) -> rusqlite::Result<Verdict>,
         note_for: &dyn Fn(&Event) -> Option<&'static str>,
     ) -> rusqlite::Result<Judged> {

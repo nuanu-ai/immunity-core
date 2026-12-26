@@ -189,9 +189,12 @@ fn line(kind: &str, name: &str, tap: Option<&Value>, versions: &[&str]) -> Resul
     Ok(Value::Array(row).to_string())
 }
 
-/// The statements made from the raw copy, and why the reading is partial if it is.
+/// A package Homebrew names no tap for: its ecosystem and the name Homebrew gives it.
+pub type Untapped = (&'static str, String);
+
+/// The statements made from the raw copy, and the packages not recorded.
 /// `raw_file` is the saved copy, relative to the store's folder.
-pub fn statements(raw: &str, machine: &str, raw_file: &str) -> (Vec<Statement>, Option<String>) {
+pub fn statements(raw: &str, machine: &str, raw_file: &str) -> (Vec<Statement>, Vec<Untapped>) {
     let mut out = Vec::new();
     let mut untapped = Vec::new();
     for (i, line) in raw.lines().enumerate() {
@@ -204,11 +207,11 @@ pub fn statements(raw: &str, machine: &str, raw_file: &str) -> (Vec<Statement>, 
         ) else {
             continue;
         };
+        let ecosystem = if kind == "cask" { "brew-cask" } else { "brew" };
         if row.get(2).is_none_or(Value::is_null) {
-            untapped.push(name.to_string());
+            untapped.push((ecosystem, name.to_string()));
             continue;
         }
-        let ecosystem = if kind == "cask" { "brew-cask" } else { "brew" };
         let component = format!("component:{machine}/{ecosystem}/{name}");
         let source_ref = format!("{raw_file}:{}", i + 1);
         out.push(Statement {
@@ -226,13 +229,34 @@ pub fn statements(raw: &str, machine: &str, raw_file: &str) -> (Vec<Statement>, 
             });
         }
     }
-    let partial = (!untapped.is_empty()).then(|| {
+    (out, untapped)
+}
+
+/// Why the reading is partial, if it is.
+pub fn partial(untapped: &[Untapped]) -> Option<String> {
+    let names: Vec<&str> = untapped.iter().map(|(_, name)| name.as_str()).collect();
+    (!names.is_empty()).then(|| {
         format!(
             "Homebrew names no tap for {}, so it cannot be told from a core package and is not recorded",
-            untapped.join(", ")
+            names.join(", ")
         )
-    });
-    (out, partial)
+    })
+}
+
+/// Whether what is said of `subject` goes when a reading with these untapped packages does not
+/// find it again. The list Homebrew printed is whole, so only a package that may be one of them
+/// is held: of the same ecosystem and the same name whatever its tap, since a package of a tap
+/// loses the tap's part of its name with it. Anything that is no package of Homebrew's is held.
+pub fn may_go(machine: &str, untapped: &[Untapped], subject: &str) -> bool {
+    fn bare(name: &str) -> Option<&str> {
+        name.rsplit('/').next()
+    }
+    (subject.strip_prefix(&format!("component:{machine}/")))
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(ecosystem, name)| {
+            let same = |(e, n): &Untapped| *e == ecosystem && bare(n) == bare(name);
+            matches!(ecosystem, "brew" | "brew-cask") && !untapped.iter().any(same)
+        })
 }
 
 #[cfg(test)]
@@ -242,6 +266,36 @@ mod tests {
 
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         crate::common::script(&dir.join(name), body)
+    }
+
+    #[test]
+    fn only_a_package_that_may_be_one_with_no_tap_is_held() {
+        // A wrong yes here is a package taken for gone that is installed and was not recorded.
+        let mac = "machine:mac";
+        let list = "[\"formula\",\"git\",null,\"2.0\"]\n[\"cask\",\"editor\",null,\"2.0\"]\n\
+                    [\"formula\",\"node\",\"homebrew/core\",\"2.0\"]\n";
+        let (_, untapped) = statements(list, mac, "raw");
+        let goes = |id: &str| may_go(mac, &untapped, id);
+        for id in [
+            "brew/node",
+            "brew/gitty",
+            "brew/git/tap/node",
+            "brew/editor",
+            "brew-cask/git",
+        ] {
+            assert!(goes(&format!("component:{mac}/{id}")), "{id}");
+        }
+        for id in [
+            "component:machine:mac/brew/git",
+            "component:machine:mac/brew/example/tap/git",
+            "component:machine:mac/brew-cask/editor",
+            "component:machine:mac/npm/node",
+            "component:machine:mac/node",
+            "component:machine:other/brew/node",
+            "machine:mac",
+        ] {
+            assert!(!goes(id), "{id}");
+        }
     }
 
     #[test]
