@@ -83,6 +83,9 @@ pub struct Seen {
     pub partial: Option<String>,
     /// Why it is partial as data: its cause, and what this build has no reader for.
     pub gap: Gap,
+    /// The hosts a partial reading leaves in part unknown, when it read the rest whole; `None`
+    /// when what it did not read may name any host.
+    pub unknown: Option<Vec<String>>,
     /// Entries left out as code hosting.
     pub third_party: usize,
     /// Folders macOS asks permission for that something the source names leads into, and
@@ -91,6 +94,16 @@ pub struct Seen {
 }
 
 impl Seen {
+    /// Whether what is said of `subject` goes when this reading does not find it again: all of it
+    /// when the reading is full, else that of a host it does not leave in part unknown. Anything
+    /// that is no host is held.
+    pub fn may_go(&self, subject: &str) -> bool {
+        self.partial.is_none()
+            || (self.unknown.as_ref())
+                .zip(subject.strip_prefix("machine:"))
+                .is_some_and(|(unknown, name)| !unknown.iter().any(|u| u == name))
+    }
+
     /// `raw_file` is the saved extract, relative to the store's folder.
     pub fn statements(&self, raw_file: &str) -> Vec<Statement> {
         let mut out = Vec::new();
