@@ -248,17 +248,26 @@ pub fn known_of(
 }
 
 /// What a command that answers for several machines in one read of the store reads once for all
-/// of them rather than once for each: how many things each thing holds, what is inside each
-/// machine, and what each id is tied to. It starts empty and is filled as the answers ask, so it
-/// serves one read of the store and is dropped with it.
+/// of them rather than once for each: the latest readings, how many things each thing holds, what
+/// is inside each machine, and what each id is tied to. It starts empty and is filled as the
+/// answers ask, so it serves one read of the store and is dropped with it.
 #[derive(Default)]
 pub(crate) struct Shared {
+    latest: OnceCell<Vec<Reading>>,
     held: OnceCell<BTreeMap<String, i64>>,
     inside_machines: OnceCell<BTreeMap<String, Parts>>,
     links: RefCell<BTreeMap<String, Vec<String>>>,
 }
 
 impl Shared {
+    /// The latest readings (`latest`).
+    pub(crate) fn latest(&self, conn: &Connection) -> rusqlite::Result<&[Reading]> {
+        if self.latest.get().is_none() {
+            let _ = self.latest.set(latest(conn)?);
+        }
+        Ok(self.latest.get().expect("set above"))
+    }
+
     fn held(&self, conn: &Connection) -> rusqlite::Result<&BTreeMap<String, i64>> {
         if self.held.get().is_none() {
             let _ = self.held.set(parts_held(conn)?);
@@ -301,7 +310,8 @@ pub(crate) fn known_of_with_refs(
         Some(id) => type_of(conn, id)?.map(|ty| (id, ty)),
         None => None,
     };
-    let latest = latest(conn)?;
+    let alone = Shared::default();
+    let latest = shared.unwrap_or(&alone).latest(conn)?;
     // The thing under each of its ids, and its parts, by id: whose facts are given and whose
     // readings speak. Findings are those about these, and about anything ever inside the thing.
     let mut subjects: BTreeMap<String, String> = BTreeMap::new();
@@ -326,7 +336,7 @@ pub(crate) fn known_of_with_refs(
             }
         }
         own_ids.extend(own.keys().cloned());
-        let (presence, readings) = presence(conn, own.keys(), with_parts, &latest, q.found_by)?;
+        let (presence, readings) = presence(conn, own.keys(), with_parts, latest, q.found_by)?;
         known.presence = presence as i32;
         owners = readings;
         known.thing = Some(entity(id, ty));
@@ -362,7 +372,7 @@ pub(crate) fn known_of_with_refs(
         .or(q.place)
         .and_then(|rel| guarded_folder(rel, home));
     known.coverage = latest
-        .into_iter()
+        .iter()
         .filter(|r| {
             let this = Some(r.scope.as_str()) == q.machine;
             let key = (r.reader.clone(), r.scope.clone(), r.kind.clone());
@@ -377,7 +387,7 @@ pub(crate) fn known_of_with_refs(
                                 .any(|(reader, kind)| *reader == r.reader && *kind == r.kind))
                         || guarded.as_deref().is_some_and(|f| not_looked_into(r, f))))
         })
-        .map(|r| coverage(conn, r))
+        .map(|r| coverage(conn, r.clone()))
         .collect::<rusqlite::Result<_>>()?;
     if let (Some(reason), Some(machine)) = (q.unread, q.machine) {
         by_rule(
@@ -1285,6 +1295,20 @@ mod tests {
             store::put_entity(&tx, object).unwrap();
         }
         store::put_entity(&tx, "machine:idle").unwrap();
+        for (reader, scope, kind) in [
+            (checkouts::READER, "machine:mac", checkouts::KIND),
+            (crate::servers::READER, "machine:web", crate::servers::VISIT),
+        ] {
+            let r = store::Reading {
+                reader,
+                scope,
+                kind,
+                run_id: "run-1",
+                at: now,
+                observed_at: now,
+            };
+            store::put_coverage(&tx, &r, "full", None, &store::Gap::default()).unwrap();
+        }
         for (layer, subject, predicate, object) in ties {
             tx.execute(
                 "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
@@ -1342,7 +1366,13 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(together, alone);
-        // What is compared holds parts, their totals and findings reached through the links.
+        // What is compared holds readings, parts, their totals and findings reached through the
+        // links.
+        let scopes = |k: &v1::Known| -> Vec<String> {
+            k.coverage.iter().map(|c| c.scope_text.clone()).collect()
+        };
+        assert_eq!(scopes(&together[0]), ["machine:mac"]);
+        assert!(scopes(&together[1]).contains(&"machine:web".to_string()));
         let parts = |k: &v1::Known| -> Vec<(String, Option<u64>)> {
             (k.parts.iter())
                 .map(|p| (p.id_text.clone(), p.parts_total))
