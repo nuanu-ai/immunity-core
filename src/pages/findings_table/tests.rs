@@ -941,8 +941,8 @@ fn a_row_never_says_harmless_while_the_responder_s_own_finding_about_the_same_th
         verdict_finding: stands.then(own),
     };
     let (harmless_at, suspicious_at) = (1_700_000_000, 1_600_000_000);
-    let draw = |stands: bool| {
-        let core = said(v1::VerdictKind::Harmless, harmless_at, stands);
+    let draw = |stands: bool, kind: v1::VerdictKind| {
+        let core = said(kind, harmless_at, stands);
         let mut all = vec![v1::ListedFinding {
             finding: Some(reference("core", "sigma:x")),
             verdicts: Some(core.clone()),
@@ -983,11 +983,14 @@ fn a_row_never_says_harmless_while_the_responder_s_own_finding_about_the_same_th
             word[..word.find("</summary>").unwrap()].to_string(),
         )
     };
-    for (stands, class, not, at) in [
-        (false, "harmless", "suspicious", harmless_at),
-        (true, "suspicious", "harmless", suspicious_at),
+    let (harmless, suspicious) = (v1::VerdictKind::Harmless, v1::VerdictKind::Suspicious);
+    for (stands, kind, class, not, at) in [
+        (false, harmless, "harmless", "suspicious", harmless_at),
+        (true, harmless, "suspicious", "harmless", suspicious_at),
+        // A suspicious verdict that names the core's finding says it with nothing standing.
+        (false, suspicious, "suspicious", "harmless", harmless_at),
     ] {
-        let (classes, word) = draw(stands);
+        let (classes, word) = draw(stands, kind);
         let has = |c: &str| classes.split_whitespace().any(|x| x == c);
         assert!(has(class) && !has(not), "{classes}");
         // Dated by the verdict that says it.
