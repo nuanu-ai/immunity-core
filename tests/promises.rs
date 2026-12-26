@@ -9430,7 +9430,8 @@ exit $r"#,
             ),
             (
                 "dpkg-query",
-                r#"if [ "$1" = -W ]; then say dpkg 'ii \tbash\t5\tbash\t5\n'; exit ${dpkg:-0}; fi
+                r#"if [ "$1" = -W ] && [ -n "$dpkg_cut" ]; then printf 'ii \tba'; exit 137; fi
+if [ "$1" = -W ]; then say dpkg 'ii \tbash\t5\tbash\t5\n'; exit ${dpkg:-0}; fi
 [ "$2" = /boot/vmlinuz-6.1-invented ] && say kernel_package 'linux: /boot\n'
 exit ${kernel_package:-0}"#,
             ),
@@ -9538,6 +9539,10 @@ fn the_probe_keeps_the_rows_of_a_command_that_failed_and_says_its_status() {
             "{name}"
         );
     }
+    // A listing cut in the middle of a row does not take the next section's name with it.
+    let (text, results) = stand.run(&[("dpkg_cut", "yes")]);
+    assert!(text.contains("##dpkg_with_source\nii \tba\n##snap\ncore\t16\n"));
+    assert!(results.contains(&"dpkg\t137".to_string()));
     // os-release is read twice, and the first failure is the one said.
     for set in [&[("os", "7"), ("os_release", "3")][..], &[("os", "7")]] {
         let answer = stand.run(set);

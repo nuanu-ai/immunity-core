@@ -54,8 +54,9 @@ fi
 res addresses "$r"
 echo "##reboot_required"; [ -f /var/run/reboot-required ] && echo yes || echo no
 # Every package dpkg lists, removed ones included: status, name, version, and the source
-# package and version it was built from.
-echo "##dpkg_with_source"; r=absent; command -v dpkg-query >/dev/null 2>&1 && { dpkg-query -W -f='${db:Status-Abbrev}\t${Package}\t${Version}\t${source:Package}\t${source:Version}\n' 2>/dev/null; r=$?; }
+# package and version it was built from. Kept first, so a listing cut in the middle of a row
+# still ends its line before the next section.
+echo "##dpkg_with_source"; r=absent; command -v dpkg-query >/dev/null 2>&1 && { V=$(dpkg-query -W -f='${db:Status-Abbrev}\t${Package}\t${Version}\t${source:Package}\t${source:Version}\n' 2>/dev/null); r=$?; [ -n "$V" ] && printf '%s\n' "$V"; }
 res dpkg "$r"
 echo "##snap"; r=absent
 command -v snap >/dev/null 2>&1 && { V=$(snap list 2>/dev/null); r=$?; printf '%s\n' "$V" | awk 'NR>1{print $1"\t"$2}'; }
