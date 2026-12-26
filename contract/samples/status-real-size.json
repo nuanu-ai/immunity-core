@@ -29,7 +29,7 @@
       "recovery": null,
       "said_text": null,
       "since_at": null,
-      "words": "Events are recorded that are not read yet, and the watcher is reading them"
+      "words": "Events may be recorded that are not read yet: the evaluator has yet to confirm that it is current"
     },
     {
       "because": "coverage",

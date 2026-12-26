@@ -719,7 +719,7 @@ pub(crate) fn behind_reason(behind: i32) -> &'static str {
         }
         Ok(Why::StoreHeld) => "a full check holds the store, and the evaluator waits for it",
         Ok(Why::CatchingUp) => {
-            "events are recorded that are not read yet, and the watcher is reading them"
+            "events may be recorded that are not read yet: the evaluator has yet to confirm that it is current"
         }
         Ok(Why::NotAdvancing) => "lines have waited in the log and the evaluator has not read them",
         _ => "for a reason this version cannot judge",
