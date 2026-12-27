@@ -2992,9 +2992,13 @@ fn last_reading(dir: &Path, names: &[&str]) -> (String, bool) {
             let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
             Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
         });
+        let earlier = match servers::from_earlier_probe(&text) {
+            true => " by an earlier probe, which this version does not read: run the sweep again",
+            false => "",
+        };
         return (
             format!(
-                "read, taken {}",
+                "read, taken {}{earlier}",
                 at.map_or("at an unknown time".to_string(), figures::utc)
             ),
             true,

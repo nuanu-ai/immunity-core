@@ -1,0 +1,14 @@
+What `scripts/probe.sh` printed on real Linux systems, 26 December 2026, run as the sweep runs it (`sh -s < probe.sh`).
+
+Ubuntu 24.04.5 LTS (arm64, dash 0.5.12, dpkg 1.22.6, snapd 2.78, Docker 29.1.3) as a disposable guest; Debian 13.8 (dash, dpkg 1.22.22) and Fedora 45 (bash 5.3 as sh, RPM 6.1) as containers inside it, which share its kernel.
+
+The machines' names, the guest's own address and the link-local addresses are replaced by invented ones; nothing else is changed. Since then the probe keeps dpkg's listing before it prints it and asks for the kernel's release once; in these states it prints the same. The containers `vanishing` and `steady` and their variables were made for the run.
+
+whole.txt            Ubuntu: Docker with two containers, three snaps, one package removed and not purged; a user who may use Docker
+docker-denied.txt    as a user who may not use Docker and whose sudo asks for a password
+container-gone.txt   a container removed between the listing and its inspection
+snap-stopped.txt     the snap service stopped
+name-offline.txt     a name with no domain, the name service unreachable
+dpkg-damaged.txt     the `status` file of dpkg's database cut in the middle of a record
+debian.txt           the Debian image as it is: no address tools, no snap, no Docker
+fedora.txt           the Fedora image as it is: rpm, no `hostname`, no address tools

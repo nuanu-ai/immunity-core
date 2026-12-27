@@ -34,6 +34,10 @@ pub fn network_settings(state: usize) -> String {
     format!("{head}<key>Proxies</key>{proxies}{tail}")
 }
 
+/// The section of a server file in which every command of the probe succeeded and no package owns
+/// the kernel, for an invented file whose test is not about it.
+pub const RESULTS: &str = "##results\nos_release\t0\nuname_r\t0\nkernel_package\t1\nuname_n\t0\nhostname_f\t0\naddresses\t0\ndpkg\t0\nsnap\t0\ndocker_ps\t0\ndocker_inspect\t0\n";
+
 /// The stand-in for `dscl` every test's check is given (`--dscl`).
 pub const DSCL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/dscl");
 pub const CRONTAB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/crontab");

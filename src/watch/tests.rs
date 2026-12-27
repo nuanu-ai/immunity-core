@@ -722,7 +722,7 @@ fn checked_with_crontab(dir: &Path, crontab: PathBuf) -> (WatchArgs, PathBuf) {
     // A server the owner's check has read.
     put(
         dir.join("servers/web-1.txt"),
-        "##os_release\n##kernel_package\n##package_managers\ndpkg\n##dpkg_with_source\n##docker_access\n##end\n",
+        "##os_release\n##kernel_package\n##package_managers\ndpkg\n##dpkg_with_source\n##docker_access\n##results\nos_release\t0\nuname_r\t0\nkernel_package\t1\nuname_n\t0\nhostname_f\t0\naddresses\t0\ndpkg\t0\nsnap\t0\ndocker_ps\t0\ndocker_inspect\t0\n##end\n",
     );
     put(dir.join("brew.json"), r#"{"formulae": [], "casks": []}"#);
     let (store, absent) = (dir.join("store/store.db"), dir.join("absent"));

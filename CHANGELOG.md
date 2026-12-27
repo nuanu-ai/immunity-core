@@ -6,6 +6,8 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+- Servers show as not checked after this update until `immunity servers`, which writes the server check again, and then the server check are run: the files of the earlier check do not say which of its commands failed. What was known of the servers stays until then.
+- A command that failed on a server no longer looks like removed software, and the reading it feeds is no longer full: it says which command failed and with what status. A package removed from a server that has another package manager beside `dpkg` is let go; it stayed for ever. Addresses that a server could not list no longer keep its earlier names, so a renamed server is not taken for the machine that has its old name.
 - Full checks spend less CPU time recording large sets of facts. Polling an empty `immunity matches` page no longer loads every finding and project.
 
 - A package updated or removed in a lockfile is let go at the next full check also when another lockfile of the project has no reader or could not be read, unless that one is of the same ecosystem. Before, a `flake.lock` or an unreadable `Cargo.lock` beside a `package-lock.json` kept every earlier version of an npm package reported as affected.

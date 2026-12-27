@@ -488,7 +488,7 @@ impl Run<'_> {
         r: &Reading,
         a: &Applied,
         statements: &[(&str, &Statement)],
-        may_go: &dyn Fn(&str) -> bool,
+        may_go: &dyn Fn(&lifecycle::Fact) -> bool,
         judge: &mut dyn FnMut(&Event) -> rusqlite::Result<Verdict>,
     ) -> rusqlite::Result<Judged> {
         self.apply_noted(r, a, statements, may_go, judge, &|_| None)
@@ -501,7 +501,7 @@ impl Run<'_> {
         r: &Reading,
         a: &Applied,
         statements: &[(&str, &Statement)],
-        may_go: &dyn Fn(&str) -> bool,
+        may_go: &dyn Fn(&lifecycle::Fact) -> bool,
         judge: &mut dyn FnMut(&Event) -> rusqlite::Result<Verdict>,
         note_for: &dyn Fn(&Event) -> Option<&'static str>,
     ) -> rusqlite::Result<Judged> {

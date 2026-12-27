@@ -84,14 +84,18 @@ pub(super) fn read_servers(run: &mut Run, dir: Option<&Path>) -> Result<(), Box<
                 at: run.at,
                 observed_at,
             };
-            run.apply(
-                &reading,
-                servers::BASIS,
-                o.completeness,
-                o.reason.as_deref(),
-                &o.gap,
-                &o.statements,
-            )?;
+            let applied = Applied {
+                completeness: o.completeness,
+                reason: o.reason.as_deref(),
+                gap: &o.gap,
+                compared: if o.compared() { "full" } else { "none" },
+                places: false,
+            };
+            let statements: Vec<_> = (o.statements.iter().map(|s| (servers::BASIS, s))).collect();
+            let may_go = |f: &lifecycle::Fact| o.may_go(f);
+            run.apply_judged(&reading, &applied, &statements, &may_go, &mut |_| {
+                Ok(Verdict::Change)
+            })?;
         }
     }
     Ok(())
@@ -175,7 +179,7 @@ pub(super) fn read_traces(run: &mut Run, args: &Args) -> Result<(), Box<dyn Erro
                 };
                 let with_basis: Vec<(&str, &Statement)> =
                     statements.iter().map(|s| (basis, s)).collect();
-                let may_go = |subject: &str| seen.may_go(subject);
+                let may_go = |f: &lifecycle::Fact| seen.may_go(f.subject);
                 run.apply_judged(&reading, &applied, &with_basis, &may_go, &mut |_| {
                     Ok(Verdict::Change)
                 })?;

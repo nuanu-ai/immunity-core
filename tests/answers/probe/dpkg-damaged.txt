@@ -1,0 +1,55 @@
+##taken_at
+1798318480
+##os
+Ubuntu 24.04.5 LTS
+##os_release
+ID	ubuntu
+VERSION_ID	24.04
+VERSION_CODENAME	noble
+##kernel
+7.0.0-56-generic
+##kernel_package
+##package_managers
+dpkg
+##names
+web-1
+web-1
+##addresses
+lo	127.0.0.1/8
+lo	::1/128
+enp0s1	192.0.2.18/24
+enp0s1	fe80::1/64
+docker0	172.17.0.1/16
+docker0	fe80::2/64
+vethe145921	fe80::7/64
+vethe42d72a	fe80::8/64
+##reboot_required
+no
+##dpkg_with_source
+##snap
+core	16-2.61.4-20260225
+hello-world	6.4
+snapd	2.78
+##docker_access
+docker
+##docker_ps
+alpine:latest	vanishing	Up 4 seconds
+alpine:latest	steady	Up 4 seconds
+##docker_images
+alpine:latest
+debian:stable
+fedora:latest
+##container_versions
+/steady	TRIAL_VERSION=4.7.1
+##results
+os_release	0
+uname_r	0
+kernel_package	2
+uname_n	0
+hostname_f	0
+addresses	0
+dpkg	2
+snap	0
+docker_ps	0
+docker_inspect	0
+##end
