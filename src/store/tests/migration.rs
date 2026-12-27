@@ -1,6 +1,6 @@
 //! Promises of the migration of a store in place (`migrate`). The real steps in `STEPS` bring a
-//! store of format 11 through formats 12, 13 and 14 to format 15. The extra step `to_16` here exists
-//! only in these tests: it brings format 15 to an invented format 16, with a column added to a
+//! store of format 11 through formats 12 to 15 to format 16. The extra step `to_17` here exists
+//! only in these tests: it brings format 16 to an invented format 17, with a column added to a
 //! table that ends without a table constraint (`event_cap`), one added to a table that ends with
 //! one (`threat`), and `event_file`, an AUTOINCREMENT table another table refers to, made again
 //! with a column `ADD COLUMN` cannot add.
@@ -9,8 +9,8 @@ use super::*;
 use migrate::{DRAFTS, PUBLISHED, Plan, STEPS, Step, hash, remake};
 use std::collections::BTreeMap;
 
-/// The changes invented format 16 makes to format 15's source, each a text found once in it.
-const CHANGES_16: [(&str, &str); 3] = [
+/// The changes invented format 17 makes to format 16's source, each a text found once in it.
+const CHANGES_17: [(&str, &str); 3] = [
     (
         "    why   TEXT      -- the program's words, NULL when it was read\n);",
         "    why   TEXT,     -- the program's words, NULL when it was read\n    noted TEXT\n);",
@@ -27,20 +27,20 @@ const CHANGES_16: [(&str, &str); 3] = [
     ),
 ];
 
-/// The source of the invented format 16.
-fn schema_16() -> String {
-    CHANGES_16.iter().fold(schema(), |made, (old, new)| {
+/// The source of the invented format 17.
+fn schema_17() -> String {
+    CHANGES_17.iter().fold(schema(), |made, (old, new)| {
         assert_eq!(made.matches(old).count(), 1, "{old}");
         made.replacen(old, new, 1)
     })
 }
 
-/// The shape a store of invented format 16 has, made from its source as `expected` is.
-fn shape_16() -> &'static Shape {
+/// The shape a store of invented format 17 has, made from its source as `expected` is.
+fn shape_17() -> &'static Shape {
     static SHAPE: std::sync::OnceLock<Shape> = std::sync::OnceLock::new();
     SHAPE.get_or_init(|| {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(&schema_16()).unwrap();
+        conn.execute_batch(&schema_17()).unwrap();
         shape(&conn).unwrap()
     })
 }
@@ -72,8 +72,13 @@ fn real_to_15(tx: &Transaction) -> rusqlite::Result<()> {
     STEPS.iter().find(|(f, _)| *f == 14).unwrap().1(tx)
 }
 
-/// The invented step from format 15 to 16.
-fn to_16(tx: &Transaction) -> rusqlite::Result<()> {
+/// The real step from format 15 to format 16.
+fn real_to_16(tx: &Transaction) -> rusqlite::Result<()> {
+    STEPS.iter().find(|(f, _)| *f == 15).unwrap().1(tx)
+}
+
+/// The invented step from format 16 to 17.
+fn to_17(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(
         "ALTER TABLE event_cap ADD COLUMN noted TEXT;
          ALTER TABLE threat ADD COLUMN noted TEXT;",
@@ -82,34 +87,35 @@ fn to_16(tx: &Transaction) -> rusqlite::Result<()> {
     remake(
         tx,
         "event_file",
-        &create_of(&schema_16(), "event_file"),
+        &create_of(&schema_17(), "event_file"),
         &format!("{kept}, seen"),
         &format!("{kept}, 0"),
         "",
     )
 }
 
-const TO_16: &[(u32, Step)] = &[
+const TO_17: &[(u32, Step)] = &[
     (11, real_to_12),
     (12, real_to_13),
     (13, real_to_14),
     (14, real_to_15),
-    (15, to_16),
+    (15, real_to_16),
+    (16, to_17),
 ];
 
-/// A build of format 15 with `steps`.
-fn plan_15(steps: &'static [(u32, Step)]) -> Plan<'static> {
+/// A build of format 16 with `steps`.
+fn plan_16(steps: &'static [(u32, Step)]) -> Plan<'static> {
     Plan {
         steps,
         ..migrate::this()
     }
 }
 
-/// A build of invented format 16 with `steps`.
-fn plan_16(steps: &'static [(u32, Step)]) -> Plan<'static> {
+/// A build of invented format 17 with `steps`.
+fn plan_17(steps: &'static [(u32, Step)]) -> Plan<'static> {
     Plan {
-        version: 16,
-        shape: shape_16(),
+        version: 17,
+        shape: shape_17(),
         published: PUBLISHED,
         drafts: DRAFTS,
         steps,
@@ -300,18 +306,20 @@ fn a_store_of_each_published_format_migrates_to_the_schema_of_a_fresh_store() {
         (12, store_12()),
         (13, store_13()),
         (14, store_from(super::published::FORMAT_14)),
+        (15, store_from(super::published::FORMAT_15)),
     ] {
         drop(open(&path).unwrap());
         let conn = Connection::open(&path).unwrap();
         assert_eq!(differs(expected(), &shape(&conn).unwrap()), None, "{from}");
-        assert_eq!(format_of(&path), "15", "{from}");
+        assert_eq!(format_of(&path), "16", "{from}");
         // A second open changes nothing: no second migration entry, identical content and schema.
         let after_first = content(&path);
         drop(open(&path).unwrap());
         assert_eq!(content(&path), after_first, "{from}");
+        // The sample of format 15 came through a migration itself, whose entry it holds.
         assert_eq!(
-            migrations(&path),
-            [format!("from format {from} to format 15")]
+            migrations(&path).last(),
+            Some(&format!("from format {from} to format 16"))
         );
         // As the bundled SQLite keeps it, the column `ADD COLUMN` added to a table without a table
         // constraint stands after the comment of the last column before it, which the comparison
@@ -350,7 +358,7 @@ fn building_the_indexes_marks_progress_during_the_step_from_format_14() {
     }
     let marks = crate::progress::Handle::new();
     crate::progress::set(&marks);
-    read_only(&path, &plan_15(&[(14, observed)]), false).unwrap();
+    read_only(&path, &plan_16(&[(14, observed), (15, real_to_16)]), false).unwrap();
     crate::progress::clear(&marks);
 }
 
@@ -379,7 +387,7 @@ fn a_migration_keeps_every_answer_statement_verdict_finding_and_journal_entry() 
         Difference::AddColumn("threat", "noted", |_| Value::Null),
         Difference::AddColumn("event_file", "seen", |_| Value::Integer(0)),
     ];
-    assert_carried(&path, 11, &plan_16(TO_16), &allowed);
+    assert_carried(&path, 11, &plan_17(TO_17), &allowed);
 }
 
 #[test]
@@ -396,7 +404,7 @@ fn a_remade_table_never_gives_a_number_again() {
                 )
                 .unwrap();
         }
-        drop(opened(&path, &plan_16(TO_16)).unwrap());
+        drop(opened(&path, &plan_17(TO_17)).unwrap());
         let conn = Connection::open(&path).unwrap();
         conn.execute(
             "INSERT INTO event_file (name, inode, head_len, head, offset, ended, gone, seen)
@@ -420,7 +428,7 @@ fn a_remade_table_never_gives_a_number_again() {
     remake(
         &tx,
         "event_file",
-        &create_of(&schema_16(), "event_file"),
+        &create_of(&schema_17(), "event_file"),
         &format!("{kept}, seen"),
         &format!("{shifted}, 0"),
         "",
@@ -516,8 +524,8 @@ fn a_store_whose_schema_is_not_its_published_formats_is_refused_as_damaged_and_l
     }
 }
 
-/// A step that runs after `real_to_15` and then fails.
-fn to_16_failing(tx: &Transaction) -> rusqlite::Result<()> {
+/// A step that runs after `real_to_16` and then fails.
+fn to_17_failing(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch("INSERT INTO event_cap (id, bytes) VALUES (2, 1); SELECT * FROM nowhere")
 }
 
@@ -551,23 +559,24 @@ fn to_14_keeps_format(tx: &Transaction) -> rusqlite::Result<()> {
 
 #[test]
 fn a_failing_step_leaves_the_stores_content_and_schema_as_they_were() {
-    // The steps from 11 to 16 run in one transaction: the last fails, and the earlier ones, which
+    // The steps from 11 to 17 run in one transaction: the last fails, and the earlier ones, which
     // succeeded, are rolled back with it.
-    static STEPS_16: &[(u32, Step)] = &[
+    static STEPS_17: &[(u32, Step)] = &[
         (11, real_to_12),
         (12, real_to_13),
         (13, real_to_14),
         (14, real_to_15),
-        (15, to_16_failing),
+        (15, real_to_16),
+        (16, to_17_failing),
     ];
-    let plan = plan_16(STEPS_16);
+    let plan = plan_17(STEPS_17);
     let (_dir, path) = store_11();
     let before = content(&path);
     let failed = opened(&path, &plan).err().map(Outcome::from).unwrap();
     assert_eq!(failed.code, Code::Failed, "{failed}");
     let said = failed.to_string();
     assert!(
-        said.contains("from format 11 to format 16 failed") && said.contains("left as it was"),
+        said.contains("from format 11 to format 17 failed") && said.contains("left as it was"),
         "{said}"
     );
     assert!(
@@ -584,7 +593,7 @@ fn a_failing_step_leaves_the_stores_content_and_schema_as_they_were() {
     }
     static CORRUPT: &[(u32, Step)] = &[(11, to_12_corrupt)];
     let (_dir, path) = store_11();
-    let corrupt = opened(&path, &plan_15(CORRUPT))
+    let corrupt = opened(&path, &plan_16(CORRUPT))
         .err()
         .map(Outcome::from)
         .unwrap();
@@ -595,15 +604,15 @@ fn a_failing_step_leaves_the_stores_content_and_schema_as_they_were() {
 #[test]
 fn a_migration_that_does_not_end_in_this_formats_schema_is_not_committed() {
     // Neither a schema that is not the format's nor a row that names one that is not there.
-    static BEYOND: &[(u32, Step)] = &[(13, to_14_beyond), (14, real_to_15)];
-    static BROKEN: &[(u32, Step)] = &[(13, to_14_broken), (14, real_to_15)];
+    static BEYOND: &[(u32, Step)] = &[(13, to_14_beyond), (14, real_to_15), (15, real_to_16)];
+    static BROKEN: &[(u32, Step)] = &[(13, to_14_broken), (14, real_to_15), (15, real_to_16)];
     for (steps, objects) in [
         (BEYOND, &["threat"][..]),
         (BROKEN, &["rule_line", "event_file"][..]),
     ] {
         let (_dir, path) = store_13();
         let before = content(&path);
-        let failed = opened(&path, &plan_15(steps))
+        let failed = opened(&path, &plan_16(steps))
             .err()
             .map(Outcome::from)
             .unwrap();
@@ -617,16 +626,17 @@ fn a_migration_that_does_not_end_in_this_formats_schema_is_not_committed() {
 
 #[test]
 fn a_migration_whose_step_keeps_the_formats_number_from_being_written_is_rolled_back() {
-    static KEEPS_FORMAT: &[(u32, Step)] = &[(13, to_14_keeps_format), (14, real_to_15)];
+    static KEEPS_FORMAT: &[(u32, Step)] =
+        &[(13, to_14_keeps_format), (14, real_to_15), (15, real_to_16)];
     let (_dir, path) = store_13();
     let before = as_left(&path);
-    let failed = opened(&path, &plan_15(KEEPS_FORMAT))
+    let failed = opened(&path, &plan_16(KEEPS_FORMAT))
         .err()
         .map(Outcome::from)
         .unwrap();
     assert_eq!(failed.code, Code::Failed, "{failed}");
     let said = failed.to_string();
-    assert!(said.contains("did not end in format 15's schema"), "{said}");
+    assert!(said.contains("did not end in format 16's schema"), "{said}");
     assert!(said.contains("it names format 13"), "{said}");
     assert!(as_left(&path) == before);
 }
@@ -680,10 +690,11 @@ fn the_run_lock_is_held_for_the_whole_migration() {
         (12, |tx| under_run_lock(tx, real_to_13)),
         (13, |tx| under_run_lock(tx, real_to_14)),
         (14, |tx| under_run_lock(tx, real_to_15)),
+        (15, |tx| under_run_lock(tx, real_to_16)),
     ];
     let (_dir, path) = store_11();
-    drop(opened(&path, &plan_15(STEPS)).unwrap());
-    assert_eq!(format_of(&path), "15");
+    drop(opened(&path, &plan_16(STEPS)).unwrap());
+    assert_eq!(format_of(&path), "16");
 }
 
 #[test]
@@ -695,7 +706,7 @@ fn a_read_command_on_a_published_older_store_answers_and_in_a_read_only_folder_s
         conn.query_row("SELECT COUNT(*) FROM finding", [], |r| r.get(0))
             .unwrap()
     };
-    assert_eq!((read, format_of(&path).as_str()), (9, "15"));
+    assert_eq!((read, format_of(&path).as_str()), (9, "16"));
     // In a folder this process cannot write, nothing is changed and the answer says why.
     let (_dir, path) = store_11();
     refused_in_read_only_folder(&path, &plan, 11);
@@ -787,7 +798,7 @@ fn no_store_of_a_published_format_is_ever_answered_older_format_or_unknown_forma
     // The responder moves a store answered `older_format` or `unknown_format` aside; a store
     // of a format a release carried, or a registered pre-release draft, is migrated or read, never
     // that.
-    for plan in [migrate::this(), plan_16(TO_16)] {
+    for plan in [migrate::this(), plan_17(TO_17)] {
         for (format, _) in plan.published {
             let dump = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join(format!("tests/stores/format-{format}.sql"));
@@ -819,11 +830,11 @@ fn a_store_of_the_format_12_draft_migrates_in_place_once_and_two_commands_meetin
     drop(open(&path).unwrap());
     let conn = Connection::open(&path).unwrap();
     assert_eq!(differs(expected(), &shape(&conn).unwrap()), None);
-    assert_eq!(format_of(&path), "15");
+    assert_eq!(format_of(&path), "16");
     let after_first = content(&path);
     drop(open(&path).unwrap());
     assert_eq!(content(&path), after_first);
-    assert_eq!(migrations(&path), ["from format 12 to format 15"]);
+    assert_eq!(migrations(&path), ["from format 12 to format 16"]);
 
     // Calling `migrate::run` again or opening from two threads at once migrates it once.
     let (_dir, path) = store_12_draft();

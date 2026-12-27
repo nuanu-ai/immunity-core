@@ -54,6 +54,11 @@ pub const PUBLISHED: &[(u32, &str)] = &[
         15,
         "6cdddfcbfc9a7de4064490b90874b228f4bf7b80dacb6b5048260895b1edda5a",
     ),
+    // Format 16: the changes of watched places and the live parts of things.
+    (
+        16,
+        "d7f8326ce3828be5f86d15aa9efa777b3e68f7da00763d738a4cd8afe124768b",
+    ),
 ];
 
 /// From the pre-release draft of format 12 (commits `038a537` through `f8f5c2e`) to format 12 as
@@ -138,9 +143,27 @@ fn to_15(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
+/// From format 15 to format 16: index the changes of watched places and the parts of things, which
+/// `immunity status` asks for at every call.
+fn to_16(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE INDEX journal_watched ON journal (seq)
+             WHERE reader IN ('watched-places', 'hook-executable')
+               AND entry IN ('added', 'changed', 'removed');
+         CREATE INDEX assertion_live_part ON assertion (subject)
+             WHERE layer = 'live' AND predicate = 'part_of';",
+    )
+}
+
 /// The step from each format to the next, by the format it starts from: one for every format
 /// from the oldest on `PUBLISHED` to the one before this build's.
-pub(super) const STEPS: &[(u32, Step)] = &[(11, to_12), (12, to_13), (13, to_14), (14, to_15)];
+pub(super) const STEPS: &[(u32, Step)] = &[
+    (11, to_12),
+    (12, to_13),
+    (13, to_14),
+    (14, to_15),
+    (15, to_16),
+];
 
 /// The run id of the journal entry `migrated`.
 const JOURNAL_RUN: &str = "migration";

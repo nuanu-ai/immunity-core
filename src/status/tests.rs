@@ -1309,3 +1309,100 @@ fn status_without_a_store_reports_autorun_limits_for_the_running_macos_version()
     expected.extend(not_checked_said(version));
     assert_eq!(msg.cannot_judge, expected);
 }
+
+#[test]
+fn changes_of_watched_places_are_told_in_order_by_both_readers_without_first_readings_or_others() {
+    let dir = crate::common::Scratch::new("status-file-changes");
+    let conn = store::open_or_make(&dir.join("store.db")).unwrap();
+    // Told by when each was journaled: by the names of the entries, `changed` is before `removed`.
+    conn.execute(
+        "INSERT INTO journal (at, run_id, entry, reader, scope, subject, predicate, new_value, text)
+         VALUES (1, 'r1', 'added', ?1, 'm', 'file:m/first', 'watched_as', 'k', ?4),
+                (1, 'r2', 'changed', ?3, 'file:m/app', 'file:m/app', 'has_content', 'b', NULL),
+                (1, 'r2', 'removed', ?1, 'm', 'file:m/gone', 'watched_as', NULL, NULL),
+                (1, 'r3', 'changed', ?2, 'file:m/hook', 'file:m/hook', 'executable', 'yes', NULL)",
+        params![
+            watched::READER,
+            watched::HOOK_READER,
+            crate::integrity::READER,
+            store::FIRST_READING
+        ],
+    )
+    .unwrap();
+    let base = Baselines {
+        first: HashMap::new(),
+    };
+    let told = file_changes(&conn, &base, &HashMap::new()).unwrap();
+    let told: Vec<_> = (told.iter()).map(|c| (c.change, c.path.as_str())).collect();
+    assert_eq!(told, [("gone", "gone"), ("changed", "hook")]);
+}
+
+#[test]
+fn what_the_status_reads_does_not_grow_with_the_rest_of_the_journal_and_of_the_facts() {
+    let dir = crate::common::Scratch::new("status-reads");
+    let path = dir.join("store.db");
+    let mut conn = store::open_or_make(&path).unwrap();
+    let checkout = "checkout:machine:mac/dev/app";
+    let component = format!("component:{checkout}/npm/example");
+    let tx = conn.transaction().unwrap();
+    for id in [checkout, &component] {
+        store::put_entity(&tx, id).unwrap();
+    }
+    tx.commit().unwrap();
+    // `n` changes in the journal by `reader`, and `n` live facts of `predicate`.
+    let add = |n: i64, reader: &str, predicate: &str| {
+        let n_rows =
+            "WITH RECURSIVE n (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < ?1)";
+        conn.execute(
+            &format!(
+                "{n_rows} INSERT INTO journal (at, run_id, entry, reader, scope, subject, predicate)
+                 SELECT i, 'run-1', 'changed', ?2, 's', 's', 'has_content' FROM n"
+            ),
+            params![n, reader],
+        )
+        .unwrap();
+        conn.execute(
+            &format!(
+                "{n_rows} INSERT INTO assertion (layer, subject, predicate, object, reader, scope,
+                                                 kind, source_ref, basis, observed_at, run_id)
+                 SELECT 'live', ?2, ?3, i, ?4, ?5, ?6, 'x:1', 'declared', 1, 'run-1' FROM n"
+            ),
+            params![
+                n,
+                component,
+                predicate,
+                crate::lockfiles::READER,
+                checkout,
+                crate::lockfiles::KIND
+            ],
+        )
+        .unwrap();
+    };
+    let steps = |ask: &dyn Fn(&Connection)| {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+        store::steps::counted(|| ask(&Connection::open_with_flags(&path, flags).unwrap())).1
+    };
+    let counts = || {
+        let base = Baselines {
+            first: HashMap::new(),
+        };
+        [
+            steps(&|c| assert_eq!(file_changes(c, &base, &HashMap::new()).unwrap().len(), 1)),
+            steps(&|c| assert_eq!(store::components(c).unwrap(), 1)),
+            steps(&|c| assert_eq!(store::dependencies(c, "machine:mac").unwrap(), 1)),
+        ]
+    };
+    add(1, watched::READER, "part_of");
+    let first = counts();
+    add(4096, crate::lockfiles::READER, "has_version");
+    let later = counts();
+    for (asked, (first, later)) in ["file changes", "components", "dependencies"]
+        .iter()
+        .zip(first.into_iter().zip(later))
+    {
+        assert!(
+            first > 0 && later <= first + 100,
+            "{asked}: {first} -> {later}"
+        );
+    }
+}

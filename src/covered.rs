@@ -345,17 +345,11 @@ pub(crate) fn this_mac_with(
         false => None,
     };
     // Packages of the projects on this Mac, once their lockfiles have been read.
-    let in_checkout = format!("checkout:{this}/%");
     let dependencies: Option<i64> = if latest
         .iter()
         .any(|r| r.reader == crate::lockfiles::READER && r.scope.starts_with("checkout:"))
     {
-        Some(conn.query_row(
-            "SELECT COUNT(DISTINCT subject) FROM assertion
-             WHERE layer = 'live' AND reader = ?1 AND predicate = 'part_of' AND scope LIKE ?2",
-            params![crate::lockfiles::READER, in_checkout],
-            |r| r.get(0),
-        )?)
+        Some(store::dependencies(conn, &this)?)
     } else {
         None
     };

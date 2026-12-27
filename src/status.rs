@@ -391,39 +391,36 @@ struct Journaled {
     hook_still_active: bool,
 }
 
-/// The differences of one run, or of every run, oldest first, from all readers or from one and
-/// the reader of whether hooks are executable, each with whether it is a first reading.
+/// The differences of one run from all readers, or those of the watched places in every run
+/// (`store::watched_changes`), oldest first, each with whether it is a first reading.
 fn journaled(
     conn: &Connection,
     run_id: Option<&str>,
-    reader: Option<&str>,
     base: &Baselines,
 ) -> rusqlite::Result<Vec<Journaled>> {
     // One run is asked for by a plain comparison, so that its differences are found through
-    // `journal_run` and not by going through the whole journal, which `?1 IS NULL OR` would;
-    // across all runs, unary `+entry` keeps primary-key `seq` order without a temp sort over
-    // `journal_entry_seq`.
-    let where_run_and_entry = if run_id.is_some() {
-        "run_id = ?1 AND entry IN ('added', 'changed', 'removed')"
+    // `journal_run` and not by going through the whole journal, which `?1 IS NULL OR` would.
+    // Across all runs they are read in order from the index of just these rows; without
+    // `INDEXED BY` SQLite takes every change of every reader from `journal_entry_seq` and sorts.
+    let from = if run_id.is_some() {
+        "journal WHERE run_id = ?1 AND entry IN ('added', 'changed', 'removed')".to_string()
     } else {
-        "?1 IS NULL AND +entry IN ('added', 'changed', 'removed')"
+        let changes = store::watched_changes();
+        format!("journal INDEXED BY journal_watched WHERE ?1 IS NULL AND {changes}")
     };
     let mut stmt = conn.prepare(&format!(
         "SELECT at, run_id, entry, reader, scope, kind, subject, predicate, old_value, new_value,
-                seq, text IN (?3, ?4), text IN (?5, ?6)
-         FROM journal
-         WHERE {where_run_and_entry} AND (?2 IS NULL OR reader IN (?2, ?7))
+                seq, text IN (?2, ?3), text IN (?4, ?5)
+         FROM {from}
          ORDER BY seq"
     ))?;
     let rows = stmt.query_map(
         params![
             run_id,
-            reader,
             store::FIRST_READING,
             store::READ_FIRST,
             watched::HOOK_STILL_ACTIVE,
-            watched::HOOK_ALREADY_WATCHED,
-            watched::HOOK_READER
+            watched::HOOK_ALREADY_WATCHED
         ],
         |r| {
             let reader: Option<String> = r.get(3)?;
@@ -463,7 +460,7 @@ fn journaled(
 /// Counts things, not assertions: a new component is one addition however many assertions
 /// it brings. A first reading counts as nothing new.
 fn since(conn: &Connection, run_id: &str, base: &Baselines) -> rusqlite::Result<Since> {
-    let events = journaled(conn, Some(run_id), None, base)?;
+    let events = journaled(conn, Some(run_id), base)?;
     Ok(count_since(&events))
 }
 
@@ -498,7 +495,7 @@ fn file_changes(
     base: &Baselines,
     kind_of: &HashMap<String, String>,
 ) -> rusqlite::Result<Vec<FileChange>> {
-    let mut events = journaled(conn, None, Some(watched::READER), base)?;
+    let mut events = journaled(conn, None, base)?;
     events.retain(|e| !e.first && !e.hook_still_active);
     let new: HashSet<(&str, &str)> = events
         .iter()

@@ -85,7 +85,7 @@ pub const HOOK_KIND: &str = "hooks in the checkout's .git folder";
 /// apart from `READER`, whose readings a build that does not know the fact makes too, as an older
 /// watcher left running beside a newer check: a full reading retracts what it does not say, and
 /// a kind of `READER` with no row in a build is retired by it (`look::retire_unread`).
-pub const HOOK_READER: &str = "hook-executable";
+pub const HOOK_READER: &str = crate::store::HOOK_READER;
 pub const HOOK_EXECUTABLE: &str = "whether a git hook is executable";
 /// Whether this account may execute a git hook, `yes` or `no`.
 pub const EXECUTABLE: &str = "executable";
