@@ -1,6 +1,6 @@
 //! Facts, readings, the journal and the history a check keeps.
 
-use super::{Cause, Event, Gap, Latest, Reading, Statement, this_machine};
+use super::{Cause, Event, Gap, LIVE_PARTS, Latest, Reading, Statement, this_machine};
 use crate::resolver;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::BTreeSet;
@@ -322,6 +322,29 @@ pub fn checkouts(conn: &Connection) -> rusqlite::Result<i64> {
         [],
         |row| row.get(0),
     )
+}
+
+/// How many components the store holds, each once: everything in force that is part of a thing.
+/// Without `INDEXED BY`, here and in `dependencies`, SQLite takes every live fact through
+/// `assertion_reading` and a temporary tree, since it has no counts of rows to compare by.
+pub fn components(conn: &Connection) -> rusqlite::Result<i64> {
+    let sql = format!(
+        "SELECT COUNT(DISTINCT subject) FROM assertion INDEXED BY assertion_live_part
+         WHERE {LIVE_PARTS}"
+    );
+    conn.query_row(&sql, [], |row| row.get(0))
+}
+
+/// How many packages the projects on `machine` declare. A component's id holds the id of what it
+/// is part of, and only the reader of lockfiles gives a checkout parts, each in the reading of
+/// that checkout (`lockfiles::read`), so they are the range of ids inside the machine's checkouts.
+pub fn dependencies(conn: &Connection, machine: &str) -> rusqlite::Result<i64> {
+    let (from, to) = ids_under(&format!("component:checkout:{machine}"));
+    let sql = format!(
+        "SELECT COUNT(DISTINCT subject) FROM assertion INDEXED BY assertion_live_part
+         WHERE {LIVE_PARTS} AND subject >= ?1 AND subject < ?2"
+    );
+    conn.query_row(&sql, [from, to], |row| row.get(0))
 }
 
 /// The ids of machines the store knows now: something live names them, or a reading

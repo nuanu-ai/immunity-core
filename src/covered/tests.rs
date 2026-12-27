@@ -863,3 +863,53 @@ fn run_id_of_formats_prefix_seconds_and_zero_padded_nanos() {
         "1700000000-987654321"
     );
 }
+
+#[test]
+fn components_are_counted_once_and_a_project_s_packages_only_on_this_mac_whatever_its_id_holds() {
+    let dir = crate::common::Scratch::new("covered-parts");
+    let mut conn = store::open_or_make(&dir.join("store.db")).unwrap();
+    let mac = "machine:example_mac";
+    let (one, two) = (
+        format!("checkout:{mac}/dev/one"),
+        format!("checkout:{mac}/dev/two"),
+    );
+    // `_` stands for any character in a pattern: this machine is another one.
+    let other = "checkout:machine:example-mac/dev/one";
+    let read = (crate::lockfiles::READER, crate::lockfiles::KIND);
+    stored(
+        &conn,
+        mac,
+        (watched::READER, watched::CONTENT),
+        ("full", None, Gap::default()),
+    );
+    let mut latest = Vec::new();
+    for scope in [&one, &two, other] {
+        latest.push(stored(&conn, scope, read, ("full", None, Gap::default())));
+    }
+    let tx = conn.transaction().unwrap();
+    let held = |layer: &str, reader: &str, scope: &str, name: &str, whole: &str| {
+        let component = format!("component:{scope}/{name}");
+        store::put_entity(&tx, &component).unwrap();
+        tx.execute(
+            "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                    source_ref, basis, observed_at, run_id, retracted_at)
+             VALUES (?1, ?2, 'part_of', ?3, ?4, ?5, ?6, 'invented:1', 'declared', 1, 'run-1',
+                     CASE ?1 WHEN 'retracted' THEN 2 END)",
+            params![layer, component, whole, reader, scope, read.1],
+        )
+        .unwrap();
+    };
+    // One package in two checkouts is two components, and one with two facts is one.
+    held("live", read.0, &one, "npm/example", &one);
+    held("live", read.0, &two, "npm/example", &two);
+    held("live", read.0, &two, "npm/example", &one);
+    held("retracted", read.0, &one, "npm/gone", &one);
+    held("live", read.0, other, "npm/example", other);
+    held("live", crate::brew::READER, mac, "brew/example", mac);
+
+    let totals = status::totals(&tx, "run-1", &[], &latest, &[]).unwrap();
+    assert_eq!(totals.components, 4);
+    let this = this_mac(&tx, &latest, false).unwrap();
+    let packages = (this.watched.iter()).find(|(what, ..)| *what == DEPENDENCIES);
+    assert_eq!(packages.map(|(_, n, _)| *n), Some(2));
+}

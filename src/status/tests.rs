@@ -1309,3 +1309,66 @@ fn status_without_a_store_reports_autorun_limits_for_the_running_macos_version()
     expected.extend(not_checked_said(version));
     assert_eq!(msg.cannot_judge, expected);
 }
+
+#[test]
+fn every_change_of_a_watched_place_is_told_in_order_and_no_first_reading_or_other_reader_s_change()
+{
+    let dir = crate::common::Scratch::new("status-file-changes");
+    let conn = store::open_or_make(&dir.join("store.db")).unwrap();
+    let profile = "file:machine:mac/.zshrc";
+    let hook = "file:machine:mac/dev/app/.git/hooks/pre-commit";
+    let other = "file:machine:mac/Applications/Example.app";
+    let put = |run: &str, reader: &str, entry: &str, subject: &str, change: [Option<&str>; 4]| {
+        let [predicate, old, new, text] = change;
+        conn.execute(
+            "INSERT INTO journal (at, run_id, entry, reader, scope, kind, subject, predicate,
+                                  old_value, new_value, text)
+             VALUES (1, ?1, ?2, ?3, ?4, 'k', ?4, ?5, ?6, ?7, ?8)",
+            params![run, entry, reader, subject, predicate, old, new, text],
+        )
+        .unwrap();
+    };
+    let (placed, content) = (Some("watched_as"), Some("has_content"));
+    let (shell, git) = (Some(watched::PROFILE), Some(watched::HOOK));
+    let first = Some(store::FIRST_READING);
+    let (a, b) = (Some("sha256:a"), Some("sha256:b"));
+    let runs = Some(watched::EXECUTABLE);
+    let (yes, no) = (Some(watched::YES), Some(watched::NO));
+    let (files, bits) = (watched::READER, watched::HOOK_READER);
+    // Read first, then changed, then gone.
+    put("r1", files, "added", profile, [placed, None, shell, first]);
+    put("r1", files, "added", profile, [content, None, a, first]);
+    put("r2", files, "changed", profile, [content, a, b, None]);
+    // A hook made executable: the change is journaled by the other reader of watched places.
+    put("r2", bits, "changed", hook, [runs, no, yes, None]);
+    // Neither another reader's change nor another entry of these two is a change of a place.
+    let software = crate::integrity::READER;
+    put("r3", software, "changed", other, [content, a, b, None]);
+    put("r3", files, "retired", profile, [content, b, None, None]);
+    put("r3", files, "removed", profile, [placed, shell, None, None]);
+    // And one that comes back is new.
+    put("r4", files, "added", profile, [placed, None, shell, None]);
+    put("r4", files, "added", profile, [content, None, b, None]);
+
+    let base = Baselines {
+        first: HashMap::new(),
+    };
+    let kind_of = HashMap::from([
+        (profile.to_string(), watched::PROFILE.to_string()),
+        (hook.to_string(), watched::HOOK.to_string()),
+    ]);
+    let told = file_changes(&conn, &base, &kind_of).unwrap();
+    let told: Vec<_> = (told.iter())
+        .map(|c| (c.run_id.as_str(), c.change, Some(c.kind.as_str()), &c.path))
+        .collect();
+    let (profile, hook) = (path_of(profile).to_string(), path_of(hook).to_string());
+    assert_eq!(
+        told,
+        [
+            ("r2", "changed", shell, &profile),
+            ("r2", "changed", git, &hook),
+            ("r3", "gone", shell, &profile),
+            ("r4", "new", shell, &profile),
+        ]
+    );
+}

@@ -330,6 +330,12 @@ pub(super) const FORMAT_14: &str = include_str!("../../../tests/stores/format-14
 /// What `immunity findings --json` printed on it at `FORMAT_11_LISTED_AT`.
 const FORMAT_14_FINDINGS: &str = include_str!("../../../tests/stores/format-14.findings.json");
 
+/// The fixture of format 15.
+pub(super) const FORMAT_15: &str = include_str!("../../../tests/stores/format-15.sql");
+
+/// What `immunity findings --json` printed on it at `FORMAT_11_LISTED_AT`.
+const FORMAT_15_FINDINGS: &str = include_str!("../../../tests/stores/format-15.findings.json");
+
 /// The draft of format 12 that packages carried before `143f2b5` added `journal_entry_seq`: the
 /// fixture of format 12 without that index. The draft and the release differ in nothing else,
 /// and the test of the registered shapes holds this store to the hash the draft's builds made.
@@ -421,7 +427,7 @@ fn the_fixture_of_format_11_keeps_every_row_of_every_table_under_this_build_s_pl
 }
 
 #[test]
-fn the_fixture_of_format_12_migrates_to_format_15_keeps_every_row_and_lists_its_findings() {
+fn the_fixture_of_format_12_migrates_to_format_16_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-12");
     let path = dir.join("store.db");
     loaded(FORMAT_12, &path);
@@ -568,7 +574,7 @@ fn a_format_12_store_migrated_to_format_13_carries_its_file_state_and_never_clai
 }
 
 #[test]
-fn the_fixture_of_format_12_draft_migrates_to_format_15_keeps_every_row_and_lists_its_findings() {
+fn the_fixture_of_format_12_draft_migrates_to_format_16_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-12-draft");
     let path = dir.join("store.db");
     loaded(&format_12_draft(), &path);
@@ -584,7 +590,7 @@ fn the_fixture_of_format_12_draft_migrates_to_format_15_keeps_every_row_and_list
 }
 
 #[test]
-fn the_fixture_of_format_13_migrates_to_format_15_keeps_every_row_held_numbers_and_unknown_run() {
+fn the_fixture_of_format_13_migrates_to_format_16_keeps_every_row_held_numbers_and_unknown_run() {
     let dir = crate::common::Scratch::new("format-13");
     let path = dir.join("store.db");
     loaded(FORMAT_13, &path);
@@ -631,7 +637,7 @@ fn the_fixture_of_format_13_migrates_to_format_15_keeps_every_row_held_numbers_a
 }
 
 #[test]
-fn the_fixture_of_format_14_migrates_to_format_15_keeps_every_row_and_lists_its_findings() {
+fn the_fixture_of_format_14_migrates_to_format_16_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-14");
     let path = dir.join("store.db");
     loaded(FORMAT_14, &path);
@@ -651,15 +657,29 @@ fn the_fixture_of_format_14_migrates_to_format_15_keeps_every_row_and_lists_its_
 }
 
 #[test]
-fn the_fixture_of_format_15_opens_with_no_change_and_lists_its_findings() {
+fn the_fixture_of_format_15_migrates_to_format_16_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-15");
     let path = dir.join("store.db");
-    loaded(include_str!("../../../tests/stores/format-15.sql"), &path);
+    loaded(FORMAT_15, &path);
     assert_carried(&path, 15, &migrate::this(), &[]);
     let conn = open(&path).unwrap();
     let listed = listed_before_tool(&conn);
+    let mut beside: crate::contract::v1::Findings =
+        serde_json::from_str(FORMAT_15_FINDINGS).unwrap();
+    beside.journal_seq += 1;
+    assert_eq!(listed, beside);
+}
+
+#[test]
+fn the_fixture_of_format_16_opens_with_no_change_and_lists_its_findings() {
+    let dir = crate::common::Scratch::new("format-16");
+    let path = dir.join("store.db");
+    loaded(include_str!("../../../tests/stores/format-16.sql"), &path);
+    assert_carried(&path, 16, &migrate::this(), &[]);
+    let conn = open(&path).unwrap();
+    let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
     let beside: crate::contract::v1::Findings = serde_json::from_str(include_str!(
-        "../../../tests/stores/format-15.findings.json"
+        "../../../tests/stores/format-16.findings.json"
     ))
     .unwrap();
     assert_eq!(listed, beside);

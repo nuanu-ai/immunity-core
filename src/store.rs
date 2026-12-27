@@ -10,12 +10,12 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The store's format. This build reads only what a build of format 15 wrote, with every table
+/// The store's format. This build reads only what a build of format 16 wrote, with every table
 /// and column this build reads, text from a source kept cut, in the store's form (see `secrets`),
 /// and every match of every rule kept by the place of its line (`schema::EVENTS`, `rule_line`). A
 /// store of an older format a release carried is migrated to it in place (`migrate`); a store of
 /// any other format is refused and left as it is.
-pub const FORMAT_VERSION: &str = "15";
+pub const FORMAT_VERSION: &str = "16";
 
 /// The store's folder inside the home folder, where every default path points.
 pub const STORE_FOLDER: &str = "Library/Application Support/ai.nuanu.immunity.core";
@@ -124,6 +124,9 @@ pub use runs::{FULL_CHECKS, RunMark, latest_check, latest_finished, latest_run};
 
 /// The reader of what is installed on servers (`servers::READER`), named here for the store's layer.
 pub const SERVERS_READER: &str = "servers";
+/// The reader of whether a git hook is executable (`watched::HOOK_READER`), named here for the
+/// index of the journal's changes of watched places.
+pub(crate) const HOOK_READER: &str = "hook-executable";
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -506,6 +509,30 @@ CREATE INDEX journal_run ON journal (run_id, entry);
 CREATE INDEX journal_entry_seq ON journal (entry, seq);
 ";
 
+/// The journal's changes of watched places, by both of their readers. It is the condition of the
+/// index `journal_watched` and of the statement that reads through it, from this one text: SQLite
+/// uses a partial index only for a statement whose condition holds the index's own.
+pub(crate) fn watched_changes() -> String {
+    format!(
+        "reader IN ('{WATCHED_READER}', '{HOOK_READER}') AND entry IN ('added', 'changed', 'removed')"
+    )
+}
+
+/// The facts in force that a thing is part of another: the condition of `assertion_live_part` and
+/// of the counts that read it, as `watched_changes` is of its index.
+const LIVE_PARTS: &str = "layer = 'live' AND predicate = 'part_of'";
+
+/// The indexes on part of a table that `immunity status` counts and lists by at every call, so
+/// that what it reads grows with what is watched and held, and not with the journal and the
+/// history of facts.
+fn partial_indexes() -> String {
+    format!(
+        "CREATE INDEX journal_watched ON journal (seq) WHERE {};
+         CREATE INDEX assertion_live_part ON assertion (subject) WHERE {LIVE_PARTS};",
+        watched_changes()
+    )
+}
+
 /// The start of a query that names two tables: `reading (reader, scope, kind)`, one row for
 /// each reader, scope and kind ever read, and `latest`, the coverage row of the latest
 /// reading of each, with every column of `coverage`. It is what `coverage WHERE id IN (SELECT
@@ -812,6 +839,7 @@ fn schema() -> String {
         crate::unchanged::SCHEMA,
         INDEXES,
         JOURNAL_INDEXES,
+        &partial_indexes(),
     ]
     .join("\n")
 }
