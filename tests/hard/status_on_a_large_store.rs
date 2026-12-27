@@ -26,11 +26,33 @@
 //! run side by side until both answer in the same second (`same_second`).
 //! `IMMUNITY_STAND_STATUS_MIB` sets the size the copies grow the store to (1024),
 //! `IMMUNITY_STAND_STATUS_CHECKS` how many checks' readings a copied day holds (48), and
-//! `IMMUNITY_STAND_STATUS_KEEP`, a folder, keeps both stores there to be read again by hand.
+//! `IMMUNITY_STAND_STATUS_KEEP`, a folder, keeps the stores there to be read again by hand.
+//!
+//! `IMMUNITY_STAND_STATUS_UNREAD_PROJECTS` (0) adds so many projects whose latest lockfile
+//! reading is partial, each with `IMMUNITY_STAND_STATUS_UNREAD_ROWS` (135) entries whose package
+//! is not told: a real check reads them after the history is copied, and folds that history as
+//! every check does. `IMMUNITY_STAND_STATUS_UNREAD_CHECKS` (1) is how many such checks: each
+//! writes the rows again, and the fold keeps the latest 20 runs whole. A Mac was reported with about 1,900 such readings, 256,000 rows of
+//! `coverage_unread` and 2.2 KB a row. The status is then measured on a third store too, the same
+//! one with those rows deleted and nothing else changed (`no-unread`).
+//!
+//! For the full stand, IMMUNITY_STAND_STATUS_PER_ECO, _PACKAGES and _ROUNDS override
+//! 30, 120 and 6. To put partial npm readings in the same checkouts as the ordinary
+//! packages, set IMMUNITY_STAND_STATUS_OVERLAP=1. In this mode _FIRST_PARTIAL can
+//! limit the first of several partial checks, and versions stay at the last base round.
+//! Example for 2,160 partial readings: 631 per ecosystem, 96 packages, one base round,
+//! 1,893 unread projects, 267 first partial, 119 entries and two partial checks.
+//!
+//! IMMUNITY_STAND_STATUS_MATCHES overrides how many package names per ecosystem
+//! the invented catalogue matches (normally a quarter, up to 150).
+//!
+//! With IMMUNITY_STAND_STATUS_REPLAY set to a retained store.db, run both builds
+//! against that store instead of generating new history. Compare JSON apart from
+//! answered_at, as both processes can take more than one second.
 
 use crate::env::{FeedInputs, StandMac, build_osv_zip, now_secs, write_kev_file};
 use crate::env::{write_cargo_lock, write_npm_lock, write_uv_lock};
-use crate::measure::{Figures, Sampler, Usage, is_small, store_sizes, wait_measured};
+use crate::measure::{Figures, Sampler, Usage, is_small, param, store_sizes, wait_measured};
 use rusqlite::Connection;
 use serde_json::json;
 use std::fs::{self, File, OpenOptions};
@@ -42,6 +64,10 @@ use std::time::{Duration, Instant};
 
 /// How far back each copy of the history lies: a day.
 const COPY_SPAN: i64 = 24 * 60 * 60;
+
+/// The length of the key of an entry not told: two rows then fill a page of 4 KiB, which gives
+/// the table the reported size.
+const UNTOLD_KEY: usize = 1_900;
 
 /// The size of the invented Mac and of the history its store is grown with, in both sizes of the
 /// stand.
@@ -71,9 +97,9 @@ impl Size {
             (2, 60, 3, 8, 2)
         } else {
             (
-                30,
-                120,
-                6,
+                number("IMMUNITY_STAND_STATUS_PER_ECO", 30) as usize,
+                number("IMMUNITY_STAND_STATUS_PACKAGES", 120) as usize,
+                number("IMMUNITY_STAND_STATUS_ROUNDS", 6) as usize,
                 number("IMMUNITY_STAND_STATUS_MIB", 1024),
                 number("IMMUNITY_STAND_STATUS_CHECKS", 48) as i64,
             )
@@ -114,7 +140,17 @@ pub(crate) fn check_again(
     round: usize,
     env: Option<(&str, &Path)>,
 ) {
-    write_projects(mac, size.per_eco, size.packages, round);
+    let overlap = param("IMMUNITY_STAND_STATUS_OVERLAP", 0, 0) > 0 && round >= size.rounds;
+    let version = if overlap { size.rounds - 1 } else { round };
+    write_projects(mac, size.per_eco, size.packages, version);
+    if overlap {
+        let all = param("IMMUNITY_STAND_STATUS_UNREAD_PROJECTS", 0, 0);
+        let first = param("IMMUNITY_STAND_STATUS_FIRST_PARTIAL", all, all);
+        let count = if round == size.rounds { first } else { all };
+        assert!(count as usize <= 3 * size.per_eco && first <= all);
+        let entries = param("IMMUNITY_STAND_STATUS_UNREAD_ROWS", 135, 135) as usize;
+        write_untold_projects(mac, count as usize, entries, Some(size.per_eco));
+    }
     write_agents(mac, round);
     let mut cmd = mac.run_cmd(&mac.store(), &mac.sys(), feeds, false);
     cmd.arg("--tailscale").arg(tailscale);
@@ -143,14 +179,66 @@ fn status_on_a_large_store() {
     let before = std::env::var_os("IMMUNITY_STAND_STATUS_BEFORE").map(PathBuf::from);
     let mac = StandMac::new("stand-status-large");
 
+    if let Some(store) = std::env::var_os("IMMUNITY_STAND_STATUS_REPLAY") {
+        let mut figs = Figures::create("status_on_a_large_store");
+        let read = |bin: &Path| {
+            let out = Command::new(bin)
+                .args([
+                    "status",
+                    "--system-root",
+                    crate::common::NO_SYSTEM_ROOT,
+                    "--json",
+                    "--store",
+                ])
+                .arg(&store)
+                .env("HOME", mac.home())
+                .current_dir(mac.home())
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let mut answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            answer.as_object_mut().unwrap().remove("answered_at");
+            answer
+        };
+        let candidate = read(&before.expect("set IMMUNITY_STAND_STATUS_BEFORE for replay"));
+        let current = read(Path::new(env!("CARGO_BIN_EXE_immunity")));
+        figs.write(&json!({
+            "case": "status_on_a_large_store",
+            "item": "replay",
+            "note": format!("JSON equal apart from answered_at: {}", candidate == current),
+        }));
+        return;
+    }
+
     let t0 = Instant::now();
-    checked_mac(&mac, &size);
+    let (feeds, tailscale) = checked_mac(&mac, &size);
     let checks_ms = t0.elapsed().as_millis() as u64;
     let (base, _) = store_sizes(&mac.store());
 
     let t0 = Instant::now();
     let copies = grow_history(&mac.store(), target_mib << 20, checks);
     let grow_ms = t0.elapsed().as_millis() as u64;
+    let untold = param("IMMUNITY_STAND_STATUS_UNREAD_PROJECTS", 0, 0) as usize;
+    let entries = param("IMMUNITY_STAND_STATUS_UNREAD_ROWS", 135, 135) as usize;
+    if untold > 0 {
+        let overlap = param("IMMUNITY_STAND_STATUS_OVERLAP", 0, 0) > 0;
+        if !overlap {
+            write_untold_projects(&mac, untold, entries, None);
+        }
+        for step in 0..param("IMMUNITY_STAND_STATUS_UNREAD_CHECKS", 1, 1) {
+            let round = if overlap {
+                rounds + step as usize
+            } else {
+                rounds
+            };
+            check_again(&mac, &size, &feeds, &tailscale, round, None);
+        }
+        sql(&mac.store(), "");
+    }
     let (db, wal) = store_sizes(&mac.store());
 
     let unfinished_dir = mac.scratch.join("unfinished");
@@ -176,11 +264,17 @@ fn status_on_a_large_store() {
         ),
     }));
 
+    let mut stores = vec![("finished", mac.store()), ("unfinished", unfinished)];
+    if untold > 0 {
+        let without_dir = mac.scratch.join("no-unread");
+        fs::create_dir_all(&without_dir).unwrap();
+        let without = without_dir.join("store.db");
+        fs::copy(mac.store(), &without).unwrap();
+        sql(&without, "DELETE FROM coverage_unread;");
+        stores.push(("no-unread", without));
+    }
     if let Some(keep) = std::env::var_os("IMMUNITY_STAND_STATUS_KEEP").map(PathBuf::from) {
-        for (name, from) in [
-            ("finished", mac.store()),
-            ("unfinished", unfinished.clone()),
-        ] {
+        for (name, from) in &stores {
             fs::create_dir_all(keep.join(name)).unwrap();
             fs::copy(from, keep.join(name).join("store.db")).unwrap();
         }
@@ -191,7 +285,7 @@ fn status_on_a_large_store() {
     if let Some(b) = &before {
         builds.push(("before", b.clone()));
     }
-    for (variant, store) in [("finished", mac.store()), ("unfinished", unfinished)] {
+    for (variant, store) in stores {
         for (build, binary) in &builds {
             // The path is in the answer, so every build reads the store at the same one.
             let cold = mac.scratch.join(format!("cold-{variant}"));
@@ -305,7 +399,8 @@ fn first_difference(a: &[u8], b: &[u8]) -> String {
 fn feeds(mac: &StandMac, packages: usize) -> FeedInputs {
     let dir = mac.scratch.join("feeds");
     fs::create_dir_all(&dir).unwrap();
-    let matched = (packages / 4).min(150);
+    let default = (packages / 4).min(150) as u64;
+    let matched = param("IMMUNITY_STAND_STATUS_MATCHES", default, default) as usize;
     let (npm, other) = if is_small() {
         (300, 100)
     } else {
@@ -379,6 +474,37 @@ fn write_projects(mac: &StandMac, per_eco: usize, packages: usize, round: usize)
             &set("crate-pkg"),
         );
         write_uv_lock(&mac.home().join(format!("dev/pypi-{p}")), &set("pypi-pkg"));
+    }
+}
+
+/// Projects whose `package-lock.json` holds one package told and `entries` not told, which name no
+/// version: the reading of each is partial with a row for each of those. The first three keys
+/// are short, since the reading's reason names three and a long reason is another cost.
+fn write_untold_projects(mac: &StandMac, projects: usize, entries: usize, reuse: Option<usize>) {
+    let mut lock = String::from(r#"{"lockfileVersion": 3, "packages": {"#);
+    for i in 0..entries {
+        let pad = if i < 3 { 0 } else { UNTOLD_KEY };
+        let key = format!("node_modules/untold-{i:04}");
+        lock.push_str(&format!("\n\"{key:x<pad$}\": {{}},"));
+    }
+    lock.push_str("\n\"node_modules/told\": {\"version\": \"1.2.0\"}}}");
+    for p in 0..projects {
+        let name = match reuse {
+            Some(n) => format!("{}-{}", ["npm", "cargo", "pypi"][p / n], p % n),
+            None => format!("untold-{p}"),
+        };
+        let dir = mac.home().join("dev").join(name);
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        let path = dir.join("package-lock.json");
+        if reuse.is_some_and(|n| p < n) {
+            // Keep the valid packages just written by write_npm_lock.
+            let regular = fs::read_to_string(&path).unwrap();
+            let (_, packages) = regular.split_once(r#""packages": {"#).unwrap();
+            let (partial, _) = lock.rsplit_once("}}").unwrap();
+            fs::write(path, format!("{partial},{packages}")).unwrap();
+        } else {
+            fs::write(path, &lock).unwrap();
+        }
     }
 }
 
@@ -510,13 +636,28 @@ fn start_a_check(store: &Path) {
         .unwrap();
 }
 
+/// Runs `statements` on the store and moves its write-ahead log into it.
+fn sql(store: &Path, statements: &str) {
+    let conn = Connection::open(store).unwrap();
+    conn.execute_batch(statements).unwrap();
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+}
+
 /// Rows of the tables that make a store large.
 fn rows(store: &Path) -> serde_json::Value {
     let conn = Connection::open(store).unwrap();
+    // Of what was not read, the rows of the latest readings: those `immunity status` loads.
+    conn.execute_batch(
+        "CREATE TEMP VIEW latest_unread AS SELECT * FROM main.coverage_unread WHERE coverage IN
+             (SELECT MAX(id) FROM main.coverage GROUP BY reader, scope, kind)",
+    )
+    .unwrap();
     let mut out = serde_json::Map::new();
     for table in [
         "coverage",
         "coverage_unread",
+        "latest_unread",
         "assertion",
         "journal",
         "vulnerability_answer",
