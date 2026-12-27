@@ -2668,7 +2668,9 @@ fn a_file_from_an_earlier_probe_is_a_failed_reading_and_retracts_nothing() {
     let (servers, absent) = (dir.0.join("servers"), dir.0.join("absent"));
     let brew = dir.input("brew.txt", SAMPLE);
     put(&servers, "a.txt", WEB_1);
-    put(&servers, "b.txt", WEB_1_EARLIER_PROBE);
+    // The names it gives are no fact either.
+    let named = WEB_1_EARLIER_PROBE.replace("##end", "##names\ndb-1\ndb-1\n##end");
+    put(&servers, "b.txt", &named);
     immunity_all(&dir.store(), &brew, &servers, &absent);
     assert_eq!(
         rows(
@@ -2873,6 +2875,17 @@ fn a_tool_that_is_not_on_the_server_is_no_failure_and_what_it_listed_goes() {
             .any(|f| f.contains("|runs_kernel_package|"))
     );
     assert!(not_full(&store).iter().all(|r| !r.ends_with("|failed")));
+
+    // Its listing failed there instead: the tool is not known to be gone, so its packages stay.
+    run_servers(&dir, &[("web", &probed("whole"))]);
+    let failed = returned(&probed("fedora"), "dpkg", Some("2"), &[]);
+    run_servers(&dir, &[("web", &failed)]);
+    assert!(on_it("deb") > 0);
+    // And no result of the container listing, where Docker is not installed: nothing goes.
+    let no_row = returned(&probed("debian"), "docker_ps", None, &[]);
+    run_servers(&dir, &[("web", &probed("whole"))]);
+    run_servers(&dir, &[("web", &no_row)]);
+    assert!(on_it("container") > 0);
 }
 
 #[test]
