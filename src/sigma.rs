@@ -356,6 +356,8 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
 /// fields `crate::events::FILE_SIGMA_FIELDS` and `crate::events::FILE_ECS_FIELDS`.
 pub use crate::events::{FileEvent, ProcessStart};
 
+#[cfg(feature = "rule-profile")]
+mod profile;
 pub mod unknown;
 use unknown::{Answer, Sides, Unknown};
 
@@ -1644,6 +1646,8 @@ impl Rules {
     }
 
     fn answers(&self, subject: Subject, steps_only: bool) -> Vec<Answer> {
+        #[cfg(feature = "rule-profile")]
+        profile::pass(self);
         let (kind, unknown) = (subject.kind(), subject.unknown());
         let mut answers = vec![Answer::No; self.rules.len() + self.steps.len()];
         for (n, layout) in self.layouts.iter().enumerate() {
@@ -1652,6 +1656,8 @@ impl Rules {
                 continue;
             }
             for mut form in layout.eval_forms(subject) {
+                #[cfg(feature = "rule-profile")]
+                let began = profile::now();
                 let asked = self.asked(
                     n,
                     kind,
@@ -1661,6 +1667,8 @@ impl Rules {
                     unknown.possible,
                     steps_only,
                 );
+                #[cfg(feature = "rule-profile")]
+                profile::chose(began);
                 if !asked.is_empty() {
                     self.evaluate_asked(n, kind, &mut form, &asked, unknown, &mut answers);
                 }
@@ -1680,10 +1688,19 @@ impl Rules {
     ) {
         let layout = &self.layouts[n];
         let needed = asked.iter().fold(0u64, |m, &i| m | self.loaded(i).fields);
+        #[cfg(feature = "rule-profile")]
+        let began = profile::now();
         let mut event = layout.event_for(kind, form, needed);
+        #[cfg(feature = "rule-profile")]
+        profile::built(began);
         for &i in asked {
             if answers[i] != Answer::Match {
-                answers[i] = answers[i].max(self.loaded(i).answer(&mut event, unknown));
+                #[cfg(feature = "rule-profile")]
+                let began = profile::now();
+                let answer = self.loaded(i).answer(&mut event, unknown);
+                #[cfg(feature = "rule-profile")]
+                profile::asked(began, i, answer == Answer::Match);
+                answers[i] = answers[i].max(answer);
             }
         }
     }
