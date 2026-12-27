@@ -1035,11 +1035,9 @@ pub(super) fn read_other_autoruns(
     };
     run.apply(
         &on_machine(autorun::OTHERS_KIND),
-        watched::BASIS,
         completeness,
         reason.as_deref(),
         &gap,
-        &[],
     )?;
     let (completeness, reason, gap) = if in_home.is_empty() {
         ("full", None, Gap::default())
@@ -1060,11 +1058,9 @@ pub(super) fn read_other_autoruns(
     };
     run.apply(
         &on_machine(autorun::HOME_OTHERS_KIND),
-        watched::BASIS,
         completeness,
         reason.as_deref(),
         &gap,
-        &[],
     )?;
     Ok(())
 }
