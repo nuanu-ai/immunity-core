@@ -57,7 +57,7 @@ pub(super) fn read_checkouts(
             not_read: look.not_read_rows(),
             ..Gap::of(Cause::Failed)
         };
-        run.apply(&reading, checkouts::BASIS, "none", Some(&reason), &gap, &[])?;
+        run.apply(&reading, "none", Some(&reason), &gap)?;
         // Its root is the unit of the failure (`fault.rs`).
         let unit = Unit::whole(checkouts::rel(&start.home, root));
         baseline::judged_unread(run.tx, checkouts::READER, checkouts::KIND, &unit, &run_id)?;
@@ -493,11 +493,9 @@ pub(super) fn read_lockfiles(
         let Some(found) = lockfiles::take_walk(checkout, walk) else {
             run.apply(
                 &reading,
-                lockfiles::BASIS,
                 "full",
                 Some(lockfiles::NONE_FOUND_NOTE),
                 &Gap::default(),
-                &[],
             )?;
             continue;
         };

@@ -29,7 +29,7 @@ pub(super) fn read_accounts(
         accounts::Found::Read(seen) => seen,
         accounts::Found::Failed(reason, errno) => {
             let gap = Gap::failed(errno);
-            run.apply(&reading, accounts::BASIS, "none", Some(&reason), &gap, &[])?;
+            run.apply(&reading, "none", Some(&reason), &gap)?;
             return Ok(());
         }
     };

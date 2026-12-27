@@ -63,18 +63,11 @@ pub(super) fn apply_brew(
                 Some(at) => vec![at.display().to_string()],
                 None => brew::places(),
             };
-            tool_not_found(
-                run,
-                &reading,
-                brew::BASIS,
-                brew::NOT_INSTALLED,
-                brew::NAME,
-                &places,
-            )?;
+            tool_not_found(run, &reading, brew::NOT_INSTALLED, brew::NAME, &places)?;
         }
         brew::Found::Failed(reason, errno) => {
             let gap = Gap::failed(errno);
-            run.apply(&reading, brew::BASIS, "none", Some(&reason), &gap, &[])?;
+            run.apply(&reading, "none", Some(&reason), &gap)?;
         }
     }
     // Homebrew is looked for only at its two places, which no folder macOS asks permission
@@ -284,7 +277,7 @@ fn read_managers(run: &mut Run, args: &Args) -> rusqlite::Result<Vec<PathBuf>> {
                 .collect(),
             ..Gap::default()
         };
-        run.apply(&reading, integrity::BASIS, "none", Some(&reason), &gap, &[])?;
+        run.apply(&reading, "none", Some(&reason), &gap)?;
     } else if !found.guarded.is_empty() {
         let shown: Vec<String> = found
             .guarded
@@ -293,16 +286,9 @@ fn read_managers(run: &mut Run, args: &Args) -> rusqlite::Result<Vec<PathBuf>> {
             .collect();
         let reason = format!("{}{}", guarded::NOT_LOOKED_INTO, shown.join(", "));
         let gap = guarded::gap(&found.guarded, &args.home);
-        run.apply(&reading, integrity::BASIS, "none", Some(&reason), &gap, &[])?;
+        run.apply(&reading, "none", Some(&reason), &gap)?;
     } else {
-        run.apply(
-            &reading,
-            integrity::BASIS,
-            "full",
-            None,
-            &Gap::default(),
-            &[],
-        )?;
+        run.apply(&reading, "full", None, &Gap::default())?;
     }
     Ok(found.guarded)
 }
@@ -334,7 +320,7 @@ fn let_go_of_list(run: &mut Run) -> rusqlite::Result<()> {
             observed_at: run.at,
         };
         let (note, gap) = (Some(indicators::NO_LIST), Gap::default());
-        run.apply(&reading, indicators::BASIS, "full", note, &gap, &[])?;
+        run.apply(&reading, "full", note, &gap)?;
     }
     Ok(())
 }
@@ -382,11 +368,9 @@ pub(super) fn read_indicators(
             let note = format!("{} entries", list.entries);
             run.apply(
                 &on_machine(indicators::LIST_KIND),
-                indicators::BASIS,
                 "full",
                 Some(&note),
                 &Gap::default(),
-                &[],
             )?;
             (list, raw)
         }
@@ -404,11 +388,9 @@ pub(super) fn read_indicators(
             };
             run.apply(
                 &on_machine(indicators::LIST_KIND),
-                indicators::BASIS,
                 "none",
                 Some(&format!("{why}; {then}")),
                 &Gap::of(Cause::Failed),
-                &[],
             )?;
             match previous {
                 Some(p) => p,
@@ -603,11 +585,9 @@ pub(super) fn read_indicators(
     };
     run.apply(
         &on_machine(indicators::UNMATCHED_KIND),
-        indicators::BASIS,
         completeness,
         reason.as_deref(),
         &gap,
-        &[],
     )?;
 
     // A file is found once in a run, however many indicators it newly matches.

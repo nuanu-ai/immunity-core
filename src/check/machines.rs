@@ -153,11 +153,11 @@ pub(super) fn read_traces(run: &mut Run, args: &Args) -> Result<(), Box<dyn Erro
                     Some(at) => vec![at.display().to_string()],
                     None => tailnet::places(&args.home),
                 };
-                tool_not_found(run, &reading, basis, note, tailnet::NAME, &places)?;
+                tool_not_found(run, &reading, note, tailnet::NAME, &places)?;
             }
             // Read in full: there is nothing, so what was there before is gone.
             traces::Found::Absent(note) => {
-                run.apply(&reading, basis, "full", Some(note), &Gap::default(), &[])?
+                run.apply(&reading, "full", Some(note), &Gap::default())?
             }
             traces::Found::Read(seen) => {
                 let input = format!("{reader}.txt");
@@ -186,14 +186,14 @@ pub(super) fn read_traces(run: &mut Run, args: &Args) -> Result<(), Box<dyn Erro
             }
             traces::Found::Failed(reason, errno) => {
                 let gap = Gap::failed(errno);
-                run.apply(&reading, basis, "none", Some(&reason), &gap, &[])?;
+                run.apply(&reading, "none", Some(&reason), &gap)?;
             }
             // Switched off by the owner: nothing was asked of it, what was known from it stays
             // as it was, and the source does not give it now. Said once, in what is not
             // covered, never as a reading that failed.
             traces::Found::Off(why) => {
                 let gap = Gap::of(Cause::NotGiven);
-                run.apply(&reading, basis, "none", Some(&why), &gap, &[])?;
+                run.apply(&reading, "none", Some(&why), &gap)?;
             }
             // Its file leads into a folder macOS asks permission for: not read, and what was
             // known from it stays as it was.
@@ -204,7 +204,7 @@ pub(super) fn read_traces(run: &mut Run, args: &Args) -> Result<(), Box<dyn Erro
                     guarded::shown(&folder, &args.home)
                 );
                 let gap = guarded::gap(std::slice::from_ref(&folder), &args.home);
-                run.apply(&reading, basis, "none", Some(&reason), &gap, &[])?;
+                run.apply(&reading, "none", Some(&reason), &gap)?;
                 not_looked_into(run, reader, &[folder], &args.home)?;
                 continue;
             }
@@ -242,6 +242,6 @@ pub(super) fn resolve(run: &mut Run) -> Result<(), Box<dyn Error>> {
         at: run.at,
         observed_at: run.at,
     };
-    run.apply_each(&reading, "full", None, &Gap::default(), &refs)?;
+    run.apply_whole(&reading, &refs)?;
     Ok(())
 }

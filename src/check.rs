@@ -325,14 +325,7 @@ fn read_trust(
         ToolReading::Failed(why) => {
             let whose = findings::place(&format!("trust:{}/{domain}", run.machine), None);
             let reason = format!("security dump-trust-settings {whose} {why}");
-            run.apply(
-                &reading,
-                "observed",
-                "none",
-                Some(&reason),
-                &Gap::failed(None),
-                &[],
-            )?;
+            run.apply(&reading, "none", Some(&reason), &Gap::failed(None))?;
             return Ok(None);
         }
     };
@@ -421,34 +414,39 @@ pub(crate) struct Settle {
 }
 
 impl Run<'_> {
-    /// Writes one reading's statements and coverage and moves it through the lifecycle.
+    /// Writes the coverage of one reading that says nothing and moves it through the lifecycle:
+    /// what it said before goes when it is full, and stays as it was otherwise.
     pub(super) fn apply(
         &mut self,
         r: &Reading,
-        basis: &str,
         completeness: &str,
         reason: Option<&str>,
         gap: &Gap,
-        statements: &[Statement],
-    ) -> rusqlite::Result<()> {
-        let with_basis: Vec<(&str, &Statement)> = statements.iter().map(|s| (basis, s)).collect();
-        self.apply_each(r, completeness, reason, gap, &with_basis)
-    }
-
-    /// The same, for statements that each have their own basis.
-    pub(super) fn apply_each(
-        &mut self,
-        r: &Reading,
-        completeness: &str,
-        reason: Option<&str>,
-        gap: &Gap,
-        statements: &[(&str, &Statement)],
     ) -> rusqlite::Result<()> {
         let reading = Applied {
             completeness,
             reason,
             gap,
             compared: completeness,
+            places: false,
+        };
+        self.apply_judged(r, &reading, &[], &|_| true, &mut |_| Ok(Verdict::Change))?;
+        Ok(())
+    }
+
+    /// Writes the statements, each with its basis, and the coverage of one reading that read
+    /// all there is, and moves it through the lifecycle. A reading that is not whole says what
+    /// of it is compared and what may go (`Applied`, `apply_judged`).
+    pub(super) fn apply_whole(
+        &mut self,
+        r: &Reading,
+        statements: &[(&str, &Statement)],
+    ) -> rusqlite::Result<()> {
+        let reading = Applied {
+            completeness: "full",
+            reason: None,
+            gap: &Gap::default(),
+            compared: "full",
             places: false,
         };
         self.apply_judged(r, &reading, statements, &|_| true, &mut |_| {
@@ -629,7 +627,6 @@ impl Run<'_> {
 pub(super) fn tool_not_found(
     run: &mut Run,
     reading: &Reading,
-    basis: &str,
     absent: &str,
     name: &str,
     places: &[String],
@@ -641,18 +638,11 @@ pub(super) fn tool_not_found(
         |r| r.get(0),
     )?;
     if !held {
-        run.apply(reading, basis, "full", Some(absent), &Gap::default(), &[])?;
+        run.apply(reading, "full", Some(absent), &Gap::default())?;
         return Ok(false);
     }
     let reason = format!("{name}{}{}", tools::READ_BEFORE, places.join(", "));
-    run.apply(
-        reading,
-        basis,
-        "none",
-        Some(&reason),
-        &tools::lost(places),
-        &[],
-    )?;
+    run.apply(reading, "none", Some(&reason), &tools::lost(places))?;
     Ok(true)
 }
 
@@ -750,12 +740,12 @@ fn not_looked_into_at(
         observed_at,
     };
     if folders.is_empty() {
-        return run.apply(&reading, "observed", "full", None, &Gap::default(), &[]);
+        return run.apply(&reading, "full", None, &Gap::default());
     }
     let shown: Vec<String> = folders.iter().map(|g| guarded::shown(g, home)).collect();
     let reason = format!("{}{}", guarded::NOT_LOOKED_INTO, shown.join(", "));
     let gap = guarded::gap(folders, home);
-    run.apply(&reading, "observed", "none", Some(&reason), &gap, &[])
+    run.apply(&reading, "none", Some(&reason), &gap)
 }
 
 /// How one reading is written: its coverage, and how its statements are compared with what is
