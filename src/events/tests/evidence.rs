@@ -359,6 +359,29 @@ fn a_program_or_a_folder_not_known_is_a_group_of_its_own_and_never_joined_to_a_k
 }
 
 #[test]
+fn a_group_s_finding_names_the_project_its_starts_ran_in_and_none_for_a_folder_of_no_project() {
+    use crate::findings::Checkout;
+    let root = installed("groups-project");
+    let each = [(true, Some("/opt/work/shop/a")), (true, Some("/opt/other"))];
+    runs(&root, "grep -r password .", &each);
+    let dir = crate::common::Scratch::new("groups-project-store");
+    let conn = known_project(&dir, &root, Rules::shipped(), u64::MAX);
+    let mut said: Vec<(String, Option<String>)> = (crate::findings::all(&conn, NOW).unwrap())
+        .into_iter()
+        .map(|f| match f.checkout {
+            Some(Checkout::Id(id)) => (f.about, Some(id)),
+            _ => (f.about, None),
+        })
+        .collect();
+    said.sort();
+    let expected = [
+        (format!("program:{SHOP}/{APP}"), Some(SHOP.to_string())),
+        (format!("program:file:machine:mac//opt/other/{APP}"), None),
+    ];
+    assert_eq!(said, expected);
+}
+
+#[test]
 fn a_start_in_the_home_folder_itself_is_grouped_under_the_name_ids_give_that_folder() {
     let root = installed("groups-home");
     let home = crate::store::user_home().unwrap();

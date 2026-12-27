@@ -1154,6 +1154,15 @@ mod tests {
         let known = known_of(&conn, &q, home, 1).unwrap();
         let kinds: Vec<&str> = known.coverage.iter().map(|c| c.kind.as_str()).collect();
         assert_eq!(kinds, [guarded::KIND]);
+        // A place in another folder macOS protects, which that reading does not name, is not
+        // answered with it.
+        let beside = Question {
+            asked: "Documents/shop",
+            place: Some("Documents/shop"),
+            ..q
+        };
+        let known = known_of(&conn, &beside, home, 1).unwrap();
+        assert_eq!(known.coverage.len(), 0);
     }
 
     #[test]
@@ -1195,6 +1204,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(presence(&[]), v1::Presence::Gone);
+        // A reader that neither read it nor finds projects hides nothing of it by its own rows.
+        conn.execute_batch(
+            "UPDATE coverage_unread SET path = 'Documents' WHERE path = 'Desktop';
+             UPDATE coverage SET reader = 'another reader' WHERE completeness = 'none';",
+        )
+        .unwrap();
+        assert_eq!(presence(&[]), v1::Presence::Gone);
+        assert_eq!(
+            presence(&[("another reader", guarded::KIND)]),
+            v1::Presence::Unknown
+        );
     }
 
     #[test]
