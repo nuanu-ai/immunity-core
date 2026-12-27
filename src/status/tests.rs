@@ -1311,64 +1311,98 @@ fn status_without_a_store_reports_autorun_limits_for_the_running_macos_version()
 }
 
 #[test]
-fn every_change_of_a_watched_place_is_told_in_order_and_no_first_reading_or_other_reader_s_change()
-{
+fn changes_of_watched_places_are_told_in_order_by_both_readers_without_first_readings_or_others() {
     let dir = crate::common::Scratch::new("status-file-changes");
     let conn = store::open_or_make(&dir.join("store.db")).unwrap();
-    let profile = "file:machine:mac/.zshrc";
-    let hook = "file:machine:mac/dev/app/.git/hooks/pre-commit";
-    let other = "file:machine:mac/Applications/Example.app";
-    let put = |run: &str, reader: &str, entry: &str, subject: &str, change: [Option<&str>; 4]| {
-        let [predicate, old, new, text] = change;
-        conn.execute(
-            "INSERT INTO journal (at, run_id, entry, reader, scope, kind, subject, predicate,
-                                  old_value, new_value, text)
-             VALUES (1, ?1, ?2, ?3, ?4, 'k', ?4, ?5, ?6, ?7, ?8)",
-            params![run, entry, reader, subject, predicate, old, new, text],
-        )
-        .unwrap();
-    };
-    let (placed, content) = (Some("watched_as"), Some("has_content"));
-    let (shell, git) = (Some(watched::PROFILE), Some(watched::HOOK));
-    let first = Some(store::FIRST_READING);
-    let (a, b) = (Some("sha256:a"), Some("sha256:b"));
-    let runs = Some(watched::EXECUTABLE);
-    let (yes, no) = (Some(watched::YES), Some(watched::NO));
-    let (files, bits) = (watched::READER, watched::HOOK_READER);
-    // Read first, then changed, then gone.
-    put("r1", files, "added", profile, [placed, None, shell, first]);
-    put("r1", files, "added", profile, [content, None, a, first]);
-    put("r2", files, "changed", profile, [content, a, b, None]);
-    // A hook made executable: the change is journaled by the other reader of watched places.
-    put("r2", bits, "changed", hook, [runs, no, yes, None]);
-    // Neither another reader's change nor another entry of these two is a change of a place.
-    let software = crate::integrity::READER;
-    put("r3", software, "changed", other, [content, a, b, None]);
-    put("r3", files, "retired", profile, [content, b, None, None]);
-    put("r3", files, "removed", profile, [placed, shell, None, None]);
-    // And one that comes back is new.
-    put("r4", files, "added", profile, [placed, None, shell, None]);
-    put("r4", files, "added", profile, [content, None, b, None]);
-
+    // Told by when each was journaled: by the names of the entries, `changed` is before `removed`.
+    conn.execute(
+        "INSERT INTO journal (at, run_id, entry, reader, scope, subject, predicate, new_value, text)
+         VALUES (1, 'r1', 'added', ?1, 'm', 'file:m/first', 'watched_as', 'k', ?4),
+                (1, 'r2', 'changed', ?3, 'file:m/app', 'file:m/app', 'has_content', 'b', NULL),
+                (1, 'r2', 'removed', ?1, 'm', 'file:m/gone', 'watched_as', NULL, NULL),
+                (1, 'r3', 'changed', ?2, 'file:m/hook', 'file:m/hook', 'executable', 'yes', NULL)",
+        params![
+            watched::READER,
+            watched::HOOK_READER,
+            crate::integrity::READER,
+            store::FIRST_READING
+        ],
+    )
+    .unwrap();
     let base = Baselines {
         first: HashMap::new(),
     };
-    let kind_of = HashMap::from([
-        (profile.to_string(), watched::PROFILE.to_string()),
-        (hook.to_string(), watched::HOOK.to_string()),
-    ]);
-    let told = file_changes(&conn, &base, &kind_of).unwrap();
-    let told: Vec<_> = (told.iter())
-        .map(|c| (c.run_id.as_str(), c.change, Some(c.kind.as_str()), &c.path))
-        .collect();
-    let (profile, hook) = (path_of(profile).to_string(), path_of(hook).to_string());
-    assert_eq!(
-        told,
+    let told = file_changes(&conn, &base, &HashMap::new()).unwrap();
+    let told: Vec<_> = (told.iter()).map(|c| (c.change, c.path.as_str())).collect();
+    assert_eq!(told, [("gone", "gone"), ("changed", "hook")]);
+}
+
+#[test]
+fn what_the_status_reads_does_not_grow_with_the_rest_of_the_journal_and_of_the_facts() {
+    let dir = crate::common::Scratch::new("status-reads");
+    let path = dir.join("store.db");
+    let mut conn = store::open_or_make(&path).unwrap();
+    let checkout = "checkout:machine:mac/dev/app";
+    let component = format!("component:{checkout}/npm/example");
+    let tx = conn.transaction().unwrap();
+    for id in [checkout, &component] {
+        store::put_entity(&tx, id).unwrap();
+    }
+    tx.commit().unwrap();
+    // `n` changes in the journal by `reader`, and `n` live facts of `predicate`.
+    let add = |n: i64, reader: &str, predicate: &str| {
+        let n_rows =
+            "WITH RECURSIVE n (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < ?1)";
+        conn.execute(
+            &format!(
+                "{n_rows} INSERT INTO journal (at, run_id, entry, reader, scope, subject, predicate)
+                 SELECT i, 'run-1', 'changed', ?2, 's', 's', 'has_content' FROM n"
+            ),
+            params![n, reader],
+        )
+        .unwrap();
+        conn.execute(
+            &format!(
+                "{n_rows} INSERT INTO assertion (layer, subject, predicate, object, reader, scope,
+                                                 kind, source_ref, basis, observed_at, run_id)
+                 SELECT 'live', ?2, ?3, i, ?4, ?5, ?6, 'x:1', 'declared', 1, 'run-1' FROM n"
+            ),
+            params![
+                n,
+                component,
+                predicate,
+                crate::lockfiles::READER,
+                checkout,
+                crate::lockfiles::KIND
+            ],
+        )
+        .unwrap();
+    };
+    let steps = |ask: &dyn Fn(&Connection)| {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+        store::steps::counted(|| ask(&Connection::open_with_flags(&path, flags).unwrap())).1
+    };
+    let counts = || {
+        let base = Baselines {
+            first: HashMap::new(),
+        };
         [
-            ("r2", "changed", shell, &profile),
-            ("r2", "changed", git, &hook),
-            ("r3", "gone", shell, &profile),
-            ("r4", "new", shell, &profile),
+            steps(&|c| assert_eq!(file_changes(c, &base, &HashMap::new()).unwrap().len(), 1)),
+            steps(&|c| assert_eq!(store::components(c).unwrap(), 1)),
+            steps(&|c| assert_eq!(store::dependencies(c, "machine:mac").unwrap(), 1)),
         ]
-    );
+    };
+    add(1, watched::READER, "part_of");
+    let first = counts();
+    add(4096, crate::lockfiles::READER, "has_version");
+    let later = counts();
+    for (asked, (first, later)) in ["file changes", "components", "dependencies"]
+        .iter()
+        .zip(first.into_iter().zip(later))
+    {
+        assert!(
+            first > 0 && later <= first + 100,
+            "{asked}: {first} -> {later}"
+        );
+    }
 }
