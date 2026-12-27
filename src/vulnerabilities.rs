@@ -2292,15 +2292,21 @@ pub fn unread_places(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Unread
         /// The latest reading of its lockfiles: its check and when it was observed.
         reading: Option<(String, i64)>,
     }
+    // Not gone (`store::gone_entity`) and some live fact: (P or not R) and L, with P a live and R a
+    // retracted `located_on`. P is itself a live fact, so that is P or (not R and L).
     let projects: Vec<ProjectRow> = conn
         .prepare(&format!(
             "SELECT e.id, c.reason, c.run_id, c.observed_at FROM entity e
              LEFT JOIN coverage c ON c.id = {}
-             WHERE e.type = ?1 AND e.id >= 'checkout:' AND e.id < 'checkout;' AND NOT {}
-               AND EXISTS (SELECT 1 FROM assertion a WHERE +a.layer = 'live' AND a.subject = e.id)
+             WHERE e.type = ?1 AND e.id >= 'checkout:' AND e.id < 'checkout;'
+               AND (EXISTS (SELECT 1 FROM assertion l WHERE l.subject = e.id
+                              AND l.predicate = 'located_on' AND +l.layer = 'live')
+                    OR NOT EXISTS (SELECT 1 FROM assertion r WHERE r.subject = e.id
+                                     AND r.predicate = 'located_on' AND +r.layer = 'retracted')
+                       AND EXISTS (SELECT 1 FROM assertion a WHERE a.subject = e.id
+                                     AND +a.layer = 'live'))
              ORDER BY e.id",
-            crate::store::latest_id_of("?2", "e.id", "?3"),
-            crate::store::gone_entity("e.id")
+            crate::store::latest_id_of("?2", "e.id", "?3")
         ))?
         .query_map(
             [
@@ -4388,5 +4394,48 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(answer, "not_affected");
+    }
+
+    #[test]
+    fn a_project_is_said_not_compared_while_it_is_held_and_not_once_it_is_gone() {
+        // Held by where it is, or by any other fact in force of one that was never placed. Gone:
+        // placed once and nowhere now, whatever else is in force of it.
+        let dir = crate::common::Scratch::new("vuln-projects-held");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        crate::store::put_entity(&tx, "machine:mac").unwrap();
+        let (placed, left) = (("live", "located_on"), ("retracted", "located_on"));
+        let (other, other_left) = (("live", "has_lockfile"), ("retracted", "has_lockfile"));
+        for (project, facts, held) in [
+            ("nothing", &[][..], false),
+            ("never-placed", &[other], true),
+            ("never-placed-let-go", &[other_left], false),
+            ("placed", &[placed], true),
+            ("gone", &[left], false),
+            ("gone-with-a-fact", &[left, other], false),
+            ("gone-and-back", &[left, placed], true),
+        ] {
+            let id = checkout(project);
+            crate::store::put_entity(&tx, &id).unwrap();
+            for (layer, predicate) in facts {
+                tx.execute(
+                    "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                            source_ref, basis, observed_at, run_id, retracted_at)
+                     VALUES (?1, ?2, ?3, 'x', ?4, 'machine:mac', ?5, 's', ?6, 1, 'r1',
+                             CASE WHEN ?1 = 'retracted' THEN 2 END)",
+                    params![
+                        layer,
+                        id,
+                        predicate,
+                        crate::checkouts::READER,
+                        crate::checkouts::KIND,
+                        crate::checkouts::BASIS
+                    ],
+                )
+                .unwrap();
+            }
+            let places = unread_places(&tx, NOW).unwrap();
+            assert_eq!(places.iter().any(|p| p.0 == id), held, "{project}");
+        }
     }
 }

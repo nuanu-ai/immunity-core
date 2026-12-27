@@ -1268,6 +1268,7 @@ pub fn message(
         shown.push(v1::LookFinding {
             finding: Some(crate::finding_answer::listed(
                 i,
+                prepared.project(conn, i)?,
                 store_id.as_deref(),
                 &refs,
                 packages,
@@ -1301,9 +1302,11 @@ pub fn message(
             .iter()
             .take(NEEDS_SHOWN)
             .map(|i| {
-                crate::finding_answer::listed(i, store_id.as_deref(), &refs, packages, &judged)
+                let project = prepared.project(conn, i)?;
+                let (store, listed) = (store_id.as_deref(), crate::finding_answer::listed);
+                Ok(listed(i, project, store, &refs, packages, &judged))
             })
-            .collect(),
+            .collect::<rusqlite::Result<_>>()?,
     });
     out.statements_outside_app = Some(crate::owner::outside_app(&st.standing, NEEDS_SHOWN));
     out.not_computed = not_computed;

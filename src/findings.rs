@@ -18,6 +18,7 @@ use crate::{accounts, autorun, indicators, integrity, proxies, sha256, watched};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 // The tables are defined in `store/schema.rs` (`FINDINGS`).
@@ -1245,12 +1246,12 @@ pub fn group(i: &Item) -> Option<[&str; 5]> {
     let (machine, unit) = crate::unit::place_of(&i.about)?;
     let rule = GROUPED.into_iter().find(|r| *r == i.rule)?;
     let change = i.change.as_deref()?;
-    let place = i
-        .checkout
-        .as_deref()
-        .and_then(crate::unit::place_of)
-        .map(|(_, rel)| rel)
-        .unwrap_or_else(|| crate::baseline::parent(unit));
+    let checkout = match &i.checkout {
+        Some(Checkout::Id(id)) => crate::unit::place_of(id),
+        // Never here: `place_of` above gave no place for a component.
+        Some(Checkout::OfComponent) | None => None,
+    };
+    let place = checkout.map_or_else(|| crate::baseline::parent(unit), |(_, rel)| rel);
     Some([rule, machine, change, place, i.last_seen_run.as_str()])
 }
 
@@ -1478,17 +1479,66 @@ pub struct Found {
     /// `not_read` entry in the journal's order, kept here. For a `verdict.suspicious` finding, the same of
     /// the finding its opening verdict named (`judged_as_read`). `None` otherwise.
     pub unread_at: Option<i64>,
-    /// The checkout the store knows or ever knew for `about`, by its checkout id: for a component,
-    /// the checkout it is `part_of` as the lockfiles reader wrote it (`component_checkout`); for a
-    /// file, the deepest checkout on the same machine that holds it
-    /// (`baseline::deepest_checkout`); for a published rule's group, its project
-    /// (`events::group`). `None` when `about` belongs to no known checkout.
-    pub checkout: Option<String>,
-    /// When the core's check found `checkout` gone (`store::gone_at`); `None` while the checkout
-    /// is held or when `checkout` is `None`.
-    pub project_gone_at: Option<i64>,
+    /// The checkout the store knows or ever knew for `about`; `None` when it belongs to none.
+    /// `Projects::of` gives it with whether it is gone.
+    pub checkout: Option<Checkout>,
     /// The tool that reads the place and runs what it says (`autorun::tool_of`).
     pub tool: Option<&'static str>,
+}
+
+/// The checkout of a finding as `all` tells it without a query of its own for each finding.
+#[derive(Clone)]
+pub enum Checkout {
+    /// Its checkout id: for a file, the deepest checkout on the same machine that holds it
+    /// (`baseline::deepest_checkout`); for a published rule's group, its project
+    /// (`events::group`).
+    Id(String),
+    /// What it is about is a component: which checkout that is `part_of`, if any, is not looked
+    /// up yet.
+    OfComponent,
+}
+
+/// The project of a finding: its checkout id, and when the core's check found it gone
+/// (`store::gone_at`), `None` while it is held.
+pub type Project = Option<(String, Option<i64>)>;
+
+/// The projects of findings, each looked up when an answer first gives it, for one read of the
+/// store.
+#[derive(Default)]
+pub struct Projects {
+    of_component: RefCell<HashMap<String, Option<String>>>,
+    gone: RefCell<HashMap<String, Option<i64>>>,
+}
+
+impl Projects {
+    pub fn of(&self, conn: &Connection, i: &Item) -> rusqlite::Result<Project> {
+        let checkout = match &i.checkout {
+            None => None,
+            Some(Checkout::Id(id)) => Some(id.clone()),
+            Some(Checkout::OfComponent) => once(&self.of_component, &i.about, || {
+                component_checkout(conn, &i.about)
+            })?,
+        };
+        let Some(id) = checkout else {
+            return Ok(None);
+        };
+        let gone = once(&self.gone, &id, || crate::store::gone_at(conn, &id))?;
+        Ok(Some((id, gone)))
+    }
+}
+
+/// What `known` holds under `key`, looked up the first time.
+fn once<T: Clone>(
+    known: &RefCell<HashMap<String, T>>,
+    key: &str,
+    look_up: impl FnOnce() -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    if let Some(had) = known.borrow().get(key) {
+        return Ok(had.clone());
+    }
+    let found = look_up()?;
+    known.borrow_mut().insert(key.to_string(), found.clone());
+    Ok(found)
 }
 
 /// Whether a finding whose `expected` mark has ended is open again, over a row of `finding`: it
@@ -1530,6 +1580,15 @@ fn component_checkout(conn: &Connection, about: &str) -> rusqlite::Result<Option
     .optional()
 }
 
+/// The rules whose findings show what a fact became (`Found::became`), each with the predicate of
+/// that fact in the journal. A rule that shows one is added here.
+const BECAME: [(&str, &str); 4] = [
+    ("integrity.app-seal", "has_seal"),
+    ("integrity.app-signer", "signed_by"),
+    ("indicator.match", "matches_indicator"),
+    (PROXY_RULE, "has_content"),
+];
+
 /// Every finding, newest first.
 pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
     all_with(conn, now, None)
@@ -1544,28 +1603,27 @@ pub(crate) fn all_with(
 ) -> rusqlite::Result<Vec<Found>> {
     let this = This::of(conn, crate::store::this_machine(conn)?)?;
     let checkouts = crate::baseline::past_checkouts(conn)?;
-    let mut component_checkouts: std::collections::HashMap<String, Option<String>> =
-        Default::default();
-    let mut gone: std::collections::HashMap<String, Option<i64>> = Default::default();
     let mut affecting: Option<Vec<crate::vulnerabilities::Affecting>> = None;
     let mut kept: Option<std::collections::BTreeMap<String, crate::vulnerabilities::Kept>> = None;
     let mut by_component: Option<crate::vulnerabilities::ByComponent> = None;
     let mut untold: Option<HashSet<String>> = None;
+    let whens = BECAME.map(|(rule, predicate)| format!("WHEN '{rule}' THEN '{predicate}'"));
+    let became = format!("CASE f.rule {} END", whens.join(" "));
+    // What only some findings can have is asked of those alone: where a thing is installed, which
+    // `integrity` writes of components of a machine; what a fact became (`BECAME`) or why a place
+    // was not read; and whether a place is a Git hook (`tool_of`), of a file or a checkout.
     conn.prepare(&format!(
         "SELECT id, rule, about, state, change, first_seen_at, first_seen_run, last_seen_at,
                 last_seen_run, answered_at, reason, until_at,
+                CASE WHEN f.about >= 'component:machine:' AND f.about < 'component:machine;' THEN
                 (SELECT object FROM assertion a WHERE a.subject = f.about
-                   AND a.predicate = 'installed_at' ORDER BY a.id DESC LIMIT 1),
+                   AND a.predicate = 'installed_at' ORDER BY a.id DESC LIMIT 1) END,
+                CASE WHEN f.change = 'not read' OR {became} IS NOT NULL THEN
                 (SELECT j.new_value FROM finding_basis b JOIN journal j ON j.seq = b.journal
                  WHERE b.finding = f.id
-                   AND ((j.entry IN ('added', 'changed')
-                         AND j.predicate = CASE f.rule WHEN 'integrity.app-seal' THEN 'has_seal'
-                                                       WHEN 'integrity.app-signer' THEN 'signed_by'
-                                                       WHEN 'indicator.match' THEN 'matches_indicator'
-                                                       WHEN '{PROXY_RULE}' THEN 'has_content'
-                                                       END)
+                   AND ((j.entry IN ('added', 'changed') AND j.predicate = {became})
                         OR (f.change = 'not read' AND j.entry = 'not_read'))
-                 ORDER BY j.seq DESC LIMIT 1),
+                 ORDER BY j.seq DESC LIMIT 1) END,
                 via,
                 EXISTS (SELECT 1 FROM finding g WHERE g.rule = f.rule AND g.about = f.about
                           AND g.occurrence > f.occurrence),
@@ -1579,10 +1637,13 @@ pub(crate) fn all_with(
                            ORDER BY j.seq DESC LIMIT 1)
                 END,
                 {},
+                CASE WHEN f.about >= 'file:' AND f.about < 'file;'
+                       OR f.about >= 'checkout:' AND f.about < 'checkout;' THEN
                 EXISTS (SELECT 1 FROM assertion a WHERE a.subject = f.about
                           AND a.predicate = 'watched_as' AND a.kind = ?1)
                 OR EXISTS (SELECT 1 FROM finding_basis b JOIN journal j ON j.seq = b.journal
                            WHERE b.finding = f.id AND j.kind = ?1)
+                ELSE 0 END
          FROM finding f ORDER BY last_seen_at DESC, rule, about, id",
         again()
     ))?
@@ -1592,10 +1653,13 @@ pub(crate) fn all_with(
         let again = r.get::<_, Option<bool>>(17)?.unwrap_or(false);
         let about: String = r.get(2)?;
         let checkout = match crate::events::group(&about) {
-            Some((at, _)) => at.filter(|at| at.starts_with("checkout:")).map(str::to_string),
+            _ if about.starts_with("component:") => Some(Checkout::OfComponent),
+            Some((at, _)) => at
+                .filter(|at| at.starts_with("checkout:"))
+                .map(|at| Checkout::Id(at.to_string())),
             _ => crate::unit::place_of(&about).and_then(|(machine, unit)| {
                 crate::baseline::deepest_checkout(&checkouts, machine, unit)
-                    .map(|rel| format!("checkout:{machine}/{rel}"))
+                    .map(|rel| Checkout::Id(format!("checkout:{machine}/{rel}")))
             }),
         };
         let hook: bool = r.get(18)?;
@@ -1635,33 +1699,12 @@ pub(crate) fn all_with(
             verdicts: None,
             unread_at: r.get(16)?,
             checkout,
-            project_gone_at: None,
             tool,
         })
     })?
     .map(|f| {
         f.and_then(|mut f| {
             f.in_force = in_force(&f, now);
-            if f.about.starts_with("component:") {
-                f.checkout = match component_checkouts.get(&f.about) {
-                    Some(checkout) => checkout.clone(),
-                    None => {
-                        let checkout = component_checkout(conn, &f.about)?;
-                        component_checkouts.insert(f.about.clone(), checkout.clone());
-                        checkout
-                    }
-                };
-            }
-            if let Some(checkout) = &f.checkout {
-                f.project_gone_at = match gone.get(checkout) {
-                    Some(at) => *at,
-                    None => {
-                        let at = crate::store::gone_at(conn, checkout)?;
-                        gone.insert(checkout.clone(), at);
-                        at
-                    }
-                };
-            }
             // A proxy is named by its service, its kind and where it leads, never by its digest.
             if f.rule == PROXY_RULE
                 && let Some(set) = f.became.take().and_then(|c| proxies::of_content(&c))
@@ -1680,9 +1723,8 @@ pub(crate) fn all_with(
             // cleared or its package left. They are read once for all such findings, not once
             // for each, and the answers that stand are told apart by component once too.
             if f.rule.starts_with("lockfiles.") {
-                let kept = kept.get_or_insert_with(|| {
-                    crate::vulnerabilities::kept(conn).unwrap_or_default()
-                });
+                let kept = kept
+                    .get_or_insert_with(|| crate::vulnerabilities::kept(conn).unwrap_or_default());
                 // One that cannot be read fails the answer: it is never read as none.
                 let packages = match untold.take() {
                     Some(read) => read,
@@ -2194,8 +2236,7 @@ pub struct Item {
     pub last_seen: Option<i64>,
     pub first_seen_run: String,
     pub last_seen_run: String,
-    pub checkout: Option<String>,
-    pub project_gone_at: Option<i64>,
+    pub checkout: Option<Checkout>,
     pub tool: Option<&'static str>,
     pub words: Words,
     /// What the source says, such as why a machine could not be reached.
@@ -2628,7 +2669,6 @@ fn published_item(f: &Found, l: &'static crate::sigma::Loaded) -> Option<Item> {
         first_seen_run: f.first_seen.1.clone(),
         last_seen_run: f.last_seen.1.clone(),
         checkout: f.checkout.clone(),
-        project_gone_at: f.project_gone_at,
         tool: f.tool,
         words,
         // The rule's title with its authors: wherever the finding is shown, the page and the
@@ -2697,7 +2737,6 @@ fn verdict_item(f: &Found, subject: &str) -> Item {
         first_seen_run: f.first_seen.1.clone(),
         last_seen_run: f.last_seen.1.clone(),
         checkout: f.checkout.clone(),
-        project_gone_at: f.project_gone_at,
         tool: f.tool,
         words: crate::verdict::words(f.verdicts.as_ref()),
         value: Some(value),
@@ -2743,7 +2782,6 @@ fn kept_item(f: &Found) -> Item {
         first_seen_run: f.first_seen.1.clone(),
         last_seen_run: f.last_seen.1.clone(),
         checkout: f.checkout.clone(),
-        project_gone_at: f.project_gone_at,
         tool: f.tool,
         words: KEPT_WORDS,
         value: f.became.clone(),
@@ -2805,7 +2843,6 @@ pub fn item(f: &Found) -> Item {
         first_seen_run: f.first_seen.1.clone(),
         last_seen_run: f.last_seen.1.clone(),
         checkout: f.checkout.clone(),
-        project_gone_at: f.project_gone_at,
         tool: f.tool,
         words: if let Some(at) = f.unread_at {
             not_read_words(r.kind, at)
@@ -2969,7 +3006,6 @@ mod tests {
             verdicts: None,
             unread_at: None,
             checkout: None,
-            project_gone_at: None,
             tool: None,
         };
         let silent = super::item(&found(
@@ -3019,7 +3055,6 @@ mod tests {
             verdicts: None,
             unread_at: None,
             checkout: None,
-            project_gone_at: None,
             tool: None,
         };
         let mut items = vec![
@@ -3063,7 +3098,6 @@ mod tests {
             verdicts: None,
             unread_at: None,
             checkout: None,
-            project_gone_at: None,
             tool: None,
         };
         // Both high: `indicator.match` is sure, `autorun.folder-open` less so.
@@ -3122,7 +3156,6 @@ mod tests {
             }),
             unread_at: None,
             checkout: None,
-            project_gone_at: None,
             tool: None,
         };
         let item = |rule: &str, about: &str| super::item(&found(rule, about));
@@ -3177,7 +3210,6 @@ mod tests {
             verdicts: None,
             unread_at: unread_only.then_some(86_400),
             checkout: None,
-            project_gone_at: None,
             tool: None,
         };
         let rule = "watched.authentication";
@@ -3501,7 +3533,6 @@ mod tests {
             first_seen: (1, "run-1".into()),
             last_seen: (1, "run-1".into()),
             checkout: None,
-            project_gone_at: None,
             tool: None,
             answered_at: None,
             reason: None,
@@ -3694,7 +3725,6 @@ mod tests {
             first_seen_run: "run-1".into(),
             last_seen_run: "run-1".into(),
             checkout: None,
-            project_gone_at: None,
             tool: None,
             words: super::Words {
                 title: "".into(),
