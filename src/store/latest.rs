@@ -24,12 +24,21 @@ pub struct Latest {
     pub last_full: Option<i64>,
     /// The run that took it.
     pub run: String,
-    /// What it did not read (`store::unread_of`); none on a full reading.
-    pub unread: Vec<crate::store::Unread>,
 }
 
-/// The latest record for each reader, scope and kind, and its latest full one, with what each
-/// did not read.
+impl Latest {
+    /// What it did not read (`store::unread_of`); none on a full reading. Read from the store at
+    /// each call: a store may hold hundreds of thousands of these rows, and an answer needs those
+    /// of a few readings.
+    pub fn unread(&self, conn: &Connection) -> rusqlite::Result<Vec<crate::store::Unread>> {
+        if self.completeness == "full" {
+            return Ok(Vec::new());
+        }
+        Ok(crate::store::unread_of(conn, &[self.id])?.concat())
+    }
+}
+
+/// The latest record for each reader, scope and kind, and its latest full one.
 /// Readings that are not full come first. Readings inside a container or checkout that
 /// is gone no longer count and are left out. `immunity status` counts coverage from this too.
 pub fn latest_coverage(conn: &Connection) -> rusqlite::Result<Vec<Latest>> {
@@ -44,14 +53,14 @@ pub fn latest_coverage(conn: &Connection) -> rusqlite::Result<Vec<Latest>> {
 }
 
 /// The latest reading of every reader, scope and kind, including readings of entities now gone,
-/// ordered by scope, reader and kind, with what each did not read.
+/// ordered by scope, reader and kind.
 pub(crate) fn latest_all(conn: &Connection) -> rusqlite::Result<Vec<Latest>> {
     read(conn, None, "c.scope, c.reader, c.kind")
 }
 
 fn read(conn: &Connection, filter: Option<&str>, order: &str) -> rusqlite::Result<Vec<Latest>> {
     let filter = filter.unwrap_or_default();
-    let mut latest: Vec<Latest> = conn
+    let latest: Vec<Latest> = conn
         .prepare(&format!(
             "{latest}
          SELECT c.reader, c.scope, c.kind, c.completeness, c.reason, c.observed_at,
@@ -76,20 +85,9 @@ fn read(conn: &Connection, filter: Option<&str>, order: &str) -> rusqlite::Resul
                 cause: r.get(7)?,
                 id: r.get(8)?,
                 run: r.get(9)?,
-                unread: Vec::new(),
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let mut not_full: Vec<&mut Latest> = (latest.iter_mut())
-        .filter(|r| r.completeness != "full")
-        .collect();
-    let ids: Vec<i64> = not_full.iter().map(|r| r.id).collect();
-    for (r, rows) in not_full
-        .iter_mut()
-        .zip(crate::store::unread_of(conn, &ids)?)
-    {
-        r.unread = rows;
-    }
     Ok(latest)
 }
 

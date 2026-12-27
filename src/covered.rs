@@ -1027,16 +1027,16 @@ fn scope_of(scope: &str, this: Option<&str>) -> &'static str {
 /// can change: a row of what it did not read that the system refused (`store::Unread::refused`).
 /// A file of another account closed to this one is not, whether it failed or was not given: its
 /// row keeps no number of the system's (`closed::of_another`).
-fn not_permitted(r: &Latest) -> bool {
-    r.unread.iter().any(store::Unread::refused)
+fn not_permitted(unread: &[store::Unread]) -> bool {
+    unread.iter().any(store::Unread::refused)
 }
 
 /// Whether a reading that failed did, in part or whole, for another reason: a row that failed
 /// and that the system did not refuse for want of permission, or no row that failed at all, as
 /// of a reading that kept none, which is never taken as calm. A reading with both is told twice.
-fn failed_otherwise(r: &Latest) -> bool {
+fn failed_otherwise(unread: &[store::Unread]) -> bool {
     let failed = |u: &&store::Unread| u.cause == store::Cause::Failed.literal();
-    let mut rows = r.unread.iter().filter(failed).peekable();
+    let mut rows = unread.iter().filter(failed).peekable();
     rows.peek().is_none() || rows.any(|u| !u.refused())
 }
 
@@ -1186,15 +1186,16 @@ pub(crate) fn not_covered_at_with(
         .filter(|r| failed(r) && !earlier_probe(r))
         .filter(|r| !(r.reader == servers::READER && away.contains(r.scope.as_str())))
         .collect();
-    let closed: Vec<&Latest> = failures
-        .iter()
-        .copied()
-        .filter(|r| not_permitted(r))
-        .collect();
-    let other: Vec<&Latest> = failures
-        .into_iter()
-        .filter(|r| failed_otherwise(r))
-        .collect();
+    let (mut closed, mut other): (Vec<&Latest>, Vec<&Latest>) = (Vec::new(), Vec::new());
+    for r in failures {
+        let unread = r.unread(conn)?;
+        if not_permitted(&unread) {
+            closed.push(r);
+        }
+        if failed_otherwise(&unread) {
+            other.push(r);
+        }
+    }
     // Files of another account closed to this one and never read here: their source does not
     // give them, so the cause stored is `not_given`. One read here before failed, and is among
     // `other`, said with what could not be read (`closed::cause`).
@@ -1313,16 +1314,18 @@ pub(crate) fn not_covered_at_with(
 
     // Tools an earlier check read and this one did not find at the places it looks: one item,
     // since the oldest last full reading of them.
-    let looked_for = |r: &&Latest| {
-        (r.unread.iter())
-            .filter(|u| u.how == crate::tools::LOOKED_FOR)
-            .filter_map(|u| u.path.clone())
-            .collect::<Vec<String>>()
-    };
-    let lost: Vec<&Latest> = latest
-        .iter()
-        .filter(|r| r.completeness == "none" && !looked_for(r).is_empty())
-        .collect();
+    let mut lost: Vec<&Latest> = Vec::new();
+    // The places each was looked for, whole: names from the Mac, given apart.
+    let mut examples: Vec<Example> = Vec::new();
+    for r in latest.iter().filter(|r| r.completeness == "none") {
+        let before = examples.len();
+        let unread = r.unread(conn)?.into_iter();
+        let looked_for = unread.filter(|u| u.how == crate::tools::LOOKED_FOR);
+        examples.extend(looked_for.filter_map(|u| u.path).map(Example::named));
+        if examples.len() > before {
+            lost.push(r);
+        }
+    }
     if !lost.is_empty() {
         let mut what: Vec<&'static str> = Vec::new();
         for r in &lost {
@@ -1335,11 +1338,6 @@ pub(crate) fn not_covered_at_with(
                 what.push(name);
             }
         }
-        // The places each was looked for, whole: names from the Mac, given apart.
-        let examples: Vec<Example> = (lost.iter())
-            .flat_map(looked_for)
-            .map(Example::named)
-            .collect();
         let n = what.len();
         if n > 0 {
             out.push(Uncovered {
@@ -1357,7 +1355,7 @@ pub(crate) fn not_covered_at_with(
     let mut what = BTreeSet::new();
     let mut at = None;
     for r in latest.iter().filter(|r| r.kind == guarded::KIND) {
-        let named = not_looked_into(r);
+        let named = not_looked_into(conn, r)?;
         if !named.is_empty() {
             what.insert(guarded_what(&r.reader));
         }
@@ -1404,7 +1402,7 @@ pub(crate) fn not_covered_at_with(
     let mut project_autorun = None;
     if looked {
         let names: BTreeSet<&str> = ways.iter().filter_map(|(_, _, n)| n.as_deref()).collect();
-        let gap = ways_gap(latest, this);
+        let gap = ways_gap(conn, latest, this)?;
         project_autorun = Some(Uncovered {
             since: latest
                 .iter()
@@ -1560,7 +1558,9 @@ pub(crate) fn not_covered_at_with(
                 .iter()
                 .map(|(code, n)| crate::vulnerabilities::reason_said(code, *n))
                 .collect(),
-            projects: Found::of(Some(&projects_found(latest, this))).0.projects(),
+            projects: Found::of(Some(&projects_found(conn, latest, this)?))
+                .0
+                .projects(),
             ..Uncovered::new(&VULNERABILITIES_UNKNOWN, t.packages_unknown)
         });
     }
@@ -1624,11 +1624,11 @@ const GUARDED_WHAT: [(&[&str], &str); 7] = [
 
 /// The folders macOS protects that a reading of what a reader did not look into names, each by
 /// its row (`guarded::gap`), as a person names them.
-fn not_looked_into(r: &Latest) -> Vec<String> {
-    (r.unread.iter())
+fn not_looked_into(conn: &Connection, r: &Latest) -> rusqlite::Result<Vec<String>> {
+    Ok((r.unread(conn)?.iter())
         .filter(|u| u.how == guarded::HOW)
         .filter_map(|u| u.path.as_deref().map(plain_folder))
-        .collect()
+        .collect())
 }
 
 /// Why what is said of the ways present in projects is not whole, in the program's words;
@@ -1637,20 +1637,28 @@ fn not_looked_into(r: &Latest) -> Vec<String> {
 /// The reading of the ways not read is made from the same look and is whole when it is. Then it
 /// rests on the walk that finds projects (`projects_gap`). The status and the page ask this
 /// before they say none or zero of a way in projects.
-pub fn ways_gap(latest: &[Latest], this: Option<&str>) -> Option<String> {
-    latest
-        .iter()
-        .find(|r| r.kind == autorun::PRESENT_KIND)
-        .and_then(|r| r.reason.clone())
-        .or_else(|| projects_gap(latest, this))
+pub fn ways_gap(
+    conn: &Connection,
+    latest: &[Latest],
+    this: Option<&str>,
+) -> rusqlite::Result<Option<String>> {
+    let present = latest.iter().find(|r| r.kind == autorun::PRESENT_KIND);
+    match present.and_then(|r| r.reason.clone()) {
+        Some(reason) => Ok(Some(reason)),
+        None => projects_gap(conn, latest, this),
+    }
 }
 
 /// Why not every place this version looks for projects in was looked into, in the program's
 /// words; `None` when every one was (`projects_found`). Every "none" or zero said about what is
 /// in projects, in the status, its text and the pages, rests on this. Folder names are not in
 /// it: the status and the page name them apart.
-pub fn projects_gap(latest: &[Latest], this: Option<&str>) -> Option<String> {
-    projects_found(latest, this).why
+pub fn projects_gap(
+    conn: &Connection,
+    latest: &[Latest],
+    this: Option<&str>,
+) -> rusqlite::Result<Option<String>> {
+    Ok(projects_found(conn, latest, this)?.why)
 }
 
 /// The readings that find projects on a Mac, as reader and kind. Their latest reading of this
@@ -1669,7 +1677,11 @@ pub const PROJECTS_FOUND_BY: [(&str, &str); 2] = [
 /// check makes one of each, full when there is nothing to read. Each gap carries its reading's
 /// cause, a folder macOS protects `not_given` as the status's item says it (`GUARDED`); the
 /// worst one is the answer's, with its why. The folders are data, whole as in `examples_text`.
-pub fn projects_found(latest: &[Latest], this: Option<&str>) -> v1::ProjectsFound {
+pub fn projects_found(
+    conn: &Connection,
+    latest: &[Latest],
+    this: Option<&str>,
+) -> rusqlite::Result<v1::ProjectsFound> {
     let mut gaps: Vec<(store::Cause, String)> = Vec::new();
     for (reader, kind) in PROJECTS_FOUND_BY {
         let r = latest
@@ -1682,9 +1694,9 @@ pub fn projects_found(latest: &[Latest], this: Option<&str>) -> v1::ProjectsFoun
         // left out is a failure. Sessions this version has no reader for are a place it does
         // not enter. The why is the core's words alone: a reading's reason holds names.
         let cause = r.and_then(|r| r.cause.as_deref());
-        let only_given = r.is_some_and(|r| {
-            !r.unread.is_empty() && r.unread.iter().all(|u| u.how == crate::checkouts::GIVEN)
-        });
+        let unread = r.map_or(Ok(Vec::new()), |r| r.unread(conn))?;
+        let only_given =
+            !unread.is_empty() && unread.iter().all(|u| u.how == crate::checkouts::GIVEN);
         let why = match cause {
             _ if only_given => crate::checkouts::ONLY_GIVEN.to_string(),
             Some("no_reader") => SESSIONS_NOT_READ.to_string(),
@@ -1696,19 +1708,19 @@ pub fn projects_found(latest: &[Latest], this: Option<&str>) -> v1::ProjectsFoun
         };
         gaps.push((cause, why));
     }
-    let folders = projects_not_looked_into(latest);
+    let folders = projects_not_looked_into(conn, latest)?;
     if !folders.is_empty() {
         gaps.push((GUARDED.class, PROTECTED.to_string()));
     }
     let worst = gaps.into_iter().min_by_key(|(cause, _)| *cause);
-    v1::ProjectsFound {
+    Ok(v1::ProjectsFound {
         all: worst.is_none(),
         cause: worst.as_ref().map_or(0, |(c, _)| {
             crate::contract::value_of::<v1::Cause>(c.literal())
         }),
         why: worst.map(|(_, why)| why),
         folders_text: folders.iter().map(|f| crate::escaped::whole(f)).collect(),
-    }
+    })
 }
 
 /// Why, when the gap is a folder macOS protects: said by the folders' sentence in its place.
@@ -1806,13 +1818,16 @@ pub fn in_projects(count: Count) -> bool {
 
 /// The folders macOS protects that the latest readings that find projects did not look into,
 /// as a person names them, each once: a project kept there is not found.
-pub fn projects_not_looked_into(latest: &[Latest]) -> Vec<String> {
-    let folders: BTreeSet<String> = latest
-        .iter()
-        .filter(|r| r.kind == guarded::KIND && guarded_what(&r.reader) == 0)
-        .flat_map(not_looked_into)
-        .collect();
-    folders.into_iter().collect()
+pub fn projects_not_looked_into(
+    conn: &Connection,
+    latest: &[Latest],
+) -> rusqlite::Result<Vec<String>> {
+    let mut folders = BTreeSet::new();
+    let of_projects = |r: &&Latest| r.kind == guarded::KIND && guarded_what(&r.reader) == 0;
+    for r in latest.iter().filter(of_projects) {
+        folders.extend(not_looked_into(conn, r)?);
+    }
+    Ok(folders.into_iter().collect())
 }
 
 /// Where a reader is in `GUARDED_WHAT`.

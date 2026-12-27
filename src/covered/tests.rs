@@ -97,8 +97,9 @@ fn a_reading_kept_closed_by_permissions_is_told_from_one_that_failed_otherwise()
             ("example", "example kind"),
             ("none", Some(&said), gap),
         );
+        let unread = r.unread(&conn).unwrap();
         assert_eq!(
-            (not_permitted(&r), failed_otherwise(&r)),
+            (not_permitted(&unread), failed_otherwise(&unread)),
             (closed, !closed),
             "{said}"
         );
@@ -109,7 +110,11 @@ fn a_reading_kept_closed_by_permissions_is_told_from_one_that_failed_otherwise()
         ("example", "example kind"),
         ("none", Some("x"), Gap::failed(None)),
     );
-    assert_eq!((not_permitted(&r), failed_otherwise(&r)), (false, true));
+    let unread = r.unread(&conn).unwrap();
+    assert_eq!(
+        (not_permitted(&unread), failed_otherwise(&unread)),
+        (false, true)
+    );
 }
 
 #[test]
@@ -368,8 +373,9 @@ fn a_folder_macos_asks_permission_for_is_told_by_its_row_whole() {
     let gap = guarded::gap(&folders, home);
     let read = (crate::checkouts::READER, guarded::KIND);
     let r = stored(&conn, MAC, read, ("none", Some(&reason), gap));
-    assert_eq!(not_looked_into(&r), ["Documents", "the disk Backup, old"]);
-    let found = projects_found(&[r], Some(MAC));
+    let folders = not_looked_into(&conn, &r).unwrap();
+    assert_eq!(folders, ["Documents", "the disk Backup, old"]);
+    let found = projects_found(&conn, &[r], Some(MAC)).unwrap();
     assert_eq!(found.folders_text, ["Documents", "the disk Backup, old"]);
 }
 
@@ -390,7 +396,7 @@ fn a_walk_limited_to_the_folder_given_is_told_by_its_row_and_never_by_its_reason
     let read = (crate::checkouts::READER, crate::checkouts::KIND);
     let words = "the walk was given dev, a folder";
     stored(&conn, MAC, read, (completeness, Some(words), look.gap()));
-    let found = projects_found(&latest(), Some(MAC));
+    let found = projects_found(&conn, &latest(), Some(MAC)).unwrap();
     assert_eq!(found.why.as_deref(), Some(crate::checkouts::ONLY_GIVEN));
     // Beside a folder that could not be listed, the reading is not full, whatever it says.
     look.not_looked_at(
@@ -401,7 +407,7 @@ fn a_walk_limited_to_the_folder_given_is_told_by_its_row_and_never_by_its_reason
     let (completeness, _) = look.completeness_noted(None);
     let given = crate::checkouts::ONLY_GIVEN;
     stored(&conn, MAC, read, (completeness, Some(given), look.gap()));
-    let found = projects_found(&latest(), Some(MAC));
+    let found = projects_found(&conn, &latest(), Some(MAC)).unwrap();
     let why = format!("the reading of {} was not full", crate::checkouts::KIND);
     assert_eq!(found.why, Some(why));
 }
