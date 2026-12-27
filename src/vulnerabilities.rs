@@ -673,7 +673,7 @@ fn lockfile_readings(conn: &Connection) -> rusqlite::Result<Vec<LockfileReading>
             let of = (paths.iter())
                 .filter_map(|p| crate::lockfiles::ecosystem_of_file(p))
                 .collect();
-            let rows = crate::store::unread_of(conn, &[id])?.concat();
+            let rows = crate::store::unread_of(conn, id)?;
             Ok((
                 scope,
                 completeness,
@@ -4411,9 +4411,11 @@ pub(crate) mod tests {
             ("never-placed", &[other], true),
             ("never-placed-let-go", &[other_left], false),
             ("placed", &[placed], true),
+            ("placed-with-a-fact", &[placed, other], true),
             ("gone", &[left], false),
             ("gone-with-a-fact", &[left, other], false),
             ("gone-and-back", &[left, placed], true),
+            ("gone-and-back-with-a-fact", &[left, placed, other], true),
         ] {
             let id = checkout(project);
             crate::store::put_entity(&tx, &id).unwrap();

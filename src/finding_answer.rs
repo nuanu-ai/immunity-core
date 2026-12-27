@@ -11,7 +11,7 @@
 use crate::contract::{v1, value_of};
 use crate::escaped::whole;
 use crate::events::{self, Evidence, FileEvent, ProcessStart};
-use crate::findings::{self, Found, Item, Project};
+use crate::findings::{self, Found, Item};
 use crate::known::{self, Refused};
 use crate::secrets::Args;
 use crate::sha256::Hasher;
@@ -93,21 +93,10 @@ fn list_of_with(
     let mut items: Vec<Item> = prepared.found.iter().map(findings::item).collect();
     findings::order(&mut items);
     let refs = refs(&items);
-    let packages = prepared.packages(conn)?;
     let judged = prepared.judged_harmless(conn, &items)?;
     let listed_findings = items
         .iter()
-        .map(|i| {
-            let project = prepared.project(conn, i)?;
-            Ok(listed(
-                i,
-                project,
-                Some(&prepared.store_id),
-                &refs,
-                packages,
-                &judged,
-            ))
-        })
+        .map(|i| prepared.listed(conn, i, &refs, &judged))
         .collect::<rusqlite::Result<_>>()?;
     let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
     let whole: Vec<&Found> = items
@@ -244,9 +233,17 @@ impl<'a> Prepared<'a> {
         })
     }
 
-    /// The project of the finding `i`, looked up when first asked for.
-    pub(crate) fn project(&self, conn: &Connection, i: &Item) -> rusqlite::Result<Project> {
-        self.projects.of(conn, i)
+    /// The project of the finding `i` as an answer gives it, looked up when first asked for: its
+    /// name, and that it is gone and since when.
+    fn project(
+        &self,
+        conn: &Connection,
+        i: &Item,
+    ) -> rusqlite::Result<(Option<String>, Option<i32>, Option<i64>)> {
+        let project = self.projects.of(conn, i)?;
+        let gone_at = project.as_ref().and_then(|(_, at)| *at);
+        let gone = gone_at.map(|_| v1::NoLongerFound::ProjectGone as i32);
+        Ok((project.map(|(id, _)| whole(&id)), gone, gone_at))
     }
 
     pub(crate) fn found(&self, id: &str) -> Option<&'a Found> {
@@ -376,7 +373,7 @@ fn as_shown(
     rests: &Rests,
 ) -> rusqlite::Result<v1::Finding> {
     let i = findings::item(f);
-    let (project_text, no_longer_found, no_longer_found_at) = project_of(p.project(conn, &i)?);
+    let (project_text, no_longer_found, no_longer_found_at) = p.project(conn, &i)?;
     let evidence =
         (evidence_with(p, conn, f, rests)?).map(|body| v1::Evidence { body: Some(body) });
     let rests_on = (rests.basis(&f.id).iter())
@@ -622,59 +619,53 @@ pub fn rule_title(rule: &str) -> Option<String> {
         .map(|m| whole(&m.title))
 }
 
-/// A finding's project as an answer gives it: its name, and that it is gone and since when.
-fn project_of(project: Project) -> (Option<String>, Option<i32>, Option<i64>) {
-    let gone_at = project.as_ref().and_then(|(_, at)| *at);
-    let gone = gone_at.map(|_| v1::NoLongerFound::ProjectGone as i32);
-    (project.map(|(id, _)| whole(&id)), gone, gone_at)
-}
-
-/// The finding `i` as a list gives it. `project` is its project (`Prepared::project`).
-pub fn listed(
-    i: &Item,
-    project: Project,
-    store_id: Option<&str>,
-    refs: &BTreeMap<String, v1::FindingRef>,
-    packages: &Packages,
-    judged_harmless: &HashSet<String>,
-) -> v1::ListedFinding {
-    let package = packages.of_finding(i);
-    let (project_text, no_longer_found, no_longer_found_at) = project_of(project);
-    v1::ListedFinding {
-        short_title: i.words.short.to_string(),
-        rule_title_text: rule_title(&i.rule),
-        package_text: package.as_ref().map(|(name, _)| whole(name)),
-        releases_text: package
-            .map(|(_, releases)| releases.iter().map(|r| whole(r)).collect())
-            .unwrap_or_default(),
-        // Counted, with only the verdict that raised a `verdict.suspicious` finding listed.
-        verdicts: i.verdicts.as_ref().and_then(|s| {
-            let opening = s.opening.iter().cloned().collect();
-            verdict::verdicts(
-                (s.total, s.suspicious, opening),
-                store_id,
-                refs,
-                s.standing.as_ref(),
-            )
-        }),
-        finding: Some(known::finding_ref(i)),
-        group: findings::group_key(i),
-        folder_text: findings::group_folder(i).as_deref().map(whole),
-        change: place_change(&i.rule, i.change.as_deref()),
-        kind: i.kind.to_string(),
-        title: i.words.title.to_string(),
-        where_text: whole(i.place.as_deref().unwrap_or_default()),
-        // A finding's item always has both.
-        first_seen_at: i.first_seen.unwrap_or_default(),
-        last_seen_at: i.last_seen.unwrap_or_default(),
-        answer: i.answer.as_ref().map(answer),
-        thing: i.thing.clone(),
-        kind_title: i.kind_title().to_string(),
-        project_text,
-        no_longer_found,
-        no_longer_found_at,
-        tool: i.tool.map(str::to_string),
-        judged_harmless: judged_harmless.contains(&i.id),
+impl Prepared<'_> {
+    /// The finding `i` as a list gives it.
+    pub(crate) fn listed(
+        &self,
+        conn: &Connection,
+        i: &Item,
+        refs: &BTreeMap<String, v1::FindingRef>,
+        judged_harmless: &HashSet<String>,
+    ) -> rusqlite::Result<v1::ListedFinding> {
+        let package = self.packages(conn)?.of_finding(i);
+        let (project_text, no_longer_found, no_longer_found_at) = self.project(conn, i)?;
+        Ok(v1::ListedFinding {
+            short_title: i.words.short.to_string(),
+            rule_title_text: rule_title(&i.rule),
+            package_text: package.as_ref().map(|(name, _)| whole(name)),
+            releases_text: package
+                .map(|(_, releases)| releases.iter().map(|r| whole(r)).collect())
+                .unwrap_or_default(),
+            // Counted, with only the verdict that raised a `verdict.suspicious` finding listed.
+            verdicts: i.verdicts.as_ref().and_then(|s| {
+                let opening = s.opening.iter().cloned().collect();
+                verdict::verdicts(
+                    (s.total, s.suspicious, opening),
+                    Some(&self.store_id),
+                    refs,
+                    s.standing.as_ref(),
+                )
+            }),
+            finding: Some(known::finding_ref(i)),
+            group: findings::group_key(i),
+            folder_text: findings::group_folder(i).as_deref().map(whole),
+            change: place_change(&i.rule, i.change.as_deref()),
+            kind: i.kind.to_string(),
+            title: i.words.title.to_string(),
+            where_text: whole(i.place.as_deref().unwrap_or_default()),
+            // A finding's item always has both.
+            first_seen_at: i.first_seen.unwrap_or_default(),
+            last_seen_at: i.last_seen.unwrap_or_default(),
+            answer: i.answer.as_ref().map(answer),
+            thing: i.thing.clone(),
+            kind_title: i.kind_title().to_string(),
+            project_text,
+            no_longer_found,
+            no_longer_found_at,
+            tool: i.tool.map(str::to_string),
+            judged_harmless: judged_harmless.contains(&i.id),
+        })
     }
 }
 

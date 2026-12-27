@@ -34,7 +34,7 @@ impl Latest {
         if self.completeness == "full" {
             return Ok(Vec::new());
         }
-        Ok(crate::store::unread_of(conn, &[self.id])?.concat())
+        crate::store::unread_of(conn, self.id)
     }
 }
 

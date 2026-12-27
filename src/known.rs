@@ -371,35 +371,26 @@ pub(crate) fn known_of_with_refs(
         .map(|(_, rel)| rel)
         .or(q.place)
         .and_then(|rel| guarded_folder(rel, home));
-    let mut not_entered: BTreeSet<i64> = BTreeSet::new();
-    if let Some(folder) = &guarded {
-        for r in latest
-            .iter()
-            .filter(|r| Some(r.scope.as_str()) == q.machine)
-        {
-            if not_looked_into(conn, r, folder)? {
-                not_entered.insert(r.id);
-            }
+    for r in latest {
+        let this = Some(r.scope.as_str()) == q.machine;
+        let key = (r.reader.clone(), r.scope.clone(), r.kind.clone());
+        let speaks = subjects.contains_key(&r.scope)
+            || read_by.contains(&key)
+            || owners.contains(&key)
+            || (this
+                && (q.found_by.contains(&(r.reader.as_str(), r.kind.as_str()))
+                    || (thing.is_some()
+                        && q.inside
+                            .iter()
+                            .any(|(reader, kind)| *reader == r.reader && *kind == r.kind))
+                    || match &guarded {
+                        Some(folder) => not_looked_into(conn, r, folder)?,
+                        None => false,
+                    }));
+        if speaks {
+            known.coverage.push(coverage(conn, r.clone())?);
         }
     }
-    known.coverage = latest
-        .iter()
-        .filter(|r| {
-            let this = Some(r.scope.as_str()) == q.machine;
-            let key = (r.reader.clone(), r.scope.clone(), r.kind.clone());
-            subjects.contains_key(&r.scope)
-                || read_by.contains(&key)
-                || owners.contains(&key)
-                || (this
-                    && (q.found_by.contains(&(r.reader.as_str(), r.kind.as_str()))
-                        || (thing.is_some()
-                            && q.inside
-                                .iter()
-                                .any(|(reader, kind)| *reader == r.reader && *kind == r.kind))
-                        || not_entered.contains(&r.id)))
-        })
-        .map(|r| coverage(conn, r.clone()))
-        .collect::<rusqlite::Result<_>>()?;
     if let (Some(reason), Some(machine)) = (q.unread, q.machine) {
         by_rule(
             &mut known,

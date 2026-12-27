@@ -1238,8 +1238,6 @@ pub fn message(
     let refs = crate::finding_answer::refs(&items);
     let prepared =
         crate::finding_answer::Prepared::with_affecting(conn, found, Some(&st.affecting), now)?;
-    let packages = prepared.packages(conn)?;
-    let store_id = out.store_id.clone();
     let all = &st.needs;
     let judged = prepared.judged_harmless(conn, all)?;
     // The cut is taken per source, in the one order, urgent first: up to `NEEDS_SHOWN` of
@@ -1266,14 +1264,7 @@ pub fn message(
             None => None,
         };
         shown.push(v1::LookFinding {
-            finding: Some(crate::finding_answer::listed(
-                i,
-                prepared.project(conn, i)?,
-                store_id.as_deref(),
-                &refs,
-                packages,
-                &judged,
-            )),
+            finding: Some(prepared.listed(conn, i, &refs, &judged)?),
             meaning: i.words.meaning.to_string(),
             advice: i.words.advice.to_string(),
             value_text: i.value.as_deref().map(whole),
@@ -1301,11 +1292,7 @@ pub fn message(
         items: outside
             .iter()
             .take(NEEDS_SHOWN)
-            .map(|i| {
-                let project = prepared.project(conn, i)?;
-                let (store, listed) = (store_id.as_deref(), crate::finding_answer::listed);
-                Ok(listed(i, project, store, &refs, packages, &judged))
-            })
+            .map(|i| prepared.listed(conn, i, &refs, &judged))
             .collect::<rusqlite::Result<_>>()?,
     });
     out.statements_outside_app = Some(crate::owner::outside_app(&st.standing, NEEDS_SHOWN));
