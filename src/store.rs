@@ -692,14 +692,13 @@ impl Unread {
     }
 }
 
-/// What each of the readings `coverage` did not read, in the order given, each in the order it was
-/// written.
-pub fn unread_of(conn: &Connection, coverage: &[i64]) -> rusqlite::Result<Vec<Vec<Unread>>> {
-    let mut stmt = conn.prepare(
+/// What the reading `coverage` did not read, in the order it was written.
+pub fn unread_of(conn: &Connection, coverage: i64) -> rusqlite::Result<Vec<Unread>> {
+    conn.prepare(
         "SELECT path, part, cause, how, errno FROM coverage_unread WHERE coverage = ?1
          ORDER BY rowid",
-    )?;
-    let row = |r: &rusqlite::Row| {
+    )?
+    .query_map([coverage], |r| {
         Ok(Unread {
             path: r.get(0)?,
             part: r.get(1)?,
@@ -707,10 +706,8 @@ pub fn unread_of(conn: &Connection, coverage: &[i64]) -> rusqlite::Result<Vec<Ve
             how: r.get(3)?,
             errno: r.get(4)?,
         })
-    };
-    (coverage.iter())
-        .map(|id| stmt.query_map([id], row)?.collect())
-        .collect()
+    })?
+    .collect()
 }
 
 /// Why a reading is incomplete, what this build has no reader for in it, and what it did not

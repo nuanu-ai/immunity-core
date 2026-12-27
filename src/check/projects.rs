@@ -851,8 +851,12 @@ mod tests {
             ])
         );
         // The answer about projects is not all, and why, in the class the status tells it by.
-        let found =
-            covered::projects_found(&covered::latest_coverage(&tx).unwrap(), Some("machine:mac"));
+        let found = covered::projects_found(
+            &tx,
+            &covered::latest_coverage(&tx).unwrap(),
+            Some("machine:mac"),
+        )
+        .unwrap();
         assert!(!found.all);
         assert_eq!(found.cause, contract::v1::Cause::NotGiven as i32);
         assert_eq!(

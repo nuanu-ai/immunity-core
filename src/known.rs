@@ -371,24 +371,26 @@ pub(crate) fn known_of_with_refs(
         .map(|(_, rel)| rel)
         .or(q.place)
         .and_then(|rel| guarded_folder(rel, home));
-    known.coverage = latest
-        .iter()
-        .filter(|r| {
-            let this = Some(r.scope.as_str()) == q.machine;
-            let key = (r.reader.clone(), r.scope.clone(), r.kind.clone());
-            subjects.contains_key(&r.scope)
-                || read_by.contains(&key)
-                || owners.contains(&key)
-                || (this
-                    && (q.found_by.contains(&(r.reader.as_str(), r.kind.as_str()))
-                        || (thing.is_some()
-                            && q.inside
-                                .iter()
-                                .any(|(reader, kind)| *reader == r.reader && *kind == r.kind))
-                        || guarded.as_deref().is_some_and(|f| not_looked_into(r, f))))
-        })
-        .map(|r| coverage(conn, r.clone()))
-        .collect::<rusqlite::Result<_>>()?;
+    for r in latest {
+        let this = Some(r.scope.as_str()) == q.machine;
+        let key = (r.reader.clone(), r.scope.clone(), r.kind.clone());
+        let speaks = subjects.contains_key(&r.scope)
+            || read_by.contains(&key)
+            || owners.contains(&key)
+            || (this
+                && (q.found_by.contains(&(r.reader.as_str(), r.kind.as_str()))
+                    || (thing.is_some()
+                        && q.inside
+                            .iter()
+                            .any(|(reader, kind)| *reader == r.reader && *kind == r.kind))
+                    || match &guarded {
+                        Some(folder) => not_looked_into(conn, r, folder)?,
+                        None => false,
+                    }));
+        if speaks {
+            known.coverage.push(coverage(conn, r.clone())?);
+        }
+    }
     if let (Some(reason), Some(machine)) = (q.unread, q.machine) {
         by_rule(
             &mut known,
@@ -509,18 +511,22 @@ fn presence<'a>(
     let readers: BTreeSet<&str> = (owners.iter().map(|(reader, ..)| reader.as_str()))
         .chain(found_by.iter().map(|(reader, _)| *reader))
         .collect();
-    let hidden = units
-        .iter()
+    let places: Vec<(&str, &str)> = (units.iter())
         .filter_map(|u| crate::unit::place_of(u))
-        .any(|(machine, path)| {
-            latest.iter().any(|r| {
-                let on_its_mac = r.scope == machine
-                    || crate::unit::place_of(&r.scope).is_some_and(|(m, _)| m == machine);
-                on_its_mac
-                    && readers.contains(r.reader.as_str())
-                    && r.unread.iter().any(|u| u.hides(path))
-            })
-        });
+        .collect();
+    let mut hidden = false;
+    for r in latest {
+        let on = crate::unit::place_of(&r.scope).map_or(r.scope.as_str(), |(m, _)| m);
+        if !readers.contains(r.reader.as_str()) || !places.iter().any(|(m, _)| *m == on) {
+            continue;
+        }
+        let unread = r.unread(conn)?;
+        let hides = |path: &str| unread.iter().any(|u| u.hides(path));
+        if places.iter().any(|(m, path)| *m == on && hides(path)) {
+            hidden = true;
+            break;
+        }
+    }
     let mut all_full = !owners.is_empty() && !aside && !hidden;
     for (reader, scope, kind) in &owners {
         let completeness: Option<String> = last
@@ -797,8 +803,9 @@ fn guarded_folder(rel: &str, home: &Path) -> Option<String> {
 
 /// Whether a reading did not look into `folder` because macOS asks permission for it: a row of
 /// it names that folder whole.
-fn not_looked_into(r: &Reading, folder: &str) -> bool {
-    (r.unread.iter()).any(|u| u.how == guarded::HOW && u.path.as_deref() == Some(folder))
+fn not_looked_into(conn: &Connection, r: &Reading, folder: &str) -> rusqlite::Result<bool> {
+    let names = |u: &store::Unread| u.how == guarded::HOW && u.path.as_deref() == Some(folder);
+    Ok(r.unread(conn)?.iter().any(names))
 }
 
 /// The facts in force about these subjects, each with the assertions it rests on, and the
@@ -853,7 +860,7 @@ fn facts<'a>(
 /// The latest reading of a reader, scope and kind, as the store keeps it.
 pub(crate) type Reading = crate::covered::Latest;
 
-/// The latest reading of every reader, scope and kind, with what each did not read.
+/// The latest reading of every reader, scope and kind.
 pub(crate) fn latest(conn: &Connection) -> rusqlite::Result<Vec<Reading>> {
     crate::covered::latest_all(conn)
 }
@@ -1147,6 +1154,15 @@ mod tests {
         let known = known_of(&conn, &q, home, 1).unwrap();
         let kinds: Vec<&str> = known.coverage.iter().map(|c| c.kind.as_str()).collect();
         assert_eq!(kinds, [guarded::KIND]);
+        // A place in another folder macOS protects, which that reading does not name, is not
+        // answered with it.
+        let beside = Question {
+            asked: "Documents/shop",
+            place: Some("Documents/shop"),
+            ..q
+        };
+        let known = known_of(&conn, &beside, home, 1).unwrap();
+        assert_eq!(known.coverage.len(), 0);
     }
 
     #[test]
@@ -1188,6 +1204,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(presence(&[]), v1::Presence::Gone);
+        // A reader that neither read it nor finds projects hides nothing of it by its own rows.
+        conn.execute_batch(
+            "UPDATE coverage_unread SET path = 'Documents' WHERE path = 'Desktop';
+             UPDATE coverage SET reader = 'another reader' WHERE completeness = 'none';",
+        )
+        .unwrap();
+        assert_eq!(presence(&[]), v1::Presence::Gone);
+        assert_eq!(
+            presence(&[("another reader", guarded::KIND)]),
+            v1::Presence::Unknown
+        );
     }
 
     #[test]

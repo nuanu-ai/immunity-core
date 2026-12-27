@@ -54,18 +54,15 @@ pub fn list(conn: &Connection, now: i64) -> rusqlite::Result<v1::Findings> {
 /// (`Prepared::of`) from one reading.
 #[cfg(test)]
 pub fn list_of(conn: &Connection, found: &[Found], now: i64) -> rusqlite::Result<v1::Findings> {
-    list_of_with_affecting(conn, found, None, now)
+    list_of_prepared(conn, &Prepared::new(conn, found, now)?)
 }
 
-/// As `list_of`, reusing preloaded `affecting` (`vulnerabilities::affecting`) when given.
-pub(crate) fn list_of_with_affecting(
+/// As `list_of`, from what `prepared` holds, which it shares with the findings opened whole.
+pub(crate) fn list_of_prepared(
     conn: &Connection,
-    found: &[Found],
-    affecting: Option<&[vulnerabilities::Affecting]>,
-    now: i64,
+    prepared: &Prepared,
 ) -> rusqlite::Result<v1::Findings> {
-    Ok(list_of_with(conn, found, &[], false, affecting, now)?
-        .expect("no ids are given, so none is unknown"))
+    Ok(list_of_with(conn, prepared, &[], false)?.expect("no ids are given, so none is unknown"))
 }
 
 /// `immunity findings`: every finding in `findings`, with `whole` holding every listed finding
@@ -80,32 +77,27 @@ pub fn list_with(
     now: i64,
 ) -> rusqlite::Result<Result<v1::Findings, Refused>> {
     let found = findings::all(conn, now)?;
-    list_of_with(conn, &found, ids, include_whole, None, now)
+    let prepared = Prepared::with_affecting(conn, &found, None, now)?;
+    list_of_with(conn, &prepared, ids, include_whole)
 }
 
 fn list_of_with(
     conn: &Connection,
-    found: &[Found],
+    prepared: &Prepared,
     ids: &[String],
     include_whole: bool,
-    preloaded_affecting: Option<&[vulnerabilities::Affecting]>,
-    now: i64,
 ) -> rusqlite::Result<Result<v1::Findings, Refused>> {
-    // Its `journal_seq` is read in the transaction of the findings, so it is of the state they
-    // show.
-    let prepared = Prepared::with_affecting(conn, found, preloaded_affecting, now)?;
     if let Some(id) = ids.iter().find(|id| prepared.found(id).is_none()) {
         return Ok(Err(unknown_finding(id)));
     }
-    let mut items: Vec<Item> = found.iter().map(findings::item).collect();
+    let mut items: Vec<Item> = prepared.found.iter().map(findings::item).collect();
     findings::order(&mut items);
     let refs = refs(&items);
-    let packages = prepared.packages(conn)?;
     let judged = prepared.judged_harmless(conn, &items)?;
     let listed_findings = items
         .iter()
-        .map(|i| listed(i, Some(&prepared.store_id), &refs, packages, &judged))
-        .collect();
+        .map(|i| prepared.listed(conn, i, &refs, &judged))
+        .collect::<rusqlite::Result<_>>()?;
     let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
     let whole: Vec<&Found> = items
         .iter()
@@ -122,11 +114,12 @@ fn list_of_with(
         .collect::<rusqlite::Result<_>>()?;
     Ok(Ok(v1::Findings {
         format: FORMAT,
-        answered_at: now,
+        answered_at: prepared.now,
         latest_run_at: store::latest_finished(conn)?.and_then(|r| r.finished_at),
         findings: listed_findings,
-        store_id: Some(prepared.store_id),
+        store_id: Some(prepared.store_id.clone()),
         answers_note: findings::ANSWERS_NOTE.to_string(),
+        // Read in the transaction of the findings, so it is of the state they show.
         journal_seq: prepared.journal_seq,
         whole,
     }))
@@ -206,6 +199,7 @@ pub(crate) struct Prepared<'a> {
     affecting: Option<&'a [vulnerabilities::Affecting]>,
     packages: OnceCell<Packages>,
     catalogue_current: Cell<Option<bool>>,
+    projects: findings::Projects,
 }
 
 impl<'a> Prepared<'a> {
@@ -235,7 +229,21 @@ impl<'a> Prepared<'a> {
             affecting,
             packages: OnceCell::new(),
             catalogue_current: Cell::new(None),
+            projects: findings::Projects::default(),
         })
+    }
+
+    /// The project of the finding `i` as an answer gives it, looked up when first asked for: its
+    /// name, and that it is gone and since when.
+    fn project(
+        &self,
+        conn: &Connection,
+        i: &Item,
+    ) -> rusqlite::Result<(Option<String>, Option<i32>, Option<i64>)> {
+        let project = self.projects.of(conn, i)?;
+        let gone_at = project.as_ref().and_then(|(_, at)| *at);
+        let gone = gone_at.map(|_| v1::NoLongerFound::ProjectGone as i32);
+        Ok((project.map(|(id, _)| whole(&id)), gone, gone_at))
     }
 
     pub(crate) fn found(&self, id: &str) -> Option<&'a Found> {
@@ -365,6 +373,7 @@ fn as_shown(
     rests: &Rests,
 ) -> rusqlite::Result<v1::Finding> {
     let i = findings::item(f);
+    let (project_text, no_longer_found, no_longer_found_at) = p.project(conn, &i)?;
     let evidence =
         (evidence_with(p, conn, f, rests)?).map(|body| v1::Evidence { body: Some(body) });
     let rests_on = (rests.basis(&f.id).iter())
@@ -411,11 +420,9 @@ fn as_shown(
         kind_title: i.kind_title().to_string(),
         short_title: i.words.short.to_string(),
         earlier: earlier(p, conn, f)?,
-        project_text: i.checkout.as_deref().map(whole),
-        no_longer_found: i
-            .project_gone_at
-            .map(|_| v1::NoLongerFound::ProjectGone as i32),
-        no_longer_found_at: i.project_gone_at,
+        project_text,
+        no_longer_found,
+        no_longer_found_at,
         tool: i.tool.map(str::to_string),
         judged_harmless: false,
         shown_tag: None,
@@ -612,51 +619,53 @@ pub fn rule_title(rule: &str) -> Option<String> {
         .map(|m| whole(&m.title))
 }
 
-pub fn listed(
-    i: &Item,
-    store_id: Option<&str>,
-    refs: &BTreeMap<String, v1::FindingRef>,
-    packages: &Packages,
-    judged_harmless: &HashSet<String>,
-) -> v1::ListedFinding {
-    let package = packages.of_finding(i);
-    v1::ListedFinding {
-        short_title: i.words.short.to_string(),
-        rule_title_text: rule_title(&i.rule),
-        package_text: package.as_ref().map(|(name, _)| whole(name)),
-        releases_text: package
-            .map(|(_, releases)| releases.iter().map(|r| whole(r)).collect())
-            .unwrap_or_default(),
-        // Counted, with only the verdict that raised a `verdict.suspicious` finding listed.
-        verdicts: i.verdicts.as_ref().and_then(|s| {
-            let opening = s.opening.iter().cloned().collect();
-            verdict::verdicts(
-                (s.total, s.suspicious, opening),
-                store_id,
-                refs,
-                s.standing.as_ref(),
-            )
-        }),
-        finding: Some(known::finding_ref(i)),
-        group: findings::group_key(i),
-        folder_text: findings::group_folder(i).as_deref().map(whole),
-        change: place_change(&i.rule, i.change.as_deref()),
-        kind: i.kind.to_string(),
-        title: i.words.title.to_string(),
-        where_text: whole(i.place.as_deref().unwrap_or_default()),
-        // A finding's item always has both.
-        first_seen_at: i.first_seen.unwrap_or_default(),
-        last_seen_at: i.last_seen.unwrap_or_default(),
-        answer: i.answer.as_ref().map(answer),
-        thing: i.thing.clone(),
-        kind_title: i.kind_title().to_string(),
-        project_text: i.checkout.as_deref().map(whole),
-        no_longer_found: i
-            .project_gone_at
-            .map(|_| v1::NoLongerFound::ProjectGone as i32),
-        no_longer_found_at: i.project_gone_at,
-        tool: i.tool.map(str::to_string),
-        judged_harmless: judged_harmless.contains(&i.id),
+impl Prepared<'_> {
+    /// The finding `i` as a list gives it.
+    pub(crate) fn listed(
+        &self,
+        conn: &Connection,
+        i: &Item,
+        refs: &BTreeMap<String, v1::FindingRef>,
+        judged_harmless: &HashSet<String>,
+    ) -> rusqlite::Result<v1::ListedFinding> {
+        let package = self.packages(conn)?.of_finding(i);
+        let (project_text, no_longer_found, no_longer_found_at) = self.project(conn, i)?;
+        Ok(v1::ListedFinding {
+            short_title: i.words.short.to_string(),
+            rule_title_text: rule_title(&i.rule),
+            package_text: package.as_ref().map(|(name, _)| whole(name)),
+            releases_text: package
+                .map(|(_, releases)| releases.iter().map(|r| whole(r)).collect())
+                .unwrap_or_default(),
+            // Counted, with only the verdict that raised a `verdict.suspicious` finding listed.
+            verdicts: i.verdicts.as_ref().and_then(|s| {
+                let opening = s.opening.iter().cloned().collect();
+                verdict::verdicts(
+                    (s.total, s.suspicious, opening),
+                    Some(&self.store_id),
+                    refs,
+                    s.standing.as_ref(),
+                )
+            }),
+            finding: Some(known::finding_ref(i)),
+            group: findings::group_key(i),
+            folder_text: findings::group_folder(i).as_deref().map(whole),
+            change: place_change(&i.rule, i.change.as_deref()),
+            kind: i.kind.to_string(),
+            title: i.words.title.to_string(),
+            where_text: whole(i.place.as_deref().unwrap_or_default()),
+            // A finding's item always has both.
+            first_seen_at: i.first_seen.unwrap_or_default(),
+            last_seen_at: i.last_seen.unwrap_or_default(),
+            answer: i.answer.as_ref().map(answer),
+            thing: i.thing.clone(),
+            kind_title: i.kind_title().to_string(),
+            project_text,
+            no_longer_found,
+            no_longer_found_at,
+            tool: i.tool.map(str::to_string),
+            judged_harmless: judged_harmless.contains(&i.id),
+        })
     }
 }
 

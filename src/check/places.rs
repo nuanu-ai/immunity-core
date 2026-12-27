@@ -882,9 +882,10 @@ fn read_watched(
             let latest = format!("SELECT {}", store::latest_id_of("?1", "?2", "?3"));
             let named = [watched::READER, machine.as_str(), guarded::KIND];
             let latest: Option<i64> = run.tx.query_row(&latest, named, |r| r.get(0))?;
-            let rows = store::unread_of(run.tx, &Vec::from_iter(latest))?;
-            let paths = rows.into_iter().flatten().filter_map(|u| u.path);
-            guarded.extend(paths.map(|path| args.home.join(path)));
+            if let Some(id) = latest {
+                let rows = store::unread_of(run.tx, id)?.into_iter();
+                guarded.extend(rows.filter_map(|u| u.path).map(|p| args.home.join(p)));
+            }
         }
         guarded.sort();
         guarded.dedup();

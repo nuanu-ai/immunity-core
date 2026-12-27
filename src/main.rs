@@ -2076,12 +2076,7 @@ fn write_view_with(
         // Where every page is written, `immunity vulnerabilities --all` too: a page lists every row.
         let all = !matches!(current, Current::Events(_));
         let answers = view::Answers {
-            findings: finding_answer::list_of_with_affecting(
-                tx,
-                &state.found,
-                Some(&state.affecting),
-                now,
-            )?,
+            findings: finding_answer::list_of_prepared(tx, &prepared)?,
             finding: Box::new(|id| Ok(prepared.of(tx, id)?)),
             technique: Box::new(|id| prepared.technique(id)),
             rules: rules_answer::rules_answer(
