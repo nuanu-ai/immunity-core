@@ -6,7 +6,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
-- The parent of a program start is no longer said to be lost because other programs started side by side and their events reached the log in another order, with none missing. On a Mac that starts many programs at once, more starts have a parent in `immunity matches`, and the rules that read the parent judge more of them. After events were really lost, a parent whose own start is not in the log is `not_found` for a little longer than before, until the log proves which starts came after the loss.
+- The parent of a program start is no longer said to be lost because other programs started side by side and their events reached the log in another order, with none missing. On a Mac that starts many programs at once, more starts have a parent in `immunity matches`, and the rules that read the parent judge more of them. After events were really lost, after a restart of the recording and at the oldest event kept, a parent whose own start is not in the log is not found until a program started after that point is replaced by another in the same process, as `xpcproxy` is by the program of a launch job. Until then `immunity history` says `earlier_images_not_known` of a process whose earlier programs may have been missed there.
 
 ## 0.5.3 (2026-12-28)
 

@@ -56,11 +56,7 @@
 //! - A program start is numbered in the log after its pid version is drawn and before the program
 //!   it starts runs, so the starts of one process are numbered in the order it made them. The
 //!   starts of two processes may be numbered in the other order than their versions. The bound
-//!   after a loss rests on this alone (`Order`).
-//! - The program starts on either side of the beginning of a segment are written in the order of
-//!   their pid versions, as long as none in the segment was read out of that order. If one before
-//!   it had a pid version above the first line's and none showed it, the image a process had before
-//!   its `exec` could be taken for its image at fork.
+//!   after a loss, and at the beginning of a segment, rests on this alone (`Order`).
 //! - For the responsible process, `event.exec.target.responsible_audit_token` carries the pid and
 //!   pid version of the process macOS holds responsible for the start, and carries the start's own
 //!   target token when the process is responsible for itself; a pid with its version names one
@@ -378,7 +374,7 @@ impl Table {
         let version = s.who.pid_version;
         let before = s.who.instigator.pid_version;
         // A new segment: nothing read before it is joined.
-        if self.order.start(run, seq, version, before).is_some() {
+        if self.order.start(run, seq, s.pid, version, before).is_some() {
             self.entries.clear();
             self.paths.clear();
             self.path_of.clear();

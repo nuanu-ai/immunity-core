@@ -13,6 +13,8 @@ const T0: &str = "2026-10-04T00:00:01.000000Z";
 const T1: &str = "2026-10-04T00:00:01.500000Z";
 /// Two files of one run of the filter, and one of a later run.
 const F1: &str = "exec-20261004T000000-20261004T000000.jsonl";
+/// The file of the same run before `F1` (`Log::proven`).
+const F0: &str = "exec-20261004T000000-20261003T230000.jsonl";
 const F2: &str = "exec-20261004T000000-20261004T010000.jsonl";
 const RUN2: &str = "exec-20261004T020000-20261004T020000.jsonl";
 
@@ -101,8 +103,8 @@ fn zsh(seq: u64) -> S {
     exec(seq, 401, 9401, "/bin/zsh").args(&["-zsh", "-l"])
 }
 
-/// An unrelated start at a low pid version, read before the starts a test is about, so that their
-/// forks lie after the oldest line kept.
+/// An unrelated start at a low pid version, read before the starts a test is about. In a log that
+/// is `proven`, their forks are known to lie after the oldest line kept.
 fn earlier(seq: u64) -> S {
     exec(seq, 350, 9000, "/usr/bin/true")
 }
@@ -127,6 +129,14 @@ impl Log {
         )
         .unwrap();
         Log { _dir: dir, root }
+    }
+
+    /// A log whose file before `F1` holds the image `earlier(1)` replaces, so that the two prove
+    /// which versions were drawn after the oldest line kept.
+    fn proven(tag: &str) -> Log {
+        let log = Log::new(tag);
+        log.add(F0, &lines(&[exec(0, 350, 8999, "/bin/zsh")]));
+        log
     }
 
     fn dir(&self) -> PathBuf {
@@ -250,7 +260,7 @@ fn an_exec_with_no_fork_names_the_wrapper_s_parent_and_never_the_wrapper() {
     log.add(F1, &lines(&[earlier(1), zsh(2), env(3), python(4)]));
     let p = log.parent(F1, 3);
     assert_eq!((p.found, program(&p)), (Found::OwnStart, Some("/bin/zsh")));
-    let without = Log::new("parents-env-without");
+    let without = Log::proven("parents-env-without");
     without.add(F1, &lines(&[earlier(1), env(2), python(3)]));
     let p = without.parent(F1, 2);
     assert_eq!(
@@ -267,7 +277,7 @@ fn an_exec_with_no_fork_names_the_wrapper_s_parent_and_never_the_wrapper() {
 /// is carried along the chain from the first link.
 #[test]
 fn a_chain_of_execs_carries_the_image_at_fork_from_its_first_link() {
-    let log = Log::new("parents-chain");
+    let log = Log::proven("parents-chain");
     log.add(
         F1,
         &lines(&[
@@ -349,11 +359,11 @@ fn the_same_token_from_another_run_or_boot_is_never_joined() {
 fn an_older_version_or_a_reused_pid_at_the_parent_s_pid_is_never_joined() {
     let child = exec(4, 402, 9430, "/usr/bin/git").by(401, 9401);
     // zsh at 9401 replaced itself with bash at 9410; the child names the old version.
-    let older = Log::new("parents-older");
+    let older = Log::proven("parents-older");
     let bash = exec(3, 401, 9410, "/bin/bash").before("/bin/zsh", 9401);
     older.add(F1, &lines(&[earlier(1), zsh(2), bash, child.clone()]));
     // pid 401 ended and was given to another process, forked later.
-    let reused = Log::new("parents-reused");
+    let reused = Log::proven("parents-reused");
     let other = exec(3, 401, 9412, "/bin/sh").started(T1);
     reused.add(F1, &lines(&[earlier(1), zsh(2), other, child]));
     for p in [older.parent(F1, 3), reused.parent(F1, 3)] {
@@ -372,7 +382,7 @@ fn an_older_version_or_a_reused_pid_at_the_parent_s_pid_is_never_joined() {
 /// does not inherit the earlier process's.
 #[test]
 fn a_reused_pid_does_not_carry_the_image_at_fork_of_the_process_before() {
-    let log = Log::new("parents-reused-child");
+    let log = Log::proven("parents-reused-child");
     log.add(
         F1,
         &lines(&[
@@ -410,7 +420,7 @@ fn a_missing_token_is_never_joined() {
 /// token naming another process is not launchd, and a `ppid` of 1 with no token is not found.
 #[test]
 fn launchd_is_the_parent_only_when_the_token_names_pid_1() {
-    let log = Log::new("parents-launchd-token");
+    let log = Log::proven("parents-launchd-token");
     let orphan = exec(2, 402, 9403, "/usr/bin/caffeinate").by(1, 1);
     let named = S {
         ppid: 1,
@@ -463,7 +473,7 @@ fn a_line_an_earlier_filter_wrote_is_not_read_into_the_table() {
 /// is not its image either.
 #[test]
 fn a_parent_read_after_the_child_is_never_joined() {
-    let log = Log::new("parents-after");
+    let log = Log::proven("parents-after");
     let child = exec(3, 402, 9406, "/usr/bin/git")
         .by(401, 9405)
         .before("/bin/zsh", 9402);
@@ -488,7 +498,7 @@ fn a_loss_a_restart_or_a_marker_after_the_fork_takes_the_image_at_fork_away() {
     };
     let case = |between: Vec<String>, child_seq| {
         let log = Log::new("parents-mark");
-        let mut all = lines(&[earlier(5)]);
+        let mut all = lines(&[exec(4, 350, 8999, "/bin/zsh"), earlier(5)]);
         all.extend(between);
         all.push(child(child_seq).line());
         log.add(F1, &all);
@@ -515,7 +525,7 @@ fn a_loss_a_restart_or_a_marker_after_the_fork_takes_the_image_at_fork_away() {
 }
 
 /// A start that gives no pid version of its own cannot be ordered: no image at fork for the rest of
-/// the segment, a later loss included, and the image the table held at its pid is never joined.
+/// the segment, a later loss that is bounded again included, and the image the table held at its pid is never joined.
 #[test]
 fn a_start_without_its_pid_version_takes_the_image_at_fork_away() {
     let log = Log::new("parents-unversioned");
@@ -532,10 +542,13 @@ fn a_start_without_its_pid_version_takes_the_image_at_fork_away() {
             exec(3, 401, 9405, "/bin/bash").without_version(),
             child(4, 9410).line(),
             exec(6, 360, 9412, "/bin/ls").line(),
-            child(7, 9420).line(),
+            exec(7, 360, 9413, "/bin/cat")
+                .before("/bin/ls", 9412)
+                .line(),
+            child(8, 9420).line(),
         ],
     );
-    for n in [3, 5] {
+    for n in [3, 6] {
         let p = log.parent(F1, n);
         assert_eq!(
             (p.found, p.cause),
@@ -550,7 +563,7 @@ fn a_start_without_its_pid_version_takes_the_image_at_fork_away() {
 #[test]
 fn a_deleted_file_moves_the_clean_mark() {
     let log = Log::new("parents-deleted");
-    log.add(F1, &lines(&[earlier(1)]));
+    log.add(F1, &lines(&[exec(0, 350, 8999, "/bin/zsh"), earlier(1)]));
     let child = exec(2, 402, 9403, "/usr/bin/git").by(401, 9401);
     log.add(F2, &lines(&[child.before("/bin/zsh", 9402)]));
     assert_eq!(log.parent(F2, 0).found, Found::ImageAtFork);
@@ -581,6 +594,7 @@ fn varied_files() -> [(&'static str, Vec<String>); 3] {
         (
             F1,
             lines(&[
+                exec(0, 350, 8999, "/bin/zsh"),
                 earlier(1),
                 zsh(2),
                 dd(3, 402, 9403).by(401, 9401),
@@ -1649,6 +1663,7 @@ fn kept_across_expiry(tag: &str) -> (Log, Table) {
     log.add(
         F1,
         &lines(&[
+            exec(0, 360, 9009, "/opt/example/shell").before("/opt/example/shell", 9008),
             exec(1, 360, 9010, "/opt/example/gone").before("/opt/example/shell", 9009),
             exec(2, 370, 9020, "/opt/example/stage1").before("/opt/example/forker", 9019),
             exec(3, 380, 9030, "/opt/example/build").before("/opt/example/shell", 9029),
