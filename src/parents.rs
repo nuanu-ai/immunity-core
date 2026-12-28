@@ -20,11 +20,20 @@
 //! 3. `ImageAtFork`: the image the child had when it was forked, which a fork copies from the
 //!    parent, used only when the pid versions show that no `exec` of the parent lies between
 //!    that fork and the child's, and that no earlier `exec` of the child was missed. Its program only.
-//! 4. `Nothing`, with a cause.
+//! 4. `Forked`: the parent only forked and ran no `exec` since. Its `fork` line, joined by the same
+//!    token within the segment, names the process it was forked from, and it runs that process's
+//!    program with its arguments, so what is known of that process's start is known of it. Through
+//!    further forks it is the same start. When that start is not held, the program the `fork` line
+//!    gives, and no arguments.
+//! 5. `Nothing`, with a cause.
 //!
-//! The arguments and signer can be known only by the first way, and an answer reads them again from the
-//! parent's own line only while that line is its start (`own_start`); every other way, and a line
-//! gone or another at its place, says why not (`Cause`).
+//! A fork that was lost gives nothing: a start whose parent it made is found by the third way or not.
+//!
+//! The arguments and signer can be known only by the first way and the fourth, and an answer reads them
+//! again from the line of that start only while the line there is that start (`own_start`): for a
+//! parent that only forked, it must carry the token the table held for the process forked from, not
+//! the parent's own. Every other way, and a line gone or another at its place, says why not
+//! (`Cause`).
 //!
 //! Where the memory lives. In memory, one entry per pid, the latest image of that pid, since a
 //! later child can only name that one, and each program's path once, the entries naming it. No
@@ -49,6 +58,10 @@
 //! - macOS draws the pid version of a fork and of an `exec` from one counter, so pid versions
 //!   order forks and `exec`s without a clock. This is how the published XNU sources,
 //!   `bsd/kern/kern_fork.c` and `bsd/kern/kern_exec.c`, read; it is not verified here beyond them.
+//! - A forked process runs the program its parent had at the fork, with its arguments, until an
+//!   `exec` of its own, and the `fork` line's `process` carries the parent's pid version at the fork.
+//! - A `fork` line may be read before or after lines of other processes, but one that comes after a
+//!   start at the same pid with its version or a later one changes nothing (`Table::fork`).
 //! - A child whose parent token names a pid other than 1 was never reparented: macOS gives an
 //!   orphan to launchd.
 //! - A launch job is started by launchd through an `exec` in place (`xpcproxy`), so its program's
@@ -69,7 +82,8 @@ use crate::event_log::parent::Order;
 pub use crate::event_log::parent::{Cause, Found, LinePlace, Parent};
 // Only a line holding the key of a program start is read into the table, whether the reading
 // evaluates the line or only reads it into the table (`scanned`), so both are taken by one test.
-use crate::event_log::decode::keyed;
+use crate::event_log::decode::{forked, keyed};
+use crate::event_log::types::Fork;
 use crate::events::{FileEvent, Key, Line, LogFile, ProcessStart};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -84,6 +98,7 @@ impl Parent {
             program: None,
             cause: Some(cause),
             at: None,
+            origin: None,
             args: None,
             signer: None,
         }
@@ -104,14 +119,15 @@ pub(crate) struct Resolved {
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug)]
 struct Entry {
-    /// The pid version of this image, from the `exec` that made it.
+    /// The pid version of this image, from the `exec` or the fork that made it.
     version: i64,
     /// Its program, by its index in `Table::paths`.
     program: u32,
-    /// Its own `exec` line: the 1-based index of its file in `Table::files`, `None` once that
-    /// file has left the front of the log, and the line's offset.
+    /// The `exec` line of `source`: the 1-based index of its file in `Table::files`, `None` once
+    /// that file has left the front of the log, and the line's offset.
     file: Option<std::num::NonZeroU32>,
     offset: u64,
+    source: Source,
     /// The image it had when it was forked, by its index in `Table::paths`, and the pid version
     /// the fork drew, when known.
     fork: Option<(u32, i64)>,
@@ -124,6 +140,17 @@ struct Entry {
     /// first `exec` read. A version from it to `version` names this process, by the one counter
     /// (see the module's assumptions).
     lowest: i64,
+}
+
+/// Whose start a process's arguments come from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Source {
+    /// Its own.
+    Own,
+    /// That of the process it was forked from, by the pid and pid version its line carries.
+    Forked(i64, i64),
+    /// It was forked from a process whose start is not in the log.
+    NotRead,
 }
 
 /// A log file the table has read, in the order of the log: the last is where it stands.
@@ -339,11 +366,61 @@ impl Table {
     /// A whole line, at `offset` in the file the table stands in, that the reading does not
     /// evaluate here: read into the table as an evaluated one is (`start`).
     pub(crate) fn scanned(&mut self, offset: u64, bytes: &[u8]) {
-        if keyed(bytes)
-            && let Ok(Line::Exec { seq, start, .. }) = crate::events::line(bytes)
-        {
-            self.feed(offset, seq, &start);
+        if !keyed(bytes) && !forked(bytes) {
+            return;
         }
+        match crate::events::line(bytes) {
+            Ok(Line::Exec { seq, start, .. }) => {
+                self.start(offset, bytes, seq, &start);
+            }
+            Ok(Line::Fork {
+                seq: Some(seq),
+                fork: Some(f),
+            }) => self.fork(bytes, seq, &f),
+            _ => {}
+        }
+    }
+
+    /// Reads the fork `f`, numbered `seq`, on the line `bytes` into the table: the process forked
+    /// has the program and the start of the one that forked, as the table holds it at the version
+    /// the line names, whatever that one runs later. A line the scan would pass over is not read
+    /// (`forked`), nor a fork not of the segment (`Order::fork`), nor one that comes after a
+    /// program started at the pid by that process or a later one.
+    pub(crate) fn fork(&mut self, bytes: &[u8], seq: u64, f: &Fork) {
+        let run = self.files.last().map(|c| c.key.run);
+        if !forked(bytes) || !self.order.fork(run, seq) {
+            return;
+        }
+        let token = |i: &crate::events::Identity| i.pid.zip(i.pid_version);
+        let (Some((pid, version)), Some((by, by_version))) = (token(&f.child), token(&f.parent))
+        else {
+            return;
+        };
+        if (self.entries.get(&pid)).is_some_and(|e| e.version >= version) {
+            return;
+        }
+        let from = self.entries.get(&by).filter(|e| e.version == by_version);
+        let (program, file, offset, source) = match from {
+            Some(e) => {
+                let source = match e.source {
+                    Source::Own => Source::Forked(by, by_version),
+                    other => other,
+                };
+                (e.program, e.file, e.offset, source)
+            }
+            None => (self.path(&f.program), None, 0, Source::NotRead),
+        };
+        let entry = Entry {
+            version,
+            program,
+            file,
+            offset,
+            source,
+            fork: Some((program, version)),
+            started: started(&f.child.started),
+            lowest: version,
+        };
+        self.entries.insert(pid, entry);
     }
 
     /// The parent and responsible process of the program start `s`, numbered `seq`, whose line
@@ -397,10 +474,9 @@ impl Table {
                     program,
                     file: std::num::NonZeroU32::new(self.files.len() as u32),
                     offset,
+                    source: Source::Own,
                     fork,
-                    started: (s.who.started.as_deref())
-                        .and_then(crate::sequences::nanos)
-                        .and_then(std::num::NonZeroI64::new),
+                    started: started(&s.who.started),
                     lowest,
                 };
                 self.entries.insert(s.pid, entry);
@@ -469,8 +545,8 @@ impl Table {
     /// The parent of `s`, whose own image at fork is `fork`, from what the table holds now.
     fn resolve(&self, s: &ProcessStart, fork: Option<&(Arc<str>, i64)>) -> Parent {
         let (pid, version) = (s.who.parent.pid, s.who.parent.pid_version);
-        // Joined by the whole token, within the segment, to a line read before this one: a pid
-        // with its version names one image within a boot, and the table holds only the latest
+        // Joined by the whole token, within the segment, to a start or a fork read before this
+        // one: a pid with its version names one image within a boot, and the table holds only the latest
         // image of each pid, so an older version at the same pid never joins.
         let joined = pid
             .zip(version)
@@ -484,11 +560,18 @@ impl Table {
                     offset: e.offset,
                 }
             });
+            let gone = at.is_none().then_some(Cause::LineGone);
+            let (found, cause, origin) = match e.source {
+                Source::Own => (Found::OwnStart, gone, None),
+                Source::Forked(pid, version) => (Found::Forked, gone, Some((pid, version))),
+                Source::NotRead => (Found::Forked, Some(Cause::ParentStartNotInLog), None),
+            };
             return Parent {
-                found: Found::OwnStart,
+                found,
                 program: Some(self.paths[e.program as usize].clone()),
-                cause: at.is_none().then_some(Cause::LineGone),
+                cause,
                 at,
+                origin,
                 args: None,
                 signer: None,
             };
@@ -502,6 +585,7 @@ impl Table {
                 program: Some(Arc::from(LAUNCHD)),
                 cause: Some(Cause::ParentIsLaunchd),
                 at: None,
+                origin: None,
                 args: None,
                 signer: None,
             };
@@ -521,6 +605,7 @@ impl Table {
                 program: Some(image.clone()),
                 cause: Some(Cause::ParentStartNotInLog),
                 at: None,
+                origin: None,
                 args: None,
                 signer: None,
             },
@@ -530,11 +615,20 @@ impl Table {
     }
 }
 
+/// When a process started, as its line gives it, as an entry keeps it.
+fn started(text: &Option<String>) -> Option<std::num::NonZeroI64> {
+    (text.as_deref())
+        .and_then(crate::sequences::nanos)
+        .and_then(std::num::NonZeroI64::new)
+}
+
 impl Table {
     /// Where the line of the program start is that made the image of the process `pid` with this
-    /// pid version, while the log holds it. No other image of the pid is given for it.
+    /// pid version, while the log holds it. No other image of the pid is given for it, and none for
+    /// a process that only forked, which has no start of its own.
     fn start_of(&self, pid: i64, version: i64) -> Option<LinePlace> {
-        let e = self.entries.get(&pid).filter(|e| e.version == version)?;
+        let e =
+            (self.entries.get(&pid)).filter(|e| e.version == version && e.source == Source::Own)?;
         let c = &self.files[e.file?.get() as usize - 1];
         // A run that has no start yet may be of another boot, which counts the versions anew.
         (c.key.run == self.files.last()?.key.run).then_some(())?;
@@ -603,9 +697,9 @@ fn joined(e: &mut FileEvent, s: ProcessStart, parent: Option<Arc<str>>, at: Line
     }
 }
 
-/// The start of the parent the child's line names by `token`, its parent's audit token, read
-/// again from the parent's own line at `at` in the log under `root`. Given only when that line is
-/// shown to be the parent's start: a program start whose own pid and pid version are the token's.
+/// The start of the process `token` names by its pid and pid version, read again from its line at
+/// `at` in the log under `root`. Given only when that line is shown to be its start: a
+/// program start whose own pid and pid version are the token's.
 /// Its file gone from the log, or another file under its name now, is `LineGone`; any other line
 /// there, or none, is `NotItsStart`. So another process's arguments are never given. With them
 /// comes the length of the line read, its newline counted, as `events::at_line` gives a match's,
@@ -635,17 +729,25 @@ fn own_start(
     })
 }
 
-/// Reads the parent's arguments and signer from the one verified
-/// start. Returns the length including the newline, or zero with the cause in `p`
-/// when the line cannot be given. A failure to read is an error.
+/// Reads the parent's arguments and signer from the one verified start: of the process `token`,
+/// the child's parent token, names, or of the one a parent that only forked comes from.
+/// Returns the length including the newline, or zero with the cause in `p` when the line cannot be
+/// given. A failure to read is an error.
 pub fn read_args(
     root: &std::path::Path,
     p: &mut Parent,
     token: &crate::events::Identity,
 ) -> Result<usize, String> {
-    if p.found != Found::OwnStart {
-        return Ok(0);
-    }
+    let origin = p.origin.map(|(pid, version)| crate::events::Identity {
+        pid: Some(pid),
+        pid_version: Some(version),
+        ..Default::default()
+    });
+    let token = match (p.found, &origin) {
+        (Found::OwnStart, _) => token,
+        (Found::Forked, Some(origin)) => origin,
+        _ => return Ok(0),
+    };
     let read = match &p.at {
         Some(at) => own_start(root, at, token)?,
         None => Err(Cause::LineGone),

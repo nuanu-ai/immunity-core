@@ -305,6 +305,8 @@ pub const LAUNCH_ITEMS_NOT_SEEN: &str = "apps and background helpers added to wh
 /// What it cannot see while the collector installed here does not record sign-ins over SSH.
 pub const SSH_SIGN_INS_NOT_SEEN: &str =
     "sign-ins to this Mac over SSH: the collector installed here does not record them";
+/// What it cannot see while the collector installed here does not record forks.
+pub const FORKS_NOT_SEEN: &str = "forks of processes, so the arguments of a parent that only forked are not known: the collector installed here does not record them";
 
 // The tables are defined in `store/schema.rs` (`EVENTS`), and the kinds are seeded from `EVENT_KINDS`.
 

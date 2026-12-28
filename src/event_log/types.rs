@@ -100,6 +100,17 @@ pub struct Who {
     pub process_group: Option<i64>,
 }
 
+/// A process that began as a copy of another, from a `fork` message: it runs `program`, the one the
+/// other ran, until an `exec` of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fork {
+    /// Its pid, its pid's version and when it started.
+    pub child: Identity,
+    pub program: String,
+    /// The pid of the process that forked, and that pid's version then.
+    pub parent: Identity,
+}
+
 /// Who a process is, as far as a line of the log says: its pid and the pid's version, from an
 /// audit token, when it started, and the users and groups of its audit token. Each is absent
 /// where the line does not give it, or gives it in a shape this reader does not know.

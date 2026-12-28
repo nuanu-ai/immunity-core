@@ -63,6 +63,10 @@ fn signature(signature: Arrival) -> Arrivals {
 
 fn running(arrivals: Arrivals) -> Level {
     Level {
+        forks: crate::events::KindCollected {
+            collected: true,
+            why: None,
+        },
         state: RUNNING.to_string(),
         read_at: 0,
         stored: (RUNNING.to_string(), 0),

@@ -381,7 +381,7 @@ fn a_check_over_many_pieces_produces_the_exact_same_store_table_by_table_as_one_
         );
         if rules.window().is_some() {
             assert!(
-                tot[COUNTS - 1] > 0,
+                tot[SHADOWED] > 0,
                 "{tag}: seq_shadowed must be counted: {tot:?}"
             );
         }

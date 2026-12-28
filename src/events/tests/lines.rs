@@ -630,8 +630,8 @@ fn a_missing_field_is_a_change_of_format_never_a_default_and_a_new_version_alone
     // not a message. A message of another kind is ignored.
     assert_eq!(line(b"{\"schema_version\":1,"), Ok(Line::Unreadable));
     assert_eq!(line(b"[1,2]"), Ok(Line::Unreadable));
-    let fork = r#"{"schema_version":1,"version":10,"seq_num":1,"event":{"fork":{}}}"#;
-    assert_eq!(line(fork.as_bytes()), Ok(Line::Other));
+    let close = r#"{"schema_version":1,"version":10,"seq_num":1,"event":{"close":{}}}"#;
+    assert_eq!(line(close.as_bytes()), Ok(Line::Other));
 }
 
 #[test]
@@ -1081,6 +1081,7 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
             ("connection".into(), None),
             ("create".into(), None),
             ("deleteextattr".into(), Some(15)),
+            ("fork".into(), None),
             ("gatekeeper_user_override".into(), Some(1)),
             ("openssh_login".into(), None),
             ("rename".into(), None),
@@ -1258,10 +1259,12 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
     );
     assert!(c.create_rename().is_ok());
 
+    assert_eq!(c.1.as_ref().unwrap_err().why, KIND_NOT_COLLECTED);
+
     // 4. Full collector with exact same mtime as launch daemon: every kind Ok.
     std::fs::write(
             &rec,
-            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add","openssh_login"]"#,
+            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override","btm_launch_item_add","openssh_login","fork"]"#,
         )
         .unwrap();
     std::fs::File::options()
@@ -1272,6 +1275,7 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
         .unwrap();
     let c = collects(&root, &daemon);
     assert_eq!(whys(&c), [None; 6]);
+    assert!(c.1.is_ok());
 
     // 5. Record older than launch daemon: REPLACED for every kind.
     let older = daemon.modified().unwrap() - std::time::Duration::from_secs(2);

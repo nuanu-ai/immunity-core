@@ -179,6 +179,10 @@ fn a_rule_that_states_no_level_is_drawn_as_counted_and_says_so() {
 
 pub(crate) fn level(last_day: Tally) -> Level {
     Level {
+        forks: crate::events::KindCollected {
+            collected: true,
+            why: None,
+        },
         state: events::RUNNING.to_string(),
         read_at: 0,
         stored: (events::RUNNING.to_string(), 0),

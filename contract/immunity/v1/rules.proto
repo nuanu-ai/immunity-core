@@ -297,6 +297,8 @@ message Replay {
   // The rules that could not judge some program start, or since 1.68.0 some file event, in the
   // same order as `matched`. Since 1.48.0.
   repeated ReplayNotJudged not_judged = 15;
+  // Lost forks, as `Evaluated.forks_lost`. Absent unless `outcome` is `read`. Since 1.88.0.
+  optional uint64 forks_lost = 16;
 }
 
 // `UNSPECIFIED`, or a value the reader does not know, is read as a replay that did not happen.

@@ -1129,7 +1129,7 @@ fn the_counts_of_how_parents_were_found_add_up_to_the_program_starts_read() {
     let e = &m["evaluated"];
     assert_eq!(
         e["parents_seen"],
-        json!({"own_start": 1, "launchd": 1, "image_at_fork": 0, "not_found": 1})
+        json!({"own_start": 1, "launchd": 1, "image_at_fork": 0, "not_found": 1, "forked": 0})
     );
     let sum: u64 = (e["parents_seen"].as_object().unwrap().values())
         .map(|n| n.as_u64().unwrap())
@@ -3550,7 +3550,7 @@ fn the_text_of_matches_is_its_message_and_an_argument_cannot_pose_as_the_program
     // this line names no parent's pid version.
     assert!(
         text.contains(
-            "  Parents      0 by their own start, 0 launchd, 0 by the image at fork; 1 not found"
+            "  Parents      0 by their own start, 0 by the start they were forked from, 0 launchd, 0 by the image at fork; 1 not found"
         ),
         "{text}"
     );

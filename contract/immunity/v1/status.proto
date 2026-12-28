@@ -573,6 +573,9 @@ message EventLevel {
   optional int64 sensor_delay_at = 36;
   // Connections collected as events. Since 1.80.0.
   Connections connections = 37;
+  // Forks missing from eslogger's numbering, or that did not say who forked whom. The arguments of a
+  // parent that only forked are then not known. Since 1.88.0.
+  Span forks_lost = 38;
 }
 
 // A count since the latest finished full check, and over the last day. `last_day` is summed from

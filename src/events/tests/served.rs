@@ -452,6 +452,10 @@ fn a_busy_mac_s_file_events_are_each_read_and_asked_only_of_the_rules_for_files(
 #[test]
 fn each_loss_has_a_named_count_and_a_note_and_a_clean_day_has_neither() {
     let mut l = Level {
+        forks: crate::events::KindCollected {
+            collected: true,
+            why: None,
+        },
         state: RUNNING.to_string(),
         read_at: 0,
         stored: (RUNNING.to_string(), 0),
@@ -538,6 +542,10 @@ fn the_status_serves_the_series_ending_when_asked_and_the_words_a_surface_shows(
     // The app holds no logic: it draws the series Immunity Core gives, says where the day ends as
     // Immunity Core says, and takes "none lost" only from an empty list of caveats.
     let l = Level {
+        forks: crate::events::KindCollected {
+            collected: true,
+            why: None,
+        },
         state: RUNNING.to_string(),
         read_at: 1_000,
         stored: (RUNNING.to_string(), 1_000),

@@ -7,6 +7,7 @@ use crate::common::Scratch;
 use crate::events;
 use std::path::PathBuf;
 
+mod fork;
 mod order;
 
 const T0: &str = "2026-10-04T00:00:01.000000Z";
@@ -578,8 +579,8 @@ fn a_deleted_file_moves_the_clean_mark() {
 /// The table holds no command line: an entry is a few numbers and where its line is, and a list
 /// of arguments would not fit in it.
 #[test]
-fn a_process_table_entry_uses_no_more_than_64_bytes() {
-    assert!(std::mem::size_of::<Entry>() <= 64);
+fn a_process_table_entry_uses_no_more_than_88_bytes() {
+    assert!(std::mem::size_of::<Entry>() <= 88);
 }
 
 /// A start of `dd` that "Binary Padding - MacOS" matches, so the record keeps its parent.

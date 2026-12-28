@@ -1331,6 +1331,7 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
             m.unreadable_lines = Some(n(tally.unreadable));
             m.lost = Some(n(tally.lost));
             m.unknown_losses = Some(n(tally.unknown_gaps));
+            m.forks_lost = Some(n(tally.forks_lost));
             m.file_events = Some(n(file_tally.files));
             m.file_events_lost = Some(n(file_tally.lost));
             m.unreadable_file_events = Some(n(file_tally.unreadable));

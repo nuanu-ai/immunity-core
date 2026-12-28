@@ -241,6 +241,9 @@ message Evaluated {
   // sequence may be in what was lost, so a sequence rule's silence over these says nothing. 0
   // while no sequence rule is loaded. Since 1.44.0.
   uint64 sequence_shadowed = 18;
+  // Forks missing from eslogger's numbering, or that did not say who forked whom: the arguments of
+  // a parent that only forked may not be known for want of them. Since 1.88.0.
+  uint64 forks_lost = 19;
 }
 
 // How many program starts had their parent found each way (`ParentFound`). Since 1.42.0.
@@ -249,6 +252,8 @@ message ParentsSeen {
   uint64 launchd = 2;
   uint64 image_at_fork = 3;
   uint64 not_found = 4;
+  // Since 1.88.0. A reader built before finds the five together in `Evaluated.program_starts`.
+  uint64 forked = 5;
 }
 
 // Whether the evaluator has read the log up to about now.

@@ -3626,6 +3626,7 @@ mod tests {
             program: s.parent_executable.as_deref().map(Into::into),
             cause: Some(Cause::ParentStartNotInLog),
             at: None,
+            origin: None,
             args: None,
             signer: None,
         }));
@@ -7729,6 +7730,10 @@ mod tests {
              detection:\n  s1:\n    TargetFilename: '/Users/example/a'\n  condition: s1\n";
 
         let running_all = || crate::events::Level {
+            forks: crate::events::KindCollected {
+                collected: true,
+                why: None,
+            },
             state: crate::events::RUNNING.to_string(),
             read_at: 1,
             stored: (crate::events::RUNNING.to_string(), 1),

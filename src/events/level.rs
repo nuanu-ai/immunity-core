@@ -1,11 +1,13 @@
 //! The event level as the status serves it: its state, its series and its words.
 
 use super::arrivals::{Arrival, Arrivals, of};
-use super::counts::{COUNTS, FileTally, TOTAL_COLUMNS, Tally, arrivals, collected, tallies};
+use super::counts::{
+    COUNTS, FileTally, TOTAL_COLUMNS, Tally, arrivals, collected, forks_collected, tallies,
+};
 use super::{
     BEGUN, CANNOT_SEE, CONNECTIONS_NEVER, CONNECTIONS_NOT_SEEN, DAY, EXTATTR_NOT_SEEN, FAILED,
-    FAILING, FILES_NOT_SEEN, FileKinds, GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES, KIND,
-    LAUNCH_ITEMS_NOT_SEEN, LEVEL, NOT_INSTALLED, PAUSED, READER, REFUSED, RUNNING, SILENT,
+    FAILING, FILES_NOT_SEEN, FORKS_NOT_SEEN, FileKinds, GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES,
+    KIND, LAUNCH_ITEMS_NOT_SEEN, LEVEL, NOT_INSTALLED, PAUSED, READER, REFUSED, RUNNING, SILENT,
     SILENT_AFTER, SSH_SIGN_INS_NOT_SEEN,
 };
 use crate::event_log::files::{KIND_NOT_COLLECTED, NotCollected, missing_kind_why};
@@ -44,6 +46,8 @@ pub struct Level {
     /// Events read (program starts plus file events) over the last hour, minute by minute.
     pub events_by_minute: Series,
     pub files: Files,
+    /// Whether forks are collected, and why not.
+    pub forks: KindCollected,
     /// What the lines read say of each of `KEEPS`, as the latest reading left it: nothing is
     /// known before any reading of a collector's lines, or while none is installed.
     pub arrivals: Arrivals,
@@ -61,6 +65,16 @@ pub struct Level {
 pub struct KindCollected {
     pub collected: bool,
     pub why: Option<String>,
+}
+
+impl KindCollected {
+    /// A look can take the claim away and never gives one.
+    fn withdraw(&mut self, live: &Result<(), NotCollected>) {
+        if let Err(not_collected) = live {
+            self.collected = false;
+            self.why = Some(not_collected.why.to_string());
+        }
+    }
 }
 
 /// File event counts and collection as the latest reading left them, with collection claims
@@ -88,10 +102,7 @@ impl Files {
         now: i64,
     ) {
         for (kind, live) in self.kinds.iter_mut().zip(kinds) {
-            if let Err(not_collected) = live {
-                kind.collected = false;
-                kind.why = Some(not_collected.why.to_string());
-            }
+            kind.withdraw(live);
         }
         if let Some(reason) = self.kinds[..2].iter().find(|kind| !kind.collected) {
             self.required_revoked_at = self.collected.then_some(now);
@@ -153,6 +164,13 @@ impl Level {
                 (*kind, reason)
             })
             .collect()
+    }
+
+    /// Why forks are not recorded here while the collector runs, in the program's words; `None` when
+    /// they are, or while it does not run.
+    pub fn forks_not_collected(&self) -> Option<&str> {
+        (self.state == RUNNING && !self.forks.collected)
+            .then(|| self.forks.why.as_deref().unwrap_or(KIND_NOT_COLLECTED))
     }
 
     /// Why connections are not collected, `None` when they are: a kind of `FILE_KINDS` that is
@@ -362,6 +380,7 @@ pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
     let (starts_by_minute, events_by_minute) = by_minute(conn, now)?;
     Ok(Some(Level {
         files,
+        forks: forks_collected(conn)?,
         arrivals: arrivals(conn)?,
         cap: cap(conn)?,
         silent_after: SILENT_AFTER,
@@ -414,6 +433,7 @@ pub fn serve(
         Some(super::Source::Read(l)) => {
             level.silent_after = l.silent_after;
             level.files.withdraw_unconfirmed(&l.kinds, now);
+            level.forks.withdraw(&l.forks);
             if l.new_run {
                 level.files.kinds[CONNECTION_AT] = KindCollected::default();
             }
@@ -480,6 +500,7 @@ fn stopped(mut level: Level, state: &str, at: i64) -> Level {
     level.files.collected = false;
     level.files.why = None;
     level.files.kinds = Default::default();
+    level.forks = Default::default();
     level.arrivals = Default::default();
     level.cap = None;
     level
@@ -631,8 +652,8 @@ pub(super) fn tally_since(conn: &Connection, since: Since) -> rusqlite::Result<(
     )
 }
 
-/// What this level cannot see on this Mac: `CANNOT_SEE`, and any kind of file event the
-/// collector installed here does not record.
+/// What this level cannot see on this Mac: `CANNOT_SEE`, any kind of file event the collector
+/// installed here does not record, and forks when it does not record them.
 pub fn cannot_see(l: &Level) -> Vec<&'static str> {
     let mut said = CANNOT_SEE.to_vec();
     if l.connections_not_collected().is_none() {
@@ -652,6 +673,9 @@ pub fn cannot_see(l: &Level) -> Vec<&'static str> {
     }
     if !l.files.kinds[5].collected {
         said.push(SSH_SIGN_INS_NOT_SEEN);
+    }
+    if !l.forks.collected {
+        said.push(FORKS_NOT_SEEN);
     }
     said
 }
@@ -764,6 +788,7 @@ pub fn message(l: &Level) -> crate::contract::v1::EventLevel {
                 since_at: since.filter(|_| why.is_none()).and_then(|t| t.parse().ok()),
             }
         }),
+        forks_lost: Some(span(|t| t.forks_lost)),
         ..Default::default()
     }
 }
@@ -882,6 +907,13 @@ fn state_words(l: &Level) -> Said {
                 notes.push(format!(
                     "{} missed because the collector fell behind.",
                     counted(d.lost, "program start was", "program starts were")
+                ));
+            }
+            if d.forks_lost > 0 {
+                short("forks_lost", d.forks_lost, "fork lost", "forks lost");
+                notes.push(format!(
+                    "{} missed, so what started some programs may not be known in full.",
+                    counted(d.forks_lost, "fork of a process was", "forks of processes were")
                 ));
             }
             if d.unreadable > 0 {

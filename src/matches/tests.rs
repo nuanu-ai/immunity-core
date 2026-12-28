@@ -1260,6 +1260,7 @@ fn a_start_not_judged_keeps_the_collector_from_running_for_a_reader_that_reads_o
         written: None,
         collects: true,
         kinds: std::array::from_fn(|_| Ok(())),
+        forks: Ok(()),
         waiting: false,
         new_run: false,
         foreign: 0,
@@ -1519,6 +1520,7 @@ fn rehydrate_start_attaches_parent_and_responsible_and_event_vs_event_cut_keep_r
         responsible_program: None,
     });
     let parent = crate::parents::Parent {
+        origin: None,
         found: crate::parents::Found::OwnStart,
         program: Some(Arc::from("/bin/sh")),
         cause: None,
@@ -1992,7 +1994,6 @@ fn a_rule_for_a_file_kind_dropped_from_the_collector_since_the_last_reading_is_n
             Some(format!("{kind}: {}", events::KIND_NOT_COLLECTED).as_str())
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 mod signer;

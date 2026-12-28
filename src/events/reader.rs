@@ -21,7 +21,7 @@ use crate::event_log::files::{
 };
 #[cfg(test)]
 pub(super) use crate::event_log::files::{OpenStep, with_open_hook};
-use crate::event_log::{CONNECTION_AT, FILE_KINDS};
+use crate::event_log::{FILE_KINDS, FORK};
 use crate::sigma::{Meta, Rules};
 use rusqlite::{Connection, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -96,7 +96,7 @@ impl FileAt {
 }
 
 /// Where the log's readers left off, as the store keeps it: each file's place, the last sequence
-/// number of program starts and of each kind of file event, the run of the filter they were last
+/// number of program starts, of each kind of file event and of forks, the run of the filter they were last
 /// taken in, up to when the root side's notes of deletions were counted, what arrives, and the
 /// filter's markers no gap has taken in yet. It is the frontier: a reader that finds it in the
 /// store other than it left it does not write.
@@ -105,6 +105,7 @@ pub(super) struct Left {
     pub(super) files: BTreeMap<String, FileAt>,
     pub(super) last_seq: Option<u64>,
     pub(super) file_seq: [Option<u64>; FILE_KINDS.len()],
+    pub(super) fork_seq: Option<u64>,
     /// Whether connections are collected, by the last line of the run that a writer of them came
     /// or went: since when, or why not, as text; neither before such a line.
     pub(super) connected: KindCollected,
@@ -568,6 +569,7 @@ impl Reader {
             inode: 0,
             last_seq: &mut left.last_seq,
             file_seq: &mut left.file_seq,
+            fork_seq: &mut left.fork_seq,
             connected: &mut left.connected,
             last_run: &mut left.last_run,
             arrivals: arrivals.then_some(&mut left.arrivals),
@@ -736,18 +738,17 @@ impl Reader {
                 } else {
                     put_part(tx, now, seqs)?;
                 }
-                // Whether each kind of file event is collected is part of the conclusion: a write
-                // that concludes nothing leaves it as the last conclusion did.
-                for (k, kind) in FILE_KINDS.iter().enumerate() {
-                    // Whether connections are is no part of it: the lines read say that.
-                    let by_lines = k == CONNECTION_AT;
-                    let (collected, why) = match self.installed_at {
-                        _ if by_lines => (l.connected.collected, l.connected.why.as_deref()),
-                        Some(_) => {
-                            let c = &self.collects.0[k];
-                            (c.is_ok(), c.as_ref().err().map(|e| e.why))
-                        }
-                        None => (false, None),
+                // Whether each kind of file event, and forks, are collected is part of the conclusion:
+                // a write that concludes nothing leaves it as the last conclusion did.
+                let kinds = (FILE_KINDS.iter().zip(&l.file_seq)).chain([(&FORK, &l.fork_seq)]);
+                let collects =
+                    (self.collects.0.iter().map(Some)).chain([None, Some(&self.collects.1)]);
+                for ((kind, last_seq), collects) in kinds.zip(collects) {
+                    let (collected, why) = match (collects, self.installed_at) {
+                        // Whether connections are is no part of it: the lines read say that.
+                        (None, _) => (l.connected.collected, l.connected.why.as_deref()),
+                        (Some(c), Some(_)) => (c.is_ok(), c.as_ref().err().map(|e| e.why)),
+                        (Some(_), None) => (false, None),
                     };
                     tx.execute(
                         "INSERT INTO event_files (kind, collected, why, last_seq)
@@ -760,8 +761,8 @@ impl Reader {
                             kind,
                             collected,
                             why,
-                            l.file_seq[k].map(|s| s as i64),
-                            conclude || by_lines,
+                            last_seq.map(|s| s as i64),
+                            conclude || collects.is_none(),
                         ],
                     )?;
                 }
@@ -981,6 +982,7 @@ fn add_tally(dst: &mut Tally, src: &Tally) {
     dst.other += src.other;
     dst.removed_cap += src.removed_cap;
     dst.removed_unread += src.removed_unread;
+    dst.forks_lost += src.forks_lost;
 }
 
 fn add_file_tally(dst: &mut FileTally, src: &FileTally) {

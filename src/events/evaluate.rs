@@ -60,6 +60,7 @@ pub(super) struct Into<'a> {
     pub(super) inode: u64,
     pub(super) last_seq: &'a mut Option<u64>,
     pub(super) file_seq: &'a mut [Option<u64>; FILE_KINDS.len()],
+    pub(super) fork_seq: &'a mut Option<u64>,
     /// What the lines of the run say of the writer of connections (`Left::connected`).
     pub(super) connected: &'a mut KindCollected,
     /// The run of the filter that the held sequence numbers were last taken in (`Left::last_run`).
@@ -135,6 +136,8 @@ impl Into<'_> {
             self.batch.tally.unknown_gaps += 1;
             self.batch.file_tally.unknown_gaps += 1;
         }
+        // Forks unseen between the two are part of the loss counted with the program starts.
+        *self.fork_seq = None;
         *self.pending = 0;
         *self.connected = KindCollected::default();
         *self.last_run = Some(self.run);
@@ -327,6 +330,10 @@ impl<'a> Walk<'a> {
                     &mut place,
                 );
             }
+            Ok(Line::Fork {
+                seq: Some(seq),
+                fork: Some(f),
+            }) => table.fork(bytes, seq, &f),
             Ok(Line::File {
                 event: Some(mut e), ..
             }) => {
@@ -435,6 +442,18 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
                     t.unreadable += 1;
                     into.unread_line();
                 }
+            }
+        }
+        Line::Fork { seq, fork } => {
+            let t = &mut into.batch.tally;
+            if let Some(seq) = seq {
+                let counts = (&mut t.forks_lost, &mut t.unknown_gaps);
+                count_seq(seq, into.fork_seq, counts, into.pending);
+            }
+            match (seq, fork) {
+                (Some(seq), Some(f)) => into.parents.fork(bytes, seq, &f),
+                // Who forked whom is not known, as of one that never came.
+                _ => t.forks_lost += 1,
             }
         }
         Line::Started { seq } => {
@@ -715,8 +734,8 @@ pub(super) fn read_file(
 /// over file with the start of `files[i + 1]` as `read_file` does: the lines before a reader's
 /// place, which it does not evaluate and whose program starts the table needs
 /// (`parents::Table::place`). Lines are taken as a reading takes them (`walk_file`), and only one
-/// that may be a program start is parsed (`parents::Table::scanned`), unless the state of the
-/// sequences asks its steps (`Walk`). Each file is read as the look listed it, through its handle
+/// that may be a program start or is a fork is parsed (`parents::Table::scanned`), unless the
+/// state of the sequences asks its steps (`Walk`). Each file is read as the look listed it, through its handle
 /// (`LogFile::file`).
 pub(crate) fn scan(
     files: &[LogFile],

@@ -310,6 +310,7 @@ fn a_parent_s_own_line_gives_the_same_signer_fields_as_a_start() {
         let start = start_signed(&members);
         let mut child = start_signed("");
         let mut parent = Parent {
+            origin: None,
             found: Found::OwnStart,
             program: Some(start.executable.as_str().into()),
             cause: None,

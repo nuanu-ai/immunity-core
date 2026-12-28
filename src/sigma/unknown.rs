@@ -254,11 +254,15 @@ fn signer(s: Signature, signed: Unknown, trusted: Unknown) -> Unknown {
     not_known(s.exists, signed) | not_known(s.trusted, trusted)
 }
 
-/// Whether the arguments of a start's parent can still be read from its own line: it was found
-/// by its own start, at a place, and they were not read, nor tried and refused with a cause.
+/// Whether the arguments of a start's parent can still be read from their line: it was found
+/// by its own start or the one it was forked from, at a place, and they were not read, nor tried
+/// and refused with a cause.
 pub fn readable(s: &ProcessStart) -> bool {
     s.parent_seen.as_deref().is_some_and(|p| {
-        p.found == Found::OwnStart && p.args.is_none() && p.cause.is_none() && p.at.is_some()
+        matches!(p.found, Found::OwnStart | Found::Forked)
+            && p.args.is_none()
+            && p.cause.is_none()
+            && p.at.is_some()
     })
 }
 

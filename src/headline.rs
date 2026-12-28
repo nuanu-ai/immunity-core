@@ -472,6 +472,7 @@ fn event_loss_before_check(l: &v1::EventLevel) -> bool {
         || before(&l.unknown_losses)
         || before(&l.unreadable_lines)
         || before(&l.files_removed_unread)
+        || before(&l.forks_lost)
         || file_events.is_some_and(|f| {
             before(&f.lost) || before(&f.unreadable_events) || before(&f.unknown_losses)
         })
@@ -524,6 +525,14 @@ fn event_losses(l: &v1::EventLevel) -> Vec<String> {
                 since(&l.files_removed_unread),
                 "file of the event log was deleted before it was read",
                 "files of the event log were deleted before they were read",
+            ),
+        ),
+        (
+            since(&l.forks_lost),
+            counted(
+                since(&l.forks_lost),
+                "fork of a process was missed",
+                "forks of processes were missed",
             ),
         ),
         (
