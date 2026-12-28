@@ -791,3 +791,35 @@ fn polling_an_empty_page_costs_the_same_with_many_unrelated_findings() {
         "{cost} steps with history, {steps} without"
     );
 }
+
+#[test]
+fn a_lost_fork_alone_keeps_the_collector_from_running_and_the_rules_from_having_judged_all() {
+    let (dir, root, store, _watcher, mut log) = calm_scene("fork-lost-alone");
+    let mut forked = |seq: u64, after: Option<&str>| {
+        log += &format!(
+            r#"{{"schema_version":1,"seq_num":{seq},"time":"2026-10-04T00:05:02.000002Z","event":{{"fork":{{"child":{{"audit_token":{{"pid":402,"pidversion":{}}},"start_time":null,"executable":{{"path":"/bin/zsh"}}}}}}}},"process":{{"audit_token":{{"pid":401,"pidversion":9401}}}}}}"#,
+            9401 + seq
+        );
+        log += "\n";
+        // Each reading in a row of counts of its own, so each answer holds one fork.
+        let at = NOW + 20 * seq as i64;
+        log_file(&root, NAME, &log, 0);
+        core_reads_at(&store, &root, at);
+        let m = asked(&dir, &root, after, LIMIT, at);
+        let s = crate::status_answer(&store, &root, at).unwrap();
+        let lost = s.event_level.unwrap().forks_lost.unwrap().last_day;
+        let said = (
+            m.evaluated.unwrap().forks_lost,
+            m.collector.unwrap().state(),
+            lost,
+            s.rules.unwrap().judged(),
+        );
+        (said, m.continue_after.unwrap())
+    };
+    use v1::{CollectorState as C, Judged};
+    let (_, place) = forked(1, None);
+    let (said, place) = forked(2, Some(&place));
+    assert_eq!(said, (0, C::Running, 0, Judged::All));
+    let (said, _) = forked(4, Some(&place));
+    assert_eq!(said, (1, C::Behind, 1, Judged::Part));
+}

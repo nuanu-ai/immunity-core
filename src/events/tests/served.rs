@@ -489,12 +489,14 @@ fn each_loss_has_a_named_count_and_a_note_and_a_clean_day_has_neither() {
         unreadable: 3,
         removed_cap: 4,
         removed_unread: 1,
+        forks_lost: 5,
         ..Tally::default()
     };
     let said = words(&l);
     let expected = [
         ("restarts", "2", "twice", "restart"),
         ("lost", "12", "12", "lost"),
+        ("forks_lost", "5", "5", "forks"),
         ("unreadable", "3", "3", "unreadable"),
         ("deleted_early", "4", "4", "early"),
         ("deleted_unread", "1", "1", "unread"),
@@ -778,6 +780,18 @@ fn a_gap_in_the_numbering_is_counted_and_a_restart_is_a_loss_of_unknown_size() {
         (&mut pending, START_AT),
     );
     assert_eq!((t.lost, t.unknown_gaps), (i64::MAX, 1));
+}
+
+#[test]
+fn a_day_with_as_many_starts_lost_as_restarts_never_has_its_starts_whole() {
+    let day = |lost, unknown_gaps, forks_lost| Tally {
+        lost,
+        unknown_gaps,
+        forks_lost,
+        ..Tally::default()
+    };
+    assert!(!day(1, 1, 0).starts_whole());
+    assert!(day(0, 0, 1).starts_whole());
 }
 
 #[test]

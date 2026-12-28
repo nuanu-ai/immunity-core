@@ -9150,7 +9150,15 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
         "{limit:#}"
     );
     let limit = not_covered(&earlier, "forks-not-seen").unwrap();
-    assert_eq!(limit["fault"], json!(false), "{limit:#}");
+    assert_eq!(
+        (&limit["fault"], &limit["since_at"]),
+        (&json!(false), &earlier["event_level"]["read_at"]),
+        "{limit:#}"
+    );
+    assert!(
+        limit["meaning"].as_str().unwrap().contains(why),
+        "{limit:#}"
+    );
     let earlier_cannot = earlier["event_level"]["cannot_see"].as_array().unwrap();
     assert!(
         earlier_cannot.contains(&json!(extattr_not_seen))

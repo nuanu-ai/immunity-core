@@ -1105,6 +1105,9 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
         with_arriving.files.kinds[k].collected = true;
         assert!(!cannot_see(&with_arriving).contains(&not_seen));
     }
+    assert!(cannot_see(&with_arriving).contains(&FORKS_NOT_SEEN));
+    with_arriving.forks.collected = true;
+    assert!(!cannot_see(&with_arriving).contains(&FORKS_NOT_SEEN));
     let full_msg = message(&with_arriving);
     assert!(!full_msg.arriving.is_empty());
     let fe = full_msg.file_events.as_ref().unwrap();

@@ -1137,6 +1137,38 @@ fn the_counts_of_how_parents_were_found_add_up_to_the_program_starts_read() {
     assert_eq!(json!(sum), e["program_starts"]);
 }
 
+/// Where a later check begins, the memory of processes is built again from the lines before it, so
+/// a fork read by the check before is known to the start it explains.
+#[test]
+fn a_start_whose_parent_only_forked_is_given_the_arguments_of_the_start_forked_from_by_a_later_check()
+ {
+    let dir = Dir::new("parent-forked");
+    dir.install();
+    let deploy = "/Users/example/bin/deploy";
+    let token = |pid: u64, version: u64| json!({"pid": pid, "pidversion": version});
+    let fork = json!({
+        "schema_version": 1, "version": 10, "seq_num": 1, "global_seq_num": 2, "time": T0,
+        "process": {"executable": {"path": deploy}, "audit_token": token(401, 9401)},
+        "event": {"fork": {"child": {
+            "executable": {"path": deploy}, "audit_token": token(402, 9402),
+            "start_time": "2026-10-04T00:00:01.950000Z",
+        }}},
+    });
+    let parent = spawned(1, deploy, (401, 9401), &["deploy", "--all"], (1, 1));
+    dir.append(H00, &filtered(&[parent, fork]));
+    dir.run();
+    let child = spawned(2, "/bin/dd", (403, 9404), &DD, (402, 9402));
+    dir.append(H00, &filtered(&[child]));
+    let m = dir.matches(&[]);
+    assert_eq!(rules_of(&m), [PADDING]);
+    let seen = parent_seen(&m, 0);
+    assert_eq!(
+        (&seen["found"], &seen["args_text"], &seen["cause"]),
+        (&json!("forked"), &json!(["deploy", "--all"]), &Value::Null)
+    );
+    assert_eq!(m["evaluated"]["parents_seen"]["forked"], 1);
+}
+
 #[test]
 fn no_argument_of_a_parent_is_written_to_the_store_but_a_findings_evidence_and_there_cut() {
     // The record and the memory of processes keep where a parent's line is and its program, never
