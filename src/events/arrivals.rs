@@ -165,6 +165,11 @@ impl Arrivals {
         self.keeps(|a| !matches!(a, Arrival::Kept(Some(_))))
     }
 
+    /// What of `KEEPS` no line said anything of yet.
+    pub fn not_yet_known(&self) -> Keeps {
+        self.keeps(|a| a == Arrival::Unknown)
+    }
+
     /// The names of `KEEPS` the lines say `state` of, in their order, as the status and the
     /// contract list them.
     pub fn named(&self, state: Arrival) -> Vec<String> {

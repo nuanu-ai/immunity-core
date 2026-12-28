@@ -6,8 +6,8 @@ use super::fields::MARKS;
 use super::level::{KindCollected, Since, spared_from, tally_since};
 use super::reader::{FileAt, Found, Left};
 use super::{
-    DAY, FAILED, FAILING, FileKinds, HOUR, KEEP, KEEP_MATCHES, KIND, KIND_FILES, NOT_INSTALLED,
-    PAUSED, READER, REFUSED, RUNNING,
+    BEGUN, DAY, FAILED, FAILING, FileKinds, HOUR, KEEP, KEEP_MATCHES, KIND, KIND_FILES,
+    NOT_INSTALLED, PAUSED, READER, REFUSED, RUNNING,
 };
 use crate::event_log::files::NotCollected;
 use crate::event_log::{CONNECTION_AT, FILE_KINDS};
@@ -110,20 +110,18 @@ impl FileTally {
 
 /// Writes how far each log file was read, from `stored` to `now`: a file that left, or that is
 /// another file under its name (`FileAt::goes_on`), goes with its rows (`remove_file`), and
-/// each other file's place moves on. Returns the ids of the files read, by name, and the largest
-/// `rule_line.seq` removed.
+/// each other file's place moves on. Returns the ids of the files read, by name.
 pub(super) fn put_files(
     tx: &Transaction,
     stored: &BTreeMap<String, FileAt>,
     now: &BTreeMap<String, FileAt>,
     gone: &BTreeSet<String>,
-) -> rusqlite::Result<(BTreeMap<String, i64>, i64)> {
+) -> rusqlite::Result<BTreeMap<String, i64>> {
     // Whether it is the same file was decided against the file itself, as it was listed and read
     // (`relist`, `FileAt::goes_on`): a file taken for another one is in `gone`.
-    let mut removed = 0;
     for name in stored.keys() {
         if gone.contains(name) || !now.contains_key(name) {
-            removed = removed.max(remove_file(tx, name)?);
+            remove_file(tx, name)?;
         }
     }
     let mut ids = BTreeMap::new();
@@ -160,14 +158,14 @@ pub(super) fn put_files(
         })?;
         ids.insert(name.clone(), id);
     }
-    Ok((ids, removed))
+    Ok(ids)
 }
 
 /// Takes a log file's row out of the store, with every row of the record on its lines, and keeps
 /// the largest number of a row of the record that ever went (`event_level.removed_seq`), so that
 /// a caller of `immunity matches` whose place is before it is told rows are gone. The one way a
-/// row of the record goes. Returns the largest `seq` removed, or 0.
-fn remove_file(tx: &Transaction, name: &str) -> rusqlite::Result<i64> {
+/// row of the record goes.
+fn remove_file(tx: &Transaction, name: &str) -> rusqlite::Result<()> {
     let max_seq: i64 = tx.query_row(
         "SELECT COALESCE(MAX(r.seq), 0) FROM rule_line r JOIN event_file f ON f.id = r.file
          WHERE f.name = ?1",
@@ -188,7 +186,7 @@ fn remove_file(tx: &Transaction, name: &str) -> rusqlite::Result<i64> {
         [name],
     )?;
     tx.execute("DELETE FROM event_file WHERE name = ?1", [name])?;
-    Ok(max_seq)
+    Ok(())
 }
 
 /// Matches read in a file that left, or became another file, before they were written
@@ -498,13 +496,57 @@ pub(super) fn conclude_level(
     Ok(())
 }
 
-/// The level's state as the latest reading left it, without reading anything else; `None`
-/// before any reading.
+/// The level's state as the latest conclusion left it, without reading anything else; `None`
+/// before any.
 pub fn state(conn: &Connection) -> rusqlite::Result<Option<String>> {
-    conn.query_row("SELECT state FROM event_level WHERE id = 1", [], |r| {
+    conn.query_row(
+        "SELECT state FROM event_level WHERE id = 1 AND state <> ?1",
+        [BEGUN],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Whether the store holds the level's row: a conclusion, or a first pass under way (`put_part`).
+pub(super) fn begun(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM event_level)", [], |r| {
         r.get(0)
     })
-    .optional()
+}
+
+/// Whether the store's first pass over the log is under way, by this reader or by one before it:
+/// part of it may be written (`put_part`), or a reading failed, and no conclusion on a log that
+/// was read stands. Which file the collector writes is then chosen among all of them, as the pass
+/// would have chosen it in one reading (`Reader::look`).
+pub(super) fn first_pass(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM event_level WHERE written IS NULL AND state IN (?1, ?2))",
+        [BEGUN, FAILED],
+        |r| r.get(0),
+    )
+}
+
+/// The numbering, the filter run, the message version and the last note of a deletion counted, as
+/// the level's row keeps them.
+pub(super) type Numbers<'a> = (Option<i64>, Option<i64>, Option<i64>, Option<&'a str>);
+
+/// Moves on what the level's row keeps of how far the log was read, in a write that concludes
+/// nothing: a conclusion there stays as it is, and with no row one is made that says a first pass
+/// is under way (`BEGUN`).
+pub(super) fn put_part(
+    tx: &Transaction,
+    now: i64,
+    (last_seq, last_run, version, counted): Numbers,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO event_level (id, read_at, state, last_seq, last_run, version, counted)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (id) DO UPDATE SET last_seq = excluded.last_seq,
+             last_run = excluded.last_run, version = COALESCE(excluded.version, version),
+             counted = excluded.counted",
+        params![now, BEGUN, last_seq, last_run, version, counted],
+    )?;
+    Ok(())
 }
 
 /// What the pages show of the level that moves with every program start read, and nothing
@@ -516,8 +558,9 @@ pub fn basis(conn: &Connection) -> rusqlite::Result<String> {
     // What the collector said, read cut as every reader reads it: this goes into a page's file.
     let level = conn
         .query_row(
-            "SELECT state, last_seq, said_by, said, reason FROM event_level WHERE id = 1",
-            [],
+            "SELECT state, last_seq, said_by, said, reason FROM event_level
+             WHERE id = 1 AND state <> ?1",
+            [BEGUN],
             |r| {
                 Ok(format!(
                     "{:?}",
@@ -532,8 +575,10 @@ pub fn basis(conn: &Connection) -> rusqlite::Result<String> {
                 ))
             },
         )
-        .optional()?
-        .unwrap_or_default();
+        .optional()?;
+    let Some(level) = level else {
+        return Ok(String::new());
+    };
     let kinds = collected(conn)?;
     let mask: FileKinds = kinds
         .iter()
@@ -656,7 +701,7 @@ pub(super) fn put_level(
     state: &str,
     written: Option<i64>,
     (said_by, said): (Option<&str>, Option<&str>),
-    (last_seq, last_run, version, counted): (Option<i64>, Option<i64>, Option<i64>, Option<&str>),
+    (last_seq, last_run, version, counted): Numbers,
 ) -> rusqlite::Result<()> {
     // What the collector printed is text from a source, which can quote a command line: kept cut.
     let said = said.map(|s| crate::secrets::Text::source(s).store());

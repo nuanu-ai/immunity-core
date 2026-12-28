@@ -3,8 +3,8 @@
 use super::arrivals::{Arrival, Arrivals, of};
 use super::counts::{COUNTS, FileTally, TOTAL_COLUMNS, Tally, arrivals, collected, tallies};
 use super::{
-    CANNOT_SEE, CONNECTIONS_NEVER, CONNECTIONS_NOT_SEEN, DAY, EXTATTR_NOT_SEEN, FAILED, FAILING,
-    FILES_NOT_SEEN, FileKinds, GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES, KIND,
+    BEGUN, CANNOT_SEE, CONNECTIONS_NEVER, CONNECTIONS_NOT_SEEN, DAY, EXTATTR_NOT_SEEN, FAILED,
+    FAILING, FILES_NOT_SEEN, FileKinds, GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES, KIND,
     LAUNCH_ITEMS_NOT_SEEN, LEVEL, NOT_INSTALLED, PAUSED, READER, REFUSED, RUNNING, SILENT,
     SILENT_AFTER, SSH_SIGN_INS_NOT_SEEN,
 };
@@ -314,13 +314,13 @@ fn series_pair(
     ))
 }
 
-/// The level, or `None` before any reading of it.
+/// The level, or `None` before any conclusion on it.
 pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
     let row = conn
         .query_row(
             "SELECT state, read_at, written, said_by, said, reason, version
-             FROM event_level WHERE id = 1",
-            [],
+             FROM event_level WHERE id = 1 AND state <> ?1",
+            [BEGUN],
             |r| {
                 Ok((
                     (r.get::<_, String>(0)?, r.get::<_, i64>(1)?),

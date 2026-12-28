@@ -20,7 +20,7 @@
 //! whether file events are collected, and the coverage. When asked to stop while it still holds what it read, it makes one last write,
 //! tried once under the run lock, so what it read is not dropped if the log is removed before the
 //! next reading. It is the write the loop owed, with the stamp of the turn that read. It says
-//! nothing of the level's state (it is not made while the store holds no conclusion of the level,
+//! nothing of the level's state (it is not made while the store holds nothing of the level,
 //! after a look that failed, or after one that found no collector, each of which is the next
 //! reader's to say), and nothing of how current the evaluator is: which evaluator wrote last,
 //! whether it was at the end of the log and when stay as the loop's last write left them.
@@ -73,8 +73,6 @@ const GROUP: Duration = Duration::from_millis(50);
 /// How long lines that matched nothing, or rows a rule could not judge, wait before they are
 /// written: an idle Mac is not made to write at every line.
 const IDLE: Duration = Duration::from_secs(1);
-#[cfg(test)]
-const HELD_BACK: Duration = Duration::from_secs(2);
 /// How long a write waits for SQLite's write lock under the run lock, before it lets go of the
 /// run lock for as long again and tries anew. No writer of Immunity Core holds the store without
 /// the run lock, only a tool outside it can, for as long as it likes: a command meanwhile gets
@@ -103,8 +101,8 @@ pub struct Read {
 }
 
 /// What the evaluator and the watcher's loop share: whether it is to stop, when it last
-/// advanced (it wrote, read a batch it holds back, found nothing left to write, or waits to read
-/// again a log with a line it cannot read), since when it waits for the run lock and since when
+/// advanced (it wrote, found nothing left to write, or waits to read again a log with a line it
+/// cannot read), since when it waits for the run lock and since when
 /// it finds the store held, `0` when it does not, each in milliseconds since it started, plus one.
 struct Shared {
     stop: AtomicBool,
@@ -124,10 +122,6 @@ struct Shared {
     /// with this false is the idle one or a conclusion.
     #[cfg(test)]
     for_a_match: AtomicU64,
-    /// When set by a test, asks for a stop as soon as the evaluator holds back its first pass,
-    /// which then lasts `HELD_BACK` longer, as on a slow Mac.
-    #[cfg(test)]
-    stop_on_hold_back: AtomicBool,
 }
 
 impl Shared {
@@ -147,8 +141,6 @@ impl Shared {
             turns: AtomicU64::new(0),
             #[cfg(test)]
             for_a_match: AtomicU64::new(0),
-            #[cfg(test)]
-            stop_on_hold_back: AtomicBool::new(false),
         })
     }
     fn now(&self) -> u64 {
@@ -411,7 +403,7 @@ fn run(
         let conclude = (due || again) && !reader.more();
         let matched = reader.matched() > 0 && last_match.is_none_or(|t| t.elapsed() >= group);
         let idle = reader.owed() && (last_write.elapsed() >= IDLE || reader.more());
-        if (matched || idle || conclude) && !reader.holds_back() {
+        if matched || idle || conclude {
             #[cfg(test)]
             {
                 shared.attempts.fetch_add(1, Ordering::SeqCst);
@@ -486,14 +478,8 @@ fn run(
                 starts = 0;
             }
         }
-        #[cfg(test)]
-        if reader.holds_back() && shared.stop_on_hold_back.load(Ordering::SeqCst) {
-            shared.request_stop();
-            std::thread::sleep(HELD_BACK);
-        }
-        // Every turn that comes here advanced: it wrote, owes nothing, owes what it read less than
-        // `IDLE` ago, or read a batch it holds back (`Reader::holds_back`), which is work that
-        // moves, not a stall. A turn whose write failed does not come here.
+        // Every turn that comes here advanced: it wrote, owes nothing, or owes what it read less
+        // than `IDLE` ago. A turn whose write failed does not come here.
         shared.advance();
         if reader.more() {
             continue;

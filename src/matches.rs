@@ -484,8 +484,14 @@ fn answered(
                 });
             unevaluated(rules, &collects, Some(&l.arrivals), Some(&lacked))
         }
-        // Before any reading of the level, nothing is known of what it records.
-        None => unevaluated(rules, &all_err(NOT_READ), Some(&Arrivals::default()), None),
+        // Before any conclusion on the level nothing is known of what it records, but what the
+        // lines counted so far, of a first pass under way, did not give.
+        None => unevaluated(
+            rules,
+            &all_err(NOT_READ),
+            Some(&Arrivals::default()),
+            Some(&lacked),
+        ),
     };
     answer
         .unevaluated
@@ -1026,6 +1032,7 @@ fn unevaluated(
     lacked: Option<&Lacked>,
 ) -> Vec<v1::Unevaluated> {
     let not_arriving = arrivals.map_or(0, Arrivals::not_arriving);
+    let not_yet_known = arrivals.map_or(0, Arrivals::not_yet_known);
     let lacked_of = |l: &Loaded| {
         let kinds = l.kinds(rules).into_iter();
         lacked.map_or(0, |lk| kinds.fold(0, |set, k| set | lk.of(k)))
@@ -1077,13 +1084,18 @@ fn unevaluated(
                         Reason::Function => (Why::Function, Vec::new(), said),
                     },
                     (_, Some(why)) => (Why::NotCollected, Vec::new(), Some(why)),
-                    _ if l.silenced_by(not_arriving) => (
-                        Why::NotCollected,
-                        texts(&l.needs_fields),
-                        arrivals
-                            .and_then(|a| a.worst(l.needs & not_arriving).why())
-                            .map(str::to_string),
-                    ),
+                    // A line that did not give it says more than that nothing is known of it.
+                    _ if l.silenced_by(not_arriving)
+                        && !l.silenced_by(lacked_of(l) & not_yet_known) =>
+                    {
+                        (
+                            Why::NotCollected,
+                            texts(&l.needs_fields),
+                            arrivals
+                                .and_then(|a| a.worst(l.needs & not_arriving).why())
+                                .map(str::to_string),
+                        )
+                    }
                     _ if l.silenced_by(lacked_of(l)) => (
                         Why::NotCollected,
                         texts(&l.needs_fields),

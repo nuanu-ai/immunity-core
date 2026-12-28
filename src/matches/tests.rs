@@ -323,13 +323,18 @@ fn a_quiet_answer_rests_on_the_lines_counted_after_the_place_and_not_on_an_older
 /// `core_reads` at `at`: a reading of every whole line and a conclusion, as the evaluator
 /// `EVALUATOR` writes one.
 fn core_reads_at(store: &std::path::Path, root: &std::path::Path, at: i64) {
+    core_reads_up_to(store, root, at, u64::MAX);
+}
+
+/// The same of at most `budget` bytes and a line, which concludes nothing while lines are left.
+fn core_reads_up_to(store: &std::path::Path, root: &std::path::Path, at: i64, budget: u64) {
     let mut conn = crate::store::open_or_make(store).unwrap();
     let tx = conn.transaction().unwrap();
     crate::store::put_entity(&tx, "machine:mac").unwrap();
     let mut r = events::Reader::load(&tx, root).unwrap();
     r.by_evaluator(EVALUATOR);
-    r.relist(at, u64::MAX, |_, _| {});
-    r.write(&tx, "events-1", "machine:mac", at, true)
+    r.relist(at, budget, |_, _| {});
+    r.write(&tx, "events-1", "machine:mac", at, !r.more())
         .unwrap()
         .unwrap();
     tx.commit().unwrap();
@@ -514,6 +519,13 @@ fn the_queue_hands_over_a_rule_that_reads_what_its_lines_do_not_give_as_judging_
     assert_eq!(c.not_yet_known, ["identity", "script", "signature"]);
     assert!(c.not_kept.is_empty() && c.arriving.is_empty());
     assert_eq!(unevaluated_why(&answer).as_deref(), Some(NOT_YET_KNOWN));
+    // A first pass read one of two such lines: a line counted for this answer lacks the field.
+    std::fs::write(&log, start(1, "") + &start(2, "")).unwrap();
+    let part = dir.join("part.db");
+    core_reads_up_to(&part, &root, NOW, 1);
+    let why = unevaluated_why(&ask(&rules, &part, &root, None));
+    assert_eq!(why.as_deref(), Some(events::NOT_IN_LINES));
+    std::fs::write(&log, start(1, "")).unwrap();
     core();
     let answer = read_with(&rules, &args, NOW).ok().unwrap();
     let c = answer.collector.as_ref().unwrap();

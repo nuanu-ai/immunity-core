@@ -2725,6 +2725,14 @@ fn the_reader_counts_a_run_the_filter_ended_as_one_loss_of_unknown_size_for_prog
             run.out.status.success() && run.out.stderr.is_empty(),
             "{tag}"
         );
+        // The script ends well also when its filter was killed, with nothing written: the log
+        // holds the first run's line and the second run's thirty before the reader is asked.
+        assert_eq!(
+            run.written.lines().count(),
+            31,
+            "{tag}: {}",
+            run.filter_args
+        );
         dir.run();
         let l = &dir.status()["event_level"];
         let (first_starts, first_files) = if first_is_a_file_event {

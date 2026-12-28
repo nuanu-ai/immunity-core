@@ -681,9 +681,6 @@ fn evaluator_reads(r: &mut events::Reader, store: &std::path::Path) {
             }
             continue;
         }
-        if r.holds_back() {
-            continue;
-        }
         let tx = conn.transaction().unwrap();
         crate::store::put_entity(&tx, "machine:mac").unwrap();
         match r
