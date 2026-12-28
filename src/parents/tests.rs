@@ -7,6 +7,8 @@ use crate::common::Scratch;
 use crate::events;
 use std::path::PathBuf;
 
+mod order;
+
 const T0: &str = "2026-10-04T00:00:01.000000Z";
 const T1: &str = "2026-10-04T00:00:01.500000Z";
 /// Two files of one run of the filter, and one of a later run.
@@ -472,42 +474,6 @@ fn a_parent_read_after_the_child_is_never_joined() {
         (p.found, p.program, p.cause),
         (Found::Nothing, None, Some(Cause::Lost))
     );
-}
-
-/// Pid versions out of the order one counter gives make the table distrust what it read: no image
-/// at fork for a fork before the line out of order.
-#[test]
-fn a_pid_version_out_of_order_takes_the_image_at_fork_away() {
-    let child = exec(4, 402, 9600, "/usr/bin/git")
-        .by(401, 9401)
-        .before("/bin/zsh", 9450);
-    let order = |version: i64, before: i64| {
-        let log = Log::new("parents-order");
-        let third = exec(3, 302, version, "/bin/ls").before("/bin/zsh", before);
-        log.add(
-            F1,
-            &lines(&[
-                earlier(1),
-                exec(2, 301, 9500, "/bin/ls"),
-                third,
-                child.clone(),
-            ]),
-        );
-        let p = log.parent(F1, 3);
-        (p.found, p.cause)
-    };
-    assert_eq!(
-        order(9550, 9549),
-        (Found::ImageAtFork, Some(Cause::ParentStartNotInLog))
-    );
-    // Below or at the highest version read, or not above the image it replaces.
-    for (version, before) in [(9100, 9099), (9500, 9499), (9550, 9560), (9550, 9550)] {
-        assert_eq!(
-            order(version, before),
-            (Found::Nothing, Some(Cause::Lost)),
-            "{version} {before}"
-        );
-    }
 }
 
 /// The clean mark moves at a loss, a restart and a marker of the filter: a child forked before it

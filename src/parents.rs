@@ -18,8 +18,8 @@
 //!    Its program only: launchd's own start is never in the log. The line's `ppid` is not asked:
 //!    the parent is the process the token names.
 //! 3. `ImageAtFork`: the image the child had when it was forked, which a fork copies from the
-//!    parent, used only when the pid versions show that no `exec` of the parent and no loss can
-//!    lie between that fork and the child's line. Its program only.
+//!    parent, used only when the pid versions show that no `exec` of the parent lies between
+//!    that fork and the child's, and that no earlier `exec` of the child was missed. Its program only.
 //! 4. `Nothing`, with a cause.
 //!
 //! The arguments and signer can be known only by the first way, and an answer reads them again from the
@@ -53,10 +53,14 @@
 //!   orphan to launchd.
 //! - A launch job is started by launchd through an `exec` in place (`xpcproxy`), so its program's
 //!   parent token names pid 1.
-//! - The program starts on either side of the oldest line kept, and of a loss, are written in the
-//!   order of their pid versions. If a start with a lower pid version were written after such a
-//!   cut while one with a higher pid version lay before it, the image a process had before its
-//!   `exec` could be taken for its image at fork.
+//! - A program start is numbered in the log after its pid version is drawn and before the program
+//!   it starts runs, so the starts of one process are numbered in the order it made them. The
+//!   starts of two processes may be numbered in the other order than their versions. The bound
+//!   after a loss rests on this alone (`Order`).
+//! - The program starts on either side of the beginning of a segment are written in the order of
+//!   their pid versions, as long as none in the segment was read out of that order. If one before
+//!   it had a pid version above the first line's and none showed it, the image a process had before
+//!   its `exec` could be taken for its image at fork.
 //! - For the responsible process, `event.exec.target.responsible_audit_token` carries the pid and
 //!   pid version of the process macOS holds responsible for the start, and carries the start's own
 //!   target token when the process is responsible for itself; a pid with its version names one
@@ -511,10 +515,9 @@ impl Table {
         };
         // The image at fork is the parent's image now when no `exec` of the parent came after the
         // fork. With one counter, such an `exec` would have drawn a version above the fork's, and
-        // the token names the parent's version now: below the fork's, none came. A fork above the
-        // mark is also one after which nothing was missed, so such an `exec` would have been read
-        // and joined; this takes the starts on either side of the mark to be in the order of their
-        // pid versions. A token naming a pid other than 1 means the child was never reparented, so
+        // the token names the parent's version now: below the fork's, none came, whatever was missed
+        // or read out of order. The mark answers for the image alone: above it, no missed `exec` of
+        // the child drew the version taken for its fork's (`Order`). A token naming a pid other than 1 means the child was never reparented, so
         // the forking process is the one the token names.
         match fork {
             Some((image, at)) if *at > self.order.mark.at && version < *at => Parent {

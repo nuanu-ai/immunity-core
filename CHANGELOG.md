@@ -6,6 +6,8 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+- The parent of a program start is no longer said to be lost because other programs started side by side and their events reached the log in another order, with none missing. On a Mac that starts many programs at once, more starts have a parent in `immunity matches`, and the rules that read the parent judge more of them. After events were really lost, a parent whose own start is not in the log is `not_found` for a little longer than before, until the log proves which starts came after the loss.
+
 ## 0.5.3 (2026-12-28)
 
 `main` at `dd7371a`. Contract 1.87.2, store format 16.
