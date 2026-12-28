@@ -210,7 +210,8 @@ pub struct Reader {
     /// conclusion rests on part of the log.
     begun: bool,
     /// The store's first pass was under way when this reader loaded it (`first_pass`), and this
-    /// reader has not brought it to the log's end.
+    /// reader has not yet chosen which file the collector writes: its first look does, and
+    /// `writing` keeps the choice.
     first_pass: bool,
     /// The evaluator this reader is, new at each start of its thread (`by_evaluator`): each of its
     /// writes records which one wrote, whether that pass reached the end of the log, and when, so
@@ -400,7 +401,8 @@ impl Reader {
         self.times = files.iter().map(|f| f.mtime.0).collect();
         // A first pass is one reading, whoever goes on with it: a file an earlier reader of it read
         // to its end is still one the collector may be writing.
-        let left = (!self.first_pass).then_some(&self.left);
+        let first_pass = std::mem::take(&mut self.first_pass);
+        let left = (!first_pass).then_some(&self.left);
         let place = |f: &LogFile| left?.files.get(&f.name).map(|p| (p.inode, p.offset));
         let told = self.writing.as_ref().map(|(k, _)| *k);
         let now_written = installed_at.and_then(|_| writing(&files, place, told));
@@ -879,7 +881,6 @@ impl Reader {
             _ => self.base = self.left.clone(),
         }
         self.begun |= !matches!(self.found, Found::NotLooked);
-        self.first_pass &= self.more || !matches!(self.found, Found::Read);
         self.batch = Batch::default();
     }
 }
