@@ -1,7 +1,7 @@
 //! The programs that startup items run, read at checks only, from the slot the platform defines
 //! as the executable (`autorun::Runs`) in the bytes the watched reader hashed in the same run.
 //! A target is a watched file of its own kind, `TARGET`, and goes through the lifecycle of
-//! watched files (`read_watched` in `main.rs`), with `started_by` naming each item that runs it.
+//! watched files (`read_watched` in `check/places.rs`), with `started_by` naming each item that runs it.
 //! What is read, what is counted as not read and what is adopted from the industry is in
 //! `docs/readers.md` and `docs/how-it-works.md`.
 

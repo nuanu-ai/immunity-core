@@ -2,7 +2,7 @@
 //! readings of them, kept here once. Both readers of the table (`autorun::POINTS`), the watched
 //! places reader (`watched.rs`) and the reader of parts (`autorun.rs`), record what they found
 //! through `Look`, and the store compares and retracts through it (`read_watched` in
-//! `main.rs`). The search for projects (`read_checkouts`), the reading of agent sessions
+//! `check/places.rs`). The search for projects (`read_checkouts`), the reading of agent sessions
 //! (`agent_folders.rs`), the reading of software changed in place (`integrity.rs`), the
 //! reading of lockfiles (`lockfiles.rs`) and the matching of indicators against the texts of
 //! projects (`read_indicators`) say what they did not read through it too:

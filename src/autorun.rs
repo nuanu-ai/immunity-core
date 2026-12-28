@@ -214,7 +214,7 @@ pub type Watched = (&'static str, &'static str, &'static str);
 /// A key of a row's file whose part runs nothing by itself, watched as a kind of its own whose
 /// rule states its own levels, while its value is a list of strings. Any other shape there,
 /// the rest of the file, and the file read whole stay the row's; so does a change of where the
-/// file leads, which is told by the row's rule (`read_watched` in `main.rs`).
+/// file leads, which is told by the row's rule (`read_watched` in `check/places.rs`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Apart {
     pub key: &'static str,
