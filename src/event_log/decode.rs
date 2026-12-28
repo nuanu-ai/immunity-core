@@ -1,7 +1,7 @@
 //! The decoder of one line of the log, and the instant an event's time names.
 
 use super::types::{
-    Connection, FileEvent, Identity, LaunchItem, ProcessStart, Signed, SshSignIn, Users, Who,
+    Connection, FileEvent, Fork, Identity, LaunchItem, ProcessStart, Signed, SshSignIn, Users, Who,
 };
 use super::{CONNECTION_AT, FILE_KINDS, IDENTITY, Keeps, SCHEMA_VERSIONS, SCRIPT, SIGNATURE};
 use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -23,6 +23,12 @@ pub enum Line {
         seq: Option<u64>,
         event: Option<Box<FileEvent>>,
     },
+    /// A fork: its sequence number when the line has one, and the fork, or `None` when the filter or
+    /// this reader could not make out who forked whom.
+    Fork {
+        seq: Option<u64>,
+        fork: Option<Box<Fork>>,
+    },
     /// The writer of the connections started, and its numbering begins again after this number.
     Started { seq: u64 },
     /// The writer of the connections is on their pipe since this time, or, `None`, went.
@@ -40,8 +46,8 @@ pub enum Line {
 }
 
 /// The key every program start the collector's filter writes holds near its start, and no JSON
-/// text can hold unescaped (`src/bin/immunity-filter.rs` writes it fourth); a file event has
-/// none.
+/// text can hold unescaped (`src/bin/immunity-filter.rs` writes it fourth); a file event and a
+/// fork have none.
 const KEY: &[u8] = b"\"global_seq_num\":";
 /// How far into a line the key is looked for: past the three numbers before it.
 const KEY_WITHIN: usize = 128;
@@ -52,6 +58,12 @@ pub(crate) fn keyed(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(KEY_WITHIN)]
         .windows(KEY.len())
         .any(|w| w == KEY)
+}
+
+/// Whether `bytes` is a fork, by the kind the filter writes near its start: with `keyed`, the test
+/// that lets a reader parse only the lines that say what a process is.
+pub(crate) fn forked(bytes: &[u8]) -> bool {
+    kind_of(&bytes[..bytes.len().min(KEY_WITHIN)]) == Some(b"fork")
 }
 
 /// When the event of a line happened, in seconds since the epoch, by the time the line holds:
@@ -106,6 +118,15 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
                 .map(Box::new),
         });
     }
+    if let Some(child) = event.fork {
+        return Ok(Line::Fork {
+            seq: m.seq_num,
+            fork: m
+                .seq_num
+                .and_then(|_| fork(child?, m.process?))
+                .map(Box::new),
+        });
+    }
     let Some(exec) = event.exec else {
         return Ok(Line::Other);
     };
@@ -115,6 +136,18 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
         seq,
         version: m.version,
         start: Box::new(start),
+    })
+}
+
+/// The fork a line gives; `None` without the program or either process's pid and pid version, by
+/// which everything after it is joined to it.
+fn fork(child: RawProcess, parent: RawProcess) -> Option<Fork> {
+    let token = |t: RawToken| t.pid.zip(t.pid_version);
+    Some(Fork {
+        child: token(child.audit_token)?,
+        started: child.start_time,
+        program: child.executable.filter(|p| p.starts_with('/'))?,
+        parent: token(parent.audit_token)?,
     })
 }
 
@@ -885,10 +918,28 @@ impl<'de> JsonKind<'de> for OptExec {
     }
 }
 
+/// The process forked, `event.fork.child`.
+struct OptFork;
+impl<'de> JsonKind<'de> for OptFork {
+    type Out = Option<RawProcess>;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut child = None;
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            if k.0 == "child" {
+                child = map.next_value_seed(Forgiving(OptProcess))?;
+            } else {
+                map.next_value::<SkipJson>()?;
+            }
+        }
+        Ok(child)
+    }
+}
+
 #[derive(Default)]
 struct RawEvent {
     files: [Option<Option<RawFile>>; FILE_KINDS.len()],
     exec: Option<Option<RawExec>>,
+    fork: Option<Option<RawProcess>>,
     /// It has a key only a line of the connections' pipe has (`of_connections`).
     connection: bool,
 }
@@ -911,6 +962,7 @@ impl<'de> JsonKind<'de> for OptEvent {
                 }
                 "openssh_login" => e.files[5] = Some(map.next_value_seed(Forgiving(OptFile))?),
                 "exec" => e.exec = Some(map.next_value_seed(Forgiving(OptExec))?),
+                "fork" => e.fork = Some(map.next_value_seed(Forgiving(OptFork))?),
                 k if of_connections(k.as_bytes()) => {
                     e.connection = true;
                     map.next_value::<SkipJson>()?;

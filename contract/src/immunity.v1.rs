@@ -541,7 +541,8 @@ pub struct ParentSeen {
     /// Its arguments, read again from its own line in the log, each in its own string and whole but
     /// for what `cuts` lists, as `ProgramStart.args_text` is. Given only when `found` is
     /// `own_start` and the line read at the place the core kept is that start: a program start
-    /// whose own pid and pid version are `ProgramStart.parent`'s. Empty otherwise, and `cause`
+    /// whose own pid and pid version are `ProgramStart.parent`'s; or, since 1.88.0, when it is
+    /// `forked` and that line is the start the parent was forked from. Empty otherwise, and `cause`
     /// says why.
     #[prost(string, repeated, tag = "3")]
     pub args_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
@@ -557,7 +558,7 @@ pub struct ParentSeen {
     )]
     pub cause: ::core::option::Option<i32>,
     /// Who signed its program: `signing_id`, `team_id` and `is_platform_binary`. These and
-    /// the flags are given only when the parent's own start is read again for `args_text`
+    /// the flags are given only when the start `args_text` comes from is read again for it
     /// and keeps the signature. Absent in stored findings. Since 1.69.0.
     #[prost(string, optional, tag = "6")]
     pub signing_id_text: ::core::option::Option<::prost::alloc::string::String>,
@@ -794,6 +795,11 @@ pub enum ParentFound {
     /// None of these: `cause` says why.
     #[serde(rename = "not_found")]
     NotFound = 4,
+    /// It only forked and ran no `exec` since: its program, its arguments and its signer come from
+    /// the start of the process it was forked from, or through further forks from the start those
+    /// began with. When that start is not in the log, its program only. Since 1.88.0.
+    #[serde(rename = "forked")]
+    Forked = 5,
 }
 impl ParentFound {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -807,6 +813,7 @@ impl ParentFound {
             Self::Launchd => "PARENT_FOUND_LAUNCHD",
             Self::ImageAtFork => "PARENT_FOUND_IMAGE_AT_FORK",
             Self::NotFound => "PARENT_FOUND_NOT_FOUND",
+            Self::Forked => "PARENT_FOUND_FORKED",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -817,6 +824,7 @@ impl ParentFound {
             "PARENT_FOUND_LAUNCHD" => Some(Self::Launchd),
             "PARENT_FOUND_IMAGE_AT_FORK" => Some(Self::ImageAtFork),
             "PARENT_FOUND_NOT_FOUND" => Some(Self::NotFound),
+            "PARENT_FOUND_FORKED" => Some(Self::Forked),
             _ => None,
         }
     }
@@ -830,8 +838,8 @@ impl ParentFound {
 pub enum ParentCause {
     #[serde(rename = "unspecified")]
     Unspecified = 0,
-    /// Its own start is not in the log: it started before the oldest line kept, its line was
-    /// deleted, or it only forked and never ran `exec`.
+    /// The start its arguments come from is not in the log: it was before the oldest line kept, its
+    /// line was deleted, or the parent only forked and that fork was not read.
     #[serde(rename = "parent_start_not_in_log")]
     ParentStartNotInLog = 1,
     /// It is launchd, whose start is never in the log.
@@ -848,11 +856,11 @@ pub enum ParentCause {
     /// The child's line does not carry who the processes are: an earlier collector wrote it.
     #[serde(rename = "collector_does_not_keep")]
     CollectorDoesNotKeep = 5,
-    /// Its own line was found, and its log file has left the log since, or another file has its
-    /// name now.
+    /// The line of that start was found, and its log file has left the log since, or another file has
+    /// its name now.
     #[serde(rename = "line_gone")]
     LineGone = 6,
-    /// Its own line was found, and the line at that place now is not its start.
+    /// The line of that start was found, and the line at that place now is not that start.
     #[serde(rename = "not_its_start")]
     NotItsStart = 7,
 }
@@ -2005,7 +2013,7 @@ pub struct Evaluated {
     pub program_starts: u64,
     #[prost(uint64, tag = "6")]
     pub file_events: u64,
-    /// Lines read that hold a kind of message the rules are not asked about.
+    /// Lines read that hold a kind of message the rules are not asked about, forks among them.
     #[prost(uint64, tag = "7")]
     pub other: u64,
     /// Lines that are not a message, such as an unfinished line at the end of a file with no next
@@ -2058,6 +2066,11 @@ pub struct Evaluated {
     /// while no sequence rule is loaded. Since 1.44.0.
     #[prost(uint64, tag = "18")]
     pub sequence_shadowed: u64,
+    /// Forks missing from eslogger's numbering, or that did not say who forked whom: the arguments of
+    /// a parent that only forked may not be known for want of them. Each time their numbering fell
+    /// within a run counts as one, though how many were lost then is not known. Since 1.88.0.
+    #[prost(uint64, tag = "19")]
+    pub forks_lost: u64,
 }
 /// How many program starts had their parent found each way (`ParentFound`). Since 1.42.0.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -2072,6 +2085,9 @@ pub struct ParentsSeen {
     pub image_at_fork: u64,
     #[prost(uint64, tag = "4")]
     pub not_found: u64,
+    /// Since 1.88.0. A reader built before finds the five together in `Evaluated.program_starts`.
+    #[prost(uint64, tag = "5")]
+    pub forked: u64,
 }
 /// A published rule matched an event. A match is named by its `position` and its rule's `name`.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -5509,6 +5525,11 @@ pub struct EventLevel {
     /// Connections collected as events. Since 1.80.0.
     #[prost(message, optional, tag = "37")]
     pub connections: ::core::option::Option<Connections>,
+    /// Forks missing from eslogger's numbering, or that did not say who forked whom, as
+    /// `Evaluated.forks_lost`. The arguments of a parent that only forked are then not known. Since
+    /// 1.88.0.
+    #[prost(message, optional, tag = "38")]
+    pub forks_lost: ::core::option::Option<Span>,
 }
 /// A count since the latest finished full check, and over the last day. `last_day` is summed from
 /// rows that each hold what was read in ten seconds, so it may also hold what was read up to ten
@@ -7479,6 +7500,9 @@ pub struct Replay {
     /// same order as `matched`. Since 1.48.0.
     #[prost(message, repeated, tag = "15")]
     pub not_judged: ::prost::alloc::vec::Vec<ReplayNotJudged>,
+    /// Lost forks, as `Evaluated.forks_lost`. Absent unless `outcome` is `read`. Since 1.88.0.
+    #[prost(uint64, optional, tag = "16")]
+    pub forks_lost: ::core::option::Option<u64>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -7767,8 +7791,8 @@ impl Recording {
 ///
 /// Limits that stand with every answer:
 /// - An empty `gaps` list does not mean the answer is all the tree did: a copy of a process made by
-///    `fork` that never starts a program has no line in the log at all, and what it wrote and where
-///    it connected is listed nowhere.
+///    `fork` that never starts a program is not followed here, and what it wrote and where it
+///    connected is listed nowhere.
 /// - One process whose own events pass the answer's limit (`1,000` events or `4 MiB`) cannot be
 ///    read past it.
 ///

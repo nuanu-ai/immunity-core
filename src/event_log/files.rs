@@ -2,7 +2,7 @@
 //! listing of its files, a file read by position and line by line, a line joined across two
 //! files, the record of what the collector records and the notes of what the root side removed.
 
-use super::{CONNECTION_AT, FILE_KINDS};
+use super::{CONNECTION_AT, FILE_KINDS, FORK};
 use crate::store::Cause;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -77,13 +77,17 @@ const SAID_TAIL: u64 = 4096;
 pub(crate) const HEAD: usize = 64;
 
 /// Whether the collector installed here is established to record each kind in `FILE_KINDS` that is
-/// eslogger's, those before `CONNECTION_AT`, decided from `collects` alone (`collects`).
+/// eslogger's, those before `CONNECTION_AT`, and then forks, decided from `collects` alone
+/// (`collects`).
 #[derive(Clone, Debug)]
-pub(crate) struct FileCollects(pub(crate) [Result<(), NotCollected>; CONNECTION_AT]);
+pub(crate) struct FileCollects(
+    pub(crate) [Result<(), NotCollected>; CONNECTION_AT],
+    pub(crate) Result<(), NotCollected>,
+);
 
 impl Default for FileCollects {
     fn default() -> Self {
-        FileCollects(std::array::from_fn(|_| Ok(())))
+        FileCollects(std::array::from_fn(|_| Ok(())), Ok(()))
     }
 }
 
@@ -99,8 +103,8 @@ impl FileCollects {
     }
 }
 
-/// Whether the collector installed here is established to record each kind in `FILE_KINDS`: the
-/// installer's record of what it collects names the kind and was written no earlier than the
+/// Whether the collector installed here is established to record each kind in `FILE_KINDS`, and
+/// forks: the installer's record of what it collects names the kind and was written no earlier than the
 /// launch daemon now installed. Otherwise why not, per kind: not given, or a record that is there
 /// and cannot be read, a failed reading with what failed.
 pub(crate) fn collects(root: &Path, daemon: &std::fs::Metadata) -> FileCollects {
@@ -111,7 +115,13 @@ pub(crate) fn collects(root: &Path, daemon: &std::fs::Metadata) -> FileCollects 
         said,
         errno: None,
     };
-    let all_err = |n: NotCollected| FileCollects(std::array::from_fn(|_| Err(n.clone())));
+    let each = |of: &dyn Fn(&str, &'static str) -> Result<(), NotCollected>| {
+        FileCollects(
+            std::array::from_fn(|k| of(FILE_KINDS[k], missing_kind_why(k))),
+            of(FORK, KIND_NOT_COLLECTED),
+        )
+    };
+    let all_err = |n: NotCollected| each(&|_, _| Err(n.clone()));
     let unread = |e: std::io::Error| {
         all_err(NotCollected {
             errno: e.raw_os_error(),
@@ -121,9 +131,7 @@ pub(crate) fn collects(root: &Path, daemon: &std::fs::Metadata) -> FileCollects 
     let meta = match std::fs::metadata(&path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return FileCollects(std::array::from_fn(|k| {
-                Err(not(Cause::NotGiven, missing_kind_why(k), None))
-            }));
+            return each(&|_, why| Err(not(Cause::NotGiven, why, None)));
         }
         Err(e) => return unread(e),
     };
@@ -137,13 +145,13 @@ pub(crate) fn collects(root: &Path, daemon: &std::fs::Metadata) -> FileCollects 
     let Ok(Value::Array(names)) = serde_json::from_slice::<Value>(&bytes) else {
         return all_err(not(Cause::Failed, NOT_A_LIST, None));
     };
-    FileCollects(std::array::from_fn(|k| {
-        if names.iter().any(|n| n.as_str() == Some(FILE_KINDS[k])) {
+    each(&|kind, why| {
+        if names.iter().any(|n| n.as_str() == Some(kind)) {
             Ok(())
         } else {
-            Err(not(Cause::NotGiven, missing_kind_why(k), None))
+            Err(not(Cause::NotGiven, why, None))
         }
-    }))
+    })
 }
 
 /// Why file events are not counted as collected: the cause, why in the program's words, and

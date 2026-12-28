@@ -1848,11 +1848,11 @@ fn only_what_the_reader_uses_reaches_the_disk_and_a_missing_field_stays_missing(
         .as_object_mut()
         .unwrap()
         .remove("args");
-    let fork = r#"{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":5,"time":"2026-10-04T00:00:03Z","thread":{"thread_id":8801},"event":{"fork":{"child":{"ppid":401}}}}"#;
+    let close = r#"{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":5,"time":"2026-10-04T00:00:03Z","thread":{"thread_id":8801},"event":{"close":{"modified":true}}}"#;
     let sent = [
         full(1, &args, token(402)).to_string(),
         "not json {".to_string(),
-        fork.to_string(),
+        close.to_string(),
         "[1,2]".to_string(),
         // The eight words of audit_token_t, as some builds wrote it, are kept as they are.
         full(2, &["ls"], serde_json::from_str(LIST).unwrap()).to_string(),
@@ -1866,7 +1866,7 @@ fn only_what_the_reader_uses_reaches_the_disk_and_a_missing_field_stays_missing(
     let expected = [
         kept_with(1, &args, KEPT_OBJECT),
         MARKER.to_string(),
-        r#"{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":5,"time":"2026-10-04T00:00:03Z","event":{"fork":{}}}"#.to_string(),
+        r#"{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":5,"time":"2026-10-04T00:00:03Z","event":{"close":{}}}"#.to_string(),
         MARKER.to_string(),
         kept_with(2, &["ls"], LIST),
         kept_with(3, &["ls"], KEPT_OBJECT),
@@ -9052,6 +9052,7 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
     );
     assert_eq!(full_headline.2, json!("watched"), "{full:#}");
     assert_eq!(not_covered(&full, "file-event-kinds-not-seen"), None);
+    assert_eq!(not_covered(&full, "forks-not-seen"), None);
     let fe = &full["event_level"]["file_events"];
     assert_eq!(
         (&fe["collected"], &fe["not_collected_reason"]),
@@ -9142,6 +9143,16 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
                 "openssh_login"
             ]),
         ),
+        "{limit:#}"
+    );
+    assert!(
+        limit["meaning"].as_str().unwrap().contains(why),
+        "{limit:#}"
+    );
+    let limit = not_covered(&earlier, "forks-not-seen").unwrap();
+    assert_eq!(
+        (&limit["fault"], &limit["since_at"]),
+        (&json!(false), &earlier["event_level"]["read_at"]),
         "{limit:#}"
     );
     assert!(

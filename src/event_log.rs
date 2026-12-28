@@ -18,6 +18,9 @@ pub const FILE_KINDS: [&str; 7] = [
     "openssh_login",
     "connection",
 ];
+/// A fork, as `eslogger` names it: collected for the memory of processes (`parents`), and no event
+/// a rule is asked about.
+pub const FORK: &str = "fork";
 /// Where a connection stands in `FILE_KINDS`. No list of the collector's names it: whether
 /// connections are collected is what the lines of the log say (`decode::Line::Attached`).
 pub const CONNECTION_AT: usize = 6;

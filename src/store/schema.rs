@@ -253,7 +253,8 @@ CREATE TABLE event_count (
     files_lost   INTEGER NOT NULL,  -- file events missing from the numbering
     files_unknown_gaps INTEGER NOT NULL, -- times their numbering started again
     files_unreadable INTEGER NOT NULL, -- file events that could not be made out
-    seq_shadowed INTEGER NOT NULL   -- events judged in a shadow, where a sequence may be cut (`sequences`)
+    seq_shadowed INTEGER NOT NULL,  -- events judged in a shadow, where a sequence may be cut (`sequences`)
+    forks_lost   INTEGER NOT NULL DEFAULT 0  -- forks missing from their numbering or not made out
 );
 -- Every count of `event_count` since the store was made, as running totals that only grow, raised
 -- in the transaction that reads: a caller's place holds the totals its answer reached
@@ -282,7 +283,9 @@ CREATE TABLE event_total (
     parents_own_start     INTEGER NOT NULL,
     parents_launchd       INTEGER NOT NULL,
     parents_image_at_fork INTEGER NOT NULL,
-    parents_not_found     INTEGER NOT NULL
+    parents_not_found     INTEGER NOT NULL,
+    forks_lost            INTEGER NOT NULL DEFAULT 0,
+    parents_forked        INTEGER NOT NULL DEFAULT 0
 );
 -- How many program starts matched each published rule, by the hour of the reading that read
 -- them, kept a week. A rule's id and a number: nothing of the start.
@@ -335,7 +338,8 @@ CREATE TABLE event_files (
     kind      TEXT PRIMARY KEY,
     collected INTEGER NOT NULL,
     why       TEXT,              -- why it is not counted as collected, the program's words; of a connection collected, since when, in seconds
-    last_seq  INTEGER
+    last_seq  INTEGER,
+    passed    INTEGER NOT NULL DEFAULT 0  -- of `event_marks.pending`, how many were read before its latest line
 );
 -- The record: every match of every rule, of every level, in the order it was judged, by a
 -- number never given twice, the place of its line (the generation of its log file it was read in
@@ -355,14 +359,16 @@ CREATE TABLE rule_line (
     line    TEXT NOT NULL,   -- the first `LINE_HASH` characters of the line's SHA-256
     rule    TEXT NOT NULL,
     finding TEXT REFERENCES finding (id),
-    parent_found   TEXT,     -- own_start, launchd, image_at_fork or not_found; NULL for a file event
+    parent_found   TEXT,     -- a word of `parents::Found`; NULL for a file event
     parent_program TEXT,     -- the parent's program, when known
     parent_cause   TEXT,     -- why its arguments are not known, a word of `parents::Cause`
-    parent_file    TEXT,     -- for own_start, its own line: the log file's name,
+    parent_file    TEXT,     -- the line its arguments are read from: the log file's name,
     parent_inode   INTEGER,  -- its inode
     parent_offset  INTEGER,  -- and where the line begins
     not_judged     TEXT,     -- NULL for a match; why the rule could not judge it: parent_not_known, effective_parent_not_known or connection_not_known
     responsible_program TEXT, -- the responsible process's program, when found; NULL for a file event
+    parent_pid         INTEGER, -- for forked, the pid of the process whose start is at that line,
+    parent_pid_version INTEGER, -- and its pid version
     UNIQUE (file, offset, rule)
 );
 -- The earlier events of a sequence a row of the record completed (`sequences`), which is at its
@@ -413,7 +419,8 @@ CREATE TABLE event_arrival (
 -- The filter's markers read whose number in eslogger's numbering no gap has taken in yet.
 CREATE TABLE event_marks (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
-    pending INTEGER NOT NULL
+    pending INTEGER NOT NULL,
+    passed  INTEGER NOT NULL DEFAULT 0  -- how many of them were read before the latest program start
 );
 -- The cap of the log, as the latest reading of an installed collector found it in the tidy
 -- job's launch daemon: its bytes, or why it could not be read.

@@ -44,7 +44,7 @@ pub const LIMIT: usize = 1000;
 /// does not keep an answer small.
 pub const BYTES: usize = 4 << 20;
 /// The version of a place's encoding, its first number. This build writes it and reads only it.
-const PLACE_VERSION: u64 = 6;
+const PLACE_VERSION: u64 = 7;
 /// How long after its last write an evaluator that had caught up is current though a whole line
 /// waits past where the store says it read, in seconds: silent for longer, it is behind. While
 /// it reads it writes at least once a second (`evaluator::IDLE`), and the time of its write is
@@ -127,7 +127,7 @@ pub struct Place {
 }
 
 /// A place is printed as lower-case hexadecimal of a run of unsigned varints in protobuf's
-/// encoding, written and read by prost: the encoding's version, 4; the sixteen bytes of the
+/// encoding, written and read by prost: the encoding's version (`PLACE_VERSION`); the sixteen bytes of the
 /// store's id, one varint each; the row of the record; and the totals, in the store's order.
 /// Hexadecimal, because it passes through a shell and an argument parser untouched and is checked
 /// character by character.
@@ -423,9 +423,11 @@ fn answered(
             launchd: n(parents.0[1]),
             image_at_fork: n(parents.0[2]),
             not_found: n(parents.0[3]),
+            forked: n(parents.0[4]),
         }),
         not_judged: not_judged.values().map(|c| n(*c)).sum(),
         sequence_shadowed: n(shadowed),
+        forks_lost: n(tally.forks_lost),
     };
     let delay = delay.filter(|_| source.runs());
     answer.collector = Some(v1::Collector {
@@ -976,6 +978,7 @@ fn collector(
         + e.files_removed_unread
         + e.not_judged
         + e.sequence_shadowed
+        + e.forks_lost
         == 0
         && !e.gone;
     use v1::CollectorState as C;

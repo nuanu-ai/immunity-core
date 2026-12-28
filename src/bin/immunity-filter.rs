@@ -60,6 +60,11 @@
 //! truncated, is written as its kind with nothing in it, the numbers kept, so the reader counts it
 //! as an unreadable file event and never as nothing.
 //!
+//! A fork keeps its numbers and time, the child (event.fork.child: its pid and pid version, start
+//! time and program) and the pid and pid version of the process that forked. It holds no
+//! `global_seq_num`, by which the reader knows a line that may be a program start. One without
+//! the child's program is written as its kind with nothing in it, and forks are never let go.
+//!
 //! A line that is not JSON, not an object or has no event, and one that cannot be shaped for any
 //! other reason, is written as the marker {"unreadable":true}: the reader counts it as a line that
 //! could not be read, apart from what the kernel dropped, and the stream goes on. Nothing here
@@ -435,6 +440,12 @@ struct Exec<'a> {
     target: Option<Val<'a, Target<'a>>>,
 }
 
+#[derive(serde::Deserialize)]
+struct Fork<'a> {
+    #[serde(borrow, default)]
+    child: Option<Val<'a, Process<'a>>>,
+}
+
 #[derive(serde::Deserialize, Default)]
 struct NewPath<'a> {
     #[serde(borrow, default)]
@@ -509,6 +520,7 @@ struct Item<'a> {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Exec,
+    Fork,
     Create,
     Rename,
     DeleteExtattr,
@@ -521,6 +533,7 @@ enum Kind {
 fn kind_of(name: &str) -> Kind {
     match name {
         "exec" => Kind::Exec,
+        "fork" => Kind::Fork,
         "create" => Kind::Create,
         "rename" => Kind::Rename,
         "deleteextattr" => Kind::DeleteExtattr,
@@ -536,6 +549,7 @@ fn kind_of(name: &str) -> Kind {
 #[allow(clippy::large_enum_variant)]
 enum Body<'a> {
     Exec(Val<'a, Exec<'a>>),
+    Fork(Val<'a, Fork<'a>>),
     File(Val<'a, FileBody<'a>>),
     Other,
 }
@@ -565,6 +579,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Event<'a> {
                 let kind = kind_of(&name);
                 let body = match kind {
                     Kind::Exec => Body::Exec(map.next_value()?),
+                    Kind::Fork => Body::Fork(map.next_value()?),
                     Kind::Other => {
                         map.next_value::<IgnoredAny>()?;
                         Body::Other
@@ -729,6 +744,33 @@ struct ExecOut<'b> {
     event: ExecWrap<'b>,
 }
 
+#[derive(Serialize)]
+struct ForkOut<'b> {
+    schema_version: Option<u64>,
+    seq_num: Option<u64>,
+    time: Option<&'b str>,
+    event: One<'b, ForkBodyOut<'b>>,
+    process: ForkerOut,
+}
+
+#[derive(Serialize)]
+struct ForkBodyOut<'b> {
+    child: ChildOut<'b>,
+}
+
+#[derive(Serialize)]
+struct ChildOut<'b> {
+    audit_token: TokenOut,
+    start_time: Option<&'b str>,
+    executable: PathOut<'b>,
+}
+
+/// The process that forked: its token alone.
+#[derive(Serialize)]
+struct ForkerOut {
+    audit_token: TokenOut,
+}
+
 /// `{"<kind>": value}`.
 struct One<'b, T>(&'b str, T);
 
@@ -755,7 +797,7 @@ struct OtherOut<'b> {
     event: One<'b, Empty>,
 }
 
-/// A file event it cannot shape, and a create or rename let go: its kind with nothing in it.
+/// A file event or a fork it cannot shape, and a create or rename let go: its kind with nothing in it.
 #[derive(Serialize)]
 struct ShortOut<'b> {
     schema_version: Option<u64>,
@@ -985,6 +1027,41 @@ fn write_kept(m: &Msg<'_>, letting: bool, out: &mut Vec<u8>) -> bool {
                                 codesigning_flags: whole(&t.codesigning_flags),
                             },
                         },
+                    },
+                },
+            )
+        }
+        (_, Body::Fork(f)) => {
+            let shaped = match (f, &m.process) {
+                (
+                    Val::Obj(Fork {
+                        child: Some(Val::Obj(c)),
+                    }),
+                    Some(Val::Obj(p)),
+                ) => path_of(&c.executable).map(|path| (c, path, p)),
+                _ => None,
+            };
+            let Some((child, path, forker)) = shaped else {
+                return short(out);
+            };
+            write_out(
+                out,
+                &ForkOut {
+                    schema_version: whole(&m.schema_version),
+                    seq_num: whole(&m.seq_num),
+                    time,
+                    event: One(
+                        name,
+                        ForkBodyOut {
+                            child: ChildOut {
+                                audit_token: token(&child.audit_token, false),
+                                start_time: text(&child.start_time),
+                                executable: PathOut { path: Some(path) },
+                            },
+                        },
+                    ),
+                    process: ForkerOut {
+                        audit_token: token(&forker.audit_token, false),
                     },
                 },
             )
@@ -1331,6 +1408,57 @@ mod tests {
     /// The line kept of `line`, written whole.
     pub(super) fn whole(line: &str) -> String {
         filtered(line.as_bytes(), u64::MAX, &[]).remove(0)
+    }
+
+    #[test]
+    fn a_fork_keeps_its_child_and_the_token_of_the_process_that_forked_and_is_never_let_go() {
+        // The first line is a look and turns letting go on, so the other three are read under it.
+        let sample = include_bytes!("../../tests/answers/eslogger/fork.jsonl");
+        let kept = filtered(sample, BOUND, &[Some(HALF + 1)]);
+        let line = |seq: u64, time: &str, child: (u64, u64, &str), image: &str, by: (u64, u64)| {
+            format!(
+                r#"{{"schema_version":1,"seq_num":{seq},"time":"2026-12-28T10:18:21.{time}Z","event":{{"fork":{{"child":{{"audit_token":{{"pid":{},"pidversion":{}}},"start_time":"2026-12-28T10:18:21.{}Z","executable":{{"path":"{image}"}}}}}}}},"process":{{"audit_token":{{"pid":{},"pidversion":{}}}}}}}"#,
+                child.0, child.1, child.2, by.0, by.1
+            )
+        };
+        assert_eq!(
+            kept,
+            [
+                line(
+                    7,
+                    "796347138",
+                    (1470, 3482, "796227"),
+                    "/bin/zsh",
+                    (1469, 3481)
+                ),
+                line(
+                    8,
+                    "799354096",
+                    (1471, 3484, "799287"),
+                    "/bin/bash",
+                    (1470, 3483)
+                ),
+                line(
+                    9,
+                    "804303055",
+                    (1472, 3486, "804208"),
+                    "/bin/bash",
+                    (1470, 3483)
+                ),
+                line(
+                    10,
+                    "804889263",
+                    (1473, 3487, "804831"),
+                    "/bin/bash",
+                    (1472, 3486)
+                ),
+            ]
+        );
+        // One without its child is its kind and its number.
+        let shapeless = format!(
+            r#"{{"schema_version":1,"version":10,"seq_num":11,"global_seq_num":22,"time":"{TIME}","process":{{}},"event":{{"fork":{{"child":null}}}}}}"#
+        );
+        assert_eq!(whole(&shapeless), short("fork", 11));
     }
 
     /// The short line of a create or rename let go, numbered `seq`.

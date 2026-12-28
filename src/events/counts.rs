@@ -2,6 +2,7 @@
 //! the level's state and its coverage.
 
 use super::arrivals::{Arrival, Arrivals, Lacked, Quiet, names};
+use super::evaluate::{FORK_AT, Pending, START_AT};
 use super::fields::MARKS;
 use super::level::{KindCollected, Since, spared_from, tally_since};
 use super::reader::{FileAt, Found, Left};
@@ -10,7 +11,7 @@ use super::{
     NOT_INSTALLED, PAUSED, READER, REFUSED, RUNNING,
 };
 use crate::event_log::files::NotCollected;
-use crate::event_log::{CONNECTION_AT, FILE_KINDS};
+use crate::event_log::{CONNECTION_AT, FILE_KINDS, FORK};
 use crate::store::{Cause, Gap, Reading};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +26,9 @@ pub struct Tally {
     pub other: i64,
     pub removed_cap: i64,
     pub removed_unread: i64,
+    /// Forks missing from their own numbering, one more each time that number fell, or that did not
+    /// say who forked whom.
+    pub forks_lost: i64,
 }
 
 impl Tally {
@@ -61,7 +65,18 @@ impl Tally {
                 self.removed_unread
             ));
         }
+        if self.forks_lost > 0 {
+            said.push(format!(
+                "forks missing from the numbering or not made out: {}",
+                self.forks_lost
+            ));
+        }
         said
+    }
+
+    /// Every start the log held was read, whatever forks were lost.
+    pub(crate) fn starts_whole(&self) -> bool {
+        self.lost + self.unknown_gaps == 0 && self.shared_whole()
     }
 
     /// Nothing the log held was unreadable or deleted before it was read, whatever its kind:
@@ -223,12 +238,15 @@ pub(super) fn give_gone(tx: &Transaction) -> rusqlite::Result<i64> {
 /// read the rows by time (`Since`), and an answer of `immunity matches` reads `event_total`.
 const COUNT_EVERY: i64 = 10;
 
-/// The counts `event_total` keeps, in its order: each of `Tally`, of `FileTally` and the events
+/// The counts `event_total` keeps, by their columns: each of `Tally`, of `FileTally` and the events
 /// judged in a shadow of the sequences (the first `COUNTS`, which `event_count` keeps under the
 /// same names), for each of `MARKS` the writes in which some judged line did not give it, and the
 /// program starts whose parent was found each way (`parents::Found::ALL`).
-pub const TOTALS: usize = 21;
-pub(super) const COUNTS: usize = 12;
+pub const TOTALS: usize = 23;
+pub(super) const COUNTS: usize = 13;
+/// Where in `TOTAL_COLUMNS` the events judged in a shadow stand, and the lost forks.
+pub(super) const SHADOWED: usize = 11;
+const FORKS_LOST: usize = 12;
 pub(super) const TOTAL_COLUMNS: [&str; TOTALS] = [
     "starts",
     "lost",
@@ -242,6 +260,7 @@ pub(super) const TOTAL_COLUMNS: [&str; TOTALS] = [
     "files_unknown_gaps",
     "files_unreadable",
     "seq_shadowed",
+    "forks_lost",
     "lacked_0",
     "lacked_1",
     "lacked_2",
@@ -251,6 +270,7 @@ pub(super) const TOTAL_COLUMNS: [&str; TOTALS] = [
     "parents_launchd",
     "parents_image_at_fork",
     "parents_not_found",
+    "parents_forked",
 ];
 
 /// Adds what one write read to the row of `event_count` of its ten seconds (`COUNT_EVERY`), the
@@ -278,6 +298,7 @@ pub(super) fn put_counts(
         f.unknown_gaps,
         f.unreadable,
         shadowed,
+        t.forks_lost,
     ];
     // A mark of `lacked` comes only with a judged line, which is a start or a file event counted.
     if n.iter().all(|c| *c == 0) {
@@ -344,6 +365,7 @@ pub(super) fn tallies(n: &[i64]) -> (Tally, FileTally) {
             other: n[4],
             removed_cap: n[5],
             removed_unread: n[6],
+            forks_lost: n[FORKS_LOST],
         },
         FileTally {
             files: n[7],
@@ -383,7 +405,7 @@ pub fn counted_between(earlier: &[i64; TOTALS], later: &[i64; TOTALS]) -> Counte
     Counted {
         tally,
         file_tally,
-        shadowed: d[COUNTS - 1],
+        shadowed: d[SHADOWED],
         lacked: Lacked(std::array::from_fn(|i| d[COUNTS + i] > 0)),
         parents: Parents(std::array::from_fn(|i| d[COUNTS + MARKS.len() + i])),
     }
@@ -403,7 +425,7 @@ pub struct Counted {
 /// How many program starts had their parent found each way, in the order of
 /// `parents::Found::ALL`: together, every start read.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Parents(pub [i64; 4]);
+pub struct Parents(pub [i64; crate::parents::Found::ALL.len()]);
 
 impl Parents {
     pub(super) fn count(&mut self, found: crate::parents::Found) {
@@ -579,7 +601,7 @@ pub fn basis(conn: &Connection) -> rusqlite::Result<String> {
     let Some(level) = level else {
         return Ok(String::new());
     };
-    let kinds = collected(conn)?;
+    let kinds = collected(conn)?.0;
     let mask: FileKinds = kinds
         .iter()
         .enumerate()
@@ -593,8 +615,10 @@ pub fn basis(conn: &Connection) -> rusqlite::Result<String> {
 
 /// Whether each kind in `FILE_KINDS` is counted as collected, and why not, as the latest reading
 /// left it; read only once the level has been read, with the tables the reading made.
-pub(super) fn collected(conn: &Connection) -> rusqlite::Result<[KindCollected; FILE_KINDS.len()]> {
-    let mut out: [KindCollected; FILE_KINDS.len()] = Default::default();
+pub(super) fn collected(
+    conn: &Connection,
+) -> rusqlite::Result<([KindCollected; FILE_KINDS.len()], KindCollected)> {
+    let mut out: ([KindCollected; FILE_KINDS.len()], KindCollected) = Default::default();
     let mut stmt = conn.prepare("SELECT kind, collected, why FROM event_files")?;
     for row in stmt.query_map([], |r| {
         Ok((
@@ -605,7 +629,9 @@ pub(super) fn collected(conn: &Connection) -> rusqlite::Result<[KindCollected; F
     })? {
         let (kind, collected, why) = row?;
         if let Some(k) = FILE_KINDS.iter().position(|f| *f == kind) {
-            out[k] = KindCollected { collected, why };
+            out.0[k] = KindCollected { collected, why };
+        } else if kind == FORK {
+            out.1 = KindCollected { collected, why };
         }
     }
     Ok(out)
@@ -847,29 +873,45 @@ pub(super) fn left(tx: &Connection) -> rusqlite::Result<Left> {
         )
         .optional()?;
     let mut file_seq = [None; FILE_KINDS.len()];
-    let mut stmt = tx.prepare("SELECT kind, last_seq FROM event_files")?;
+    let mut fork_seq = None;
+    let mut pending = Pending::default();
+    let mut stmt = tx.prepare("SELECT kind, last_seq, passed FROM event_files")?;
     for row in stmt.query_map([], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<i64>>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
     })? {
-        let (kind, s) = row?;
+        let (kind, s, passed) = row?;
         if let Some(k) = FILE_KINDS.iter().position(|f| *f == kind) {
             file_seq[k] = s.map(|s| s as u64);
+            pending.passed[k] = passed as u64;
+        } else if kind == FORK {
+            fork_seq = s.map(|s| s as u64);
+            pending.passed[FORK_AT] = passed as u64;
         }
     }
-    let connected = collected(tx)?[CONNECTION_AT].clone();
-    let pending: Option<i64> = tx
-        .query_row("SELECT pending FROM event_marks WHERE id = 1", [], |r| {
-            r.get(0)
-        })
+    let connected = collected(tx)?.0[CONNECTION_AT].clone();
+    let marks: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT pending, passed FROM event_marks WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?;
+    if let Some((count, passed)) = marks {
+        (pending.count, pending.passed[START_AT]) = (count as u64, passed as u64);
+    }
     Ok(Left {
         files,
         last_seq: row.as_ref().and_then(|r| r.0).map(|s| s as u64),
         file_seq,
+        fork_seq,
         connected,
         last_run: row.as_ref().and_then(|r| r.1).map(|r| r as u64),
         counted: row.and_then(|r| r.2),
         arrivals: arrivals(tx)?,
-        pending: pending.map_or(0, |p| p as u64),
+        pending,
     })
 }

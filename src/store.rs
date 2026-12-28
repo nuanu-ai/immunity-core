@@ -10,12 +10,12 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The store's format. This build reads only what a build of format 16 wrote, with every table
+/// The store's format. This build reads only what a build of format 17 wrote, with every table
 /// and column this build reads, text from a source kept cut, in the store's form (see `secrets`),
 /// and every match of every rule kept by the place of its line (`schema::EVENTS`, `rule_line`). A
 /// store of an older format a release carried is migrated to it in place (`migrate`); a store of
 /// any other format is refused and left as it is.
-pub const FORMAT_VERSION: &str = "16";
+pub const FORMAT_VERSION: &str = "17";
 
 /// The store's folder inside the home folder, where every default path points.
 pub const STORE_FOLDER: &str = "Library/Application Support/ai.nuanu.immunity.core";

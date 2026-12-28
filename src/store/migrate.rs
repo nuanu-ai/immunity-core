@@ -59,6 +59,11 @@ pub const PUBLISHED: &[(u32, &str)] = &[
         16,
         "d7f8326ce3828be5f86d15aa9efa777b3e68f7da00763d738a4cd8afe124768b",
     ),
+    // Format 17: lost forks, and parents found through a fork.
+    (
+        17,
+        "9a4ee3cf9ce60d358b4179d966ddeaa64663dce2758d48c2d24b9cb88f10ffa1",
+    ),
 ];
 
 /// From the pre-release draft of format 12 (commits `038a537` through `f8f5c2e`) to format 12 as
@@ -155,6 +160,24 @@ fn to_16(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
+/// From format 16 to format 17: the counts of lost forks and of parents found through a fork, 0 since
+/// no fork was read, and with a row of the record the process whose start its parent's arguments
+/// are read from (NULL on carried rows: none was found through a fork). The filter's markers still
+/// waiting for a gap are let go: which numberings had passed them was not kept, and a gap one could
+/// not belong to would hide a loss.
+fn to_17(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE event_count ADD COLUMN forks_lost INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE event_total ADD COLUMN forks_lost INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE event_total ADD COLUMN parents_forked INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE rule_line ADD COLUMN parent_pid INTEGER;
+         ALTER TABLE rule_line ADD COLUMN parent_pid_version INTEGER;
+         ALTER TABLE event_files ADD COLUMN passed INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE event_marks ADD COLUMN passed INTEGER NOT NULL DEFAULT 0;
+         UPDATE event_marks SET pending = 0;",
+    )
+}
+
 /// The step from each format to the next, by the format it starts from: one for every format
 /// from the oldest on `PUBLISHED` to the one before this build's.
 pub(super) const STEPS: &[(u32, Step)] = &[
@@ -163,6 +186,7 @@ pub(super) const STEPS: &[(u32, Step)] = &[
     (13, to_14),
     (14, to_15),
     (15, to_16),
+    (16, to_17),
 ];
 
 /// The run id of the journal entry `migrated`.

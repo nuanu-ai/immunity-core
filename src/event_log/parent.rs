@@ -17,15 +17,18 @@ pub enum Found {
     ImageAtFork,
     /// None of these, for the cause the parent gives.
     Nothing,
+    /// It only forked: the start of the process it was forked from.
+    Forked,
 }
 
 impl Found {
     /// Every way, in the order the counts of the store keep them (`events::TOTAL_COLUMNS`).
-    pub const ALL: [Found; 4] = [
+    pub const ALL: [Found; 5] = [
         Found::OwnStart,
         Found::Launchd,
         Found::ImageAtFork,
         Found::Nothing,
+        Found::Forked,
     ];
 
     /// The store's word for it, which is also the contract's (`ParentFound`).
@@ -35,6 +38,7 @@ impl Found {
             Found::Launchd => "launchd",
             Found::ImageAtFork => "image_at_fork",
             Found::Nothing => "not_found",
+            Found::Forked => "forked",
         }
     }
 
@@ -48,8 +52,8 @@ impl Found {
 /// closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
-    /// Its own start is not in the log: it started before the oldest line kept, its line was
-    /// deleted, or it only forked and never ran `exec`.
+    /// The start its arguments come from is not in the log: it was before the oldest line kept, its
+    /// line was deleted, or the parent only forked and that fork was not read.
     ParentStartNotInLog,
     /// It is launchd, whose start is never in the log.
     ParentIsLaunchd,
@@ -60,10 +64,10 @@ pub enum Cause {
     Lost,
     /// The line does not carry who the processes are: an earlier collector wrote it.
     CollectorDoesNotKeep,
-    /// The two below are said only when the parent's arguments are read again from its own line
+    /// The two below are said only when the parent's arguments are read again from their line
     /// (`own_start`): its file has left the log, or is another file under its name now.
     LineGone,
-    /// The line at its place is not its start.
+    /// The line at its place is not that start.
     NotItsStart,
 }
 
@@ -97,8 +101,8 @@ impl Cause {
     }
 }
 
-/// Where a parent's own `exec` line is: its log file by name and inode, and the offset where the
-/// line begins. The record keeps it with a match, and nothing of the line.
+/// Where the `exec` line is that a parent's arguments come from: its log file by name and inode,
+/// and the offset where the line begins. The record keeps it with a match, and nothing of the line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinePlace {
     pub file: String,
@@ -123,9 +127,12 @@ pub struct Parent {
     pub program: Option<Arc<str>>,
     /// Why its arguments are not known; absent when they are.
     pub cause: Option<Cause>,
-    /// For `Found::OwnStart`, where its own line is, from which its arguments can be read.
+    /// Where the line is from which its arguments can be read: for `Found::OwnStart` its own, for
+    /// `Found::Forked` the start's it was forked from.
     pub at: Option<LinePlace>,
-    /// Its arguments, read again from its own line by the one reader of the log only when a rule
+    /// For `Found::Forked`, the pid and pid version the line at `at` must carry.
+    pub origin: Option<(i64, i64)>,
+    /// Its arguments, read again from that line by the one reader of the log only when a rule
     /// asked about the child needs its line (`own_start`), for that rule and a finding's evidence.
     /// Never set by the table, which keeps no command line, and never written to the record.
     pub args: Option<Vec<String>>,
@@ -166,6 +173,9 @@ pub(crate) struct Order {
     /// one entry for a pid, however many starts are read, and macOS gives no pid above 99,999
     /// (`PID_MAX` in the published XNU sources). `None` once it is bounded.
     since: Option<HashMap<i64, i64>>,
+    /// The number of the last fork taken in the segment, and whether one fell there.
+    last_fork: Option<u64>,
+    forks_fell: bool,
     pub(crate) mark: Mark,
 }
 
@@ -214,6 +224,7 @@ impl Order {
         if cut {
             self.top = None;
             self.floor = i64::MIN;
+            (self.last_fork, self.forks_fell) = (None, false);
         }
         if cut || gap {
             self.since = Some(HashMap::new());
@@ -246,5 +257,19 @@ impl Order {
             None => self.floor,
         };
         began
+    }
+
+    /// Whether the fork numbered `seq` in the run `run` is of the segment, so that what is read
+    /// after it may be joined to it. Forks have a numbering of their own. One before the segment's
+    /// first start, or of another run, may be of another boot. A number that falls is a sensor
+    /// started again, so nothing more is taken until a start begins the next segment. Forks prove
+    /// nothing of missed `exec`s, and the mark stays as it is.
+    pub(crate) fn fork(&mut self, run: Option<u64>, seq: u64) -> bool {
+        if self.last_seq.is_none() || self.run != run {
+            return false;
+        }
+        self.forks_fell |= self.last_fork.is_some_and(|l| seq <= l);
+        self.last_fork = Some(seq);
+        !self.forks_fell
     }
 }
