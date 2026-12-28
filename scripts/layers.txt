@@ -40,5 +40,3 @@ layer commands: background check command_output evaluator history_command machin
 
 # The uses of a layer above that existed when the rule was made, as
 # `up <module> <uses> <places>`.
-up store autorun 1
-up store watched 1

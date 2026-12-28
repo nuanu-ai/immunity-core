@@ -4,9 +4,11 @@
 //! first, the ATT&CK technique, how bad and how sure a change is, and the source the row rests
 //! on. Everything else is derived from the table: the kinds of reading, the watcher's
 //! subscriptions, the watched kinds for a person, the rules' levels, the inventory on the page
-//! and the count of ways read. Adding a product is adding a row; a row of a trigger and scope
-//! that has no rule yet needs their words and a rule. A key whose part runs nothing by itself
-//! can be watched apart from its row, as a kind whose rule states its own levels (`Apart`).
+//! and the count of ways read. Adding a product is adding a row, and for a row that is read the
+//! name of its kind of reading to what the store seeds (`AUTORUN_NAMES` in `store/schema.rs`); a
+//! row of a trigger and scope that has no rule yet needs their words and a rule. A key whose part
+//! runs nothing by itself can be watched apart from its row, as a kind whose rule states its own
+//! levels (`Apart`).
 //!
 //! The project rows are the files known to make a tool run code from a project folder, with
 //! `.gemini/settings.json` and the `.env` files Gemini CLI loads as two rows, since one part is
@@ -212,7 +214,7 @@ pub type Watched = (&'static str, &'static str, &'static str);
 /// A key of a row's file whose part runs nothing by itself, watched as a kind of its own whose
 /// rule states its own levels, while its value is a list of strings. Any other shape there,
 /// the rest of the file, and the file read whole stay the row's; so does a change of where the
-/// file leads, which is told by the row's rule (`read_watched` in `main.rs`).
+/// file leads, which is told by the row's rule (`read_watched` in `check/places.rs`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Apart {
     pub key: &'static str,
@@ -1342,28 +1344,6 @@ pub fn checkout_kinds() -> Vec<String> {
     kinds.push(PRESENT_KIND.to_string());
     kinds.push(OTHERS_KIND.to_string());
     kinds
-}
-
-/// Registers the kinds of reading and the predicate this table needs, on every open.
-pub fn add_kinds(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
-    let mut kinds: Vec<String> = POINTS
-        .iter()
-        .filter(|p| p.read_here())
-        .map(Point::kind)
-        .collect();
-    kinds.push(PRESENT_KIND.to_string());
-    kinds.push(HOME_OTHERS_KIND.to_string());
-    for kind in kinds {
-        conn.execute(
-            "INSERT OR IGNORE INTO coverage_kind (name) VALUES (?1)",
-            [kind],
-        )?;
-    }
-    conn.execute(
-        "INSERT OR IGNORE INTO predicate (name, object_kind, status) VALUES (?1, 'literal', 'used')",
-        [HOLDS],
-    )?;
-    Ok(())
 }
 
 /// What looking at one row in every checkout found.
