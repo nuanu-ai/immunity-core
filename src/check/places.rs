@@ -468,9 +468,6 @@ fn raw_copy(placed: &[Placed]) -> (String, Vec<Vec<usize>>) {
     (raw, lines)
 }
 
-/// Every difference a reading made, with its verdict.
-type Differences = Vec<(Event, Verdict)>;
-
 /// What every reading of one pass is compared with the store by.
 struct Pass<'a> {
     machine: &'a str,
@@ -597,9 +594,7 @@ impl<'a> Compared<'a> {
     /// what was read for the first time and what was lost sight of.
     fn record(&self, run: &mut Run, told: &mut Told) -> rusqlite::Result<()> {
         let p = self.p;
-        let (statements, units) = self.statements();
-        let (events, judged) = self.record_entries(run, &statements, &units)?;
-        let new = self.tell_arrivals(run, events, &units, told)?;
+        let (judged, new) = self.record_entries(run, told)?;
         self.tell_unread(told)?;
         for (e, line) in p.look.entries.iter().zip(self.lines) {
             progress::mark(progress::Place::Recorded);
@@ -660,14 +655,20 @@ impl<'a> Compared<'a> {
         }
     }
 
-    /// Which entries the reading holds, as statements, and the unit of each by its id.
-    fn statements(&self) -> (Vec<Statement>, HashMap<String, &'a Unit>) {
-        let (p, raw_file) = (self.p, &self.pass.raw_file);
+    /// Moves the entries the reading holds through the lifecycle, with its coverage, and
+    /// tells those that arrived. Returns the verdict on each of these, and which are new.
+    fn record_entries(
+        &self,
+        run: &mut Run,
+        told: &mut Told,
+    ) -> rusqlite::Result<(HashMap<String, Verdict>, BTreeSet<String>)> {
+        let (tx, p, pass) = (self.tx, self.p, self.pass);
+        let (machine, raw_file) = (pass.machine, &pass.raw_file);
         let mut statements = Vec::new();
         let mut units = HashMap::new();
         for (e, line) in p.look.entries.iter().zip(self.lines) {
             progress::mark(progress::Place::Recorded);
-            let subject = self.pass.file_id(&e.unit);
+            let subject = pass.file_id(&e.unit);
             units.insert(subject.clone(), &e.unit);
             let source_ref = format!("{raw_file}:{line}");
             statements.push(Statement {
@@ -686,25 +687,13 @@ impl<'a> Compared<'a> {
                 source_ref,
             });
         }
-        (statements, units)
-    }
-
-    /// Moves the entries the reading holds through the lifecycle, with its coverage. Returns
-    /// each difference with its verdict, and the verdict on each entry that arrived.
-    fn record_entries(
-        &self,
-        run: &mut Run,
-        statements: &[Statement],
-        units: &HashMap<String, &Unit>,
-    ) -> rusqlite::Result<(Differences, HashMap<String, Verdict>)> {
-        let (tx, p, machine) = (self.tx, self.p, self.pass.machine);
         // What the reading does not cover keeps what was known of it (`look::Look::covers`), so
         // that the rest of the reading is compared whole: what is gone from a unit read in full
         // is gone, whatever failed elsewhere. A part of a file that could not be read, its
         // neighbours read, keeps only its own. Hooks kept elsewhere keep all of theirs.
         let held = baseline::units_of(tx, &self.reading)?;
         let may_go = |f: &lifecycle::Fact| p.look.covers(held.get(f.subject));
-        baseline::remember_units(tx, &self.reading, units)?;
+        baseline::remember_units(tx, &self.reading, &units)?;
         let (completeness, reason) = if let Some((completeness, reason, _)) = &p.coverage {
             (*completeness, reason.clone())
         } else if p.kind == watched::HOOK_KIND && p.look.entries.is_empty() {
@@ -743,7 +732,7 @@ impl<'a> Compared<'a> {
             && (self.own_collector).contains(&format!("file:{machine}//{COLLECTOR_PLIST}"))
             && EARLIER_PLISTS.iter().all(|rel| {
                 let u = Unit::whole(format!("/{rel}"));
-                p.look.covers(Some(&u)) && !units.contains_key(&self.pass.file_id(&u))
+                p.look.covers(Some(&u)) && !units.contains_key(&pass.file_id(&u))
             })
         {
             run.settle.replaced_daemons = EARLIER_PLISTS
@@ -772,14 +761,15 @@ impl<'a> Compared<'a> {
             },
             &|e| (self.own_collector.contains(&e.subject)).then_some(events::OWN_DAEMON_NOTE),
         )?;
-        Ok((events, judged))
+        let new = self.tell_arrivals(run, events, &units, told)?;
+        Ok((judged, new))
     }
 
     /// Tells the entries that arrived, and returns those that are new.
     fn tell_arrivals(
         &self,
         run: &Run,
-        events: Differences,
+        events: Vec<(Event, Verdict)>,
         units: &HashMap<String, &Unit>,
         told: &mut Told,
     ) -> rusqlite::Result<BTreeSet<String>> {
@@ -1008,7 +998,7 @@ impl<'a> Compared<'a> {
             })
             .collect();
         if let Some(executable) = e.executable
-            && self.record_executable(run, &reading, executable, source_ref, &events)?
+            && record_executable(run, &reading, executable, source_ref, &events)?
         {
             changed.insert(e.watched_as);
         }
@@ -1041,60 +1031,59 @@ impl<'a> Compared<'a> {
         }
         Ok(())
     }
+}
 
-    /// A hook that became executable is told with it. What is said first of a hook whose
-    /// content was known before, as one an earlier build read, is its baseline; of any
-    /// other it is judged as its content is. Not known now, what was known stays.
-    /// Returns whether it became executable. `reading` is that of its content, and `events` what
-    /// that one differed in.
-    fn record_executable(
-        &self,
-        run: &mut Run,
-        reading: &Reading,
-        executable: bool,
-        source_ref: String,
-        events: &[(Event, Verdict)],
-    ) -> rusqlite::Result<bool> {
-        let said = Statement {
-            subject: reading.scope.to_string(),
-            predicate: watched::EXECUTABLE,
-            object: if executable {
-                watched::YES
-            } else {
-                watched::NO
-            }
-            .to_string(),
-            source_ref,
-        };
-        let first = (events.iter())
-            .find(|(ev, _)| (ev.kind, ev.predicate.as_str()) == ("added", "has_content"))
-            .map_or(Verdict::Baseline, |(_, v)| *v);
-        let reading = Reading {
-            reader: watched::HOOK_READER,
-            kind: watched::HOOK_EXECUTABLE,
-            ..*reading
-        };
-        let applied = Applied {
-            completeness: "full",
-            reason: None,
-            gap: &Gap::default(),
-            compared: "full",
-            places: false,
-        };
-        let (differs, _) = run.apply_judged(
-            &reading,
-            &applied,
-            &[(watched::BASIS, &said)],
-            &|_| true,
-            &mut |ev| {
-                Ok(match ev.kind {
-                    "added" => first,
-                    _ => Verdict::Change,
-                })
-            },
-        )?;
-        Ok(executable && differs.iter().any(|(ev, _)| ev.kind == "changed"))
-    }
+/// A hook that became executable is told with it. What is said first of a hook whose
+/// content was known before, as one an earlier build read, is its baseline; of any
+/// other it is judged as its content is. Not known now, what was known stays.
+/// Returns whether it became executable. `reading` is that of its content, and `events` what
+/// that one differed in.
+fn record_executable(
+    run: &mut Run,
+    reading: &Reading,
+    executable: bool,
+    source_ref: String,
+    events: &[(Event, Verdict)],
+) -> rusqlite::Result<bool> {
+    let said = Statement {
+        subject: reading.scope.to_string(),
+        predicate: watched::EXECUTABLE,
+        object: if executable {
+            watched::YES
+        } else {
+            watched::NO
+        }
+        .to_string(),
+        source_ref,
+    };
+    let first = (events.iter())
+        .find(|(ev, _)| (ev.kind, ev.predicate.as_str()) == ("added", "has_content"))
+        .map_or(Verdict::Baseline, |(_, v)| *v);
+    let reading = Reading {
+        reader: watched::HOOK_READER,
+        kind: watched::HOOK_EXECUTABLE,
+        ..*reading
+    };
+    let applied = Applied {
+        completeness: "full",
+        reason: None,
+        gap: &Gap::default(),
+        compared: "full",
+        places: false,
+    };
+    let (differs, _) = run.apply_judged(
+        &reading,
+        &applied,
+        &[(watched::BASIS, &said)],
+        &|_| true,
+        &mut |ev| {
+            Ok(match ev.kind {
+                "added" => first,
+                _ => Verdict::Change,
+            })
+        },
+    )?;
+    Ok(executable && differs.iter().any(|(ev, _)| ev.kind == "changed"))
 }
 
 /// One journal entry per place read for the first time, which the finding that tells them

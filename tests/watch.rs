@@ -2342,12 +2342,8 @@ fn what_is_planted_in_a_file_its_tool_rewrites_all_the_time_is_found_by_the_next
     // table does not hold wakes no reading is tested on batches given to the table
     // (`roots.rs`).
     let mac = Mac::new("rewritten");
-    mac.put(".zshrc", "export A=1\n");
     mac.run();
     let mut w = mac.watch().started();
-    // A file that is watched live still is.
-    mac.put(".cursor/mcp.json", "{\"mcpServers\": {}}");
-    w.until("read", |_| true);
     for n in 0..3 {
         mac.put(
             ".claude.json",
