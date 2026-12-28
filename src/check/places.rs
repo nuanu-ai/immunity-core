@@ -88,6 +88,10 @@ pub(crate) fn watch_places(
 ///
 /// With `only`, it makes only those readings, each whole, and writes coverage for them alone:
 /// what it did not read keeps the coverage, and the time, of the reading that last read it.
+///
+/// The looks at the Mac are made while the store is held. The watcher writes the same readings,
+/// and a look made before the hold and written after a newer one of the watcher's would tell a
+/// change back and forth. Moving them out needs a second look at each entry under the hold.
 fn read_watched(
     run: &mut Run,
     args: &Args,
