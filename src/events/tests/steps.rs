@@ -190,16 +190,56 @@ fn backlog_files() -> Vec<(String, String, i64)> {
 }
 
 #[test]
-fn a_backlog_read_in_steps_gives_the_matches_counts_losses_and_places_of_one_reading() {
-    // An evaluator that fell behind reads a budget at a time and commits each, so that what it
-    // read is kept whatever stops it. What it concludes is what one reading of the same log
-    // does: the same rows of the record in the same order, the same counts and places.
-    let root = backlog("steps-same");
+fn a_backlog_read_in_steps_gives_what_one_reading_gives_and_what_the_log_read_as_it_grew_gives() {
+    // An evaluator that fell behind, or a store that never read the log, reads a budget at a time
+    // and commits each, so that what it read is kept whatever stops it and what it holds does not
+    // grow with the log. Until the end of a first pass the store says of the level what it says
+    // before any reading, whoever goes on with the pass. What it concludes is what one reading of
+    // the same log does, and what a reader there while each line was written does: the same rows of
+    // the record in the same order, the same counts and places.
+    let root = installed("steps-same");
+    note_of_one_deleted(&root);
+    let (_grown_dir, mut grown) = store("steps-grown");
+    for (name, text, at) in backlog_files() {
+        for line in text.split_inclusive('\n') {
+            write_at(&root, &name, line, at);
+            stepped(&mut grown, &root, NOW, u64::MAX);
+        }
+    }
     let (_once_dir, mut once) = store("steps-once");
-    let (_steps_dir, mut steps) = store("steps-steps");
     reading(&mut once, &root, NOW);
-    assert!(stepped(&mut steps, &root, NOW, LINE) > 4);
+    let longest = (backlog_files().iter())
+        .flat_map(|(_, text, _)| text.split_inclusive('\n'))
+        .map(str::len)
+        .max();
+    let (_steps_dir, mut steps) = fresh("steps-steps");
+    let mut n = 0;
+    loop {
+        // Another reader each time, as after a stop or a restart of the Mac.
+        let mut r = Reader::load(&steps, &root).unwrap();
+        r.relist(NOW, LINE, |_, _| {});
+        assert!(r.batch.bytes <= longest.unwrap() as u64);
+        let more = r.more();
+        write(&mut steps, &mut r, NOW, !more, true);
+        n += 1;
+        if !more {
+            break;
+        }
+        assert!(n < 1000, "the pass did not end");
+        assert_eq!(state(&steps).unwrap(), None);
+        assert!(level(&steps, NOW).unwrap().is_none());
+        assert_eq!(basis(&steps).unwrap(), "");
+        assert!(rows(&steps, "SELECT kind FROM coverage WHERE reader = 'events'").is_empty());
+    }
+    assert!(n > 4, "{n}");
     assert_eq!(concluded(&steps), concluded(&once));
+    // What arrives is told from the file being written, which each file was as the log grew.
+    let but_arrivals = |conn: &Connection| -> Vec<String> {
+        let mut all = concluded(conn);
+        all.retain(|row| !row.contains("event_arrival"));
+        all
+    };
+    assert_eq!(but_arrivals(&grown), but_arrivals(&once));
     // Not an agreement on nothing: the backlog holds what each count is for.
     let l = level(&steps, NOW).unwrap().unwrap();
     let t = &l.last_day;
@@ -216,67 +256,6 @@ fn a_backlog_read_in_steps_gives_the_matches_counts_losses_and_places_of_one_rea
         "SELECT rule FROM rule_line WHERE rule LIKE '%53b1b378%'",
     );
     assert_eq!(recorded.len(), 3);
-}
-
-#[test]
-fn a_first_pass_over_a_log_left_unread_gives_the_record_and_counts_of_the_log_read_as_it_grew() {
-    // A store that never read the log takes what is there a budget at a time, each part written
-    // before the next is read, so what a pass holds does not grow with the log. Until its end the
-    // store says of the level what it says before any reading, whoever goes on with the pass. What
-    // it holds then is what one reading of the whole log gives, and what a reader that was there
-    // while each line was written gives.
-    let root = installed("steps-first-pass");
-    note_of_one_deleted(&root);
-    let (_grown_dir, mut grown) = fresh("steps-first-pass-grown");
-    for (name, text, at) in backlog_files() {
-        for line in text.split_inclusive('\n') {
-            write_at(&root, &name, line, at);
-            stepped(&mut grown, &root, NOW, u64::MAX);
-        }
-    }
-    let (_once_dir, mut once) = fresh("steps-first-pass-once");
-    reading(&mut once, &root, NOW);
-    let (_parts_dir, mut parts) = fresh("steps-first-pass-parts");
-    let longest = (backlog_files().iter())
-        .flat_map(|(_, text, _)| text.split_inclusive('\n'))
-        .map(str::len)
-        .max()
-        .unwrap() as u64;
-    let mut n = 0;
-    loop {
-        // Another reader each time, as after a stop or a restart of the Mac.
-        let mut r = Reader::load(&parts, &root).unwrap();
-        r.relist(NOW, LINE, |_, _| {});
-        assert!(r.batch.bytes <= longest, "{} bytes held", r.batch.bytes);
-        let more = r.more();
-        write(&mut parts, &mut r, NOW, !more, true);
-        n += 1;
-        if !more {
-            break;
-        }
-        assert!(n < 1000, "the pass did not end");
-        assert_eq!(state(&parts).unwrap(), None);
-        assert!(level(&parts, NOW).unwrap().is_none());
-        assert_eq!(basis(&parts).unwrap(), "");
-        assert!(rows(&parts, "SELECT kind FROM coverage WHERE reader = 'events'").is_empty());
-    }
-    assert!(n > 4, "{n}");
-    assert_eq!(concluded(&parts), concluded(&once));
-    // What arrives is told from the file being written, which each file was as the log grew.
-    let but_arrivals = |conn: &Connection| -> Vec<String> {
-        let mut all = concluded(conn);
-        all.retain(|row| !row.contains("event_arrival"));
-        all
-    };
-    assert_eq!(but_arrivals(&grown), but_arrivals(&once));
-    // Not an agreement on nothing.
-    let t = level(&parts, NOW).unwrap().unwrap().last_day;
-    assert_eq!(
-        (t.starts, t.lost, t.unknown_gaps, t.unreadable),
-        (7, 2, 1, 2)
-    );
-    assert_eq!((t.removed_cap, t.removed_unread), (1, 1));
-    assert_eq!(record(&parts), record(&once));
 }
 
 #[test]
@@ -744,6 +723,35 @@ fn after_a_downgrade_only_the_file_being_written_tells_what_arrives_whichever_st
     let said = told(&arrivals(&steps).unwrap());
     assert_eq!(said, ["x", "-", "x"]);
     assert_eq!(said, told(&arrivals(&once).unwrap()));
+    // The same in a first pass that another reader goes on with once the file being written was
+    // read and committed: a watcher started again, a full check, or either after a look that
+    // failed.
+    for how in ["watcher", "check", "failed"] {
+        let (_dir, mut conn) = fresh(&format!("steps-downgrade-{how}"));
+        let mut r = Reader::load(&conn, &down).unwrap();
+        assert!(!step(&mut conn, &mut r, now, LINE).caught_up);
+        let read = rows(&conn, "SELECT name FROM event_file");
+        assert!(read.len() == 1 && read[0].contains(earlier), "{read:?}");
+        drop(r);
+        if how == "failed" {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |m| {
+                let mode = std::fs::Permissions::from_mode(m);
+                std::fs::set_permissions(down.join(LOG), mode).unwrap();
+            };
+            mode(0o000);
+            let mut r = Reader::load(&conn, &down).unwrap();
+            let state = step(&mut conn, &mut r, now, LINE).state;
+            mode(0o755);
+            assert_eq!(state, FAILED);
+        }
+        match how {
+            "check" => _ = reading(&mut conn, &down, now),
+            _ => _ = stepped(&mut conn, &down, now, LINE),
+        }
+        assert_eq!(state(&conn).unwrap().as_deref(), Some(RUNNING), "{how}");
+        assert_eq!(told(&arrivals(&conn).unwrap()), said, "{how}");
+    }
 }
 
 #[test]

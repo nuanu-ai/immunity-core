@@ -507,21 +507,44 @@ pub fn state(conn: &Connection) -> rusqlite::Result<Option<String>> {
     .optional()
 }
 
-/// Whether the store holds the level's row: a conclusion, or a first pass under way (`put_begun`).
+/// Whether the store holds the level's row: a conclusion, or a first pass under way (`put_part`).
 pub(super) fn begun(conn: &Connection) -> rusqlite::Result<bool> {
     conn.query_row("SELECT EXISTS (SELECT 1 FROM event_level)", [], |r| {
         r.get(0)
     })
 }
 
-/// Makes the level's row for a part of a first pass, which concludes nothing: it keeps the
-/// numbering, the last note counted and the largest number that went until the pass concludes. A
-/// row that is there stays as it is.
-pub(super) fn put_begun(tx: &Transaction, now: i64) -> rusqlite::Result<()> {
+/// Whether the store's first pass over the log is under way, by this reader or by one before it:
+/// part of it may be written (`put_part`), or a reading failed, and no conclusion on a log that
+/// was read stands. Which file the collector writes is then chosen among all of them, as the pass
+/// would have chosen it in one reading (`Reader::look`).
+pub(super) fn first_pass(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM event_level WHERE written IS NULL AND state IN (?1, ?2))",
+        [BEGUN, FAILED],
+        |r| r.get(0),
+    )
+}
+
+/// The numbering, the filter run, the message version and the last note of a deletion counted, as
+/// the level's row keeps them.
+pub(super) type Numbers<'a> = (Option<i64>, Option<i64>, Option<i64>, Option<&'a str>);
+
+/// Moves on what the level's row keeps of how far the log was read, in a write that concludes
+/// nothing: a conclusion there stays as it is, and with no row one is made that says a first pass
+/// is under way (`BEGUN`).
+pub(super) fn put_part(
+    tx: &Transaction,
+    now: i64,
+    (last_seq, last_run, version, counted): Numbers,
+) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO event_level (id, read_at, state) VALUES (1, ?1, ?2)
-         ON CONFLICT (id) DO NOTHING",
-        params![now, BEGUN],
+        "INSERT INTO event_level (id, read_at, state, last_seq, last_run, version, counted)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (id) DO UPDATE SET last_seq = excluded.last_seq,
+             last_run = excluded.last_run, version = COALESCE(excluded.version, version),
+             counted = excluded.counted",
+        params![now, BEGUN, last_seq, last_run, version, counted],
     )?;
     Ok(())
 }
@@ -678,7 +701,7 @@ pub(super) fn put_level(
     state: &str,
     written: Option<i64>,
     (said_by, said): (Option<&str>, Option<&str>),
-    (last_seq, last_run, version, counted): (Option<i64>, Option<i64>, Option<i64>, Option<&str>),
+    (last_seq, last_run, version, counted): Numbers,
 ) -> rusqlite::Result<()> {
     // What the collector printed is text from a source, which can quote a command line: kept cut.
     let said = said.map(|s| crate::secrets::Text::source(s).store());

@@ -4,8 +4,8 @@
 use super::arrivals::{Arrivals, Lacked};
 use super::collector::{Awake, TidyJob, judge, last_write, put_awake, tidy_job};
 use super::counts::{
-    FileTally, Parents, Tally, begun, conclude_level, give_gone, left, put_arrivals, put_begun,
-    put_cap, put_counts, put_failed, put_files, put_level,
+    FileTally, Parents, Tally, begun, conclude_level, first_pass, give_gone, left, put_arrivals,
+    put_cap, put_counts, put_failed, put_files, put_level, put_part,
 };
 use super::evaluate::{Into, Placing, ReadFailed, read_file, unwritten};
 use super::level::KindCollected;
@@ -206,9 +206,12 @@ pub struct Reader {
     /// While `found` is a failure: it was a line this version cannot read.
     unreadable_line: bool,
     /// The store holds the level's row: a conclusion, which a write that reads in part leaves
-    /// standing, or a first pass under way (`put_begun`), whose parts conclude nothing, so no
+    /// standing, or a first pass under way (`put_part`), whose parts conclude nothing, so no
     /// conclusion rests on part of the log.
     begun: bool,
+    /// The store's first pass was under way when this reader loaded it (`first_pass`), and this
+    /// reader has not brought it to the log's end.
+    first_pass: bool,
     /// The evaluator this reader is, new at each start of its thread (`by_evaluator`): each of its
     /// writes records which one wrote, whether that pass reached the end of the log, and when, so
     /// `immunity matches` tells it from an earlier one and from one with lines left.
@@ -247,6 +250,7 @@ impl Reader {
         let left = left(conn)?;
         Ok(Reader {
             begun: begun(conn)?,
+            first_pass: first_pass(conn)?,
             ..Reader::at(root, left)
         })
     }
@@ -268,6 +272,7 @@ impl Reader {
             waiting: false,
             unreadable_line: false,
             begun: false,
+            first_pass: false,
             evaluator: None,
             parents: crate::parents::Table::default(),
             listed: Vec::new(),
@@ -393,8 +398,10 @@ impl Reader {
         self.installed_at = installed_at;
         self.collects = collects;
         self.times = files.iter().map(|f| f.mtime.0).collect();
-        let left = &self.left;
-        let place = |f: &LogFile| left.files.get(&f.name).map(|p| (p.inode, p.offset));
+        // A first pass is one reading, whoever goes on with it: a file an earlier reader of it read
+        // to its end is still one the collector may be writing.
+        let left = (!self.first_pass).then_some(&self.left);
+        let place = |f: &LogFile| left?.files.get(&f.name).map(|p| (p.inode, p.offset));
         let told = self.writing.as_ref().map(|(k, _)| *k);
         let now_written = installed_at.and_then(|_| writing(&files, place, told));
         self.writing = now_written.map(|i| (files[i].key, files[i].name.clone()));
@@ -727,12 +734,7 @@ impl Reader {
                     let said = said.as_ref().map(|(by, s)| (*by, s.as_str()));
                     put_level(tx, now, state, written, said.unzip(), seqs)?;
                 } else {
-                    put_begun(tx, now)?;
-                    tx.execute(
-                        "UPDATE event_level SET last_seq = ?1, last_run = ?2,
-                             version = COALESCE(?3, version), counted = ?4",
-                        params![seqs.0, seqs.1, seqs.2, seqs.3],
-                    )?;
+                    put_part(tx, now, seqs)?;
                 }
                 // Whether each kind of file event is collected is part of the conclusion: a write
                 // that concludes nothing leaves it as the last conclusion did.
@@ -877,6 +879,7 @@ impl Reader {
             _ => self.base = self.left.clone(),
         }
         self.begun |= !matches!(self.found, Found::NotLooked);
+        self.first_pass &= self.more || !matches!(self.found, Found::Read);
         self.batch = Batch::default();
     }
 }

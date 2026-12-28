@@ -269,7 +269,7 @@ pub const FAILING: &str = "failing";
 pub const SILENT: &str = "silent";
 pub const FAILED: &str = "failed";
 /// The word `event_level.state` holds while the store's first pass over the log is written part by
-/// part and has not reached its end (`counts::put_begun`). It is no state of the level and is never
+/// part and has not reached its end (`counts::put_part`). It is no state of the level and is never
 /// served: the row then keeps only where the reading stands, and whoever asks for the level is
 /// told there is none yet (`state`, `level`, `basis`).
 const BEGUN: &str = "begun";
