@@ -2334,14 +2334,13 @@ fn a_tool_planted_in_an_agents_settings_and_a_new_editor_extension_are_findings_
 }
 
 #[test]
-fn a_file_its_tool_rewrites_all_the_time_is_not_read_by_the_watcher_and_what_is_planted_in_it_is_found_later()
- {
+fn what_is_planted_in_a_file_its_tool_rewrites_all_the_time_is_found_by_the_next_check() {
     // Claude Code rewrites its state file every few seconds while it works. A reading at each
     // write reads every watched place and grows the store for nothing, so the watcher does not
-    // watch it; what is planted in it is found at the next full run. That a write to a name the
+    // watch it; what is planted in it is found at the next reading of every place, the
+    // watcher's own included, and by the next check at the latest. That a write to a name the
     // table does not hold wakes no reading is tested on batches given to the table
-    // (`roots.rs`): macOS may group these writes into a scan below, and then every place is
-    // read, rightly, but not this file.
+    // (`roots.rs`).
     let mac = Mac::new("rewritten");
     mac.put(".zshrc", "export A=1\n");
     mac.run();
@@ -2357,14 +2356,6 @@ fn a_file_its_tool_rewrites_all_the_time_is_not_read_by_the_watcher_and_what_is_
             ),
         );
     }
-    // Touch a watched place with unchanged content after the rewrites: had the watcher read
-    // the state file, at its own reading or with this one, it would have opened the finding.
-    mac.put(".zshrc", "export A=1\n");
-    w.next("read");
-    assert!(
-        looks(&mac.status()).as_array().unwrap().is_empty(),
-        "the watcher read the state file"
-    );
     w.signal(libc::SIGTERM);
     w.exit();
     mac.run();
