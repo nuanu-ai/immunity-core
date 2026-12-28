@@ -25,7 +25,7 @@ const GIB: u64 = 1 << 30;
 /// What the log may take once a file is a day old or the newer ones pass it.
 const DEFAULT_CAP: u64 = 2 * GIB;
 const MINUTE: Duration = Duration::from_secs(60);
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 8] = [
     "exec",
     "create",
     "rename",
@@ -33,6 +33,7 @@ const KINDS: [&str; 7] = [
     "gatekeeper_user_override",
     "btm_launch_item_add",
     "openssh_login",
+    "fork",
 ];
 
 struct Settings {

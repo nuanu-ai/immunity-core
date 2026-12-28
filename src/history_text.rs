@@ -14,7 +14,7 @@ use crate::secrets::Name;
 
 const LABEL: usize = 10;
 const BESIDE: usize = 24;
-const FORK_LIMIT_NOTE: &str = "A copy of a process made by fork that never starts a program has no line in the event log, and what it did is not listed.";
+const FORK_LIMIT_NOTE: &str = "A copy of a process made by fork that never starts a program is not followed here, and what it did is not listed.";
 
 fn head(s: &Screen, text: &str) -> String {
     format!("  {}", s.paint(BOLD, text))

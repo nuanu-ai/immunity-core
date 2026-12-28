@@ -538,6 +538,8 @@ pub struct Looked {
     /// Whether the collector's record as it is now establishes that each kind in `FILE_KINDS`
     /// that is eslogger's is collected, and why not when it does not.
     pub(crate) kinds: [Result<(), crate::event_log::files::NotCollected>; CONNECTION_AT],
+    /// The same of forks.
+    pub(crate) forks: Result<(), crate::event_log::files::NotCollected>,
     /// Whether a whole line waits past where the store says its file was read: a file the store
     /// holds no place for, or holds one for another generation of, from its start.
     pub waiting: bool,
@@ -599,7 +601,7 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
         silent_after,
     );
     let collects = opened.collects.create_rename().is_ok();
-    let kinds = opened.collects.0;
+    let crate::event_log::files::FileCollects(kinds, forks) = opened.collects;
     Ok(Source::Read(Box::new(Looked {
         state,
         silent_after,
@@ -607,6 +609,7 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
         written,
         collects,
         kinds,
+        forks,
         waiting,
         new_run: (opened.files.last()).is_some_and(|f| left.last_run != Some(f.key.run)),
         foreign: opened.foreign,

@@ -60,6 +60,7 @@ pub(super) struct Into<'a> {
     pub(super) inode: u64,
     pub(super) last_seq: &'a mut Option<u64>,
     pub(super) file_seq: &'a mut [Option<u64>; FILE_KINDS.len()],
+    pub(super) fork_seq: &'a mut Option<u64>,
     /// What the lines of the run say of the writer of connections (`Left::connected`).
     pub(super) connected: &'a mut KindCollected,
     /// The run of the filter that the held sequence numbers were last taken in (`Left::last_run`).
@@ -68,7 +69,7 @@ pub(super) struct Into<'a> {
     /// file the collector is writing now (`writing`); `None` for any other file.
     pub(super) arrivals: Option<&'a mut Arrivals>,
     /// Markers read whose number in eslogger's numbering no gap has taken in yet.
-    pub(super) pending: &'a mut u64,
+    pub(super) pending: &'a mut Pending,
     /// The time of the reading: a line whose time cannot be read is taken to be of it.
     pub(super) now: i64,
     pub(super) rules: &'static Rules,
@@ -135,7 +136,9 @@ impl Into<'_> {
             self.batch.tally.unknown_gaps += 1;
             self.batch.file_tally.unknown_gaps += 1;
         }
-        *self.pending = 0;
+        // Forks unseen between the two are part of the loss counted with the program starts.
+        *self.fork_seq = None;
+        *self.pending = Pending::default();
         *self.connected = KindCollected::default();
         *self.last_run = Some(self.run);
     }
@@ -327,6 +330,10 @@ impl<'a> Walk<'a> {
                     &mut place,
                 );
             }
+            Ok(Line::Fork {
+                seq: Some(seq),
+                fork: Some(f),
+            }) => table.fork(bytes, seq, &f),
             Ok(Line::File {
                 event: Some(mut e), ..
             }) => {
@@ -383,7 +390,7 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
                 .map_err(Stop::Io)?;
             let t = &mut into.batch.tally;
             let counts = (&mut t.lost, &mut t.unknown_gaps);
-            count_seq(seq, into.last_seq, counts, into.pending);
+            count_seq(seq, into.last_seq, counts, (into.pending, START_AT));
             t.starts += 1;
             into.batch.version = v.or(into.batch.version);
             let kind = Kind::Process;
@@ -409,10 +416,11 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
                 let last = &mut into.file_seq[kind];
                 // The filter's markers stand for lines of eslogger's, never for a connection.
                 let pending = match kind {
-                    CONNECTION_AT => &mut 0,
+                    CONNECTION_AT => &mut Pending::default(),
                     _ => &mut *into.pending,
                 };
-                count_seq(seq, last, (&mut t.lost, &mut t.unknown_gaps), pending);
+                let counts = (&mut t.lost, &mut t.unknown_gaps);
+                count_seq(seq, last, counts, (pending, kind));
             }
             match event {
                 Some(mut e) => {
@@ -435,6 +443,25 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
                     t.unreadable += 1;
                     into.unread_line();
                 }
+            }
+        }
+        Line::Fork { seq, fork } => {
+            let t = &mut into.batch.tally;
+            if let Some(seq) = seq {
+                // How many went when their number fell is not known: it counts as one lost, and
+                // the restart itself is counted with the program starts.
+                let mut fell = 0;
+                let counts = (&mut t.forks_lost, &mut fell);
+                count_seq(seq, into.fork_seq, counts, (into.pending, FORK_AT));
+                t.forks_lost = t.forks_lost.saturating_add(fell);
+            }
+            match (seq, fork) {
+                (Some(seq), Some(f)) => {
+                    t.other += 1;
+                    into.parents.fork(bytes, seq, &f)
+                }
+                // Who forked whom is not known, as of one that never came.
+                _ => t.forks_lost += 1,
             }
         }
         Line::Started { seq } => {
@@ -463,7 +490,7 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
         }
         Line::Marker => {
             into.batch.tally.unreadable += 1;
-            *into.pending += 1;
+            into.pending.count += 1;
         }
     }
     Ok(())
@@ -715,8 +742,8 @@ pub(super) fn read_file(
 /// over file with the start of `files[i + 1]` as `read_file` does: the lines before a reader's
 /// place, which it does not evaluate and whose program starts the table needs
 /// (`parents::Table::place`). Lines are taken as a reading takes them (`walk_file`), and only one
-/// that may be a program start is parsed (`parents::Table::scanned`), unless the state of the
-/// sequences asks its steps (`Walk`). Each file is read as the look listed it, through its handle
+/// that may be a program start or is a fork is parsed (`parents::Table::scanned`), unless the
+/// state of the sequences asks its steps (`Walk`). Each file is read as the look listed it, through its handle
 /// (`LogFile::file`).
 pub(crate) fn scan(
     files: &[LogFile],
@@ -781,9 +808,37 @@ pub(crate) fn scan(
     Ok(())
 }
 
+/// The filter's markers read whose number no gap has taken in yet, and for each numbering how many of
+/// them, the oldest, were read before its latest line: a gap after that line cannot hold their
+/// numbers. A numbering stands at its kind's place in `FILE_KINDS`, or at one of the two below.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Pending {
+    pub(super) count: u64,
+    pub(super) passed: [u64; FILE_KINDS.len() + 2],
+}
+
+pub(super) const FORK_AT: usize = FILE_KINDS.len();
+pub(super) const START_AT: usize = FORK_AT + 1;
+
+impl Pending {
+    /// A line of the numbering `at` is read `gap` numbers past the one before it: how many of
+    /// those are markers', the oldest that can be, since fewer other numberings can still hold
+    /// those.
+    fn take(&mut self, at: usize, gap: u64) -> u64 {
+        let before = self.passed[at];
+        let taken = gap.min(self.count.saturating_sub(before));
+        self.count -= taken;
+        for p in &mut self.passed {
+            *p -= p.saturating_sub(before).min(taken);
+        }
+        self.passed[at] = self.count;
+        taken
+    }
+}
+
 /// Counts what the sequence number says was lost since the last one of its kind: into `lost`
 /// a gap, into `unknown` a number that fell back. A gap first takes in the numbers of the
-/// filter's markers read before it (`pending`), which are counted as lines that could not be
+/// filter's markers read since that last one (`Pending`), which are counted as lines that could not be
 /// read and not again as lost. A marker does not say which kind its message was, so the gap
 /// it is taken from may be another kind's: the two kinds' losses may then trade one, and the
 /// sum is right. A number that fell back is a restart, a loss of unknown size, and takes in
@@ -792,15 +847,14 @@ pub(super) fn count_seq(
     seq: u64,
     last: &mut Option<u64>,
     (lost, unknown): (&mut i64, &mut i64),
-    pending: &mut u64,
+    (pending, at): (&mut Pending, usize),
 ) {
     if let Some(l) = *last {
         if seq > l {
             // None when the number is the next one. A gap the count cannot hold, which only a
             // line the collector did not write can make, is a loss of unknown size.
             let gap = seq - l - 1;
-            let markers = gap.min(*pending);
-            *pending -= markers;
+            let markers = pending.take(at, gap);
             let counted = i64::try_from(gap - markers).ok();
             match counted.and_then(|n| lost.checked_add(n)) {
                 Some(sum) => *lost = sum,
@@ -808,8 +862,10 @@ pub(super) fn count_seq(
             }
         } else {
             *unknown += 1;
-            *pending = 0;
+            *pending = Pending::default();
         }
+    } else {
+        pending.take(at, 0);
     }
     *last = Some(seq);
 }

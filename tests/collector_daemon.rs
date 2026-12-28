@@ -478,7 +478,8 @@ fn each_run_keeps_sequence_gaps_and_discovers_the_kinds_again() {
             "rename",
             "deleteextattr",
             "btm_launch_item_add",
-            "openssh_login"
+            "openssh_login",
+            "fork"
         ])
     );
     let starts = stand.starts();
@@ -495,7 +496,8 @@ fn each_run_keeps_sequence_gaps_and_discovers_the_kinds_again() {
             "deleteextattr",
             "gatekeeper_user_override",
             "btm_launch_item_add",
-            "openssh_login"
+            "openssh_login",
+            "fork"
         ]
     );
     let without: Vec<_> = (kinds[0].iter())

@@ -239,7 +239,9 @@ fn stat(
 /// after it was read lost nothing (`Tally::gaps`). A tally below zero, which only a store written
 /// by something else can hold, counts as none and never takes from the other kind's.
 fn lost_shown(d: &events::Tally, f: &events::FileTally) -> String {
-    let lost = d.lost.max(0).saturating_add(f.lost.max(0));
+    let lost = [d.lost, d.forks_lost, f.lost]
+        .iter()
+        .fold(0i64, |sum, n| sum.saturating_add(*n.max(&0)));
     // Any of these that is not none says something was lost that nobody counted: they are
     // never added, so one cannot take from another.
     let unknown = [
@@ -270,6 +272,7 @@ fn last_day(l: &v1::EventLevel) -> (events::Tally, events::FileTally) {
         other: day(&l.other_messages),
         removed_cap: day(&l.files_removed_by_cap),
         removed_unread: day(&l.files_removed_unread),
+        forks_lost: day(&l.forks_lost),
     };
     let files = l
         .file_events

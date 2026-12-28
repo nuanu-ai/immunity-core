@@ -722,6 +722,10 @@ fn missing_optional_file_event_kinds_while_recording_are_a_non_fault_limit_with_
     let p = crate::status::problems(&conn, &latest).unwrap();
 
     let level_with = |state: &str, kinds: [(bool, Option<&str>); 6]| Level {
+        forks: crate::events::KindCollected {
+            collected: true,
+            why: None,
+        },
         state: state.to_string(),
         read_at: 42,
         stored: (state.to_string(), 42),

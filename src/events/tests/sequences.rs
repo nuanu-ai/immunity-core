@@ -447,7 +447,7 @@ fn shadowed_log(root: &Path) -> (usize, String) {
 
 /// The events judged in a shadow, as the store's totals hold them.
 pub(super) fn shadowed(conn: &Connection) -> i64 {
-    totals(conn).unwrap()[COUNTS - 1]
+    totals(conn).unwrap()[SHADOWED]
 }
 
 #[test]

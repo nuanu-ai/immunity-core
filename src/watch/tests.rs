@@ -441,6 +441,10 @@ fn a_conclusion_with_a_loss_since_the_latest_check_asks_for_a_full_check_only_wh
             .is_err()
     );
     let level = |state: &str, lost: bool| crate::events::Level {
+        forks: crate::events::KindCollected {
+            collected: true,
+            why: None,
+        },
         state: state.to_string(),
         read_at: now,
         stored: (state.to_string(), now),

@@ -126,13 +126,13 @@ fn a_connection_is_written_after_the_starts_before_it_though_it_came_first() {
     let at = |seq, time: &str| started(seq).replacen(TIME, time, 1);
     r.says(&at(2, "2026-10-04T00:00:02.000499Z"));
     r.says(&at(3, "2026-10-04T00:00:02.000500Z"));
-    r.says(r#"{"schema_version":1,"time":"2026-10-04T00:00:02.000501Z","event":{"fork":{}}}"#);
+    r.says(r#"{"schema_version":1,"time":"2026-10-04T00:00:02.000501Z","event":{"close":{}}}"#);
     let got = r.ended();
     assert!(got[1].ends_with(&came(true)), "{}", got[1]);
     assert!(got[2].contains(r#""seq_num":2,"global"#), "{}", got[2]);
     assert!(got[3].contains(r#""seq_num":3,"global"#), "{}", got[3]);
     assert_eq!(got[4..6], [mine, next]);
-    assert!(got[6].contains("fork"), "{}", got[6]);
+    assert!(got[6].contains("close"), "{}", got[6]);
 }
 
 #[test]

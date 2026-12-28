@@ -377,9 +377,9 @@ fn a_store_of_another_format_fails_the_check_and_an_older_or_a_newer_one_is_told
             older_note.as_str(),
         ),
         (
-            "17",
+            "18",
             Code::NewerFormat,
-            "is from a newer format (17)",
+            "is from a newer format (18)",
             "Use the version of Immunity Core that made it",
         ),
         (

@@ -119,7 +119,8 @@ pub struct Matched {
 }
 
 /// What a row of the record (`rule_line`) keeps of a program start's parent: how it was found,
-/// its program, why its arguments are not known, and for `Found::OwnStart` where its own line is.
+/// its program, why its arguments are not known, and where the line is they are read from, with the
+/// pid and pid version that line must carry when it is not the parent's own (`Parent::origin`).
 /// Arguments stay only in a finding's evidence (`Occurrence`), never on a row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordedParent {
@@ -127,6 +128,7 @@ pub struct RecordedParent {
     pub program: Option<Arc<str>>,
     pub cause: Option<crate::parents::Cause>,
     pub at: Option<crate::parents::LinePlace>,
+    pub origin: Option<(i64, i64)>,
 }
 
 impl From<&crate::parents::Parent> for RecordedParent {
@@ -136,6 +138,7 @@ impl From<&crate::parents::Parent> for RecordedParent {
             program: p.program.clone(),
             cause: p.cause,
             at: p.at.clone(),
+            origin: p.origin,
         }
     }
 }
@@ -281,6 +284,7 @@ impl Matched {
                     program: c.parent.as_deref().map(Arc::from),
                     cause: None,
                     at: Some(at),
+                    origin: None,
                 });
                 (start, None, crate::sigma::unknown::of_file(f).sure)
             }
@@ -595,8 +599,8 @@ fn insert_order(
     let mut row = tx.prepare(
         "INSERT INTO rule_line (file, offset, line, rule, finding, parent_found, parent_program,
              parent_cause, parent_file, parent_inode, parent_offset, not_judged,
-             responsible_program)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             responsible_program, parent_pid, parent_pid_version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
     )?;
     for j in &matched.order {
         let Some(file) = files.get(&j.at.file) else {
@@ -610,6 +614,7 @@ fn insert_order(
             .and_then(|t| Some(&t.finding.as_ref()?.0));
         let p = j.parent.as_ref();
         let own = p.and_then(|p| p.at.as_ref());
+        let origin = p.and_then(|p| p.origin);
         row.execute(params![
             file,
             j.at.offset as i64,
@@ -624,6 +629,8 @@ fn insert_order(
             own.map(|o| o.offset as i64),
             j.not_judged.map(crate::sigma::unknown::Why::word),
             j.responsible.as_deref(),
+            origin.map(|o| o.0),
+            origin.map(|o| o.1),
         ])?;
         let seq = tx.last_insert_rowid();
         let key = (j.at.file.as_str(), j.at.offset, j.meta.name.as_str());
@@ -1065,7 +1072,7 @@ pub const CONNECTION_NOT_KNOWN: &str = "connection_not_known";
 
 const RECORDED: &str = "SELECT r.seq, f.name, f.id, r.offset, f.inode, r.line, r.rule, r.finding,
          r.parent_found, r.parent_program, r.parent_cause, r.parent_file, r.parent_inode,
-         r.parent_offset, r.not_judged, r.responsible_program
+         r.parent_offset, r.not_judged, r.responsible_program, r.parent_pid, r.parent_pid_version
      FROM rule_line r JOIN event_file f ON f.id = r.file";
 
 fn recorded_row(r: &rusqlite::Row) -> rusqlite::Result<Recorded> {
@@ -1075,6 +1082,7 @@ fn recorded_row(r: &rusqlite::Row) -> rusqlite::Result<Recorded> {
     let program: Option<String> = r.get(9)?;
     let cause: Option<String> = r.get(10)?;
     let own: (Option<String>, Option<i64>, Option<i64>) = (r.get(11)?, r.get(12)?, r.get(13)?);
+    let origin: (Option<i64>, Option<i64>) = (r.get(16)?, r.get(17)?);
     let parent = found.map(|found| crate::parents::Parent {
         found: crate::parents::Found::of(&found).unwrap_or(crate::parents::Found::Nothing),
         program: program.map(std::sync::Arc::from),
@@ -1087,6 +1095,7 @@ fn recorded_row(r: &rusqlite::Row) -> rusqlite::Result<Recorded> {
             }),
             _ => None,
         },
+        origin: origin.0.zip(origin.1),
         args: None,
         signer: None,
     });

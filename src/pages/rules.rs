@@ -335,6 +335,10 @@ mod tests {
         let sig = |a| Arrivals::from([on, on, a, on, a]);
         let script = |a| Arrivals::from([on, a, on, on, on]);
         let level_as = |state: &str, collected: bool, arrivals| Level {
+            forks: crate::events::KindCollected {
+                collected: true,
+                why: None,
+            },
             state: state.to_string(),
             read_at: 0,
             stored: (state.to_string(), 0),

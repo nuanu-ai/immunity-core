@@ -1044,6 +1044,7 @@ fn rule_events(
                 program: program.map(Into::into),
                 cause: cause.and_then(|c| crate::parents::Cause::of(&c)),
                 at: None,
+                origin: None,
                 args: parent_args.and_then(|a| serde_json::from_str(&a).ok()),
                 signer: None,
             });
