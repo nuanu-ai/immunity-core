@@ -8,6 +8,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 - The watcher no longer takes memory by the length of an event log left unread: on a store that has not read the log yet it writes what it found every 4 MiB, where it held all of it until the log's end. A watcher stopped before that end goes on from where it was. `immunity matches` and `immunity findings` give what was found so far, and `immunity status` still gives no event level until the log was read to its end.
 - The parent of a program start is no longer said to be lost because other programs started side by side and their events reached the log in another order, with none missing. On a Mac that starts many programs at once, more starts have a parent in `immunity matches`, and the rules that read the parent judge more of them. After events were really lost, after a restart of the recording and at the oldest event kept, a parent whose own start is not in the log is not found until a program started after that point is replaced by another in the same process, as `xpcproxy` is by the program of a launch job. Until then `immunity history` says `earlier_images_not_known` of a process whose earlier programs may have been missed there.
+- In the text of a finding a label as wide as its column no longer runs into its value: `immunity finding` printed `AdministratorsGroupMembers` for the administrators' group.
 
 ## 0.5.3 (2026-12-28)
 

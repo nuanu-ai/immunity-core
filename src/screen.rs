@@ -772,7 +772,8 @@ impl Screen {
             "{}{}{}",
             " ".repeat(indent),
             self.paint(BOLD, label),
-            " ".repeat(lead.saturating_sub(indent + columns(label)))
+            // A label as wide as its column or wider still stands apart from the value.
+            " ".repeat(lead.saturating_sub(indent + columns(label)).max(2))
         );
         let command_width = command.map_or(0, |c| columns(c) + 4);
         let (room, beside) = match (self.fits(), command) {
