@@ -226,7 +226,7 @@ impl Seg {
 
     fn note_exec(&mut self, run: u64, seq: u64, start: &ProcessStart) {
         let (version, before) = (start.who.pid_version, start.who.instigator.pid_version);
-        if self.order.start(Some(run), seq, version, before) == Some(Why::Restart) {
+        if self.order.start(Some(run), seq, start.pid, version, before) == Some(Why::Restart) {
             self.begin();
         }
     }

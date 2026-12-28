@@ -28,6 +28,8 @@ const NOW: i64 = 1_791_072_100;
 
 const RUN1: u64 = 20_261_004_000_000;
 const F1: &str = "exec-20261004T000000-20261004T000000.jsonl";
+/// The file of the same run before `F1` (`Log::proven`).
+const F0: &str = "exec-20261004T000000-20261003T230000.jsonl";
 const F2: &str = "exec-20261004T000000-20261004T010000.jsonl";
 const F3: &str = "exec-20261004T000000-20261004T020000.jsonl";
 const RUN2_F1: &str = "exec-20261004T040000-20261004T040000.jsonl";
@@ -175,6 +177,15 @@ impl Log {
         Self { _dir: dir, root }
     }
 
+    /// A log whose file before `F1` holds the image that the first start most tests write, pid 300
+    /// at 100, replaces: the two prove that a fork drawn later was not an `exec` that was missed.
+    fn proven(tag: &str) -> Self {
+        let log = Self::new(tag);
+        let zsh = exec(0, 300, 99, "/bin/zsh").time(T0).started(T0);
+        log.write(F0, &[zsh.line()]);
+        log
+    }
+
     fn write(&self, name: &str, lines: &[String]) {
         let mut text = lines.join("\n");
         if !text.is_empty() {
@@ -224,7 +235,7 @@ fn event_tags(h: &v1::History) -> Vec<(&'static str, String)> {
 
 #[test]
 fn three_generation_tree_with_file_events_has_no_gaps_and_excludes_outsiders() {
-    let log = Log::new("plain-three-gen");
+    let log = Log::proven("plain-three-gen");
     log.write(
         F1,
         &[
@@ -304,7 +315,7 @@ fn three_generation_tree_with_file_events_has_no_gaps_and_excludes_outsiders() {
 
 #[test]
 fn pre_exec_file_event_of_forked_child_is_listed_and_outsider_is_not() {
-    let log = Log::new("pre-exec-file");
+    let log = Log::proven("pre-exec-file");
     log.write(
         F1,
         &[
@@ -340,7 +351,7 @@ fn pre_exec_file_event_of_forked_child_is_listed_and_outsider_is_not() {
 
 #[test]
 fn gap_in_program_start_sequence_numbers_marks_program_starts_lost() {
-    let log = Log::new("exec-gap");
+    let log = Log::proven("exec-gap");
     log.write(
         F1,
         &[
@@ -356,7 +367,7 @@ fn gap_in_program_start_sequence_numbers_marks_program_starts_lost() {
 
 #[test]
 fn gap_in_file_event_sequence_numbers_marks_file_events_lost() {
-    let log = Log::new("file-gap");
+    let log = Log::proven("file-gap");
     log.write(
         F1,
         &[
@@ -373,7 +384,7 @@ fn gap_in_file_event_sequence_numbers_marks_file_events_lost() {
 
 #[test]
 fn filter_marker_in_place_of_start_marks_lines_not_read_only() {
-    let log = Log::new("marker-start");
+    let log = Log::proven("marker-start");
     log.write_raw(
         F1,
         &format!(
@@ -389,7 +400,7 @@ fn filter_marker_in_place_of_start_marks_lines_not_read_only() {
     assert_eq!(event_tags(&h), vec![("start", "/bin/sh".into())]);
 
     // One marker stands for one line: a later jump is a loss.
-    let later = Log::new("marker-then-loss");
+    let later = Log::proven("marker-then-loss");
     later.write_raw(
         F1,
         &format!(
@@ -406,7 +417,7 @@ fn filter_marker_in_place_of_start_marks_lines_not_read_only() {
 
 #[test]
 fn unreadable_line_marks_lines_not_read() {
-    let log = Log::new("unreadable-json");
+    let log = Log::proven("unreadable-json");
     log.write_raw(
         F1,
         &format!(
@@ -421,7 +432,7 @@ fn unreadable_line_marks_lines_not_read() {
 
 #[test]
 fn trailing_piece_of_line_in_finished_file_marks_lines_not_read() {
-    let log = Log::new("trailing-piece");
+    let log = Log::proven("trailing-piece");
     let partial = exec(3, 500, 300, "/bin/sh").by(400, 200).line();
     log.write_raw(
         F1,
@@ -441,7 +452,7 @@ fn trailing_piece_of_line_in_finished_file_marks_lines_not_read() {
 
 #[test]
 fn trailing_piece_of_line_before_new_run_marks_lines_not_read() {
-    let log = Log::new("trailing-cut");
+    let log = Log::proven("trailing-cut");
     let partial = exec(3, 500, 300, "/bin/sh").by(400, 200).line();
     log.write_raw(
         F1,
@@ -459,7 +470,7 @@ fn trailing_piece_of_line_before_new_run_marks_lines_not_read() {
 
 #[test]
 fn file_event_without_actor_pid_version_marks_membership_not_known() {
-    let log = Log::new("file-no-ver");
+    let log = Log::proven("file-no-ver");
     log.write(
         F1,
         &[
@@ -475,7 +486,7 @@ fn file_event_without_actor_pid_version_marks_membership_not_known() {
 
 #[test]
 fn start_missing_parent_identity_marks_membership_not_known() {
-    let log = Log::new("start-no-parent");
+    let log = Log::proven("start-no-parent");
     log.write(
         F1,
         &[
@@ -491,7 +502,7 @@ fn start_missing_parent_identity_marks_membership_not_known() {
 
 #[test]
 fn descendant_start_missing_pid_version_marks_membership_not_known() {
-    let log = Log::new("descendant-no-ver");
+    let log = Log::proven("descendant-no-ver");
     log.write(
         F1,
         &[
@@ -510,7 +521,7 @@ fn descendant_start_missing_pid_version_marks_membership_not_known() {
 
 #[test]
 fn collector_recording_no_file_events_marks_file_events_not_collected() {
-    let log = Log::new("starts-only");
+    let log = Log::proven("starts-only");
     std::fs::write(
         log.root.join(files::COLLECTS),
         r#"["/usr/bin/eslogger","exec"]"#,
@@ -529,7 +540,7 @@ fn collector_recording_no_file_events_marks_file_events_not_collected() {
 
 #[test]
 fn collector_missing_some_file_event_kinds_marks_file_events_not_collected() {
-    let log = Log::new("some-file-kinds");
+    let log = Log::proven("some-file-kinds");
     std::fs::write(
         log.root.join(files::COLLECTS),
         r#"["/usr/bin/eslogger","exec","create","rename"]"#,
@@ -548,7 +559,7 @@ fn collector_missing_some_file_event_kinds_marks_file_events_not_collected() {
 
 #[test]
 fn paused_collector_marks_file_events_not_collected() {
-    let log = Log::new("paused-collector");
+    let log = Log::proven("paused-collector");
     log.write(
         F1,
         &[
@@ -569,6 +580,7 @@ fn log_beginning_after_process_started_marks_log_begins_after_start() {
     log.write(
         F1,
         &[
+            exec(0, 300, 99, "/bin/zsh").time(T2).started(T2).line(),
             exec(1, 300, 100, "/bin/zsh").time(T2).started(T2).line(),
             exec(2, 400, 200, "/opt/tools/bin/node")
                 .by(300, 100)
@@ -583,7 +595,7 @@ fn log_beginning_after_process_started_marks_log_begins_after_start() {
 
 #[test]
 fn new_collector_run_stops_joining_and_marks_collector_restarted() {
-    let log = Log::new("restart-run");
+    let log = Log::proven("restart-run");
     log.write(
         F1,
         &[
@@ -603,7 +615,7 @@ fn new_collector_run_stops_joining_and_marks_collector_restarted() {
 
 #[test]
 fn program_start_sequence_fall_stops_joining_and_marks_collector_restarted() {
-    let log = Log::new("exec-seq-fall");
+    let log = Log::proven("exec-seq-fall");
     log.write(
         F1,
         &[
@@ -620,7 +632,7 @@ fn program_start_sequence_fall_stops_joining_and_marks_collector_restarted() {
 
 #[test]
 fn file_event_sequence_fall_stops_joining_and_marks_collector_restarted() {
-    let log = Log::new("file-seq-fall");
+    let log = Log::proven("file-seq-fall");
     log.write(
         F1,
         &[
@@ -669,7 +681,7 @@ fn node() -> String {
 
 #[test]
 fn connections_of_a_process_and_its_descendant_are_listed_in_log_order_each_with_its_process() {
-    let log = Log::new("connections");
+    let log = Log::proven("connections");
     log.write(
         F1,
         &[
@@ -710,7 +722,7 @@ fn connections_of_a_process_and_its_descendant_are_listed_in_log_order_each_with
 
 #[test]
 fn a_connection_of_a_process_outside_the_tree_or_of_a_later_one_with_its_pid_is_not_listed() {
-    let log = Log::new("connections-outside");
+    let log = Log::proven("connections-outside");
     log.write(
         F1,
         &[
@@ -752,7 +764,7 @@ fn connections_lost_inside_what_was_read_are_a_gap_and_no_restart_of_the_collect
         ),
     ];
     for (tag, lines, gaps) in cases {
-        let log = Log::new(&format!("connections-{tag}"));
+        let log = Log::proven(&format!("connections-{tag}"));
         let made = file_create(1, 400, Some(200), "/opt/tools/bin/node", "/Users/example/a");
         let lines = [vec![attached(true), shell(), node()], lines, vec![made]].concat();
         log.write(F1, &lines);
@@ -765,7 +777,7 @@ fn connections_lost_inside_what_was_read_are_a_gap_and_no_restart_of_the_collect
 
 #[test]
 fn connections_lost_before_the_process_or_in_another_run_are_no_gap_of_its_answer() {
-    let log = Log::new("connections-lost-before");
+    let log = Log::proven("connections-lost-before");
     log.write(F1, &[attached(true), shell(), connections_lost(), node()]);
     let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
     assert_eq!(j["gaps"], json!([]));
@@ -901,26 +913,34 @@ fn earlier_images_are_not_known_only_where_a_missed_exec_could_hide_them() {
     assert_eq!(j["gaps"], json!(["earlier_images_not_known"]));
 
     // After a restart the versions before it prove nothing: a fork above what the new segment
-    // read is known to be one.
-    let restarted = Log::new("earlier-images-restarted");
-    restarted.write(
-        F1,
-        &[
-            exec(1, 300, 900, "/bin/zsh").line(),
-            exec(1, 300, 200, "/bin/zsh").line(),
-            exec(2, 400, 260, "/opt/tools/bin/node")
-                .before("/bin/zsh", 250)
-                .by(300, 200)
-                .line(),
-        ],
-    );
-    let j = as_json(&read(&args_instance(&restarted.root, RUN1, 400, 260), NOW).unwrap());
-    assert_eq!(j["gaps"], json!([]));
+    // proves is known to be one, and before it proves anything none is.
+    for (tag, second, gaps) in [
+        ("proven", 200, json!([])),
+        ("unproven", 210, json!(["earlier_images_not_known"])),
+    ] {
+        let restarted = Log::new(&format!("earlier-images-restarted-{tag}"));
+        restarted.write(
+            F1,
+            &[
+                exec(5, 300, 900, "/bin/zsh").line(),
+                exec(1, 300, 200, "/bin/zsh").line(),
+                exec(2, 300, 220, "/bin/zsh")
+                    .before("/bin/zsh", second)
+                    .line(),
+                exec(3, 400, 260, "/opt/tools/bin/node")
+                    .before("/bin/zsh", 250)
+                    .by(300, 220)
+                    .line(),
+            ],
+        );
+        let j = as_json(&read(&args_instance(&restarted.root, RUN1, 400, 260), NOW).unwrap());
+        assert_eq!(j["gaps"], gaps, "{tag}");
+    }
 }
 
 #[test]
 fn removed_log_file_inside_read_span_marks_log_files_removed() {
-    let log = Log::new("removed-files");
+    let log = Log::proven("removed-files");
     log.write(
         F1,
         &[
@@ -944,7 +964,7 @@ fn removed_log_file_inside_read_span_marks_log_files_removed() {
 
 #[test]
 fn removed_file_note_when_stopping_in_first_file_does_not_panic() {
-    let log = Log::new("removed-first-file");
+    let log = Log::proven("removed-first-file");
     log.write(
         F1,
         &[
@@ -971,7 +991,7 @@ fn removed_file_note_when_stopping_in_first_file_does_not_panic() {
 
 #[test]
 fn multiple_images_and_descendant_exec_in_place_after_parent_exit_stay_in_tree() {
-    let log = Log::new("multi-image");
+    let log = Log::proven("multi-image");
     log.write(
         F1,
         &[
@@ -1016,7 +1036,7 @@ fn multiple_images_and_descendant_exec_in_place_after_parent_exit_stay_in_tree()
 
 #[test]
 fn split_line_across_files_is_joined_and_byte_limit_cuts_after_first_event() {
-    let log = Log::new("split-bytes");
+    let log = Log::proven("split-bytes");
     let big_arg = "x".repeat(200);
     let l1 = exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line();
     let l2 = exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line();
@@ -1045,7 +1065,7 @@ fn split_line_across_files_is_joined_and_byte_limit_cuts_after_first_event() {
 
 #[test]
 fn time_limit_reached_in_second_pass_cuts_answer_with_time_limit() {
-    let log = Log::new("pass2-time-limit");
+    let log = Log::proven("pass2-time-limit");
     log.write(
         F1,
         &[
@@ -1358,7 +1378,7 @@ fn disagreeing_start_time_between_linked_images_is_ambiguous() {
 
 #[test]
 fn child_forked_before_its_parent_first_exec_is_in_the_tree_whatever_the_order_of_lines() {
-    let log = Log::new("fork-before-exec");
+    let log = Log::proven("fork-before-exec");
     log.write(
         F1,
         &[
@@ -1390,7 +1410,7 @@ fn child_forked_before_its_parent_first_exec_is_in_the_tree_whatever_the_order_o
 
 #[test]
 fn lines_written_between_the_two_passes_are_left_to_a_later_answer() {
-    let log = Log::new("grows-between-passes");
+    let log = Log::proven("grows-between-passes");
     log.write(
         F1,
         &[
@@ -1421,7 +1441,7 @@ fn lines_written_between_the_two_passes_are_left_to_a_later_answer() {
 
 #[test]
 fn child_naming_no_pid_version_for_the_image_it_replaced_marks_membership_not_known() {
-    let log = Log::new("child-no-before-version");
+    let log = Log::proven("child-no-before-version");
     log.write(
         F1,
         &[
@@ -1440,7 +1460,7 @@ fn child_naming_no_pid_version_for_the_image_it_replaced_marks_membership_not_kn
 
 #[test]
 fn loss_just_before_the_line_that_reaches_the_limit_is_in_gaps() {
-    let lost_file = Log::new("loss-at-limit-file");
+    let lost_file = Log::proven("loss-at-limit-file");
     lost_file.write(
         F1,
         &[
@@ -1464,7 +1484,7 @@ fn loss_just_before_the_line_that_reaches_the_limit_is_in_gaps() {
     assert_eq!(as_json(&h)["gaps"], json!(["file_events_lost"]));
     assert_eq!(h.events.len(), 2);
 
-    let lost_start = Log::new("loss-at-limit-start");
+    let lost_start = Log::proven("loss-at-limit-start");
     lost_start.write(
         F1,
         &[
