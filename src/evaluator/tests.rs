@@ -151,28 +151,34 @@ fn a_backlog_past_the_budget_is_concluded_once_it_was_read_to_its_end_and_never_
     drop(dir);
 }
 
-#[test]
-fn a_fresh_store_holds_back_part_way_backlog_writes_until_the_log_ends() {
-    // Without a prior conclusion in the store, writing part way through a backlog past the
-    // budget would record a partial conclusion before the log was read whole.
-    let (dir, root, store) = scene("evaluator-holds-back");
+/// A backlog past the budget: `HIGH`, starts that match nothing, and `HIGH` again at its end; and
+/// how many program starts it holds.
+fn long_backlog(root: &Path) -> i64 {
     let quiet = HIGH.replace("password", "nothing");
-    let n = events::BATCH_BUDGET as usize / quiet.len() + 100;
+    let n = 3 * events::BATCH_BUDGET as usize / quiet.len();
     let mut backlog = format!("{HIGH}\n");
     for i in 2..=n + 1 {
-        backlog.push_str(&quiet.replace("_num\":1,", &format!("_num\":{i},")));
+        backlog.push_str(&with_seq(&quiet, i as u64));
         backlog.push('\n');
     }
-    backlog.push_str(&HIGH.replace("_num\":1,", &format!("_num\":{},", n + 2)));
+    backlog.push_str(&with_seq(HIGH, n as u64 + 2));
     backlog.push('\n');
     std::fs::write(root.join(events::LOG).join(NAME), backlog).unwrap();
+    n as i64 + 2
+}
+
+#[test]
+fn a_first_pass_over_a_long_log_is_written_as_it_goes_and_concluded_once_at_the_log_s_end() {
+    // What the pass found is not held until the log's end, which would take memory by the log's
+    // length; and the one conclusion counts every line.
+    let (dir, root, store) = scene("evaluator-first-pass");
+    let n = long_backlog(&root);
     let (tx, rx) = mpsc::channel();
-    let every = Duration::from_secs(10);
     let mut e = Evaluator::start(
         store.clone(),
         store_id_of(&store),
         root.clone(),
-        every,
+        Duration::from_secs(10),
         move |said| tx.send(said).is_ok(),
     )
     .unwrap();
@@ -181,16 +187,17 @@ fn a_fresh_store_holds_back_part_way_backlog_writes_until_the_log_ends() {
             break read;
         }
     };
-    assert_eq!((read.starts, read.behind), ((n + 2) as i64, false));
+    assert_eq!((read.starts, read.behind), (n, false));
+    // One entry of the journal for each write that held a match: the first line's and the last's.
     let conn = store::open_read_only(&store).unwrap();
     let writes: i64 = conn
         .query_row(
-            "SELECT COUNT(DISTINCT run_id) FROM journal WHERE entry = 'matched'",
+            "SELECT COUNT(*) FROM journal WHERE entry = 'matched'",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(writes, 1);
+    assert_eq!(writes, 2);
     e.stop();
     drop(dir);
 }
@@ -421,7 +428,6 @@ fn of(started: Instant, advanced: Duration, waiting: Option<Duration>) -> Evalua
         attempts: AtomicU64::new(0),
         turns: AtomicU64::new(0),
         for_a_match: AtomicU64::new(0),
-        stop_on_hold_back: AtomicBool::new(false),
     });
     Evaluator {
         handle: None,
@@ -1326,50 +1332,31 @@ fn a_stop_whose_last_write_meets_another_store_writes_nothing_into_it() {
 }
 
 #[test]
-fn an_evaluator_holding_back_its_first_pass_has_advanced_and_writes_no_part_of_it_at_a_stop() {
-    // On a fresh store with a backlog past the budget, stopping while holding back writes no
-    // partial pass into the store. The batch it read is an advance all the same, however long it
-    // took, so a first pass over a long log is never taken as stalled.
-    let (dir, root, store) = scene("evaluator-stop-holds-back");
-    let quiet = HIGH.replace("password", "nothing");
-    let n = events::BATCH_BUDGET as usize / quiet.len() + 100;
-    let mut backlog = format!("{HIGH}\n");
-    for i in 2..=n + 1 {
-        backlog.push_str(&quiet.replace("_num\":1,", &format!("_num\":{i},")));
-        backlog.push('\n');
-    }
-    backlog.push_str(&HIGH.replace("_num\":1,", &format!("_num\":{},", n + 2)));
-    backlog.push('\n');
-    std::fs::write(root.join(events::LOG).join(NAME), backlog).unwrap();
-
+fn a_first_pass_that_was_stopped_is_gone_on_with_and_no_line_is_judged_twice_or_skipped() {
+    // What a first pass wrote before a stop stays, and the next evaluator reads on from there: a
+    // watcher started again on a long log does not begin the same work from nothing.
+    let (dir, root, store) = scene("evaluator-first-pass-stopped");
+    let n = long_backlog(&root);
     let (tx, _rx) = mpsc::channel();
-    let shared = Shared::new();
-    shared.stop_on_hold_back.store(true, Ordering::SeqCst);
-    let mut e = Evaluator::spawn(
+    let mut e = Evaluator::start(
         store.clone(),
         store_id_of(&store),
         root.clone(),
         Duration::from_secs(10),
-        GROUP,
-        shared,
         move |said| tx.send(said).is_ok(),
     )
     .unwrap();
     let t = Instant::now();
-    while !e.shared.stop.load(Ordering::SeqCst) {
-        assert!(t.elapsed() < GIVE_UP, "evaluator did not reach hold-back");
-        std::thread::sleep(Duration::from_millis(5));
+    while rows(&store) == 0 {
+        assert!(t.elapsed() < GIVE_UP, "nothing written of the first pass");
+        std::thread::sleep(Duration::from_millis(1));
     }
     e.stop();
-    let advanced = Duration::from_millis(e.shared.advanced.load(Ordering::SeqCst));
-    assert!(advanced >= HELD_BACK, "{advanced:?}");
-    assert_eq!(e.shared.attempts.load(Ordering::SeqCst), 0);
-    assert_eq!(rows(&store), 0);
+    let (mut e, _rx) = started(&store, &root);
+    e.stop();
     let conn = store::open_read_only(&store).unwrap();
-    let files: i64 = conn
-        .query_row("SELECT COUNT(*) FROM event_file", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(files, 0);
+    assert_eq!(events::totals(&conn).unwrap()[..3], [n, 0, 0]);
+    assert_eq!(match_rows(&store), 2);
     drop(dir);
 }
 

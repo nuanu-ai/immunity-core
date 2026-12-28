@@ -6,6 +6,8 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+- The watcher no longer takes memory by the length of an event log left unread: on a store that has not read the log yet it writes what it found every 4 MiB, where it held all of it until the log's end. A watcher stopped before that end goes on from where it was. `immunity matches` and `immunity findings` give what was found so far, and `immunity status` still gives no event level until the log was read to its end.
+
 ## 0.5.3 (2026-12-28)
 
 `main` at `dd7371a`. Contract 1.87.2, store format 16.

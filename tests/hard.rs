@@ -827,11 +827,10 @@ fn read_to(store: &Path, target_bytes: u64) -> bool {
 /// Question: What does a backlog cost in memory and time, and does the cost grow with it?
 ///
 /// Judged: each check and each watcher reads the backlog to its end, and every status asked
-/// meanwhile answered. The memory and its growth are a measure, written and not judged. A check
-/// reads in batches of `events::BATCH_BUDGET`, but what it keeps beside the batch (processes,
-/// open steps of sequences) has no bound that a number here could rest on; and a watcher's first
-/// pass holds what it found until the log's end (`Reader::holds_back`), so it grows with the
-/// backlog as built.
+/// meanwhile answered. The memory and its growth are a measure, written and not judged. Both read
+/// in batches of `events::BATCH_BUDGET`, each written before the next is read, but what they keep
+/// beside the batch (processes, open steps of sequences) has no bound that a number here could
+/// rest on.
 #[test]
 #[ignore]
 fn log_left_unread() {

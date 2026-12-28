@@ -4,8 +4,8 @@
 use super::arrivals::{Arrivals, Lacked};
 use super::collector::{Awake, TidyJob, judge, last_write, put_awake, tidy_job};
 use super::counts::{
-    FileTally, Parents, Tally, conclude_level, give_gone, left, put_arrivals, put_cap, put_counts,
-    put_failed, put_files, put_level, state,
+    FileTally, Parents, Tally, begun, conclude_level, give_gone, left, put_arrivals, put_begun,
+    put_cap, put_counts, put_failed, put_files, put_level,
 };
 use super::evaluate::{Into, Placing, ReadFailed, read_file, unwritten};
 use super::level::KindCollected;
@@ -205,10 +205,10 @@ pub struct Reader {
     waiting: bool,
     /// While `found` is a failure: it was a line this version cannot read.
     unreadable_line: bool,
-    /// The store holds a conclusion on the level, which a write that reads in part leaves
-    /// standing; without one, a reader writes only once it has read every whole line
-    /// (`holds_back`), so no conclusion rests on part of the log.
-    concluded: bool,
+    /// The store holds the level's row: a conclusion, which a write that reads in part leaves
+    /// standing, or a first pass under way (`put_begun`), whose parts conclude nothing, so no
+    /// conclusion rests on part of the log.
+    begun: bool,
     /// The evaluator this reader is, new at each start of its thread (`by_evaluator`): each of its
     /// writes records which one wrote, whether that pass reached the end of the log, and when, so
     /// `immunity matches` tells it from an earlier one and from one with lines left.
@@ -246,7 +246,7 @@ impl Reader {
     pub fn load(conn: &Connection, root: &Path) -> rusqlite::Result<Reader> {
         let left = left(conn)?;
         Ok(Reader {
-            concluded: state(conn)?.is_some(),
+            begun: begun(conn)?,
             ..Reader::at(root, left)
         })
     }
@@ -267,7 +267,7 @@ impl Reader {
             more: false,
             waiting: false,
             unreadable_line: false,
-            concluded: false,
+            begun: false,
             evaluator: None,
             parents: crate::parents::Table::default(),
             listed: Vec::new(),
@@ -345,19 +345,13 @@ impl Reader {
         self.more
     }
 
-    /// Whether what was read is held back from the store: lines are left and the store holds no
-    /// conclusion yet, which a write of part of the log would make.
-    pub fn holds_back(&self) -> bool {
-        self.more && !self.concluded
-    }
-
     /// Whether a write of what was read would say nothing of the level's state: the log was found
-    /// and read and the store holds a conclusion already. Such a write records what was read,
-    /// moves the frontier and lets go of a file the look saw leave, as any write does; it makes
-    /// no first conclusion, tells of no look that failed and of no collector not found. An
-    /// evaluator asked to stop writes nothing else (`evaluator.rs`).
+    /// and read, and the store holds a conclusion or part of a first pass already. Such a write
+    /// records what was read, moves the frontier and lets go of a file the look saw leave, as any
+    /// write does; it makes no first conclusion, tells of no look that failed and of no collector
+    /// not found. An evaluator asked to stop writes nothing else (`evaluator.rs`).
     pub fn silent_on_the_level(&self) -> bool {
-        self.concluded && matches!(self.found, Found::Read)
+        self.begun && matches!(self.found, Found::Read)
     }
 
     /// A look at the source: whether the collector is installed and records file events, the root
@@ -416,19 +410,13 @@ impl Reader {
     }
 
     /// Reads on from the listing held (`self.listed`) through the handles the look opened, in the
-    /// order files are written, until the batch charge reaches `budget` (counted from the last
-    /// write, or in chunks of `budget` while `holds_back` holds the batch). Once the store holds a
-    /// conclusion, a batch ends at the end of a file so earlier files are written before a later
-    /// file is read.
+    /// order files are written, until the batch charge since the last write reaches `budget`. Once
+    /// the store holds the level's row, a batch ends at the end of a file so earlier files are
+    /// written before a later file is read.
     fn read_listed(&mut self, now: i64, budget: u64) {
         if !matches!(self.found, Found::Read) {
             return;
         }
-        let limit = if self.holds_back() {
-            self.batch.charge().saturating_add(budget)
-        } else {
-            budget
-        };
         self.more = false;
         for k in self.next_file..self.listed.len() {
             // Skip files with nothing unread (including after a join from the previous file read
@@ -437,9 +425,9 @@ impl Reader {
             if !unread(&self.listed[k], self.place(&self.listed[k])) || self.waits_on_previous(k) {
                 continue;
             }
-            // End the batch at the allowance, or at the end of a file once the store holds a
-            // conclusion so an earlier file's matches are written before a later file is tried.
-            if self.batch.charge() >= limit || (self.concluded && self.batch.bytes > 0) {
+            // End the batch at the allowance, or at the end of a file once the store holds the
+            // level's row, so an earlier file's matches are written before a later file is tried.
+            if self.batch.charge() >= budget || (self.begun && self.batch.bytes > 0) {
                 self.next_file = k;
                 self.more = true;
                 return;
@@ -447,7 +435,7 @@ impl Reader {
             let name = self.listed[k].name.clone();
             let over = self.listed[k].over;
             let arrivals = self.writing.as_ref().is_some_and(|(_, n)| *n == name);
-            if let Err(unread) = self.read(&name, over, arrivals, now, limit) {
+            if let Err(unread) = self.read(&name, over, arrivals, now, budget) {
                 return self.fail_read(unread);
             }
             if self.more {
@@ -625,11 +613,11 @@ impl Reader {
     /// What was read since the last write, written in `tx` as one: every log file gone with its
     /// rows, how far each file was read, the counts, a row of the record for every match, and
     /// for a rule that raises a finding, the finding with its evidence and its journal entry.
-    /// With `conclude`, or when the store holds no reading of the level, also the conclusion:
-    /// the state, what the collector said, whether file events are collected, the cap, the
-    /// coverage, and old counts deleted. `None`, with nothing written, when the store's frontier
-    /// is not the one this reader began from: another reader read since, and this one reloads
-    /// (`reload`) and reads again. The generation the store gave each file is taken into the
+    /// With `conclude`, or when the store holds no reading of the level and no line is left, also
+    /// the conclusion: the state, what the collector said, whether file events are collected, the
+    /// cap, the coverage, and old counts deleted. `None`, with nothing written, when the store's
+    /// frontier is not the one this reader began from: another reader read since, and this one
+    /// reloads (`reload`) and reads again. The generation the store gave each file is taken into the
     /// frontier at once; a write the caller does not commit is let go with it (`forget`,
     /// `reload`). The caller commits and then calls `wrote`.
     pub fn write(
@@ -658,7 +646,7 @@ impl Reader {
             return Ok(None);
         }
         let conclude = match &mode {
-            WriteMode::One { conclude } => *conclude || state(tx)?.is_none(),
+            WriteMode::One { conclude } => *conclude || !(self.more || begun(tx)?),
             WriteMode::Piece(_) => false,
             WriteMode::Finish(_) => true,
         };
@@ -698,27 +686,11 @@ impl Reader {
                 out.failed = Some(why.clone());
                 out.unreadable_line = self.unreadable_line;
                 put_failed(tx, now, why)?;
-                if let WriteMode::Finish(d) = &mode {
-                    tx.execute(
-                        "UPDATE event_level SET last_seq = ?1, last_run = ?2,
-                             version = COALESCE(?3, version), counted = ?4",
-                        params![
-                            d.last_seq.map(|s| s as i64),
-                            d.last_run.map(|r| r as i64),
-                            d.version.map(|v| v as i64),
-                            d.counted.as_deref(),
-                        ],
-                    )?;
-                }
                 put_cap(tx, &self.tidy.cap)?;
             }
             Found::Read => {
                 let l = &self.left;
                 let b = &self.batch;
-                let version = match &mode {
-                    WriteMode::Finish(d) => b.version.or(d.version),
-                    _ => b.version,
-                };
                 let (state, written, said, kept) = match self.installed_at {
                     Some(installed_at) => {
                         let last = last_write(
@@ -745,7 +717,7 @@ impl Reader {
                 let seqs = (
                     l.last_seq.map(|s| s as i64),
                     l.last_run.map(|r| r as i64),
-                    version.map(|v| v as i64),
+                    b.version.map(|v| v as i64),
                     l.counted.as_deref(),
                 );
                 // The level's row is there before any row of the record, which keeps in it the
@@ -755,6 +727,7 @@ impl Reader {
                     let said = said.as_ref().map(|(by, s)| (*by, s.as_str()));
                     put_level(tx, now, state, written, said.unzip(), seqs)?;
                 } else {
+                    put_begun(tx, now)?;
                     tx.execute(
                         "UPDATE event_level SET last_seq = ?1, last_run = ?2,
                              version = COALESCE(?3, version), counted = ?4",
@@ -817,8 +790,7 @@ impl Reader {
         };
         // What was read, and the files let go, whether the look found the log or no collector.
         if matches!(self.found, Found::Read | Found::NotInstalled) {
-            let (files, removed) =
-                put_files(tx, &self.base.files, &self.left.files, &self.batch.gone)?;
+            let files = put_files(tx, &self.base.files, &self.left.files, &self.batch.gone)?;
             self.batch.matched.grouped(tx, machine)?;
             match &mut mode {
                 WriteMode::One { .. } => {
@@ -840,13 +812,12 @@ impl Reader {
                     out.matches = b.matched.matches;
                 }
                 WriteMode::Piece(d) | WriteMode::Finish(d) => {
-                    d.removed_seq = d.removed_seq.max(removed);
                     // The gone mark is below every row this write records.
                     if self.batch.went {
-                        d.removed_seq = d.removed_seq.max(give_gone(tx)?);
+                        give_gone(tx)?;
                     }
                     record(tx, &at, &self.batch.matched, &files, &mut d.told)?;
-                    d.take(&self.left, std::mem::take(&mut self.batch));
+                    d.take(std::mem::take(&mut self.batch));
                 }
             }
             for (name, id) in files {
@@ -863,14 +834,7 @@ impl Reader {
             out.starts = d.tally.starts;
             out.matches = d.matches;
         }
-        let removed_seq = match &mode {
-            WriteMode::Finish(d) => d.removed_seq,
-            _ => 0,
-        };
-        tx.execute(
-            "UPDATE event_level SET evaluated_at = ?1, removed_seq = MAX(removed_seq, ?2)",
-            params![now, removed_seq],
-        )?;
+        tx.execute("UPDATE event_level SET evaluated_at = ?1", [now])?;
         if let Some(id) = self.evaluator {
             tx.execute(
                 "UPDATE event_level SET evaluator = ?1, evaluator_at_end = ?2, evaluator_at = ?3",
@@ -912,14 +876,15 @@ impl Reader {
             }
             _ => self.base = self.left.clone(),
         }
-        self.concluded |= !matches!(self.found, Found::NotLooked);
+        self.begun |= !matches!(self.found, Found::NotLooked);
         self.batch = Batch::default();
     }
 }
 
 /// How `Reader::write_as` writes a batch.
 enum WriteMode<'a> {
-    /// One standalone write, concluding when `conclude` is true or the store holds no conclusion.
+    /// One standalone write, concluding when `conclude` is true, or when the store holds nothing of
+    /// the level and no line is left.
     One { conclude: bool },
     /// A non-final piece of a full check: concludes nothing even on a fresh store and hands counts
     /// and rule hits to the running summary.
@@ -946,7 +911,7 @@ pub(super) fn replay_with_budget(
 ) -> Replay {
     let mut r = Reader::at(root, Left::default());
     r.rules = rules;
-    r.concluded = true;
+    r.begun = true;
     r.look(|_, _| {});
     let mut tally = Tally::default();
     let mut file_tally = FileTally::default();
@@ -1023,9 +988,8 @@ fn add_file_tally(dst: &mut FileTally, src: &FileTally) {
 }
 
 /// Running summary of batches drained inside one full check (`read_with_budget`), kept small
-/// regardless of log length: running counts, `event_level` running columns from the last flushed
-/// piece, and for each rule and thing its count and the finding it went to. No match and no event
-/// is held past its piece.
+/// regardless of log length: running counts, and for each rule and thing its count and the finding
+/// it went to. No match and no event is held past its piece.
 #[derive(Default)]
 struct Drain {
     tally: Tally,
@@ -1033,17 +997,12 @@ struct Drain {
     lacked: Lacked,
     parents: Parents,
     shadowed: i64,
-    last_seq: Option<u64>,
-    last_run: Option<u64>,
-    version: Option<u64>,
-    counted: Option<String>,
     told: AllTold,
     matches: usize,
-    removed_seq: i64,
 }
 
 impl Drain {
-    fn take(&mut self, left: &Left, b: Batch) {
+    fn take(&mut self, b: Batch) {
         add_tally(&mut self.tally, &b.tally);
         add_file_tally(&mut self.file_tally, &b.file_tally);
         for (d, s) in self.lacked.0.iter_mut().zip(b.lacked.0) {
@@ -1053,10 +1012,6 @@ impl Drain {
             *d += s;
         }
         self.shadowed += b.shadowed;
-        self.last_seq = left.last_seq;
-        self.last_run = left.last_run;
-        self.version = b.version.or(self.version);
-        self.counted.clone_from(&left.counted);
         self.matches += b.matched.matches;
     }
 }
@@ -1129,11 +1084,6 @@ fn read_whole(
             r.write_as(tx, run_id, machine, now, WriteMode::Piece(d))?
                 .ok_or_else(frontier_moved)?;
             r.wrote();
-            if state(tx)?.is_none() {
-                r.base.last_seq = None;
-                r.base.last_run = None;
-                r.base.counted = None;
-            }
         } else {
             let mode = match &mut drain {
                 Some(d) => WriteMode::Finish(d),
