@@ -26,6 +26,9 @@ mod phase;
 #[cfg(feature = "sql-profile")]
 #[path = "hard/queries_on_a_large_store.rs"]
 mod queries_on_a_large_store;
+#[cfg(feature = "rule-profile")]
+#[path = "hard/rule_cost.rs"]
+mod rule_cost;
 #[path = "hard/sensor.rs"]
 mod sensor;
 #[path = "hard/status_on_a_large_store.rs"]

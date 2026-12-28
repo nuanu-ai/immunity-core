@@ -131,6 +131,10 @@ prost-types = "0.14.4"
 # `scripts/stand.sh`), never in the shipped program: it turns on rusqlite's own `trace`, which
 # brings no crate, so `store::connect` can log each statement's time (`store::profile`).
 sql-profile = ["rusqlite/trace"]
+# The stand's rule profile (`tests/hard/rule_cost.rs`, built by `scripts/stand.sh`), never in the
+# shipped program, and it brings no crate: the rules count how often each was asked, how often
+# it matched and how long its answers took (`sigma::profile`).
+rule-profile = []
 
 # The integration tests start the debug binary thousands of times, and each start of a command
 # that cuts secrets or reads the rules compiles gitleaks's patterns or parses the shipped rules

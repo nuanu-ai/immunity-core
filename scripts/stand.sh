@@ -27,8 +27,9 @@ output="$run/output.txt"
 status_file="$run/status.txt"
 # The feature sql-profile builds in the query profile of queries_on_a_large_store. Its trace is
 # registered only when IMMUNITY_SQL_PROFILE is set, which only that case does, so every other
-# case runs as without it.
-{ cargo test --release --features sql-profile --test hard -- --ignored --test-threads=1 "$@" 2>&1 ||
+# case runs as without it. The feature rule-profile builds in the rule profile of rule_cost the
+# same way, counted only when IMMUNITY_RULE_PROFILE is set.
+{ cargo test --release --features sql-profile,rule-profile --test hard -- --ignored --test-threads=1 "$@" 2>&1 ||
   echo "$?" >"$status_file"; } | tee "$output"
 cp "$output" "$stand_dir/output.txt"
 status=0
@@ -37,7 +38,7 @@ status=0
 # Show only this run in case order. Keep the last figures of unselected cases on disk.
 filters=$#
 set --
-for f in killed_at_any_moment event_storm log_left_unread lock_under_check sensor_under_load sensor_under_load_utility large_mac evaluator_under_check first_check_with_sessions status_on_a_large_store watcher_on_a_large_store queries_on_a_large_store many_applications; do
+for f in killed_at_any_moment event_storm log_left_unread lock_under_check sensor_under_load sensor_under_load_utility large_mac evaluator_under_check first_check_with_sessions status_on_a_large_store watcher_on_a_large_store queries_on_a_large_store rule_cost many_applications; do
   if [ -f "$run/$f.jsonl" ]; then
     set -- "$@" "$run/$f.jsonl"
   elif [ "$filters" -eq 0 ]; then
@@ -52,9 +53,10 @@ if [ "$#" -eq 0 ]; then
 fi
 
 # Keep jq's exit status even when awk can print a header from empty input.
-# A statement of queries_on_a_large_store is in that case's own table, printed by the case.
+# A statement of queries_on_a_large_store is in that case's own table, printed by the case, and
+# a rule of rule_cost stays in its file.
 /usr/bin/jq -er '
-  select(.kind != "second" and .kind != "statement") |
+  select(.kind != "second" and .kind != "statement" and .kind != "rule") |
   def fmt_ms:
     if . == null then "-"
     elif . >= 1000 then (((. / 100.0) | round) / 10.0 | tostring) + "s"
