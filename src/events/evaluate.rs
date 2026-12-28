@@ -572,6 +572,12 @@ pub(super) struct NextRead {
     pub(super) ended: bool,
 }
 
+/// Why the log file `name` was not read, as the system's error `e` says.
+fn failed(name: &str, e: &std::io::Error) -> ReadFailed {
+    let why = format!("{name} in the event level's log: {e}");
+    ReadFailed::System(why, e.raw_os_error())
+}
+
 /// Reads one log file as the look listed it, through its handle (`LogFile::file`), on from where
 /// `held` says it was read, when it is the same file (`FileAt::goes_on`), else from its start.
 /// `next` is the immediately following file of the same run (`next_of`) with its stored place,
@@ -585,13 +591,9 @@ pub(super) fn read_file(
     into: &mut Into,
 ) -> Result<FileRead, ReadFailed> {
     let name = f.name.as_str();
-    let failed = |e: &std::io::Error| {
-        let why = format!("{name} in the event level's log: {e}");
-        ReadFailed::System(why, e.raw_os_error())
-    };
-    let file = f.handle().map_err(|e| failed(&e))?;
-    let meta = file.metadata().map_err(|e| failed(&e))?;
-    let mut head = head_of(file, meta.len()).map_err(|e| failed(&e))?;
+    let file = f.handle().map_err(|e| failed(name, &e))?;
+    let meta = file.metadata().map_err(|e| failed(name, &e))?;
+    let head = head_of(file, meta.len()).map_err(|e| failed(name, &e))?;
     let goes_on = held.is_some_and(|h| h.goes_on(meta.ino(), &head, meta.len()));
     let from = held.filter(|_| goes_on).map_or(0, |h| h.offset);
     // Another file under the name: what was read of the one held and not written is not written
@@ -604,137 +606,171 @@ pub(super) fn read_file(
     into.inode = meta.ino();
     let stop = match read_from(file, from, into) {
         Ok(upto) => Ok(upto),
-        Err(Stop::Io(e)) => Err(failed(&e)),
+        Err(Stop::Io(e)) => Err(failed(name, &e)),
         Err(Stop::Schema(why)) => Err(ReadFailed::Line(why)),
     };
     // A reading that stops is not written.
     let upto = stop.inspect_err(|_| unwritten(into.parents, into.seq))?;
-    let mut to = upto.to;
-    let mut ended = over && !upto.full;
-    let mut waiting = false;
-    let mut next_read = None;
+    let mut read = FileRead {
+        inode: meta.ino(),
+        mtime: meta.mtime(),
+        head,
+        to: upto.to,
+        len: meta.len(),
+        more: upto.full,
+        waiting: false,
+        ended: over && !upto.full,
+        next: None,
+    };
     // A file that is over is not written to again. rotatelogs moves to the next file at whatever
     // it read from the pipe, so a line can end in the old file without its newline and go on at
     // the start of the next file of the same run: join the two halves and judge them as one line.
     // Without a next file of the same run, or when the next file was already read past its start,
     // the trailing bytes are counted as one line that could not be read.
-    if !upto.full && to < meta.len() && over {
-        let mut joined = false;
-        if let Some((g, held_next)) = next {
-            let g_failed = |e: &std::io::Error| {
-                let why = format!("{} in the event level's log: {e}", g.name);
-                ReadFailed::System(why, e.raw_os_error())
-            };
-            let next_file = g.handle().map_err(|e| {
-                unwritten(into.parents, into.seq);
-                g_failed(&e)
-            })?;
-            let next_meta = next_file.metadata().map_err(|e| {
-                unwritten(into.parents, into.seq);
-                g_failed(&e)
-            })?;
-            let next_head = head_of(next_file, next_meta.len()).map_err(|e| {
-                unwritten(into.parents, into.seq);
-                g_failed(&e)
-            })?;
-            let next_goes_on =
-                held_next.is_some_and(|h| h.goes_on(next_meta.ino(), &next_head, next_meta.len()));
-            let next_started = held_next
-                .filter(|_| next_goes_on)
-                .is_some_and(|h| h.offset > 0);
-            if !next_started {
-                if let Some(h) = held_next.filter(|_| !next_goes_on) {
-                    into.batch.lets_go(&g.name, !h.ended, true);
-                }
-                joined = true;
-                let mut buf = Vec::new();
-                let res = join_line(file, to, next_file, &mut buf).map_err(|e| {
-                    unwritten(into.parents, into.seq);
-                    failed(&e)
-                })?;
-                let consumed = match res {
-                    Joined::Line { head: hlen, tail } => {
-                        let bytes = &buf[..buf.len() - 1];
-                        let judged = into
-                            .placed(to, bytes)
-                            .map_err(Stop::Io)
-                            .and_then(|()| judge_line(into, to, hlen + tail, bytes));
-                        if let Err(stop) = judged {
-                            unwritten(into.parents, into.seq);
-                            return Err(match stop {
-                                Stop::Io(e) => failed(&e),
-                                Stop::Schema(why) => ReadFailed::Line(why),
-                            });
-                        }
-                        Some((hlen, tail))
-                    }
-                    Joined::Long { head: hlen, tail } => {
-                        into.placed(to, &[]).map_err(|e| {
-                            unwritten(into.parents, into.seq);
-                            failed(&e)
-                        })?;
-                        into.batch.tally.unreadable += 1;
-                        into.lost_line();
-                        into.batch.bytes += hlen + tail;
-                        Some((hlen, tail))
-                    }
-                    Joined::Waiting { head: hlen, tail } if g.over => {
-                        into.batch.tally.unreadable += 1;
-                        into.batch.bytes += hlen + tail;
-                        into.lost_line();
-                        Some((hlen, tail))
-                    }
-                    Joined::Waiting { .. } => {
-                        ended = false;
-                        waiting = true;
-                        None
-                    }
-                };
-                if let Some((hlen, tail)) = consumed {
-                    to += hlen;
-                    if into.place.is_none() {
-                        into.parents.reached(to, meta.len(), into.seq.clock());
-                        into.parents.enter(g.key, &g.name, next_meta.ino());
-                        into.parents
-                            .reached(tail, next_meta.len(), into.seq.clock());
-                    }
-                    next_read = Some(NextRead {
-                        name: g.name.clone(),
-                        inode: next_meta.ino(),
-                        mtime: next_meta.mtime(),
-                        head: next_head,
-                        to: tail,
-                        len: next_meta.len(),
-                        ended: g.over && tail == next_meta.len(),
-                    });
-                }
-            }
-        }
+    if !read.more && read.to < read.len && over {
+        let joined = match next {
+            Some((g, held_next)) => join_next(f, file, g, held_next, &mut read, into)?,
+            None => false,
+        };
         if !joined {
             into.batch.tally.unreadable += 1;
-            into.batch.bytes += meta.len() - to;
-            to = meta.len();
+            into.batch.bytes += read.len - read.to;
+            read.to = read.len;
             // Always tell the state of sequences, even when no whole line was read in this file:
             // a reader already standing in a later file may reuse its table without walking here.
             into.lost_line();
         }
     }
     // The memory of processes stands where this reading left the file, as a scan of it would.
-    if into.place.is_none() && next_read.is_none() {
-        into.parents.reached(to, meta.len(), into.seq.clock());
+    if into.place.is_none() && read.next.is_none() {
+        into.parents.reached(read.to, read.len, into.seq.clock());
     }
-    head.truncate(to.min(HEAD as u64) as usize);
-    Ok(FileRead {
-        inode: meta.ino(),
-        mtime: meta.mtime(),
-        head,
-        to,
-        len: meta.len(),
-        more: upto.full,
-        waiting,
-        ended,
-        next: next_read,
-    })
+    read.head.truncate(read.to.min(HEAD as u64) as usize);
+    Ok(read)
+}
+
+/// Joins the line cut at the end of the over file `f`, open as `file` and read to `read.to`, with
+/// the start of the next file `g`, whose stored place is `held_next`. Reads the end of the one and
+/// the start of the other; writes into `read` how far both were read, or that the line still waits
+/// for its newline, and brings the memory of processes into `g`. True when the cut line is
+/// accounted for, joined or still waiting; false when `g` was already read past its start, and
+/// the trailing bytes are then the caller's to count as a line that could not be read.
+fn join_next(
+    f: &LogFile,
+    file: &std::fs::File,
+    g: &LogFile,
+    held_next: Option<&FileAt>,
+    read: &mut FileRead,
+    into: &mut Into,
+) -> Result<bool, ReadFailed> {
+    let (next_file, next_meta, next_head) = open_next(g, into)?;
+    let next_goes_on =
+        held_next.is_some_and(|h| h.goes_on(next_meta.ino(), &next_head, next_meta.len()));
+    let next_started = held_next
+        .filter(|_| next_goes_on)
+        .is_some_and(|h| h.offset > 0);
+    if next_started {
+        return Ok(false);
+    }
+    if let Some(h) = held_next.filter(|_| !next_goes_on) {
+        into.batch.lets_go(&g.name, !h.ended, true);
+    }
+    let mut buf = Vec::new();
+    let res = join_line(file, read.to, next_file, &mut buf).map_err(|e| {
+        unwritten(into.parents, into.seq);
+        failed(&f.name, &e)
+    })?;
+    let Some((hlen, tail)) = judge_joined(res, &buf, read.to, g.over, &f.name, into)? else {
+        read.ended = false;
+        read.waiting = true;
+        return Ok(true);
+    };
+    read.to += hlen;
+    if into.place.is_none() {
+        into.parents.reached(read.to, read.len, into.seq.clock());
+        into.parents.enter(g.key, &g.name, next_meta.ino());
+        into.parents
+            .reached(tail, next_meta.len(), into.seq.clock());
+    }
+    read.next = Some(NextRead {
+        name: g.name.clone(),
+        inode: next_meta.ino(),
+        mtime: next_meta.mtime(),
+        head: next_head,
+        to: tail,
+        len: next_meta.len(),
+        ended: g.over && tail == next_meta.len(),
+    });
+    Ok(true)
+}
+
+/// Reads the metadata and the first bytes (`head_of`) of the next file `g` through its handle.
+/// Writes nothing, but lets go of what `into` holds in memory when it cannot (`unwritten`).
+fn open_next<'a>(
+    g: &'a LogFile,
+    into: &mut Into,
+) -> Result<(&'a std::fs::File, std::fs::Metadata, Vec<u8>), ReadFailed> {
+    let next_file = g.handle().map_err(|e| {
+        unwritten(into.parents, into.seq);
+        failed(&g.name, &e)
+    })?;
+    let next_meta = next_file.metadata().map_err(|e| {
+        unwritten(into.parents, into.seq);
+        failed(&g.name, &e)
+    })?;
+    let next_head = head_of(next_file, next_meta.len()).map_err(|e| {
+        unwritten(into.parents, into.seq);
+        failed(&g.name, &e)
+    })?;
+    Ok((next_file, next_meta, next_head))
+}
+
+/// Judges what `join_line` made of the line that begins at `to` in the file `name`, its bytes in
+/// `buf`, or counts it as one that could not be read; `next_over` says the next file's hour is over
+/// too. Writes into `into`. How many bytes it took of each file, or `None`, with nothing written,
+/// while it still waits for its newline.
+fn judge_joined(
+    res: Joined,
+    buf: &[u8],
+    to: u64,
+    next_over: bool,
+    name: &str,
+    into: &mut Into,
+) -> Result<Option<(u64, u64)>, ReadFailed> {
+    match res {
+        Joined::Line { head: hlen, tail } => {
+            let bytes = &buf[..buf.len() - 1];
+            let judged = into
+                .placed(to, bytes)
+                .map_err(Stop::Io)
+                .and_then(|()| judge_line(into, to, hlen + tail, bytes));
+            if let Err(stop) = judged {
+                unwritten(into.parents, into.seq);
+                return Err(match stop {
+                    Stop::Io(e) => failed(name, &e),
+                    Stop::Schema(why) => ReadFailed::Line(why),
+                });
+            }
+            Ok(Some((hlen, tail)))
+        }
+        Joined::Long { head: hlen, tail } => {
+            into.placed(to, &[]).map_err(|e| {
+                unwritten(into.parents, into.seq);
+                failed(name, &e)
+            })?;
+            into.batch.tally.unreadable += 1;
+            into.lost_line();
+            into.batch.bytes += hlen + tail;
+            Ok(Some((hlen, tail)))
+        }
+        Joined::Waiting { head: hlen, tail } if next_over => {
+            into.batch.tally.unreadable += 1;
+            into.batch.bytes += hlen + tail;
+            into.lost_line();
+            Ok(Some((hlen, tail)))
+        }
+        Joined::Waiting { .. } => Ok(None),
+    }
 }
 
 /// Reads the whole lines of `files[i]` from `from` into the memory of processes, up to the line

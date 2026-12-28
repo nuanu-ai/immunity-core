@@ -662,7 +662,6 @@ impl Reader {
             WriteMode::Finish(_) => true,
         };
         let awake = Awake::read(tx)?;
-        let dir = self.root.join(LOG);
         let mut out = Outcome {
             caught_up: self.caught_up(),
             ..Outcome::default()
@@ -671,25 +670,7 @@ impl Reader {
             Found::NotLooked => return Ok(Some(out)),
             Found::NotInstalled => {
                 out.state = NOT_INSTALLED;
-                put_awake(tx, None)?;
-                put_level(
-                    tx,
-                    now,
-                    NOT_INSTALLED,
-                    None,
-                    (None, None),
-                    (None, None, None, None),
-                )?;
-                for table in ["event_files", "event_arrival", "event_marks", "event_cap"] {
-                    tx.execute(&format!("DELETE FROM {table}"), [])?;
-                }
-                // Nothing continues: an install after this starts its numbering anew. The files
-                // held were let go by the look that found no collector (`settle`), and the
-                // frontier is the store's as this write leaves it.
-                self.left = Left {
-                    files: std::mem::take(&mut self.left.files),
-                    ..Left::default()
-                };
+                self.write_not_installed(tx, now)?;
             }
             // Nothing is taken as read; any earlier pieces of a full check stay written.
             Found::Failed(why, _) => {
@@ -700,138 +681,22 @@ impl Reader {
                 put_cap(tx, &self.tidy.cap)?;
             }
             Found::Read => {
-                let l = &self.left;
-                let b = &self.batch;
-                let (state, written, said, kept) = match self.installed_at {
-                    Some(installed_at) => {
-                        let last = last_write(
-                            self.listed
-                                .iter()
-                                .map(|f| f.len)
-                                .zip(self.times.iter().copied()),
-                            now,
-                        );
-                        let (state, said, kept) = judge(
-                            &dir,
-                            installed_at,
-                            last,
-                            now,
-                            &awake,
-                            self.tidy.silent_after,
-                        );
-                        (state, last, said, kept)
-                    }
-                    // Paused with `uninstall --keep-log`: the kept log is read, nothing records.
-                    None => (PAUSED, None, None, None),
-                };
-                out.state = state;
-                let seqs = (
-                    l.last_seq.map(|s| s as i64),
-                    l.last_run.map(|r| r as i64),
-                    b.version.map(|v| v as i64),
-                    l.counted.as_deref(),
-                );
-                // The level's row is there before any row of the record, which keeps in it the
-                // largest number that went (`remove_file`).
-                if conclude {
-                    put_awake(tx, kept.as_ref())?;
-                    let said = said.as_ref().map(|(by, s)| (*by, s.as_str()));
-                    put_level(tx, now, state, written, said.unzip(), seqs)?;
-                } else {
-                    put_part(tx, now, seqs)?;
-                }
-                // Whether each kind of file event, and forks, are collected is part of the conclusion:
-                // a write that concludes nothing leaves it as the last conclusion did.
-                let kinds = (FILE_KINDS.iter().zip(&l.file_seq)).chain([(&FORK, &l.fork_seq)]);
-                let collects =
-                    (self.collects.0.iter().map(Some)).chain([None, Some(&self.collects.1)]);
-                let passed = &l.pending.passed;
-                for (((kind, last_seq), collects), passed) in kinds.zip(collects).zip(passed) {
-                    let (collected, why) = match (collects, self.installed_at) {
-                        // Whether connections are is no part of it: the lines read say that.
-                        (None, _) => (l.connected.collected, l.connected.why.as_deref()),
-                        (Some(c), Some(_)) => (c.is_ok(), c.as_ref().err().map(|e| e.why)),
-                        (Some(_), None) => (false, None),
-                    };
-                    tx.execute(
-                        "INSERT INTO event_files (kind, collected, why, last_seq, passed)
-                         VALUES (?1, ?2, ?3, ?4, ?6)
-                         ON CONFLICT (kind) DO UPDATE SET
-                             collected = CASE WHEN ?5 THEN excluded.collected ELSE collected END,
-                             why = CASE WHEN ?5 THEN excluded.why ELSE why END,
-                             last_seq = excluded.last_seq,
-                             passed = excluded.passed",
-                        params![
-                            kind,
-                            collected,
-                            why,
-                            last_seq.map(|s| s as i64),
-                            conclude || collects.is_none(),
-                            *passed as i64,
-                        ],
-                    )?;
-                }
-                if self.installed_at.is_some() {
-                    if conclude || l.arrivals != self.base.arrivals {
-                        put_arrivals(tx, &l.arrivals)?;
-                    }
-                    if conclude {
-                        put_cap(tx, &self.tidy.cap)?;
-                    }
-                } else if conclude {
-                    tx.execute("DELETE FROM event_arrival", [])?;
-                    tx.execute("DELETE FROM event_cap", [])?;
-                    self.left.arrivals = Arrivals::default();
-                }
-                tx.execute(
-                    "INSERT INTO event_marks (id, pending, passed) VALUES (1, ?1, ?2)
-                     ON CONFLICT (id) DO UPDATE SET pending = excluded.pending,
-                                                    passed = excluded.passed",
-                    [self.left.pending.count, self.left.pending.passed[START_AT]].map(|n| n as i64),
-                )?;
+                out.state = self.write_level(tx, now, conclude, &awake)?;
+                self.write_kinds(tx, conclude)?;
+                self.write_arrivals(tx, conclude)?;
+                self.write_marks(tx)?;
             }
         }
+        let root = self.root.clone();
         let at = Write {
             run_id,
             machine,
             now,
-            root: &self.root,
+            root: &root,
         };
         // What was read, and the files let go, whether the look found the log or no collector.
         if matches!(self.found, Found::Read | Found::NotInstalled) {
-            let files = put_files(tx, &self.base.files, &self.left.files, &self.batch.gone)?;
-            self.batch.matched.grouped(tx, machine)?;
-            match &mut mode {
-                WriteMode::One { .. } => {
-                    let b = &self.batch;
-                    // The gone mark is below every row this write records.
-                    if b.went {
-                        give_gone(tx)?;
-                    }
-                    let mut told = AllTold::new();
-                    record(tx, &at, &b.matched, &files, &mut told)?;
-                    put_counts(
-                        tx,
-                        now,
-                        (&b.tally, &b.file_tally, b.shadowed, &b.lacked, &b.parents),
-                    )?;
-                    out.opened = finish(tx, &at, &told)?;
-                    out.starts = b.tally.starts;
-                    // Matches only, leaving out rows a rule could not judge.
-                    out.matches = b.matched.matches;
-                }
-                WriteMode::Piece(d) | WriteMode::Finish(d) => {
-                    // The gone mark is below every row this write records.
-                    if self.batch.went {
-                        give_gone(tx)?;
-                    }
-                    record(tx, &at, &self.batch.matched, &files, &mut d.told)?;
-                    d.take(std::mem::take(&mut self.batch));
-                }
-            }
-            for (name, id) in files {
-                self.left.files.get_mut(&name).expect("written from it").id = id;
-            }
+            self.write_batch(tx, &at, &mut mode, &mut out)?;
         }
         if let WriteMode::Finish(d) = &mode {
             put_counts(
@@ -862,6 +727,193 @@ impl Reader {
             )?;
         }
         Ok(Some(out))
+    }
+
+    /// Writes that no collector was found: the level's row, and the rows of what arrives, of the
+    /// kinds, of the markers and of the cap deleted. Of the reader's frontier only the files are
+    /// kept.
+    fn write_not_installed(&mut self, tx: &Transaction, now: i64) -> rusqlite::Result<()> {
+        put_awake(tx, None)?;
+        put_level(
+            tx,
+            now,
+            NOT_INSTALLED,
+            None,
+            (None, None),
+            (None, None, None, None),
+        )?;
+        for table in ["event_files", "event_arrival", "event_marks", "event_cap"] {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        // Nothing continues: an install after this starts its numbering anew. The files
+        // held were let go by the look that found no collector (`settle`), and the
+        // frontier is the store's as this write leaves it.
+        self.left = Left {
+            files: std::mem::take(&mut self.left.files),
+            ..Left::default()
+        };
+        Ok(())
+    }
+
+    /// Judges the state of the collector from the listing held, what it said in the log's folder
+    /// (`judge`) and `awake`, and writes the level's row: the conclusion with `conclude`, else part
+    /// of a pass. The state.
+    fn write_level(
+        &self,
+        tx: &Transaction,
+        now: i64,
+        conclude: bool,
+        awake: &Awake,
+    ) -> rusqlite::Result<&'static str> {
+        let dir = self.root.join(LOG);
+        let l = &self.left;
+        let b = &self.batch;
+        let (state, written, said, kept) = match self.installed_at {
+            Some(installed_at) => {
+                let last = last_write(
+                    self.listed
+                        .iter()
+                        .map(|f| f.len)
+                        .zip(self.times.iter().copied()),
+                    now,
+                );
+                let (state, said, kept) =
+                    judge(&dir, installed_at, last, now, awake, self.tidy.silent_after);
+                (state, last, said, kept)
+            }
+            // Paused with `uninstall --keep-log`: the kept log is read, nothing records.
+            None => (PAUSED, None, None, None),
+        };
+        let seqs = (
+            l.last_seq.map(|s| s as i64),
+            l.last_run.map(|r| r as i64),
+            b.version.map(|v| v as i64),
+            l.counted.as_deref(),
+        );
+        // The level's row is there before any row of the record, which keeps in it the
+        // largest number that went (`remove_file`).
+        if conclude {
+            put_awake(tx, kept.as_ref())?;
+            let said = said.as_ref().map(|(by, s)| (*by, s.as_str()));
+            put_level(tx, now, state, written, said.unzip(), seqs)?;
+        } else {
+            put_part(tx, now, seqs)?;
+        }
+        Ok(state)
+    }
+
+    /// Writes the row of each kind of file event, of connections and of forks from the frontier
+    /// and what the look found collected: its last number, the markers passed, and whether it is
+    /// collected.
+    fn write_kinds(&self, tx: &Transaction, conclude: bool) -> rusqlite::Result<()> {
+        // Whether each kind of file event, and forks, are collected is part of the conclusion:
+        // a write that concludes nothing leaves it as the last conclusion did.
+        let l = &self.left;
+        let kinds = (FILE_KINDS.iter().zip(&l.file_seq)).chain([(&FORK, &l.fork_seq)]);
+        let collects = (self.collects.0.iter().map(Some)).chain([None, Some(&self.collects.1)]);
+        let passed = &l.pending.passed;
+        for (((kind, last_seq), collects), passed) in kinds.zip(collects).zip(passed) {
+            let (collected, why) = match (collects, self.installed_at) {
+                // Whether connections are is no part of it: the lines read say that.
+                (None, _) => (l.connected.collected, l.connected.why.as_deref()),
+                (Some(c), Some(_)) => (c.is_ok(), c.as_ref().err().map(|e| e.why)),
+                (Some(_), None) => (false, None),
+            };
+            tx.execute(
+                "INSERT INTO event_files (kind, collected, why, last_seq, passed)
+                 VALUES (?1, ?2, ?3, ?4, ?6)
+                 ON CONFLICT (kind) DO UPDATE SET
+                     collected = CASE WHEN ?5 THEN excluded.collected ELSE collected END,
+                     why = CASE WHEN ?5 THEN excluded.why ELSE why END,
+                     last_seq = excluded.last_seq,
+                     passed = excluded.passed",
+                params![
+                    kind,
+                    collected,
+                    why,
+                    last_seq.map(|s| s as i64),
+                    conclude || collects.is_none(),
+                    *passed as i64,
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Writes what arrives, from the frontier, and with `conclude` the cap of the log; a paused
+    /// collector's conclusion deletes both and what arrives leaves the frontier.
+    fn write_arrivals(&mut self, tx: &Transaction, conclude: bool) -> rusqlite::Result<()> {
+        if self.installed_at.is_some() {
+            if conclude || self.left.arrivals != self.base.arrivals {
+                put_arrivals(tx, &self.left.arrivals)?;
+            }
+            if conclude {
+                put_cap(tx, &self.tidy.cap)?;
+            }
+        } else if conclude {
+            tx.execute("DELETE FROM event_arrival", [])?;
+            tx.execute("DELETE FROM event_cap", [])?;
+            self.left.arrivals = Arrivals::default();
+        }
+        Ok(())
+    }
+
+    /// Writes the filter's markers no gap has taken in yet, from the frontier.
+    fn write_marks(&self, tx: &Transaction) -> rusqlite::Result<()> {
+        tx.execute(
+            "INSERT INTO event_marks (id, pending, passed) VALUES (1, ?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET pending = excluded.pending,
+                                            passed = excluded.passed",
+            [self.left.pending.count, self.left.pending.passed[START_AT]].map(|n| n as i64),
+        )?;
+        Ok(())
+    }
+
+    /// Writes what was read, from the batch and the frontier: each file's place and the files gone,
+    /// the gone mark, and a row of the record for every match. A standalone write also writes the
+    /// counts and the findings, told in `out`; a piece of a full check hands its batch to `Drain`.
+    /// Takes the generation the store gave each file into the frontier.
+    fn write_batch(
+        &mut self,
+        tx: &Transaction,
+        at: &Write,
+        mode: &mut WriteMode<'_>,
+        out: &mut Outcome,
+    ) -> rusqlite::Result<()> {
+        let files = put_files(tx, &self.base.files, &self.left.files, &self.batch.gone)?;
+        self.batch.matched.grouped(tx, at.machine)?;
+        match mode {
+            WriteMode::One { .. } => {
+                let b = &self.batch;
+                // The gone mark is below every row this write records.
+                if b.went {
+                    give_gone(tx)?;
+                }
+                let mut told = AllTold::new();
+                record(tx, at, &b.matched, &files, &mut told)?;
+                put_counts(
+                    tx,
+                    at.now,
+                    (&b.tally, &b.file_tally, b.shadowed, &b.lacked, &b.parents),
+                )?;
+                out.opened = finish(tx, at, &told)?;
+                out.starts = b.tally.starts;
+                // Matches only, leaving out rows a rule could not judge.
+                out.matches = b.matched.matches;
+            }
+            WriteMode::Piece(d) | WriteMode::Finish(d) => {
+                // The gone mark is below every row this write records.
+                if self.batch.went {
+                    give_gone(tx)?;
+                }
+                record(tx, at, &self.batch.matched, &files, &mut d.told)?;
+                d.take(std::mem::take(&mut self.batch));
+            }
+        }
+        for (name, id) in files {
+            self.left.files.get_mut(&name).expect("written from it").id = id;
+        }
+        Ok(())
     }
 
     /// Lets go of what was read since the last write, which could not be written: it is read
