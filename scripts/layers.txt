@@ -36,7 +36,7 @@ layer text: after_run answers_text finding_evidence finding_text happens history
 layer text: overview pages text usage view
 
 # The commands, the watcher and the background checks: what runs the rest.
-layer commands: background check command_output evaluator history_command machine main matches_command program project service verdict_command watch
+layer commands: arguments background check command_output evaluator history_command machine main matches_command program project service verdict_command watch
 
 # The uses of a layer above that existed when the rule was made, as
 # `up <module> <uses> <places>`.

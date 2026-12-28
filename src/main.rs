@@ -16,6 +16,7 @@ mod agent_folders;
 mod ancestors;
 mod answer;
 mod answers_text;
+mod arguments;
 mod autorun;
 mod background;
 mod baseline;
@@ -127,7 +128,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
-use store::{default_store, home, user_home};
+use store::{home, user_home};
 
 enum Cmd {
     Run(Box<check::Args>),
@@ -216,15 +217,6 @@ struct FindingArgs {
     system_root: PathBuf,
 }
 
-enum FindingVerb {
-    Expected,
-    Seen,
-    Reopen,
-}
-
-/// How long an `expected` mark lasts unless the owner says otherwise.
-const EXPECTED_DAYS: i64 = 30;
-
 /// `immunity status`: what the last finished run left, read without writing anything.
 struct StatusArgs {
     store: PathBuf,
@@ -277,7 +269,7 @@ fn parse_args(
 
 fn parse_args_with(
     cmd: Option<&str>,
-    mut it: impl Iterator<Item = String>,
+    it: impl Iterator<Item = String>,
     options: &mut answer::Options,
     finding_write: &mut bool,
     allow_test_gate: bool,
@@ -287,394 +279,16 @@ fn parse_args_with(
     if !usage::is_command(cmd) {
         return Err(format!("unknown command: {cmd}"));
     }
-    #[cfg(not(debug_assertions))]
-    let _ = allow_test_gate;
-    let mut store = None;
     match cmd {
-        "run" => {
-            let (mut machine, mut brew, mut brew_input) = (None, None, None);
-            let (mut servers_input, mut checkouts_root, mut tailscale) = (None, None, None);
-            let (mut sessions_root, mut threats_input, mut curl) = (None, None, None);
-            let (mut system_root, mut indicators, mut dscl) = (None, None, None);
-            let mut crontab = None;
-            let mut security = None;
-            let (mut osv_crates_input, mut osv_npm_input) = (None, None);
-            let (mut osv_pypi_input, mut osv_go_input) = (None, None);
-            #[cfg(debug_assertions)]
-            let mut test_gate = None;
-            options.read(it, |arg, it| {
-                match arg.as_str() {
-                    "--osv-crates-input" => {
-                        osv_crates_input = Some(answer::value(it, &arg)?.into())
-                    }
-                    "--osv-npm-input" => osv_npm_input = Some(answer::value(it, &arg)?.into()),
-                    "--osv-pypi-input" => osv_pypi_input = Some(answer::value(it, &arg)?.into()),
-                    "--osv-go-input" => osv_go_input = Some(answer::value(it, &arg)?.into()),
-                    "--tailscale" => tailscale = Some(answer::value(it, &arg)?.into()),
-                    "--dscl" => dscl = Some(answer::value(it, &arg)?.into()),
-                    "--crontab" => crontab = Some(answer::value(it, &arg)?.into()),
-                    "--security" => security = Some(answer::value(it, &arg)?.into()),
-                    "--machine-name" => machine = Some(answer::value(it, &arg)?),
-                    "--brew" => brew = Some(answer::value(it, &arg)?.into()),
-                    "--brew-input" => brew_input = Some(answer::value(it, &arg)?.into()),
-                    "--servers-input" => servers_input = Some(answer::value(it, &arg)?.into()),
-                    "--checkouts-root" => checkouts_root = Some(answer::value(it, &arg)?.into()),
-                    "--sessions-root" => sessions_root = Some(answer::value(it, &arg)?.into()),
-                    "--threats-input" => threats_input = Some(answer::value(it, &arg)?.into()),
-                    "--curl" => curl = Some(answer::value(it, &arg)?.into()),
-                    "--system-root" => system_root = Some(answer::value(it, &arg)?.into()),
-                    "--indicators" => indicators = Some(answer::value(it, &arg)?.into()),
-                    #[cfg(debug_assertions)]
-                    "--test-gate" if allow_test_gate => {
-                        test_gate = Some(gate::Gate::parse(&answer::value(it, &arg)?)?);
-                    }
-                    _ => return Err(format!("unexpected argument: {arg}")),
-                }
-                Ok(())
-            })?;
-            if machine.as_deref() == Some("") {
-                return Err("--machine-name needs a name".to_string());
-            }
-            Ok(Cmd::Run(Box::new(check::Args {
-                store: options.store()?,
-                machine: machine.unwrap_or_else(machine_name),
-                brew,
-                brew_input,
-                servers_input,
-                checkouts_root,
-                sessions_root,
-                home: user_home()?,
-                tailscale,
-                dscl,
-                crontab,
-                security,
-                threats_input,
-                osv_crates_input,
-                osv_npm_input,
-                osv_pypi_input,
-                osv_go_input,
-                curl,
-                // Made real, since every place is opened by a path with no link in it.
-                system_root: watched::real(system_root.unwrap_or_else(|| PathBuf::from("/"))),
-                indicators,
-                form: options.form(),
-                #[cfg(debug_assertions)]
-                test_gate,
-            })))
-        }
-        "status" => {
-            let (mut coverage, mut system_root) = (false, None);
-            options.read(it, |arg, it| match arg.as_str() {
-                "--coverage" => {
-                    coverage = true;
-                    Ok(())
-                }
-                "--system-root" => {
-                    system_root = Some(answer::value(it, &arg)?.into());
-                    Ok(())
-                }
-                _ => Err(format!("unexpected argument: {arg}")),
-            })?;
-            Ok(Cmd::Status(StatusArgs {
-                store: options.store()?,
-                form: options.form(),
-                coverage,
-                system_root: system_root.unwrap_or_else(|| PathBuf::from("/")),
-            }))
-        }
-        "servers" => {
-            let mut tailscale = None;
-            while let Some(arg) = it.next() {
-                match arg.as_str() {
-                    "--store" => store = Some(answer::value(&mut it, &arg)?.into()),
-                    "--tailscale" => tailscale = Some(answer::value(&mut it, &arg)?.into()),
-                    _ => return Err(format!("unexpected argument: {arg}")),
-                }
-            }
-            Ok(Cmd::Servers(ServersArgs {
-                store: store.map_or_else(default_store, Ok)?,
-                home: user_home()?,
-                tailscale,
-            }))
-        }
-        "view" => {
-            let (mut open, mut if_stale, mut system_root) = (true, false, None);
-            while let Some(arg) = it.next() {
-                match arg.as_str() {
-                    "--store" => store = Some(answer::value(&mut it, &arg)?.into()),
-                    "--no-open" => open = false,
-                    "--if-stale" => if_stale = true,
-                    "--system-root" => system_root = Some(answer::value(&mut it, &arg)?.into()),
-                    _ => return Err(format!("unexpected argument: {arg}")),
-                }
-            }
-            let store = store.map_or_else(default_store, Ok)?;
-            Ok(Cmd::View(ViewArgs {
-                store,
-                open,
-                if_stale,
-                system_root: system_root.unwrap_or_else(|| PathBuf::from("/")),
-            }))
-        }
-        "owner" => {
-            let (mut tailscale, mut reason, mut words, mut via) = (None, None, Vec::new(), None);
-            options.read(it, |arg, it| {
-                match arg.as_str() {
-                    "--tailscale" => tailscale = Some(answer::value(it, &arg)?.into()),
-                    "--reason" => reason = Some(answer::value(it, &arg)?),
-                    "--via" => via = Some(via_once(via, it, &arg)?),
-                    _ if arg.starts_with("--") => {
-                        return Err(format!("unexpected argument: {arg}"));
-                    }
-                    _ => words.push(arg),
-                }
-                Ok(())
-            })?;
-            let act = match (words.as_slice(), reason) {
-                ([], None) if via.is_none() => None,
-                ([], _) => {
-                    return Err(
-                        "--reason and --via go with a statement: <name> retired, not-mine or withdraw"
-                            .to_string(),
-                    );
-                }
-                ([name, verb], None) if verb == "withdraw" => Some((name.clone(), Act::Withdraw)),
-                ([_, verb], Some(_)) if verb == "withdraw" => {
-                    return Err("a withdrawal takes no reason".to_string());
-                }
-                ([name, verb], reason) => {
-                    let said = match verb.as_str() {
-                        "retired" => owner::RETIRED,
-                        "not-mine" => owner::NOT_MINE,
-                        other => {
-                            return Err(format!(
-                                "the owner can say retired or not-mine, or withdraw, not {other}"
-                            ));
-                        }
-                    };
-                    // Whoever gives it, and an agent above all, a statement says why.
-                    let reason = reason.unwrap_or_default();
-                    if reason.trim().is_empty() {
-                        return Err("a statement needs a reason: --reason <text>".to_string());
-                    }
-                    Some((name.clone(), Act::Say(said, reason)))
-                }
-                _ => return Err("immunity owner takes a name and what the owner says".to_string()),
-            };
-            Ok(Cmd::Owner(OwnerArgs {
-                servers: ServersArgs {
-                    store: options.store()?,
-                    home: user_home()?,
-                    tailscale,
-                },
-                act,
-                via: via.unwrap_or(store::Via::Command),
-                form: options.form(),
-            }))
-        }
-        "findings" => {
-            let (mut all, mut whole, mut ids) = (false, false, Vec::new());
-            options.read(it, |arg, it| match arg.as_str() {
-                "--all" => {
-                    all = true;
-                    Ok(())
-                }
-                "--full" => {
-                    whole = true;
-                    Ok(())
-                }
-                "--id" => {
-                    ids.push(answer::value(it, &arg)?);
-                    Ok(())
-                }
-                _ => Err(format!("unexpected argument: {arg}")),
-            })?;
-            Ok(Cmd::Findings(FindingsArgs {
-                store: options.store()?,
-                form: options.form(),
-                all,
-                whole,
-                ids,
-            }))
-        }
-        "finding" => {
-            let typed: Vec<String> = it.collect();
-            let (mut reason, mut days, mut via, mut words) = (None, None, None, Vec::new());
-            let (mut with, mut seq, mut system_root) = (Vec::new(), None, None);
-            let parsed = options.read(typed.clone().into_iter(), |arg, it| {
-                match arg.as_str() {
-                    "--system-root" => system_root = Some(answer::value(it, &arg)?.into()),
-                    "--reason" => reason = Some(answer::value(it, &arg)?),
-                    "--days" => days = Some(answer::value(it, &arg)?),
-                    // Each names one thing, so a second is a misuse: the last would win, and
-                    // the first named would be left as it was without a word. A second `--via`
-                    // would turn an agent's answer into the app's, which needs no read.
-                    "--via" => via = Some(via_once(via, it, &arg)?),
-                    // Given once for the pair, or once for each other finding of a group.
-                    "--with" => {
-                        let mut other = None;
-                        once(&mut other, it, &arg)?;
-                        with.extend(other);
-                    }
-                    "--journal-seq" => once(&mut seq, it, &arg)?,
-                    _ if arg.starts_with("--") => {
-                        return Err(format!("unexpected argument: {arg}"));
-                    }
-                    _ => words.push(arg),
-                }
-                Ok(())
-            });
-            let verb = match words.get(1).map(String::as_str) {
-                Some("expected") => Some(FindingVerb::Expected),
-                Some("seen") => Some(FindingVerb::Seen),
-                Some("reopen") => Some(FindingVerb::Reopen),
-                _ => None,
-            };
-            *finding_write = verb.is_some();
-            parsed?;
-            let verb = match words.as_slice() {
-                [_] => None,
-                [_, word] => Some(verb.ok_or_else(|| {
-                    format!("the owner can answer expected or seen, or reopen, not {word}")
-                })?),
-                _ => {
-                    return Err(
-                        "immunity finding takes an id, as in: immunity finding f0123456789 seen"
-                            .to_string(),
-                    );
-                }
-            };
-            // An agent answers only with the reason the owner agreed to, so that what was
-            // quieted through it always says why.
-            let blank = reason.as_deref().is_none_or(|r| r.trim().is_empty());
-            if via == Some(store::Via::Agent)
-                && matches!(verb, Some(FindingVerb::Expected | FindingVerb::Seen))
-                && blank
-            {
-                return Err(
-                    "an answer through an agent needs the reason the owner agreed to: --reason <text>"
-                        .to_string(),
-                );
-            }
-            // Where an answer must name the read it rests on (`--journal-seq`), so that nothing
-            // that joined since is quieted unseen. Required for an answer to two findings, for
-            // any answer through an agent, which always reads before it answers and whose read
-            // and answer are a conversation apart, and for any answer from the app, which answers
-            // on a card drawn from a read. Still optional from the command line. `reopen` quiets
-            // nothing and needs none.
-            let quiets = matches!(verb, Some(FindingVerb::Expected | FindingVerb::Seen));
-            if !with.is_empty() && quiets && seq.is_none() {
-                return Err(
-                    "an answer with --with needs --journal-seq <n>, the journal_seq of the answer in which the findings were read"
-                        .to_string(),
-                );
-            }
-            if via == Some(store::Via::Agent) && quiets && seq.is_none() {
-                return Err(
-                    "an answer through an agent needs --journal-seq <n>, the journal_seq of the answer (immunity finding <id> --json) in which the owner was shown the finding"
-                        .to_string(),
-                );
-            }
-            if via == Some(store::Via::App) && quiets && seq.is_none() {
-                return Err(
-                    "an answer from the app needs --journal-seq <n>, the journal_seq of the answer (immunity finding <id> --json or immunity status --json) the person answered on"
-                        .to_string(),
-                );
-            }
-            let journal_seq = match seq.as_deref() {
-                None => None,
-                Some(s) => Some(
-                    s.parse::<i64>()
-                        .ok()
-                        .filter(|s| *s >= 0)
-                        .ok_or("--journal-seq takes the journal_seq an answer gave, a number")?,
-                ),
-            };
-            let act = match (verb, reason, days) {
-                (None, None, None) if via.is_none() && with.is_empty() && seq.is_none() => None,
-                (None, ..) => {
-                    return Err(
-                        "--reason, --days, --via, --with and --journal-seq go with an answer: expected, seen or reopen"
-                            .to_string(),
-                    );
-                }
-                (Some(FindingVerb::Expected), Some(reason), days) if !blank => {
-                    let days = match days {
-                        None => EXPECTED_DAYS,
-                        Some(d) => d
-                            .parse::<i64>()
-                            .ok()
-                            .filter(|d| (1..=3650).contains(d))
-                            .ok_or("--days takes a number of days from 1 to 3650")?,
-                    };
-                    Some(findings::Act::Answer(findings::Answer::Expected {
-                        reason,
-                        days,
-                    }))
-                }
-                (Some(FindingVerb::Expected), ..) => {
-                    return Err("expected needs a reason: --reason <text>".to_string());
-                }
-                (Some(FindingVerb::Seen), reason, None) => {
-                    let reason = reason.filter(|r| !r.trim().is_empty());
-                    Some(findings::Act::Answer(findings::Answer::Seen { reason }))
-                }
-                (Some(FindingVerb::Seen), ..) => {
-                    return Err("seen takes no days".to_string());
-                }
-                (Some(FindingVerb::Reopen), None, None) => Some(findings::Act::Reopen),
-                (Some(FindingVerb::Reopen), ..) => {
-                    return Err("reopen takes no reason and no days".to_string());
-                }
-            };
-            if act.is_some() && system_root.is_some() {
-                return Err("--system-root is for immunity finding <id> read whole".to_string());
-            }
-            Ok(Cmd::Finding(FindingArgs {
-                system_root: system_root.unwrap_or_else(|| PathBuf::from("/")),
-                store: options.store()?,
-                form: options.form(),
-                id: words[0].clone(),
-                act,
-                via: via.unwrap_or(store::Via::Command),
-                with,
-                journal_seq,
-                typed,
-            }))
-        }
+        "run" => arguments::run(it, options, allow_test_gate).map(Cmd::Run),
+        "status" => arguments::status(it, options).map(Cmd::Status),
+        "servers" => arguments::servers(it).map(Cmd::Servers),
+        "view" => arguments::view(it).map(Cmd::View),
+        "owner" => arguments::owner(it, options).map(Cmd::Owner),
+        "findings" => arguments::findings(it, options).map(Cmd::Findings),
+        "finding" => arguments::finding(it, options, finding_write).map(Cmd::Finding),
         "vulnerabilities" | "vulnerability" => {
-            let mut words = Vec::new();
-            let mut all = false;
-            options.read(it, |arg, _| {
-                if arg == "--all" && cmd == "vulnerabilities" {
-                    all = true;
-                } else if arg.starts_with("--") {
-                    return Err(format!("unexpected argument: {arg}"));
-                } else {
-                    words.push(arg);
-                }
-                Ok(())
-            })?;
-            let (store, form) = (options.store()?, options.form());
-            match (cmd, words.as_slice()) {
-                ("vulnerabilities", []) => Ok(Cmd::Vulnerabilities(VulnerabilityArgs {
-                    store,
-                    form,
-                    id: None,
-                    all,
-                })),
-                ("vulnerability", [id]) => Ok(Cmd::Vulnerabilities(VulnerabilityArgs {
-                    store,
-                    form,
-                    id: Some(id.clone()),
-                    all: false,
-                })),
-                ("vulnerability", _) => Err(
-                    "immunity vulnerability takes one record id or CVE id, as in: immunity vulnerability CVE-2023-4863"
-                        .to_string(),
-                ),
-                _ => Err("immunity vulnerabilities takes no id; immunity vulnerability <id> does".to_string()),
-            }
+            arguments::vulnerabilities(cmd, it, options).map(Cmd::Vulnerabilities)
         }
         "watch" => watch::parse(it).map(Cmd::Watch),
         "project" => project::parse(it, options).map(Cmd::Project),
@@ -685,77 +299,9 @@ fn parse_args_with(
         "verdict" => verdict_command::parse(it, options).map(Cmd::Verdict),
         "on" => service::parse(service::Verb::On, it, options).map(Cmd::Service),
         "off" => service::parse(service::Verb::Off, it, options).map(Cmd::Service),
-        "rules" => {
-            let (mut over_log, mut system_root, mut all) = (false, None, false);
-            options.read(it, |arg, it| {
-                match arg.as_str() {
-                    "--over-log" => over_log = true,
-                    "--all" => all = true,
-                    "--system-root" => system_root = Some(answer::value(it, &arg)?.into()),
-                    _ => return Err(format!("unexpected argument: {arg}")),
-                }
-                Ok(())
-            })?;
-            if all && over_log {
-                return Err(
-                    "--all lists the shipped rules and does not go with --over-log".to_string(),
-                );
-            }
-            Ok(Cmd::Rules(RulesArgs {
-                store: options.store()?,
-                form: options.form(),
-                over_log,
-                system_root: system_root.unwrap_or_else(|| PathBuf::from("/")),
-                all,
-            }))
-        }
-        "sample" => {
-            let mut input = None;
-            options.read(it, |arg, it| {
-                match arg.as_str() {
-                    "--sample-input" => input = Some(answer::value(it, &arg)?.into()),
-                    _ => return Err(format!("unexpected argument: {arg}")),
-                }
-                Ok(())
-            })?;
-            Ok(Cmd::Sample(SampleArgs {
-                store: options.store()?,
-                form: options.form(),
-                input,
-            }))
-        }
-        "reset" => {
-            let (mut refused, mut via, mut reason) = (None, None, None);
-            options.read(it, |arg, it| {
-                match arg.as_str() {
-                    "--refused" => once(&mut refused, it, &arg)?,
-                    "--via" => via = Some(via_reset_once(via, it, &arg)?),
-                    "--reason" => reason = Some(answer::value(it, &arg)?),
-                    _ => return Err(format!("unexpected argument: {arg}")),
-                }
-                Ok(())
-            })?;
-            let Some(refused) = refused else {
-                return Err(
-                    "immunity reset needs the refusal outcome: --refused <outcome>".to_string(),
-                );
-            };
-            let blank = reason.as_deref().is_none_or(|r| r.trim().is_empty());
-            if via == Some(store::Via::Agent) && blank {
-                return Err(
-                    "a reset through an agent needs the reason the person agreed to: --reason <text>"
-                        .to_string(),
-                );
-            }
-            let reason = reason.filter(|r| !r.trim().is_empty());
-            Ok(Cmd::Reset(ResetArgs {
-                store: options.store()?,
-                refused,
-                via: via.unwrap_or(store::Via::Command),
-                reason,
-                form: options.form(),
-            }))
-        }
+        "rules" => arguments::rules(it, options).map(Cmd::Rules),
+        "sample" => arguments::sample(it, options).map(Cmd::Sample),
+        "reset" => arguments::reset(it, options).map(Cmd::Reset),
         _ => Err(format!("unknown command: {cmd}")),
     }
 }
@@ -797,62 +343,6 @@ fn machine_name() -> String {
         }
     }
     "this-mac".to_string()
-}
-
-/// The value of a flag that may be given once, with a value that is not empty.
-fn once(
-    slot: &mut Option<String>,
-    it: &mut impl Iterator<Item = String>,
-    arg: &str,
-) -> Result<(), String> {
-    let v = answer::value(it, arg)?;
-    if v.is_empty() {
-        return Err(format!("{arg} needs a value that is not empty"));
-    }
-    if slot.replace(v).is_some() {
-        return Err(format!("{arg} is given once"));
-    }
-    Ok(())
-}
-
-/// The value of `--via`: who gives an answer or a statement.
-fn via_value(it: &mut impl Iterator<Item = String>, arg: &str) -> Result<store::Via, String> {
-    match answer::value(it, arg)?.as_str() {
-        "app" => Ok(store::Via::App),
-        "agent" => Ok(store::Via::Agent),
-        _ => Err("--via takes app or agent".to_string()),
-    }
-}
-
-/// The value of `--via`, given once: a second says two things of who gave it.
-fn via_once(
-    before: Option<store::Via>,
-    it: &mut impl Iterator<Item = String>,
-    arg: &str,
-) -> Result<store::Via, String> {
-    let via = via_value(it, arg)?;
-    if before.is_some() {
-        return Err(format!("{arg} is given once"));
-    }
-    Ok(via)
-}
-
-/// The value of `--via` for `immunity reset`, given once: `app`, `agent` or `command`.
-fn via_reset_once(
-    before: Option<store::Via>,
-    it: &mut impl Iterator<Item = String>,
-    arg: &str,
-) -> Result<store::Via, String> {
-    let via = match answer::value(it, arg)?.as_str() {
-        "app" => store::Via::App,
-        "agent" => store::Via::Agent,
-        "command" => store::Via::Command,
-        _ => return Err("--via takes app, agent or command".to_string()),
-    };
-    if before.is_some() {
-        return Err(format!("{arg} is given once"));
-    }
-    Ok(via)
 }
 
 /// Prints one machine-readable envelope on stdout, the only thing on stdout in that form.
