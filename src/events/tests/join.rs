@@ -313,7 +313,7 @@ fn two_halves_that_do_not_make_a_line_are_one_unreadable_line() {
         );
         // s0 is in the initial shadow (to 16_000); s1 is clear; half+tail opens a shadow at s2
         // (30_000 to 36_000), so s2 is shadowed too.
-        assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 2);
+        assert_eq!(totals(&conn).unwrap()[SHADOWED], 2);
         // line_at on a joined line over LINE returns NoLine.
         let ino0 = std::fs::metadata(root.join(LOG).join(&f0)).unwrap().ino();
         assert!(matches!(
@@ -332,7 +332,7 @@ fn two_halves_that_do_not_make_a_line_are_one_unreadable_line() {
             (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
             (5, 0, 1)
         );
-        assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 3);
+        assert_eq!(totals(&conn).unwrap()[SHADOWED], 3);
     }
 
     // 3. Two halves together of exactly LINE bytes (including '\n') are NOT too long.
@@ -433,7 +433,7 @@ fn two_halves_that_do_not_make_a_line_are_one_unreadable_line() {
         let root = installed("join-file-unreadable-and-other");
         let (f0, f1, f2) = (run_file(0, 0), run_file(0, 1), run_file(0, 2));
         let bad_file = "{\"schema_version\":1,\"seq_num\":1,\"time\":\"2026-10-04T00:00:01Z\",\"event\":{\"create\":{}}}\n";
-        let other = "{\"schema_version\":1,\"seq_num\":1,\"time\":\"2026-10-04T00:00:02Z\",\"event\":{\"fork\":{}}}\n";
+        let other = "{\"schema_version\":1,\"seq_num\":1,\"time\":\"2026-10-04T00:00:02Z\",\"event\":{\"close\":{}}}\n";
         let (h0, t0) = bad_file.split_at(30);
         let (h1, t1) = other.split_at(30);
         write_bytes_at(&root, &f0, h0.as_bytes(), NOW - 300);
@@ -1363,7 +1363,7 @@ fn an_unreadable_file_end_tells_the_state_of_sequences_even_when_the_reader_stan
         let mut r = Reader::load(&conn, &root).unwrap().with_rules(rules);
         drain_reader(&mut conn, &mut r, NOW - 80);
         // s0 is in the initial shadow; s1 (20_000 > 16_000) is clear. r now stands in f1.
-        assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 1);
+        assert_eq!(totals(&conn).unwrap()[SHADOWED], 1);
         // f1 receives s2 and s3 at a newer mtime, making f0 over while f1 is already started.
         write_bytes_at(&root, &f1, (s2.clone() + &s3).as_bytes(), NOW - 50);
         drain_reader(&mut conn, &mut r, NOW);
@@ -1373,7 +1373,7 @@ fn an_unreadable_file_end_tells_the_state_of_sequences_even_when_the_reader_stan
             (4, 0, 1)
         );
         // s2 (at 30_000, consecutive seq 3) is shadowed by f0's unreadable end; s3 (40_000) is not.
-        assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 2);
+        assert_eq!(totals(&conn).unwrap()[SHADOWED], 2);
     }
 
     // 2. The Joined::Waiting if g.over arm: A waited on B while the reader moved on to C, then C
@@ -1389,7 +1389,7 @@ fn an_unreadable_file_end_tells_the_state_of_sequences_even_when_the_reader_stan
         let (out, _) = drain_reader(&mut conn, &mut r, NOW - 80);
         // f0 still waits on f1 even after f2 was read.
         assert!(!out.caught_up);
-        assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 1);
+        assert_eq!(totals(&conn).unwrap()[SHADOWED], 1);
         // f2 receives s2 and s3 at a newer mtime, making f1 over.
         write_bytes_at(&root, &f2, (s2 + &s3).as_bytes(), NOW - 50);
         let (out, _) = drain_reader(&mut conn, &mut r, NOW);
@@ -1399,6 +1399,6 @@ fn an_unreadable_file_end_tells_the_state_of_sequences_even_when_the_reader_stan
             (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
             (4, 0, 1)
         );
-        assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 2);
+        assert_eq!(totals(&conn).unwrap()[SHADOWED], 2);
     }
 }

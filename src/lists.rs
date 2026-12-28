@@ -242,6 +242,16 @@ fn lost_said(s: &v1::Evaluated) -> Vec<String> {
             count(s.file_events_lost, "file event was", "file events were")
         ));
     }
+    if s.forks_lost > 0 {
+        said.push(format!(
+            "{} not recorded by the collector",
+            count(
+                s.forks_lost,
+                "fork of a process was",
+                "forks of processes were"
+            )
+        ));
+    }
     // One restart counts once in each group; take the larger of the two so one restart reads
     // "once", not "2 times".
     let restarts = s
@@ -523,8 +533,9 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     out.extend(screen.labelled(2, label, "Read", &read, PLAIN, None, 0));
     if let Some(p) = s.parents_seen.as_ref().filter(|_| s.program_starts > 0) {
         let said = format!(
-            "{} by their own start, {} launchd, {} by the image at fork; {} not found",
+            "{} by their own start, {} by the start they were forked from, {} launchd, {} by the image at fork; {} not found",
             grouped(p.own_start),
+            grouped(p.forked),
             grouped(p.launchd),
             grouped(p.image_at_fork),
             grouped(p.not_found)
@@ -1265,6 +1276,7 @@ pub fn replay(m: &v1::Replay, screen: &Screen) -> String {
         file_events_lost: m.file_events_lost.unwrap_or_default(),
         unreadable_lines: m.unreadable_lines.unwrap_or_default(),
         unreadable_file_events: m.unreadable_file_events.unwrap_or_default(),
+        forks_lost: m.forks_lost.unwrap_or_default(),
         ..Default::default()
     };
     let (value, style) = lost_value(&lost_said(&stretch));
@@ -2928,13 +2940,16 @@ mod tests {
             launchd: 31,
             image_at_fork: 53,
             not_found: 71,
+            forked: 97,
         };
-        let with = shown(178, Some(counts));
-        let without = shown(178, None);
+        let with = shown(275, Some(counts));
+        let without = shown(275, None);
         assert!(
             with.lines().any(|line| {
                 !without.lines().any(|other| other == line)
-                    && ["23", "31", "53", "71"].iter().all(|n| line.contains(n))
+                    && ["23", "31", "53", "71", "97"]
+                        .iter()
+                        .all(|n| line.contains(n))
             }),
             "{with}"
         );

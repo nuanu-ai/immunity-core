@@ -1682,7 +1682,7 @@ mod tests {
 
     #[test]
     fn every_flag_a_command_s_help_lists_is_one_the_parser_takes_for_that_command() {
-        let cursor = format!("06{}", "00".repeat(17 + crate::events::TOTALS));
+        let cursor = format!("07{}", "00".repeat(17 + crate::events::TOTALS));
         for c in COMMANDS {
             let flags: std::collections::BTreeSet<_> = c
                 .forms

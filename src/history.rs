@@ -505,7 +505,8 @@ impl Pass2 {
                 self.gaps.insert(Gap::ConnectionsLost);
                 Continue(())
             }
-            Ok(Line::Other) => Continue(()),
+            // A fork is no part of the answer.
+            Ok(Line::Fork { .. } | Line::Other) => Continue(()),
         }
     }
 

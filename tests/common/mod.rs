@@ -518,7 +518,7 @@ pub fn cached_collects() -> &'static [u8] {
         );
         // And the kinds only Immunity Events asks for, so every kind is recorded.
         let mut kinds: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
-        kinds.extend(["btm_launch_item_add", "openssh_login"].map(String::from));
+        kinds.extend(["btm_launch_item_add", "openssh_login", "fork"].map(String::from));
         serde_json::to_vec(&kinds).unwrap()
     })
 }

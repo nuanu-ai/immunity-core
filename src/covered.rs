@@ -806,6 +806,21 @@ pub const FILE_KINDS_NOT_COLLECTED: Cause = Cause {
     advice: "Nothing to do if this macOS does not give them. If an earlier collector is installed here, running the event level's install command again adds them.",
 };
 
+pub const FORKS_NOT_COLLECTED: Cause = Cause {
+    id: "forks-not-seen",
+    who: NOTHING,
+    class: store::Cause::NotGiven,
+    scope: "this_mac",
+    kind: "forks of processes not seen",
+    title: [
+        "Forks of processes are not recorded on this Mac.",
+        "Forks of processes are not recorded on this Mac.",
+    ],
+    meaning: "Why: {reasons}. A program can be started by a copy of another, which a fork makes. The arguments of such a parent are then not known, and a rule that reads them cannot judge the start.",
+    meaning_none: None,
+    advice: "Nothing to do if this macOS does not give them. If an earlier collector is installed here, running the event level's install command again adds them.",
+};
+
 /// The autorun points not checked on the macOS this Mac runs: the item for a person of the
 /// sentence `autorun::not_checked_said` adds to `cannot_judge`.
 pub const NOT_CHECKED_ON_MACOS: Cause = Cause {
@@ -824,7 +839,7 @@ pub const NOT_CHECKED_ON_MACOS: Cause = Cause {
 };
 
 /// Every cause, in the order items are listed: what the owner can fix first.
-pub const CAUSES: [&Cause; 36] = [
+pub const CAUSES: [&Cause; 37] = [
     &SERVERS_NOT_CHECKED,
     &SERVERS_NOT_OPENED,
     &crate::fault::NO_LONGER_READ,
@@ -837,6 +852,7 @@ pub const CAUSES: [&Cause; 36] = [
     &EVENTS_SILENT,
     &FILES_NOT_COLLECTED,
     &FILE_KINDS_NOT_COLLECTED,
+    &FORKS_NOT_COLLECTED,
     &TAILNET_OFF,
     &TAILNET_NEEDS_YOU,
     &TOOL_LOST,
@@ -1280,6 +1296,13 @@ pub(crate) fn not_covered_at_with(
                     .collect(),
                 reasons,
                 ..Uncovered::new(&FILE_KINDS_NOT_COLLECTED, missing.len())
+            });
+        }
+        if let Some(why) = l.forks_not_collected() {
+            out.push(Uncovered {
+                since: Some(l.read_at),
+                reasons: vec![why.to_string()],
+                ..Uncovered::new(&FORKS_NOT_COLLECTED, 1)
             });
         }
     }

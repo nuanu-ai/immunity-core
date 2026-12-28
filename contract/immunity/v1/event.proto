@@ -209,7 +209,8 @@ message ParentSeen {
   // Its arguments, read again from its own line in the log, each in its own string and whole but
   // for what `cuts` lists, as `ProgramStart.args_text` is. Given only when `found` is
   // `own_start` and the line read at the place the core kept is that start: a program start
-  // whose own pid and pid version are `ProgramStart.parent`'s. Empty otherwise, and `cause`
+  // whose own pid and pid version are `ProgramStart.parent`'s; or, since 1.88.0, when it is
+  // `forked` and that line is the start the parent was forked from. Empty otherwise, and `cause`
   // says why.
   repeated string args_text = 3;
   // What was cut out of `args_text`, as `ProgramStart.cuts` lists it.
@@ -218,7 +219,7 @@ message ParentSeen {
   // given.
   optional ParentCause cause = 5;
   // Who signed its program: `signing_id`, `team_id` and `is_platform_binary`. These and
-  // the flags are given only when the parent's own start is read again for `args_text`
+  // the flags are given only when the start `args_text` comes from is read again for it
   // and keeps the signature. Absent in stored findings. Since 1.69.0.
   optional string signing_id_text = 6;
   optional string team_id_text = 7;
@@ -244,6 +245,10 @@ enum ParentFound {
   PARENT_FOUND_IMAGE_AT_FORK = 3;
   // None of these: `cause` says why.
   PARENT_FOUND_NOT_FOUND = 4;
+  // It only forked and ran no `exec` since: its program, its arguments and its signer come from
+  // the start of the process it was forked from, or through further forks from the start those
+  // began with. When that start is not in the log, its program only. Since 1.88.0.
+  PARENT_FOUND_FORKED = 5;
 }
 
 // Why the arguments of the parent of a program start are not given. Values are added within
@@ -251,8 +256,8 @@ enum ParentFound {
 // the reader cannot judge.
 enum ParentCause {
   PARENT_CAUSE_UNSPECIFIED = 0;
-  // Its own start is not in the log: it started before the oldest line kept, its line was
-  // deleted, or it only forked and never ran `exec`.
+  // The start its arguments come from is not in the log: it was before the oldest line kept, its
+  // line was deleted, or the parent only forked and that fork was not read.
   PARENT_CAUSE_PARENT_START_NOT_IN_LOG = 1;
   // It is launchd, whose start is never in the log.
   PARENT_CAUSE_PARENT_IS_LAUNCHD = 2;
@@ -264,10 +269,10 @@ enum ParentCause {
   PARENT_CAUSE_LOST = 4;
   // The child's line does not carry who the processes are: an earlier collector wrote it.
   PARENT_CAUSE_COLLECTOR_DOES_NOT_KEEP = 5;
-  // Its own line was found, and its log file has left the log since, or another file has its
-  // name now.
+  // The line of that start was found, and its log file has left the log since, or another file has
+  // its name now.
   PARENT_CAUSE_LINE_GONE = 6;
-  // Its own line was found, and the line at that place now is not its start.
+  // The line of that start was found, and the line at that place now is not that start.
   PARENT_CAUSE_NOT_ITS_START = 7;
 }
 

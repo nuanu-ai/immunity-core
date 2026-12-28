@@ -1129,12 +1129,44 @@ fn the_counts_of_how_parents_were_found_add_up_to_the_program_starts_read() {
     let e = &m["evaluated"];
     assert_eq!(
         e["parents_seen"],
-        json!({"own_start": 1, "launchd": 1, "image_at_fork": 0, "not_found": 1})
+        json!({"own_start": 1, "launchd": 1, "image_at_fork": 0, "not_found": 1, "forked": 0})
     );
     let sum: u64 = (e["parents_seen"].as_object().unwrap().values())
         .map(|n| n.as_u64().unwrap())
         .sum();
     assert_eq!(json!(sum), e["program_starts"]);
+}
+
+/// Where a later check begins, the memory of processes is built again from the lines before it, so
+/// a fork read by the check before is known to the start it explains.
+#[test]
+fn a_start_whose_parent_only_forked_is_given_the_arguments_of_the_start_forked_from_by_a_later_check()
+ {
+    let dir = Dir::new("parent-forked");
+    dir.install();
+    let deploy = "/Users/example/bin/deploy";
+    let token = |pid: u64, version: u64| json!({"pid": pid, "pidversion": version});
+    let fork = json!({
+        "schema_version": 1, "version": 10, "seq_num": 1, "global_seq_num": 2, "time": T0,
+        "process": {"executable": {"path": deploy}, "audit_token": token(401, 9401)},
+        "event": {"fork": {"child": {
+            "executable": {"path": deploy}, "audit_token": token(402, 9402),
+            "start_time": "2026-10-04T00:00:01.950000Z",
+        }}},
+    });
+    let parent = spawned(1, deploy, (401, 9401), &["deploy", "--all"], (1, 1));
+    dir.append(H00, &filtered(&[parent, fork]));
+    dir.run();
+    let child = spawned(2, "/bin/dd", (403, 9404), &DD, (402, 9402));
+    dir.append(H00, &filtered(&[child]));
+    let m = dir.matches(&[]);
+    assert_eq!(rules_of(&m), [PADDING]);
+    let seen = parent_seen(&m, 0);
+    assert_eq!(
+        (&seen["found"], &seen["args_text"], &seen["cause"]),
+        (&json!("forked"), &json!(["deploy", "--all"]), &Value::Null)
+    );
+    assert_eq!(m["evaluated"]["parents_seen"]["forked"], 1);
 }
 
 #[test]
@@ -3550,7 +3582,7 @@ fn the_text_of_matches_is_its_message_and_an_argument_cannot_pose_as_the_program
     // this line names no parent's pid version.
     assert!(
         text.contains(
-            "  Parents      0 by their own start, 0 launchd, 0 by the image at fork; 1 not found"
+            "  Parents      0 by their own start, 0 by the start they were forked from, 0 launchd, 0 by the image at fork; 1 not found"
         ),
         "{text}"
     );

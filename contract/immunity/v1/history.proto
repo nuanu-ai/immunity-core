@@ -43,8 +43,8 @@ import "immunity/v1/findings.proto";
 //
 // Limits that stand with every answer:
 // - An empty `gaps` list does not mean the answer is all the tree did: a copy of a process made by
-//   `fork` that never starts a program has no line in the log at all, and what it wrote and where
-//   it connected is listed nowhere.
+//   `fork` that never starts a program is not followed here, and what it wrote and where it
+//   connected is listed nowhere.
 // - One process whose own events pass the answer's limit (`1,000` events or `4 MiB`) cannot be
 //   read past it.
 //
