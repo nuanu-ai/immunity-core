@@ -652,8 +652,9 @@ pub(super) fn read_file(
 /// Joins the line cut at the end of the over file `f`, open as `file` and read to `read.to`, with
 /// the start of the next file `g`, whose stored place is `held_next`. Reads the end of the one and
 /// the start of the other; writes into `read` how far both were read, or that the line still waits
-/// for its newline, and brings the memory of processes into `g`. Whether it was joined or waits:
-/// not when `g` was already read past its start.
+/// for its newline, and brings the memory of processes into `g`. True when the cut line is
+/// accounted for, joined or still waiting; false when `g` was already read past its start, and
+/// the trailing bytes are then the caller's to count as a line that could not be read.
 fn join_next(
     f: &LogFile,
     file: &std::fs::File,
