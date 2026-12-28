@@ -12,6 +12,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 - A program start or a file event that was lost is counted also when an unreadable line of another kind was read before it. Such a line could hide a later loss, and the coverage then said less was lost than was.
 - Contract 1.88.0: `PARENT_FOUND_FORKED`, `ParentsSeen.forked`, `forks_lost` in `EventLevel`, `Evaluated` and `Replay`. The place `immunity matches` gives is of a new version: one saved by an earlier build is refused once, and reading begins again without it.
 - The store's format is 17. The first command that opens the store after the update adds its columns.
+- In the text of a finding a label as wide as its column no longer runs into its value: `immunity finding` printed `AdministratorsGroupMembers` for the administrators' group.
 
 ## 0.5.3 (2026-12-28)
 
