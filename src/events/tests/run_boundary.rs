@@ -138,16 +138,16 @@ fn a_new_run_is_a_restart_for_each_held_kind_even_when_numbers_rise_and_drops_pe
         assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 1));
     }
 
-    // First line of the new run is a marker: the old run's pending marker is dropped before the
-    // new run's marker is recorded, so the new run's marker still absorbs a gap of one inside the
-    // new run while a second missing start is counted as lost.
+    // First line of the new run is a marker: neither it, read before the run's first start, nor the
+    // old run's can be of a gap after that start. One read after that start absorbs one missing
+    // start, and the second is counted as lost.
     {
         let root = installed("run-gap-first-marker");
         write_at(&root, &run_file(0, 0), &(plain(5) + MARKER), NOW - 200);
         write_at(
             &root,
             &run_file(1, 1),
-            &(MARKER.to_string() + &plain(1) + &plain(4)),
+            &(MARKER.to_string() + &plain(1) + MARKER + &plain(4)),
             NOW - 100,
         );
         let (_dir, _, mut conn) = fresh("run-gap-first-marker-store");
@@ -155,7 +155,7 @@ fn a_new_run_is_a_restart_for_each_held_kind_even_when_numbers_rise_and_drops_pe
         let (t, _) = tallies(&conn, NOW);
         assert_eq!(
             (t.starts, t.lost, t.unknown_gaps, t.unreadable),
-            (3, 1, 1, 2)
+            (3, 1, 1, 3)
         );
     }
 
@@ -1245,4 +1245,35 @@ fn a_check_that_fails_after_a_new_run_s_first_line_counts_the_boundary_once_when
         assert_eq!(stored_run(&conn), Some(key_of(&f1).unwrap().run), "{tag}");
         let _ = std::fs::remove_dir_all(root);
     }
+}
+
+/// What is counted lost of starts and of forks, and unreadable, when 7 and 8 of one numbering are read with an
+/// unreadable line between them, and a later reading finds 10.
+fn after_a_marker(tag: &str, line: impl Fn(u64) -> String) -> (i64, i64, i64) {
+    let root = installed(tag);
+    let (_dir, _, mut conn) = fresh(&format!("{tag}-store"));
+    let name = run_file(0, 0);
+    let first = create_line(1) + &line(7) + MARKER + &line(8);
+    write_at(&root, &name, &first, NOW - 90);
+    reading(&mut conn, &root, NOW - 80);
+    write_at(&root, &name, &line(10), NOW - 50);
+    reading(&mut conn, &root, NOW);
+    let t = tallies(&conn, NOW).0;
+    (t.lost, t.forks_lost, t.unreadable)
+}
+
+#[test]
+fn a_lost_start_is_counted_when_an_unreadable_line_of_another_kind_was_read_before_it() {
+    assert_eq!(after_a_marker("marker-passed-start", plain), (1, 0, 1));
+}
+
+#[test]
+fn a_lost_fork_is_counted_when_an_unreadable_line_of_another_kind_was_read_before_it() {
+    let fork = |seq: u64| {
+        format!(
+            r#"{{"schema_version":1,"seq_num":{seq},"time":"2026-10-04T00:00:02.000002Z","event":{{"fork":{{"child":{{"audit_token":{{"pid":402,"pidversion":{}}},"start_time":null,"executable":{{"path":"/bin/zsh"}}}}}}}},"process":{{"audit_token":{{"pid":401,"pidversion":9401}}}}}}"#,
+            9401 + seq
+        ) + "\n"
+    };
+    assert_eq!(after_a_marker("marker-passed-fork", fork), (0, 1, 1));
 }

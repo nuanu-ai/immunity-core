@@ -2013,7 +2013,7 @@ pub struct Evaluated {
     pub program_starts: u64,
     #[prost(uint64, tag = "6")]
     pub file_events: u64,
-    /// Lines read that hold a kind of message the rules are not asked about.
+    /// Lines read that hold a kind of message the rules are not asked about, forks among them.
     #[prost(uint64, tag = "7")]
     pub other: u64,
     /// Lines that are not a message, such as an unfinished line at the end of a file with no next
@@ -2067,7 +2067,8 @@ pub struct Evaluated {
     #[prost(uint64, tag = "18")]
     pub sequence_shadowed: u64,
     /// Forks missing from eslogger's numbering, or that did not say who forked whom: the arguments of
-    /// a parent that only forked may not be known for want of them. Since 1.88.0.
+    /// a parent that only forked may not be known for want of them. Each time their numbering fell
+    /// within a run counts as one, though how many were lost then is not known. Since 1.88.0.
     #[prost(uint64, tag = "19")]
     pub forks_lost: u64,
 }
@@ -5524,8 +5525,9 @@ pub struct EventLevel {
     /// Connections collected as events. Since 1.80.0.
     #[prost(message, optional, tag = "37")]
     pub connections: ::core::option::Option<Connections>,
-    /// Forks missing from eslogger's numbering, or that did not say who forked whom. The arguments of a
-    /// parent that only forked are then not known. Since 1.88.0.
+    /// Forks missing from eslogger's numbering, or that did not say who forked whom, as
+    /// `Evaluated.forks_lost`. The arguments of a parent that only forked are then not known. Since
+    /// 1.88.0.
     #[prost(message, optional, tag = "38")]
     pub forks_lost: ::core::option::Option<Span>,
 }

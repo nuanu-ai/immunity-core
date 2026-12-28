@@ -104,11 +104,12 @@ pub struct Who {
 /// other ran, until an `exec` of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fork {
-    /// Its pid, its pid's version and when it started.
-    pub child: Identity,
+    /// Its pid and that pid's version.
+    pub child: (i64, i64),
+    pub started: Option<String>,
     pub program: String,
     /// The pid of the process that forked, and that pid's version then.
-    pub parent: Identity,
+    pub parent: (i64, i64),
 }
 
 /// Who a process is, as far as a line of the log says: its pid and the pid's version, from an

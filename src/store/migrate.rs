@@ -62,7 +62,7 @@ pub const PUBLISHED: &[(u32, &str)] = &[
     // Format 17: lost forks, and parents found through a fork.
     (
         17,
-        "f43ddda6b05a8b79aceda3558f17cc998482fb318b15d68624f436f0e7450eb9",
+        "9a4ee3cf9ce60d358b4179d966ddeaa64663dce2758d48c2d24b9cb88f10ffa1",
     ),
 ];
 
@@ -162,14 +162,19 @@ fn to_16(tx: &Transaction) -> rusqlite::Result<()> {
 
 /// From format 16 to format 17: the counts of lost forks and of parents found through a fork, 0 since
 /// no fork was read, and with a row of the record the process whose start its parent's arguments
-/// are read from (NULL on carried rows: none was found through a fork).
+/// are read from (NULL on carried rows: none was found through a fork). The filter's markers still
+/// waiting for a gap are let go: which numberings had passed them was not kept, and a gap one could
+/// not belong to would hide a loss.
 fn to_17(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(
         "ALTER TABLE event_count ADD COLUMN forks_lost INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE event_total ADD COLUMN forks_lost INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE event_total ADD COLUMN parents_forked INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE rule_line ADD COLUMN parent_pid INTEGER;
-         ALTER TABLE rule_line ADD COLUMN parent_pid_version INTEGER;",
+         ALTER TABLE rule_line ADD COLUMN parent_pid_version INTEGER;
+         ALTER TABLE event_files ADD COLUMN passed INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE event_marks ADD COLUMN passed INTEGER NOT NULL DEFAULT 0;
+         UPDATE event_marks SET pending = 0;",
     )
 }
 

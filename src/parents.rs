@@ -391,11 +391,7 @@ impl Table {
         if !forked(bytes) || !self.order.fork(run, seq) {
             return;
         }
-        let token = |i: &crate::events::Identity| i.pid.zip(i.pid_version);
-        let (Some((pid, version)), Some((by, by_version))) = (token(&f.child), token(&f.parent))
-        else {
-            return;
-        };
+        let ((pid, version), (by, by_version)) = (f.child, f.parent);
         if (self.entries.get(&pid)).is_some_and(|e| e.version >= version) {
             return;
         }
@@ -417,7 +413,7 @@ impl Table {
             offset,
             source,
             fork: Some((program, version)),
-            started: started(&f.child.started),
+            started: started(&f.started),
             lowest: version,
         };
         self.entries.insert(pid, entry);

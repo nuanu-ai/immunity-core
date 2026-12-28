@@ -2,6 +2,7 @@
 //! the level's state and its coverage.
 
 use super::arrivals::{Arrival, Arrivals, Lacked, Quiet, names};
+use super::evaluate::{FORK_AT, Pending, START_AT};
 use super::fields::MARKS;
 use super::level::{KindCollected, Since, spared_from, tally_since};
 use super::reader::{FileAt, Found, Left};
@@ -25,7 +26,8 @@ pub struct Tally {
     pub other: i64,
     pub removed_cap: i64,
     pub removed_unread: i64,
-    /// Forks missing from their own numbering, or that did not say who forked whom.
+    /// Forks missing from their own numbering, one more each time that number fell, or that did not
+    /// say who forked whom.
     pub forks_lost: i64,
 }
 
@@ -70,6 +72,11 @@ impl Tally {
             ));
         }
         said
+    }
+
+    /// Every start the log held was read, whatever forks were lost.
+    pub(crate) fn starts_whole(&self) -> bool {
+        self.lost + self.unknown_gaps == 0 && self.shared_whole()
     }
 
     /// Nothing the log held was unreadable or deleted before it was read, whatever its kind:
@@ -594,7 +601,7 @@ pub fn basis(conn: &Connection) -> rusqlite::Result<String> {
     let Some(level) = level else {
         return Ok(String::new());
     };
-    let kinds = collected(conn)?;
+    let kinds = collected(conn)?.0;
     let mask: FileKinds = kinds
         .iter()
         .enumerate()
@@ -608,8 +615,10 @@ pub fn basis(conn: &Connection) -> rusqlite::Result<String> {
 
 /// Whether each kind in `FILE_KINDS` is counted as collected, and why not, as the latest reading
 /// left it; read only once the level has been read, with the tables the reading made.
-pub(super) fn collected(conn: &Connection) -> rusqlite::Result<[KindCollected; FILE_KINDS.len()]> {
-    let mut out: [KindCollected; FILE_KINDS.len()] = Default::default();
+pub(super) fn collected(
+    conn: &Connection,
+) -> rusqlite::Result<([KindCollected; FILE_KINDS.len()], KindCollected)> {
+    let mut out: ([KindCollected; FILE_KINDS.len()], KindCollected) = Default::default();
     let mut stmt = conn.prepare("SELECT kind, collected, why FROM event_files")?;
     for row in stmt.query_map([], |r| {
         Ok((
@@ -620,26 +629,12 @@ pub(super) fn collected(conn: &Connection) -> rusqlite::Result<[KindCollected; F
     })? {
         let (kind, collected, why) = row?;
         if let Some(k) = FILE_KINDS.iter().position(|f| *f == kind) {
-            out[k] = KindCollected { collected, why };
+            out.0[k] = KindCollected { collected, why };
+        } else if kind == FORK {
+            out.1 = KindCollected { collected, why };
         }
     }
     Ok(out)
-}
-
-/// Whether forks are counted as collected, and why not, as `collected` says each kind of file event
-/// is.
-pub(super) fn forks_collected(conn: &Connection) -> rusqlite::Result<KindCollected> {
-    let row = conn.query_row(
-        "SELECT collected, why FROM event_files WHERE kind = ?1",
-        [FORK],
-        |r| {
-            Ok(KindCollected {
-                collected: r.get(0)?,
-                why: r.get(1)?,
-            })
-        },
-    );
-    Ok(row.optional()?.unwrap_or_default())
 }
 
 /// The coverage of file events while the level runs: none while the collector installed here
@@ -879,23 +874,35 @@ pub(super) fn left(tx: &Connection) -> rusqlite::Result<Left> {
         .optional()?;
     let mut file_seq = [None; FILE_KINDS.len()];
     let mut fork_seq = None;
-    let mut stmt = tx.prepare("SELECT kind, last_seq FROM event_files")?;
+    let mut pending = Pending::default();
+    let mut stmt = tx.prepare("SELECT kind, last_seq, passed FROM event_files")?;
     for row in stmt.query_map([], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<i64>>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
     })? {
-        let (kind, s) = row?;
+        let (kind, s, passed) = row?;
         if let Some(k) = FILE_KINDS.iter().position(|f| *f == kind) {
             file_seq[k] = s.map(|s| s as u64);
+            pending.passed[k] = passed as u64;
         } else if kind == FORK {
             fork_seq = s.map(|s| s as u64);
+            pending.passed[FORK_AT] = passed as u64;
         }
     }
-    let connected = collected(tx)?[CONNECTION_AT].clone();
-    let pending: Option<i64> = tx
-        .query_row("SELECT pending FROM event_marks WHERE id = 1", [], |r| {
-            r.get(0)
-        })
+    let connected = collected(tx)?.0[CONNECTION_AT].clone();
+    let marks: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT pending, passed FROM event_marks WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?;
+    if let Some((count, passed)) = marks {
+        (pending.count, pending.passed[START_AT]) = (count as u64, passed as u64);
+    }
     Ok(Left {
         files,
         last_seq: row.as_ref().and_then(|r| r.0).map(|s| s as u64),
@@ -905,6 +912,6 @@ pub(super) fn left(tx: &Connection) -> rusqlite::Result<Left> {
         last_run: row.as_ref().and_then(|r| r.1).map(|r| r as u64),
         counted: row.and_then(|r| r.2),
         arrivals: arrivals(tx)?,
-        pending: pending.map_or(0, |p| p as u64),
+        pending,
     })
 }

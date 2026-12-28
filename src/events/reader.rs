@@ -7,7 +7,7 @@ use super::counts::{
     FileTally, Parents, Tally, begun, conclude_level, first_pass, give_gone, left, put_arrivals,
     put_cap, put_counts, put_failed, put_files, put_level, put_part,
 };
-use super::evaluate::{Into, Placing, ReadFailed, read_file, unwritten};
+use super::evaluate::{Into, Pending, Placing, ReadFailed, START_AT, read_file, unwritten};
 use super::level::KindCollected;
 #[cfg(test)]
 use super::records::Judged;
@@ -115,7 +115,7 @@ pub(super) struct Left {
     /// The SHA-256 of the last note of a deletion counted (`removed`).
     pub(super) counted: Option<String>,
     pub(super) arrivals: Arrivals,
-    pub(super) pending: u64,
+    pub(super) pending: Pending,
 }
 
 /// What a reader read since it last wrote to the store.
@@ -743,7 +743,8 @@ impl Reader {
                 let kinds = (FILE_KINDS.iter().zip(&l.file_seq)).chain([(&FORK, &l.fork_seq)]);
                 let collects =
                     (self.collects.0.iter().map(Some)).chain([None, Some(&self.collects.1)]);
-                for ((kind, last_seq), collects) in kinds.zip(collects) {
+                let passed = &l.pending.passed;
+                for (((kind, last_seq), collects), passed) in kinds.zip(collects).zip(passed) {
                     let (collected, why) = match (collects, self.installed_at) {
                         // Whether connections are is no part of it: the lines read say that.
                         (None, _) => (l.connected.collected, l.connected.why.as_deref()),
@@ -751,18 +752,20 @@ impl Reader {
                         (Some(_), None) => (false, None),
                     };
                     tx.execute(
-                        "INSERT INTO event_files (kind, collected, why, last_seq)
-                         VALUES (?1, ?2, ?3, ?4)
+                        "INSERT INTO event_files (kind, collected, why, last_seq, passed)
+                         VALUES (?1, ?2, ?3, ?4, ?6)
                          ON CONFLICT (kind) DO UPDATE SET
                              collected = CASE WHEN ?5 THEN excluded.collected ELSE collected END,
                              why = CASE WHEN ?5 THEN excluded.why ELSE why END,
-                             last_seq = excluded.last_seq",
+                             last_seq = excluded.last_seq,
+                             passed = excluded.passed",
                         params![
                             kind,
                             collected,
                             why,
                             last_seq.map(|s| s as i64),
                             conclude || collects.is_none(),
+                            *passed as i64,
                         ],
                     )?;
                 }
@@ -779,9 +782,10 @@ impl Reader {
                     self.left.arrivals = Arrivals::default();
                 }
                 tx.execute(
-                    "INSERT INTO event_marks (id, pending) VALUES (1, ?1)
-                     ON CONFLICT (id) DO UPDATE SET pending = excluded.pending",
-                    [self.left.pending as i64],
+                    "INSERT INTO event_marks (id, pending, passed) VALUES (1, ?1, ?2)
+                     ON CONFLICT (id) DO UPDATE SET pending = excluded.pending,
+                                                    passed = excluded.passed",
+                    [self.left.pending.count, self.left.pending.passed[START_AT]].map(|n| n as i64),
                 )?;
             }
         }

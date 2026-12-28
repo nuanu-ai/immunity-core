@@ -737,13 +737,13 @@ fn the_status_s_event_series_add_program_starts_and_file_events_and_equal_starts
 fn a_gap_in_the_numbering_is_counted_and_a_restart_is_a_loss_of_unknown_size() {
     let mut t = Tally::default();
     let mut last = None;
-    let mut pending = 0;
+    let mut pending = Pending::default();
     for seq in [1, 2, 5, 6, 1, 2] {
         count_seq(
             seq,
             &mut last,
             (&mut t.lost, &mut t.unknown_gaps),
-            &mut pending,
+            (&mut pending, START_AT),
         );
     }
     assert_eq!((t.lost, t.unknown_gaps), (2, 1));
@@ -753,7 +753,7 @@ fn a_gap_in_the_numbering_is_counted_and_a_restart_is_a_loss_of_unknown_size() {
         40,
         &mut last,
         (&mut t.lost, &mut t.unknown_gaps),
-        &mut pending,
+        (&mut pending, START_AT),
     );
     assert_eq!((t.lost, t.unknown_gaps, last), (0, 0, Some(40)));
     // A number so far past the last one that the count cannot hold the gap is a loss of
@@ -764,7 +764,7 @@ fn a_gap_in_the_numbering_is_counted_and_a_restart_is_a_loss_of_unknown_size() {
             seq,
             &mut last,
             (&mut t.lost, &mut t.unknown_gaps),
-            &mut pending,
+            (&mut pending, START_AT),
         );
     }
     assert_eq!((t.lost, t.unknown_gaps, last), (5, 3, Some(9)));
@@ -775,7 +775,7 @@ fn a_gap_in_the_numbering_is_counted_and_a_restart_is_a_loss_of_unknown_size() {
         4,
         &mut last,
         (&mut t.lost, &mut t.unknown_gaps),
-        &mut pending,
+        (&mut pending, START_AT),
     );
     assert_eq!((t.lost, t.unknown_gaps), (i64::MAX, 1));
 }
@@ -785,36 +785,65 @@ fn a_message_the_filter_marked_unreadable_is_counted_once_and_never_again_as_los
     // Two markers, then a gap of three: two of the numbers are the markers' messages, one
     // the kernel dropped. A marker no gap took in is still pending, and a restart takes in
     // every marker before it, since what was lost across it is of unknown size.
-    let (mut t, mut last, mut pending) = (Tally::default(), Some(10), 2);
+    let marked = |count| Pending {
+        count,
+        ..Pending::default()
+    };
+    let (mut t, mut last, mut pending) = (Tally::default(), Some(10), marked(2));
     count_seq(
         14,
         &mut last,
         (&mut t.lost, &mut t.unknown_gaps),
-        &mut pending,
+        (&mut pending, START_AT),
     );
-    assert_eq!((t.lost, pending), (1, 0));
-    let mut pending = 3;
+    assert_eq!((t.lost, pending.count), (1, 0));
+    let mut pending = marked(3);
     count_seq(
         16,
         &mut last,
         (&mut t.lost, &mut t.unknown_gaps),
-        &mut pending,
+        (&mut pending, START_AT),
     );
-    assert_eq!((t.lost, pending), (1, 2));
+    assert_eq!((t.lost, pending.count), (1, 2));
     count_seq(
         17,
         &mut last,
         (&mut t.lost, &mut t.unknown_gaps),
-        &mut pending,
+        (&mut pending, START_AT),
     );
-    assert_eq!((t.lost, pending), (1, 2));
+    assert_eq!((t.lost, pending.count), (1, 2));
     count_seq(
         3,
         &mut last,
         (&mut t.lost, &mut t.unknown_gaps),
-        &mut pending,
+        (&mut pending, START_AT),
     );
-    assert_eq!((t.lost, t.unknown_gaps, pending), (1, 1, 0));
+    assert_eq!((t.lost, t.unknown_gaps, pending.count), (1, 1, 0));
+    // A marker on each side of a fork: the next fork's gap can hold only the second, so the first
+    // is left for the starts, and each is used once.
+    let mut pending = Pending::default();
+    let (mut starts, mut forks, mut lost, mut unknown) = (Some(1), Some(1), [0, 0], 0);
+    pending.count += 1;
+    count_seq(
+        2,
+        &mut forks,
+        (&mut lost[1], &mut unknown),
+        (&mut pending, FORK_AT),
+    );
+    pending.count += 1;
+    count_seq(
+        5,
+        &mut forks,
+        (&mut lost[1], &mut unknown),
+        (&mut pending, FORK_AT),
+    );
+    count_seq(
+        4,
+        &mut starts,
+        (&mut lost[0], &mut unknown),
+        (&mut pending, START_AT),
+    );
+    assert_eq!((lost, pending.count), ([1, 1], 0));
     // The filter's marker is told from a line that is not an object and from a message.
     assert_eq!(line(br#"{"unreadable":true}"#), Ok(Line::Marker));
     assert_eq!(line(br#""unreadable""#), Ok(Line::Unreadable));

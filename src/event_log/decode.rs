@@ -142,13 +142,12 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
 /// The fork a line gives; `None` without the program or either process's pid and pid version, by
 /// which everything after it is joined to it.
 fn fork(child: RawProcess, parent: RawProcess) -> Option<Fork> {
-    let whole = |t: RawToken| t.pid.is_some() && t.pid_version.is_some();
-    let (of, by) = (child.audit_token, parent.audit_token);
-    (whole(of) && whole(by)).then_some(())?;
+    let token = |t: RawToken| t.pid.zip(t.pid_version);
     Some(Fork {
-        child: of.into_identity(child.start_time),
+        child: token(child.audit_token)?,
+        started: child.start_time,
         program: child.executable.filter(|p| p.starts_with('/'))?,
-        parent: by.pid_identity(),
+        parent: token(parent.audit_token)?,
     })
 }
 

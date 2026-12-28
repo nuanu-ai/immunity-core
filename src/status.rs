@@ -1694,7 +1694,7 @@ pub(crate) fn rules_now_of(
     let running = level.filter(|l| l.state == crate::events::RUNNING);
     let watching = running.filter(|_| log_read);
     let files = running.is_some_and(|l| l.files_watched());
-    let starts_whole = watching.is_none_or(|l| l.last_day.whole());
+    let starts_whole = watching.is_none_or(|l| l.last_day.starts_whole());
     let files_whole = watching.is_none_or(crate::events::Level::files_whole);
     let (judged, note) = match watching {
         None => (
@@ -1705,7 +1705,15 @@ pub(crate) fn rules_now_of(
             }),
         ),
         Some(_) => match (starts_whole, files_whole) {
-            (true, true) => (v1::Judged::All, None),
+            (true, true) if watching.is_none_or(|l| l.last_day.forks_lost == 0) => {
+                (v1::Judged::All, None)
+            }
+            (true, true) => (
+                v1::Judged::Part,
+                Some(
+                    "Over the last day some forks of processes were lost, so a rule that reads the arguments of a program's parent could not judge every program start.",
+                ),
+            ),
             (false, true) => (
                 v1::Judged::Part,
                 Some(

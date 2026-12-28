@@ -730,7 +730,7 @@ INSERT INTO journal VALUES(93,1791363600,'1791363600-000000000','report',NULL,NU
 INSERT INTO journal VALUES(94,1791363640,'1791363600-000000000','run_finished',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'');
 INSERT INTO journal VALUES(95,1797780044,'migration','migrated',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'from format 14 to format 15');
 INSERT INTO journal VALUES(96,1798374124,'migration','migrated',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'from format 15 to format 16');
-INSERT INTO journal VALUES(97,1798457828,'migration','migrated',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'from format 16 to format 17');
+INSERT INTO journal VALUES(97,1798459796,'migration','migrated',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'from format 16 to format 17');
 CREATE TABLE owner_statement (
     id           INTEGER PRIMARY KEY,
     entity       TEXT NOT NULL REFERENCES entity (id),
@@ -1075,11 +1075,11 @@ CREATE TABLE event_files (
     collected INTEGER NOT NULL,
     why       TEXT,              -- why it is not counted as collected, the program's words
     last_seq  INTEGER
-);
-INSERT INTO event_files VALUES('create',1,NULL,2);
-INSERT INTO event_files VALUES('rename',1,NULL,NULL);
-INSERT INTO event_files VALUES('deleteextattr',1,NULL,5);
-INSERT INTO event_files VALUES('gatekeeper_user_override',1,NULL,1);
+, passed INTEGER NOT NULL DEFAULT 0);
+INSERT INTO event_files VALUES('create',1,NULL,2,0);
+INSERT INTO event_files VALUES('rename',1,NULL,NULL,0);
+INSERT INTO event_files VALUES('deleteextattr',1,NULL,5,0);
+INSERT INTO event_files VALUES('gatekeeper_user_override',1,NULL,1,0);
 CREATE TABLE rule_line (
     seq     INTEGER PRIMARY KEY AUTOINCREMENT,
     file    INTEGER NOT NULL REFERENCES event_file (id),
@@ -1161,8 +1161,8 @@ INSERT INTO event_arrival VALUES('file_event','signature',1,1791104070,NULL,0,0)
 CREATE TABLE event_marks (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
     pending INTEGER NOT NULL
-);
-INSERT INTO event_marks VALUES(1,0);
+, passed INTEGER NOT NULL DEFAULT 0);
+INSERT INTO event_marks VALUES(1,0,0);
 CREATE TABLE event_cap (
     id    INTEGER PRIMARY KEY CHECK (id = 1),
     bytes INTEGER,  -- NULL when it could not be read

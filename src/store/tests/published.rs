@@ -123,6 +123,8 @@ const TO_17: &[Difference] = &[
     Difference::AddColumn("event_total", "parents_forked", |_| Value::Integer(0)),
     Difference::AddColumn("rule_line", "parent_pid", |_| Value::Null),
     Difference::AddColumn("rule_line", "parent_pid_version", |_| Value::Null),
+    Difference::AddColumn("event_files", "passed", |_| Value::Integer(0)),
+    Difference::AddColumn("event_marks", "passed", |_| Value::Integer(0)),
 ];
 
 fn sort_rows(rows: &mut [Row]) {
@@ -734,4 +736,21 @@ fn the_fixture_of_format_17_opens_with_no_change_and_lists_its_findings() {
     ))
     .unwrap();
     assert_eq!(listed, beside);
+}
+
+/// Which numberings had passed an unreadable line waiting for a gap was not kept before format 17,
+/// so none is carried: a loss read after the update is counted.
+#[test]
+fn an_unreadable_line_waiting_from_before_format_17_hides_no_loss_after_it() {
+    let dir = crate::common::Scratch::new("format-16-marks");
+    let path = dir.join("store.db");
+    loaded(FORMAT_16, &path);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute("UPDATE event_marks SET pending = 3", [])
+        .unwrap();
+    drop(conn);
+    let pending: i64 = (open(&path).unwrap())
+        .query_row("SELECT pending FROM event_marks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(pending, 0);
 }

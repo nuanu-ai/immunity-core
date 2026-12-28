@@ -1,9 +1,7 @@
 //! The event level as the status serves it: its state, its series and its words.
 
 use super::arrivals::{Arrival, Arrivals, of};
-use super::counts::{
-    COUNTS, FileTally, TOTAL_COLUMNS, Tally, arrivals, collected, forks_collected, tallies,
-};
+use super::counts::{COUNTS, FileTally, TOTAL_COLUMNS, Tally, arrivals, collected, tallies};
 use super::{
     BEGUN, CANNOT_SEE, CONNECTIONS_NEVER, CONNECTIONS_NOT_SEEN, DAY, EXTATTR_NOT_SEEN, FAILED,
     FAILING, FILES_NOT_SEEN, FORKS_NOT_SEEN, FileKinds, GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES,
@@ -357,7 +355,7 @@ pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
     // Every reading written after the latest finished full check began counts as since it, its
     // own included; every one when none has finished.
     let check = check_seq(conn)?.unwrap_or(0);
-    let kinds = collected(conn)?;
+    let (kinds, forks) = collected(conn)?;
     let collected = kinds[0].collected && kinds[1].collected;
     let why = if collected {
         None
@@ -380,7 +378,7 @@ pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
     let (starts_by_minute, events_by_minute) = by_minute(conn, now)?;
     Ok(Some(Level {
         files,
-        forks: forks_collected(conn)?,
+        forks,
         arrivals: arrivals(conn)?,
         cap: cap(conn)?,
         silent_after: SILENT_AFTER,

@@ -338,7 +338,8 @@ CREATE TABLE event_files (
     kind      TEXT PRIMARY KEY,
     collected INTEGER NOT NULL,
     why       TEXT,              -- why it is not counted as collected, the program's words; of a connection collected, since when, in seconds
-    last_seq  INTEGER
+    last_seq  INTEGER,
+    passed    INTEGER NOT NULL DEFAULT 0  -- of `event_marks.pending`, how many were read before its latest line
 );
 -- The record: every match of every rule, of every level, in the order it was judged, by a
 -- number never given twice, the place of its line (the generation of its log file it was read in
@@ -418,7 +419,8 @@ CREATE TABLE event_arrival (
 -- The filter's markers read whose number in eslogger's numbering no gap has taken in yet.
 CREATE TABLE event_marks (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
-    pending INTEGER NOT NULL
+    pending INTEGER NOT NULL,
+    passed  INTEGER NOT NULL DEFAULT 0  -- how many of them were read before the latest program start
 );
 -- The cap of the log, as the latest reading of an installed collector found it in the tidy
 -- job's launch daemon: its bytes, or why it could not be read.

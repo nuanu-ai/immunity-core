@@ -4,7 +4,7 @@
 use super::*;
 
 /// A `fork` line as the filter writes it: `child` forked from `by`, which ran `image` then.
-fn fork(seq: u64, child: (i64, i64), by: (i64, i64), image: &str) -> String {
+pub(super) fn fork(seq: u64, child: (i64, i64), by: (i64, i64), image: &str) -> String {
     format!(
         r#"{{"schema_version":1,"seq_num":{seq},"time":"2026-10-04T00:00:02.000002Z","event":{{"fork":{{"child":{{"audit_token":{{"pid":{},"pidversion":{}}},"start_time":"{T1}","executable":{{"path":"{image}"}}}}}}}},"process":{{"audit_token":{{"pid":{},"pidversion":{}}}}}}}"#,
         child.0, child.1, by.0, by.1
@@ -192,8 +192,8 @@ fn a_fork_read_late_never_replaces_the_program_started() {
 
 /// Of three forks one is missing from the numbering and one says not who forked: both are counted,
 /// the day is not whole, and a start of such a parent has no arguments. The collector started again
-/// is one loss of unknown size, whatever the forks are numbered, and one fork number that falls
-/// within a run is one.
+/// is one loss of unknown size, whatever the forks are numbered, and a fork number that falls
+/// within a run is a lost fork and no restart. A fork read is a message no rule is asked about.
 #[test]
 fn a_lost_fork_leaves_the_arguments_not_known_and_is_counted() {
     let lost = exec(3, 450, 9451, "/usr/bin/git").by(403, 9403);
@@ -215,14 +215,14 @@ fn a_lost_fork_leaves_the_arguments_not_known_and_is_counted() {
         let conn = crate::store::open_read_only(&store).unwrap();
         let day = events::level(&conn, NOW).unwrap().unwrap().last_day;
         assert!(!day.whole());
-        (day.lost, day.forks_lost, day.unknown_gaps)
+        (day.lost, day.forks_lost, day.unknown_gaps, day.other)
     };
-    assert_eq!(counted(), (0, 2, 0));
+    assert_eq!(counted(), (0, 2, 0, 1));
     let first = fork(9, (402, 9402), (401, 9401), "/bin/zsh");
     log.add(RUN2, &[zsh(1).line(), first.clone()]);
-    assert_eq!(counted(), (0, 2, 1));
+    assert_eq!(counted(), (0, 2, 1, 2));
     log.add(RUN2, &[first]);
-    assert_eq!(counted(), (0, 2, 2));
+    assert_eq!(counted(), (0, 3, 1, 3));
 }
 
 /// The arguments of a parent that only forked are read again, also from the record, only while the
@@ -288,76 +288,6 @@ fn a_connection_of_a_forked_process_joins_no_other_process() {
     };
     assert_eq!(joined(401, 9401), "/bin/zsh");
     assert_eq!(joined(402, 9402), "");
-}
-
-/// A log with forks gives one table and one record however it is read: a line at a time, whole, by a
-/// reader that begins at the frontier another left, and after its oldest file left.
-#[test]
-fn a_table_read_on_equals_one_built_anew_with_forks() {
-    let log = Log::new("parents-fork-same");
-    let mut files = varied_files();
-    files[0].1.extend([
-        fork(1, (420, 9420), (401, 9401), "/bin/zsh"),
-        fork(2, (421, 9421), (390, 8000), "/bin/bash"),
-    ]);
-    files[1].1.extend([
-        dd(12, 422, 9423).by(420, 9420).line(),
-        fork(4, (423, 9424), (420, 9420), "/bin/zsh"),
-        dd(13, 424, 9426).by(423, 9424).line(),
-        dd(14, 425, 9428).by(421, 9421).line(),
-        fork(5, (420, 9430), (406, 9412), "/bin/bash"),
-        dd(15, 426, 9432).by(420, 9430).line(),
-    ]);
-    files[2].1.extend([
-        fork(1, (420, 9420), (401, 9401), "/bin/zsh"),
-        dd(4, 422, 9423).by(420, 9420).line(),
-    ]);
-    let steps = store_of(&log, "steps");
-    let conn = crate::store::open_or_make(&steps).unwrap();
-    let mut evaluator = events::Reader::load(&conn, &log.root).unwrap();
-    drop(conn);
-    for (file, lines) in files {
-        for line in lines {
-            log.add(file, &[line]);
-            evaluator_reads(&mut evaluator, &steps);
-        }
-    }
-    let same = |evaluator: &events::Reader, name| {
-        let once = store_of(&log, name);
-        let table = check_reads(&once, &log.root);
-        assert!(evaluator.parents() == &table, "{name}");
-        assert_eq!(recorded(&steps), recorded(&once), "{name}");
-    };
-    same(&evaluator, "once");
-    let forked = (recorded(&steps).values())
-        .filter(|k| k.0.as_deref() == Some("forked"))
-        .count();
-    assert!(forked >= 5, "{forked}");
-    // A full check's reader builds its table by scanning up to the frontier.
-    log.add(RUN2, &[dd(5, 427, 9434).by(420, 9420).line()]);
-    let checked = check_reads(&steps, &log.root);
-    assert!(checked == check_reads(&store_of(&log, "again"), &log.root));
-    evaluator_reads(&mut evaluator, &steps);
-    // Table by table, a start at a time, kept and built anew.
-    let text = |a: &LinePlace| {
-        let text = std::fs::read_to_string(log.dir().join(&a.file)).unwrap();
-        text[a.offset as usize..]
-            .lines()
-            .next()
-            .unwrap()
-            .to_string()
-    };
-    let starts: Vec<_> = (log.lines().into_iter())
-        .filter(|a| keyed(text(a).as_bytes()))
-        .collect();
-    let mut kept = Table::default();
-    for a in &starts {
-        assert_eq!(read(&mut kept, &log.dir(), a), log.parent_at(a), "{a:?}");
-    }
-    std::fs::remove_file(log.dir().join(F1)).unwrap();
-    for a in starts.iter().filter(|a| a.file == RUN2) {
-        assert_eq!(read(&mut kept, &log.dir(), a), log.parent_at(a), "{a:?}");
-    }
 }
 
 /// The same start with its parent's `fork` line and without it: a published rule that reads a

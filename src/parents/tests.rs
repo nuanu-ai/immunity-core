@@ -186,13 +186,14 @@ impl Log {
         read_resolved(&mut Table::default(), &self.dir(), &self.at(file, n)).responsible
     }
 
-    /// Where every line of the log begins, in the order of the log.
+    /// Where every program start of the log begins, in the order of the log.
     fn lines(&self) -> Vec<LinePlace> {
         let (files, _) = events::list(&self.dir()).unwrap();
         let mut at = Vec::new();
         for f in files {
             let text = std::fs::read_to_string(self.dir().join(&f.name)).unwrap();
-            at.extend((0..text.lines().count()).map(|n| self.at(&f.name, n)));
+            let starts = (text.lines().enumerate()).filter(|(_, l)| keyed(l.as_bytes()));
+            at.extend(starts.map(|(n, _)| self.at(&f.name, n)));
         }
         at
     }
@@ -589,9 +590,9 @@ fn dd(seq: u64, pid: i64, version: i64) -> S {
 }
 
 /// A log of three files with every way a parent is found or not: joins, launchd, images at fork,
-/// a loss and a restart, file by file.
+/// forks, one of them lost, a loss and a restart, file by file.
 fn varied_files() -> [(&'static str, Vec<String>); 3] {
-    [
+    let mut files = [
         (
             F1,
             lines(&[
@@ -622,7 +623,20 @@ fn varied_files() -> [(&'static str, Vec<String>); 3] {
                 dd(3, 408, 9405).by(406, 9412),
             ]),
         ),
-    ]
+    ];
+    files[0].1.extend([
+        fork::fork(1, (420, 9420), (401, 9401), "/bin/zsh"),
+        fork::fork(2, (421, 9421), (390, 8000), "/bin/bash"),
+    ]);
+    files[1].1.extend([
+        dd(12, 422, 9423).by(420, 9420).line(),
+        fork::fork(4, (423, 9424), (420, 9420), "/bin/zsh"),
+        dd(13, 424, 9426).by(423, 9424).line(),
+        dd(14, 425, 9428).by(421, 9421).line(),
+        fork::fork(5, (420, 9430), (406, 9412), "/bin/bash"),
+        dd(15, 426, 9432).by(420, 9430).line(),
+    ]);
+    files
 }
 
 fn varied(log: &Log) {
@@ -702,8 +716,8 @@ fn evaluator_reads(r: &mut events::Reader, store: &std::path::Path) {
 }
 
 /// What the record keeps of the parent of each match, by its line's file and offset and its rule:
-/// how it was found, its program, the cause, the place of its own line, and whether the rule could
-/// not judge the line.
+/// how it was found, its program, the cause, the place of its own line, whether the rule could not
+/// judge the line, and the process the line at that place must be of.
 type Kept = (
     Option<String>,
     Option<String>,
@@ -712,6 +726,7 @@ type Kept = (
     Option<i64>,
     Option<i64>,
     Option<String>,
+    (Option<i64>, Option<i64>),
 );
 
 fn recorded(store: &std::path::Path) -> std::collections::BTreeMap<(String, i64, String), Kept> {
@@ -719,7 +734,8 @@ fn recorded(store: &std::path::Path) -> std::collections::BTreeMap<(String, i64,
     let mut q = conn
         .prepare(
             "SELECT f.name, r.offset, r.rule, r.parent_found, r.parent_program, r.parent_cause,
-                    r.parent_file, r.parent_inode, r.parent_offset, r.not_judged
+                    r.parent_file, r.parent_inode, r.parent_offset, r.not_judged,
+                    r.parent_pid, r.parent_pid_version
              FROM rule_line r JOIN event_file f ON f.id = r.file",
         )
         .unwrap();
@@ -734,6 +750,7 @@ fn recorded(store: &std::path::Path) -> std::collections::BTreeMap<(String, i64,
                 r.get(7)?,
                 r.get(8)?,
                 r.get(9)?,
+                (r.get(10)?, r.get(11)?),
             ),
         ))
     })
@@ -774,7 +791,12 @@ fn a_line_is_given_the_same_parent_and_answer_however_the_log_was_read() {
     }
     let once = check_reads(&store_of(&log, "once"), &log.root);
     assert!(once != Table::default());
-    assert!(!recorded(&steps).is_empty());
+    let forked: std::collections::BTreeSet<_> = (recorded(&steps).into_values())
+        .filter(|k| k.0.as_deref() == Some("forked"))
+        .map(|k| k.7)
+        .collect();
+    let of = |pid, version| (Some(pid), Some(version));
+    assert_eq!(forked, [(None, None), of(401, 9401), of(406, 9412)].into());
     assert_eq!(recorded(&steps), recorded(&store_of(&log, "once")));
     let not_judged = |store: &std::path::Path| {
         let all = recorded(store);

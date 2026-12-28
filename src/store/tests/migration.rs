@@ -400,6 +400,8 @@ fn a_migration_keeps_every_answer_statement_verdict_finding_and_journal_entry() 
         Difference::AddColumn("event_total", "parents_forked", |_| Value::Integer(0)),
         Difference::AddColumn("rule_line", "parent_pid", |_| Value::Null),
         Difference::AddColumn("rule_line", "parent_pid_version", |_| Value::Null),
+        Difference::AddColumn("event_files", "passed", |_| Value::Integer(0)),
+        Difference::AddColumn("event_marks", "passed", |_| Value::Integer(0)),
         Difference::AddColumn("event_cap", "noted", |_| Value::Null),
         Difference::AddColumn("threat", "noted", |_| Value::Null),
         Difference::AddColumn("event_file", "seen", |_| Value::Integer(0)),
