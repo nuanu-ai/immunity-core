@@ -1060,8 +1060,7 @@ fn seed(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(&journal_seed())?;
     conn.execute_batch(schema::PROCESS_KINDS)?;
     conn.execute_batch(schema::EVENT_KINDS)?;
-    crate::autorun::add_kinds(conn)?;
-    crate::watched::add_kinds(conn)
+    conn.execute_batch(schema::AUTORUN_NAMES)
 }
 
 /// A connection `open` makes, once the store passed its check (`check`). A store of a published

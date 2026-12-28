@@ -142,18 +142,6 @@ pub fn hooks_told(checkout: &str) -> Unit {
     Unit::part(format!("{checkout}/.git/config"), "core.hooksPath")
 }
 
-/// Registers the coverage kinds of the places, on every open: a store of the current format
-/// takes a kind added since without a rebuild.
-pub fn add_kinds(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
-    for (_, kind) in kinds() {
-        conn.execute(
-            "INSERT OR IGNORE INTO coverage_kind (name) VALUES (?1)",
-            [kind],
-        )?;
-    }
-    Ok(())
-}
-
 /// The kinds of place in the order of the table, each once.
 pub fn kinds() -> Vec<(&'static str, &'static str)> {
     let mut out: Vec<(&str, &str)> = Vec::new();
