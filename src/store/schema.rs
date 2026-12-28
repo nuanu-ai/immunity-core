@@ -1,7 +1,7 @@
 //! The parts of the schema of the tables that modules above the store read and write, kept here
 //! because the store makes, checks and migrates them. Each part is named for the module that
 //! queries it; the store's own tables are in `store.rs`. A part changes only with the format
-//! (`AGENTS.md`). It also holds the coverage kinds seeded for two of those modules.
+//! (`AGENTS.md`). It also holds names seeded for some of those modules.
 
 /// The tables of the vulnerability data. Advisories are not facts: like threats they live in
 /// their own tables and never touch assertions. Part of the store's schema (`store::schema`). Text in them is the
@@ -551,4 +551,71 @@ pub(super) const EVENT_KINDS: &str = "
 INSERT OR IGNORE INTO coverage_kind (name) VALUES
     ('program starts on this Mac, from Apple''s eslogger'),
     ('file events on this Mac, from Apple''s eslogger');
+";
+
+/// The coverage kinds and the predicate of what makes code run by itself, vocabulary applied on
+/// every open that may write: of each row of `autorun::POINTS` read there, of which ways are
+/// present, and of the watched places (`watched::kinds`). Those tables make the names; a test of
+/// the store holds that these are the same.
+pub(super) const AUTORUN_NAMES: &str = "
+INSERT OR IGNORE INTO coverage_kind (name) VALUES
+    ('editor tasks set to run when a checkout''s folder is opened'),
+    ('.vscode/settings.json of each checkout, the part that runs by itself'),
+    ('*.code-workspace of each checkout, the part that runs by itself'),
+    ('.vscode/mcp.json of each checkout, the part that runs by itself'),
+    ('.claude/settings.json of each checkout, the part that runs by itself'),
+    ('.claude/settings.local.json of each checkout, the part that runs by itself'),
+    ('.mcp.json of each checkout, the part that runs by itself'),
+    ('.cursor/mcp.json of each checkout, the part that runs by itself'),
+    ('.cursor/hooks.json of each checkout, the part that runs by itself'),
+    ('.codex/config.toml of each checkout, the part that runs by itself'),
+    ('.codex/hooks.json of each checkout, the part that runs by itself'),
+    ('.gemini/settings.json of each checkout, the part that runs by itself'),
+    ('package.json of each checkout, the part that runs by itself'),
+    ('.pnpmfile.cjs, .pnpmfile.mjs of each checkout, the part that runs by itself'),
+    ('.pre-commit-config.yaml, .pre-commit-config.yml, prek.toml of each checkout, the part \
+     that runs by itself'),
+    ('.husky/_/h, .husky/pre-commit, .husky/pre-merge-commit, .husky/prepare-commit-msg, \
+     .husky/commit-msg, .husky/post-commit, .husky/applypatch-msg, .husky/pre-applypatch, \
+     .husky/post-applypatch, .husky/pre-rebase, .husky/post-rewrite, .husky/post-checkout, \
+     .husky/post-merge, .husky/pre-push, .husky/pre-auto-gc of each checkout, the part that \
+     runs by itself'),
+    ('.husky/_/husky.sh of each checkout, the part that runs by itself'),
+    ('lefthook.yml, lefthook.yaml, lefthook.json, lefthook.jsonc, lefthook.toml, \
+     .lefthook.yml, .lefthook.yaml, .lefthook.json, .lefthook.jsonc, .lefthook.toml, \
+     .config/lefthook.yml, .config/lefthook.yaml, .config/lefthook.json, \
+     .config/lefthook.jsonc, .config/lefthook.toml, lefthook-local.yml, lefthook-local.yaml, \
+     lefthook-local.json, lefthook-local.jsonc, lefthook-local.toml, .lefthook-local.yml, \
+     .lefthook-local.yaml, .lefthook-local.json, .lefthook-local.jsonc, .lefthook-local.toml, \
+     .config/lefthook-local.yml, .config/lefthook-local.yaml, .config/lefthook-local.json, \
+     .config/lefthook-local.jsonc, .config/lefthook-local.toml of each checkout, the part \
+     that runs by itself'),
+    ('.devcontainer/devcontainer.json, .devcontainer.json of each checkout, the part that \
+     runs by itself'),
+    ('~/.claude/settings.json, the part that runs by itself'),
+    ('~/.claude.json, the part that runs by itself'),
+    ('~/Library/Application Support/Claude/claude_desktop_config.json, the part that runs by \
+     itself'),
+    ('~/.cursor/mcp.json, the part that runs by itself'),
+    ('~/.cursor/hooks.json, the part that runs by itself'),
+    ('~/.gemini/settings.json, the part that runs by itself'),
+    ('~/.codex/config.toml, the part that runs by itself'),
+    ('~/.codex/hooks.json, the part that runs by itself'),
+    ('~/.config/husky/init.sh, ~/.huskyrc, the part that runs by itself'),
+    ('~/.vscode/extensions, every folder by name'),
+    ('ways a checkout runs code by itself, as present in each'),
+    ('other places in the home folder where a tool''s settings run code by itself'),
+    ('launch agents and daemons'),
+    ('login and logout hooks in the login window''s preferences'),
+    ('shell profiles of zsh and bash'),
+    ('ssh access files'),
+    ('PAM policies and modules, and authorization plugins'),
+    ('the sudo policy'),
+    ('remote access settings'),
+    ('proxy settings'),
+    ('cron tables'),
+    ('hooks in the checkout''s .git folder'),
+    ('programs that launch agents, daemons and login hooks run');
+INSERT OR IGNORE INTO predicate (name, object_kind, status) VALUES
+    ('holds_autorun_point', 'literal', 'used');
 ";

@@ -1378,3 +1378,25 @@ fn checkouts_counts_only_live_checkout_entities() {
     tx.commit().unwrap();
     assert_eq!(checkouts(&conn).unwrap(), 2);
 }
+
+#[test]
+fn a_store_learns_the_name_of_every_reading_of_what_runs_by_itself_and_no_other() {
+    // A kind missing here fails the reading that writes it; one more would be a kind no reading
+    // writes, as of a way that is only looked for and not read.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(&schema()).unwrap();
+    conn.execute_batch(schema::AUTORUN_NAMES).unwrap();
+    let names = |sql: &str| -> BTreeSet<String> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let points = crate::autorun::POINTS.iter().filter(|p| p.read_here());
+    let mut read: BTreeSet<String> = points.map(|p| p.kind()).collect();
+    read.insert(crate::autorun::PRESENT_KIND.to_string());
+    read.insert(crate::autorun::HOME_OTHERS_KIND.to_string());
+    read.extend(crate::watched::kinds().iter().map(|k| k.1.to_string()));
+    assert_eq!(names("SELECT name FROM coverage_kind"), read);
+    let holds = BTreeSet::from([crate::autorun::HOLDS.to_string()]);
+    assert_eq!(names("SELECT name FROM predicate"), holds);
+}
