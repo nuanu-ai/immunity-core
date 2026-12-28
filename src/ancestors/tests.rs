@@ -663,7 +663,11 @@ fn locate_by_instance_walks_back_to_earliest_image_and_its_ancestors() {
     log.write(
         F1,
         &[
-            exec(1, 300, 100, "/bin/zsh").by(1, 1).line(),
+            exec(0, 300, 99, "/bin/zsh").by(1, 1).line(),
+            exec(1, 300, 100, "/bin/zsh")
+                .before("/bin/zsh", 99)
+                .by(1, 1)
+                .line(),
             exec(2, 400, 200, "/opt/tools/bin/launcher")
                 .by(300, 100)
                 .line(),

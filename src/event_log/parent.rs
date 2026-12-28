@@ -3,6 +3,7 @@
 //! What the numbering and pid versions of program starts prove (`Order`) is read here, by that
 //! table and by the reading of ancestors.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// How the parent of a program start was found.
@@ -54,8 +55,8 @@ pub enum Cause {
     ParentIsLaunchd,
     /// The collector started again, or the Mac booted, after the child was forked.
     Restart,
-    /// A loss, a line the table could not order, or a line it could not read, after the child
-    /// was forked.
+    /// A loss, a line whose pid version the table could not order, or a line it could not read,
+    /// which may hide an earlier `exec` of the child or one of the parent after the fork.
     Lost,
     /// The line does not carry who the processes are: an earlier collector wrote it.
     CollectorDoesNotKeep,
@@ -137,9 +138,19 @@ pub struct Parent {
 /// why (`mark`). Read by the table of parents (`parents`) and by the reading of ancestors
 /// (`ancestors`), each start in the order of the log.
 ///
-/// macOS draws the pid version of a fork and of an `exec` from one counter (`parents` says the
-/// assumption), so every `exec` draws a version above every version drawn before it, the image it
-/// replaces among them. A version drawn above the mark was drawn after whatever was missed.
+/// What the mark is for: the image a process had before its `exec` is its image at fork only when
+/// no earlier `exec` of the same process was missed. macOS draws the pid version of a fork and of
+/// an `exec` from one counter (`parents` says the assumption), so a version drawn after every
+/// missed `exec` is above all of theirs.
+///
+/// Two processes that run `exec` side by side can reach the log in the other order than their
+/// versions were drawn. With the numbering unbroken that misses nothing, since the lines of one
+/// process keep their own order. Where lines were missed, at a loss or before the segment, it
+/// matters: a missed one may have drawn a version above every version read by then, and nothing
+/// need show it. So the bound is taken from a process and not from the order of the lines: a
+/// process whose `exec` was read after the missed ones, and which then runs another, drew the
+/// version of the second after the first was numbered, so after every missed one was. Until one
+/// does, nothing is bounded.
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Order {
@@ -149,11 +160,17 @@ pub(crate) struct Order {
     last_seq: Option<u64>,
     /// The highest pid version of a program start read in the segment.
     top: Option<i64>,
+    /// The version at and below which an `exec` may have been missed, once that is bounded.
+    floor: i64,
+    /// While nothing bounds what was missed last, the latest version read since then at each pid:
+    /// one entry for a pid, however many starts are read, and macOS gives no pid above 99,999
+    /// (`PID_MAX` in the published XNU sources). `None` once it is bounded.
+    since: Option<HashMap<i64, i64>>,
     pub(crate) mark: Mark,
 }
 
-/// The pid version below which, and at which, a fork may have been followed by an `exec` of the
-/// parent that was not read, with why. `at` never goes down within a segment.
+/// The pid version at and below which an `exec` may have been missed, with why. `at` is
+/// `i64::MAX` while nothing bounds what was missed (`Order`).
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Mark {
@@ -172,15 +189,16 @@ impl Default for Mark {
 }
 
 impl Order {
-    /// Reads the program start numbered `seq` in the run `run`, whose pid version is `version`
-    /// and whose image before its `exec` had `before`. Returns why a segment begins at it: the
-    /// first start read (`ParentStartNotInLog`), or a new run of the filter or a number at or
-    /// below the last (`Restart`), which is a restart of the collector or a boot and cannot be
-    /// told apart, so nothing read before it is joined.
+    /// Reads the program start numbered `seq` in the run `run`, of the process `pid`, whose pid
+    /// version is `version` and whose image before its `exec` had `before`. Returns why a segment
+    /// begins at it: the first start read (`ParentStartNotInLog`), or a new run of the filter or a
+    /// number at or below the last (`Restart`), which is a restart of the collector or a boot and
+    /// cannot be told apart, so nothing read before it is joined.
     pub(crate) fn start(
         &mut self,
         run: Option<u64>,
         seq: u64,
+        pid: i64,
         version: Option<i64>,
         before: Option<i64>,
     ) -> Option<Cause> {
@@ -190,36 +208,43 @@ impl Order {
             true => Cause::ParentStartNotInLog,
             false => Cause::Restart,
         });
-        let mut why = began;
-        if cut {
-            self.top = None;
-        } else if self.last_seq.is_some_and(|l| seq > l + 1) {
-            why = Some(Cause::Lost);
-        }
+        let gap = !cut && self.last_seq.is_some_and(|l| seq > l + 1);
         self.run = run;
         self.last_seq = Some(seq);
-        // A version out of the one counter's order makes what was read so far distrusted.
-        let disorder = version
-            .is_some_and(|v| self.top.is_some_and(|t| v <= t) || before.is_some_and(|b| b >= v));
-        if disorder {
-            why.get_or_insert(Cause::Lost);
+        if cut {
+            self.top = None;
+            self.floor = i64::MIN;
+        }
+        if cut || gap {
+            self.since = Some(HashMap::new());
+            self.mark.why = began.unwrap_or(Cause::Lost);
         }
         self.top = self.top.max(version);
-        if let Some(why) = why {
-            // The highest version read, this line's included: a fork above it came after
-            // whatever was missed.
-            let at = self.top.unwrap_or(i64::MAX);
-            let at = if cut { at } else { self.mark.at.max(at) };
-            self.mark = Mark { at, why };
+        match version {
+            // A version not above the one it replaces is not the one counter's: what was read so
+            // far is distrusted.
+            Some(v) if before.is_some_and(|b| b >= v) => {
+                self.floor = self.floor.max(self.top.unwrap_or(v));
+                self.mark.why = began.unwrap_or(Cause::Lost);
+            }
+            Some(v) => {
+                let last = self.since.as_mut().and_then(|since| since.insert(pid, v));
+                if last.is_some() && last == before {
+                    self.floor = self.floor.max(v);
+                    self.since = None;
+                }
+            }
+            // A line that does not give its own pid version cannot be ordered, and an image that
+            // cannot be named stands at its pid: nothing is proven for the rest of the segment.
+            None => {
+                self.floor = i64::MAX;
+                self.mark.why = Cause::Lost;
+            }
         }
-        // A line that does not give its own pid version cannot be ordered, and an image that
-        // cannot be named stands at its pid: nothing is proven for the rest of the segment.
-        if version.is_none() {
-            self.mark = Mark {
-                at: i64::MAX,
-                why: Cause::Lost,
-            };
-        }
+        self.mark.at = match self.since {
+            Some(_) => i64::MAX,
+            None => self.floor,
+        };
         began
     }
 }
