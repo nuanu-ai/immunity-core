@@ -704,6 +704,10 @@ fn stale_and_failed_vulnerability_feeds_are_reported_once_with_reasons_and_failu
         .expect("fixable vulnerability data item expected");
     assert_eq!(item.since, Some(old_at));
     assert!(item.reasons.iter().any(|r| r.starts_with("crates.io:")));
+    // Each feed not current has its reason, one never read and with no failed download too.
+    let fresh = crate::vulnerabilities::matched_freshness(&conn, now).unwrap();
+    let not_current = fresh.iter().filter(|f| f.not_current.is_some());
+    assert_eq!(item.reasons.len(), not_current.count());
     assert!(
         item.value
             .as_deref()

@@ -92,6 +92,14 @@ pub(crate) fn file_rules_not_collected(r: &v1::RulesNow) -> u64 {
         .count() as u64
 }
 
+/// How many rules watch now for each kind of event: program starts, file events, connections.
+pub(crate) fn watching_by_kind(r: &v1::RulesNow) -> [u64; 3] {
+    let files = r.watching_file_rules.unwrap_or(0);
+    let connections = r.watching_connection_rules.unwrap_or(0);
+    let all = r.watching_rules.unwrap_or(0);
+    [all.saturating_sub(files + connections), files, connections]
+}
+
 /// What the rules do here now, after where they come from: the sentence the status's page and
 /// `immunity rules` share.
 pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
@@ -105,8 +113,7 @@ pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
             ),
         };
     };
-    let watching_file_rules = r.watching_file_rules.unwrap_or(0);
-    let connection_rules = r.watching_connection_rules.unwrap_or(0);
+    let [start_rules, watching_file_rules, connection_rules] = watching_by_kind(r);
     let connections = match connection_rules {
         0 => String::new(),
         n => format!(
@@ -136,15 +143,14 @@ pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
         };
         format!(
             "{head} The event level is on, so {} of them are watching this Mac: {} every program start and {} every file event; {} more are checked in part.{connections}{not_recorded} In the last day they matched {matched}.",
-            watching_rules,
-            watching_rules - watching_file_rules - connection_rules,
-            watching_file_rules,
-            r.in_part
+            watching_rules, start_rules, watching_file_rules, r.in_part
         )
     } else {
         format!(
-            "{head} The event level is on, so {} of them are watching every program start on this Mac, and {} more are checked in part. The {} rules for file events are not watching: the collector installed here records program starts only, and installing the event level again adds file events. In the last day they matched {matched}.",
-            watching_rules, r.in_part, r.file_rules
+            "{head} The event level is on, so {} of them are watching every program start on this Mac, and {} more are checked in part. The {} rules for file events are not watching: the collector installed here records program starts only, and installing the event level again adds file events.{connections} In the last day they matched {matched}.",
+            watching_rules.saturating_sub(connection_rules),
+            r.in_part,
+            r.file_rules
         )
     };
     if let Some(note) = &r.judged_note {

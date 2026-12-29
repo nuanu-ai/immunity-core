@@ -1436,8 +1436,8 @@ impl Loaded {
         self.open.reads
     }
 
-    /// Reads the arguments of a program start's parent: it judges a start only where the
-    /// parent's own start is in the log, and is not judged elsewhere where it could match.
+    /// Reads the arguments of a program start's parent: where the log does not give them, a start
+    /// its other conditions do not settle is not judged.
     pub fn reads_parent_args(&self) -> bool {
         self.open.reads & unknown::ARGS != 0
     }

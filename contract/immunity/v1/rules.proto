@@ -119,12 +119,13 @@ message ShippedRule {
   // space written as one space. Whole. Absent for a rule that gives none and for one that could
   // not be read. Since 1.38.0.
   optional string description_text = 15;
-  // It reads the arguments of a program start's parent, which are known only where the parent's
-  // own start is in the log: it judges a start only there. Elsewhere a start it could match is not
-  // judged, and `immunity matches` counts it in `evaluated.not_judged_by_reason`. Since 1.43.0.
+  // It reads the arguments of a program start's parent, which come from the start `ParentFound`
+  // names (`event.proto`). Where that start is not in the log, a start the rule's other conditions
+  // do not settle is not judged, and `immunity matches` counts it in
+  // `evaluated.not_judged_by_reason`. Since 1.43.0.
   bool reads_parent_args = 16;
-  // It reads the signer of a program start's parent, known only where the parent's own
-  // start is in the log and keeps the signer. Since 1.69.0.
+  // The same for the signer of a program start's parent, which that start may also not keep. Since
+  // 1.69.0.
   bool reads_parent_signer = 19;
   // It reads Elastic's effective parent (`process.Ext.effective_parent.executable` or `.name`),
   // which the log does not give. macOS's responsible process stands in for it and never produces
@@ -299,6 +300,14 @@ message Replay {
   repeated ReplayNotJudged not_judged = 15;
   // Lost forks, as `Evaluated.forks_lost`. Absent unless `outcome` is `read`. Since 1.88.0.
   optional uint64 forks_lost = 16;
+  // Losses of unknown size among file events and connections: their numbering started again, or
+  // connections were lost or no longer came. A restart of eslogger counts here and in
+  // `unknown_losses`. Absent unless `outcome` is `read`. Since 1.90.0.
+  optional uint64 file_events_unknown_losses = 17;
+  // Log files emptied, and perhaps written again, after the replay had read a part of them: the
+  // rest of that content was not evaluated. A file deleted before the replay began is not of the
+  // log it reads and is not counted. Absent unless `outcome` is `read`. Since 1.90.0.
+  optional uint64 files_removed_unread = 18;
 }
 
 // `UNSPECIFIED`, or a value the reader does not know, is read as a replay that did not happen.
