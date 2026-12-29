@@ -466,12 +466,19 @@ impl Run {
             let [stdin_ready, stdout_ready, stderr_ready] = ready;
 
             if stdin_ready && let (Some(bytes), Some(pipe)) = (input, stdin_pipe.as_mut()) {
-                match feed(pipe, bytes, &mut stdin_pos, &mut stdin_written) {
-                    Ok(true) => stdin_pipe = None,
-                    Ok(false) => {}
-                    Err(why) => {
+                match write_once(pipe, &bytes[stdin_pos..]) {
+                    WriteOutcome::Wrote(n) => {
+                        stdin_pos += n;
+                        if stdin_pos == bytes.len() {
+                            stdin_pipe = None;
+                            stdin_written = true;
+                        }
+                    }
+                    WriteOutcome::Again => {}
+                    WriteOutcome::Closed => stdin_pipe = None,
+                    WriteOutcome::Err(e) => {
                         guard.kill_and_wait();
-                        return Err(why);
+                        return Err(Failed::Io(e));
                     }
                 }
             }

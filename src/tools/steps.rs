@@ -1,5 +1,5 @@
-//! The steps of one turn of `Run::output_with_stdin`: waiting on the pipes still open, and moving
-//! bytes through one that is ready. The tool and its pipes stay the caller's, which closes a pipe
+//! The steps of one turn of `Run::output_with_stdin`: waiting on the pipes still open, and reading
+//! from an output that is ready. The tool and its pipes stay the caller's, which closes a pipe
 //! that is done with and stops the tool when a step fails.
 
 use super::*;
@@ -54,26 +54,6 @@ pub(super) fn poll_open(
     poll_fds(&mut fds[..nfds], slice)?;
     let ready = |idx: Option<usize>| idx.is_some_and(|idx| fds[idx].revents != 0);
     Ok(Some([ready(in_idx), ready(out_idx), ready(err_idx)]))
-}
-
-/// Writes once to `pipe` from `bytes` at `pos`, which it moves on; `written` is set with the last
-/// byte. Whether the pipe is done with: every byte is written, or the tool closed its end.
-pub(super) fn feed(
-    pipe: &mut ChildStdin,
-    bytes: &[u8],
-    pos: &mut usize,
-    written: &mut bool,
-) -> Result<bool, Failed> {
-    match write_once(pipe, &bytes[*pos..]) {
-        WriteOutcome::Wrote(n) => {
-            *pos += n;
-            *written = *pos == bytes.len();
-            Ok(*written)
-        }
-        WriteOutcome::Again => Ok(false),
-        WriteOutcome::Closed => Ok(true),
-        WriteOutcome::Err(e) => Err(Failed::Io(e)),
-    }
 }
 
 /// Reads once from `pipe`, the tool's `stream`, into `buf`, which may hold `cap` bytes. Whether the

@@ -309,81 +309,6 @@ impl Drop for Evaluator {
     }
 }
 
-/// What the loop keeps from one turn to the next of what its writes came to.
-struct Kept {
-    /// Whether it told that it caught up with the log.
-    caught_up: bool,
-    last_write: Instant,
-    last_match: Option<Instant>,
-    last_conclusion: Option<Instant>,
-    /// The program starts written since the last conclusion, and the state that one left.
-    starts: i64,
-    state: Option<&'static str>,
-    /// Why the last reading that failed did, while the level's state in the store is still that
-    /// reading's: until a write that concludes, whatever a pass wrote part way.
-    failed: Option<String>,
-    /// How many readings in a row met a line this version cannot read, and when the next is made:
-    /// each walks the log from its oldest line for the memory of processes, and the line stays as
-    /// it is. A log that could not be opened is tried again at the next turn: it costs little, and
-    /// the person who gave the access back waits for it.
-    unread: u32,
-    again_at: Option<Instant>,
-}
-
-impl Kept {
-    /// Takes in what the write of the turn at `now` came to, `out` and `level`, and tells the
-    /// watcher's loop what it is told of it, through `say` and `tell`: whether somebody listens.
-    fn wrote(
-        &mut self,
-        (out, level): (events::Outcome, Option<events::Level>),
-        conclude: bool,
-        now: i64,
-        say: &mut impl FnMut(Option<String>) -> bool,
-        tell: &dyn Fn(Said) -> bool,
-    ) -> bool {
-        self.last_write = Instant::now();
-        if out.matches > 0 {
-            self.last_match = Some(self.last_write);
-        }
-        if conclude || out.failed.is_some() {
-            self.failed = out.failed.clone();
-        }
-        if !say(self.failed.clone()) {
-            return false;
-        }
-        if out.caught_up && !self.caught_up && out.failed.is_none() {
-            self.caught_up = true;
-            if !tell(Said::CaughtUp) {
-                return false;
-            }
-        }
-        self.starts += out.starts;
-        if out.unreadable_line {
-            self.again_at = Some(self.last_write + retry_delay(self.unread, TICK, RETRY_MAX));
-            self.unread = self.unread.saturating_add(1);
-        } else {
-            self.unread = 0;
-        }
-        if conclude {
-            self.last_conclusion = Some(self.last_write);
-            let changed = self.state != Some(out.state);
-            self.state = Some(out.state);
-            let read = Read {
-                starts: self.starts,
-                changed,
-                level,
-                at: now,
-                behind: !out.caught_up,
-            };
-            if !tell(Said::Concluded(Box::new(read))) {
-                return false;
-            }
-            self.starts = 0;
-        }
-        true
-    }
-}
-
 /// The evaluator's loop, until it is asked to stop or `tell` says nobody listens.
 #[allow(clippy::too_many_arguments)]
 fn run(
@@ -430,22 +355,24 @@ fn run(
     reader.by_evaluator(id);
     let mut watch = Watched::default();
     let mut look = true;
-    let mut kept = Kept {
-        caught_up: false,
-        last_write: Instant::now(),
-        last_match: None,
-        last_conclusion: None,
-        starts: 0,
-        state: None,
-        failed: None,
-        unread: 0,
-        again_at: None,
-    };
+    let mut caught_up = false;
+    let mut last_write = Instant::now();
+    let mut last_match: Option<Instant> = None;
+    let mut last_conclusion: Option<Instant> = None;
+    let (mut starts, mut state) = (0, None);
+    // Why the last reading that failed did, while the level's state in the store is still that
+    // reading's: until a write that concludes, whatever a pass wrote part way.
+    let mut failed: Option<String> = None;
+    // How many readings in a row met a line this version cannot read, and when the next is made:
+    // each walks the log from its oldest line for the memory of processes, and the line stays as
+    // it is. A log that could not be opened is tried again at the next turn: it costs little, and
+    // the person who gave the access back waits for it.
+    let (mut unread, mut again_at) = (0u32, None::<Instant>);
     // The time and the run of the loop's last turn: what a write of that turn is stamped with,
     // the last write at a stop too.
     let mut stamp = crate::covered::stamped_run(events::RUN_PREFIX);
     while !shared.stop.load(Ordering::SeqCst) {
-        if let Some(at) = kept.again_at {
+        if let Some(at) = again_at {
             let left = at.saturating_duration_since(Instant::now());
             if !left.is_zero() {
                 // It waits by design: the failure is what stands, and no stall beside it.
@@ -453,11 +380,11 @@ fn run(
                 shared.sleep_or_stop(left.min(TICK));
                 continue;
             }
-            (kept.again_at, look) = (None, true);
+            (again_at, look) = (None, true);
         }
         stamp = crate::covered::stamped_run(events::RUN_PREFIX);
         let (now, run_id) = (stamp.0, stamp.1.clone());
-        let due = kept.last_conclusion.is_none_or(|t| t.elapsed() >= every);
+        let due = last_conclusion.is_none_or(|t| t.elapsed() >= every);
         // A conclusion rests on a look at the whole log, and lines left by a budget are read on
         // in the order of the files, from a look.
         if look || due || reader.more() {
@@ -472,10 +399,10 @@ fn run(
         // A pass concludes once it reached the end of the log: one that stopped at its budget
         // writes what it read and reads on, and concludes when it is through. The first that reads
         // the log after one that failed concludes at once, so the failure stands no longer.
-        let again = kept.failed.is_some() && !reader.failed();
+        let again = failed.is_some() && !reader.failed();
         let conclude = (due || again) && !reader.more();
-        let matched = reader.matched() > 0 && kept.last_match.is_none_or(|t| t.elapsed() >= group);
-        let idle = reader.owed() && (kept.last_write.elapsed() >= IDLE || reader.more());
+        let matched = reader.matched() > 0 && last_match.is_none_or(|t| t.elapsed() >= group);
+        let idle = reader.owed() && (last_write.elapsed() >= IDLE || reader.more());
         if matched || idle || conclude {
             #[cfg(test)]
             {
@@ -485,7 +412,7 @@ fn run(
                 }
             }
             let wrote = write(store, store_id, &mut reader, now, &run_id, conclude, shared);
-            let written = match wrote {
+            let (out, level) = match wrote {
                 Ok(Some(written)) => {
                     failures = 0;
                     written
@@ -511,8 +438,44 @@ fn run(
                     continue;
                 }
             };
-            if !kept.wrote(written, conclude, now, &mut say, tell) {
+            last_write = Instant::now();
+            if out.matches > 0 {
+                last_match = Some(last_write);
+            }
+            if conclude || out.failed.is_some() {
+                failed = out.failed.clone();
+            }
+            if !say(failed.clone()) {
                 return;
+            }
+            if out.caught_up && !caught_up && out.failed.is_none() {
+                caught_up = true;
+                if !tell(Said::CaughtUp) {
+                    return;
+                }
+            }
+            starts += out.starts;
+            if out.unreadable_line {
+                again_at = Some(last_write + retry_delay(unread, TICK, RETRY_MAX));
+                unread = unread.saturating_add(1);
+            } else {
+                unread = 0;
+            }
+            if conclude {
+                last_conclusion = Some(last_write);
+                let changed = state != Some(out.state);
+                state = Some(out.state);
+                let read = Read {
+                    starts,
+                    changed,
+                    level,
+                    at: now,
+                    behind: !out.caught_up,
+                };
+                if !tell(Said::Concluded(Box::new(read))) {
+                    return;
+                }
+                starts = 0;
             }
         }
         // Every turn that comes here advanced: it wrote, owes nothing, or owes what it read less
@@ -524,12 +487,12 @@ fn run(
         // Wake for the group of matches, the idle write or the conclusion, whichever is first.
         let mut wait = TICK;
         if reader.matched() > 0 {
-            wait = wait.min(group.saturating_sub(kept.last_match.map_or(group, |t| t.elapsed())));
+            wait = wait.min(group.saturating_sub(last_match.map_or(group, |t| t.elapsed())));
         }
         if reader.owed() {
-            wait = wait.min(IDLE.saturating_sub(kept.last_write.elapsed()));
+            wait = wait.min(IDLE.saturating_sub(last_write.elapsed()));
         }
-        if let Some(t) = kept.last_conclusion {
+        if let Some(t) = last_conclusion {
             wait = wait.min(every.saturating_sub(t.elapsed()));
         }
         #[cfg(test)]
