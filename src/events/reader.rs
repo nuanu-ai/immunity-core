@@ -16,8 +16,8 @@ use super::{BATCH_BUDGET, FAILED, NOT_INSTALLED, PAUSED};
 #[cfg(test)]
 use crate::event_log::files::open_hook;
 use crate::event_log::files::{
-    FileCollects, HEAD, Key, LOG, LogFile, Note, Presence, REMOVED, collects, list, listed_len,
-    next_of, notes, presence, unread, writing,
+    FileCollects, HEAD, Key, LOG, LogFile, Note, Presence, REMOVED, collects, head_of, list,
+    listed_len, next_of, notes, presence, unread, writing,
 };
 #[cfg(test)]
 pub(super) use crate::event_log::files::{OpenStep, with_open_hook};
@@ -138,13 +138,20 @@ pub(super) struct Batch {
     went: bool,
     /// Bytes of whole lines read.
     pub(super) bytes: u64,
+    /// Read ahead of the store (`Reader::read_ahead`): charged for what it keeps alone.
+    ahead: bool,
 }
 
 impl Batch {
     /// Bytes charged against `BATCH_BUDGET` since the last write: the whole lines read plus what
-    /// each row in `matched.order` keeps.
+    /// each row in `matched.order` keeps. The lines bound the evidence kept beside the rows, which
+    /// comes from them, so a batch read ahead, not charged for its lines, is charged for that.
     pub(super) fn charge(&self) -> u64 {
-        self.bytes.saturating_add(self.matched.bytes)
+        let read = match self.ahead {
+            true => self.matched.evidence,
+            false => self.bytes,
+        };
+        read.saturating_add(self.matched.bytes)
     }
 
     /// Whether it holds anything the store does not: a line read, a file gone, a deletion noted.
@@ -173,7 +180,8 @@ impl Batch {
 /// reading stopped, parses each once, evaluates every rule of its kind on it (`Into::judge`), and
 /// writes what it read in one transaction (`write`): a row of the record for every match, the
 /// counts, how far each file was read, and for a rule that raises a finding, the finding with
-/// its evidence. A full check makes one and reads everything in its own transaction (`read`);
+/// its evidence. A full check makes one before its transaction, reads with it what is there
+/// (`read_ahead`), and records that and reads the rest in the transaction (`read_after`);
 /// the watcher keeps one in its evaluator (`evaluator.rs`), reads as the log grows and writes as
 /// matches come. Whoever reads, what it writes rests on the frontier it began from: a reader that
 /// finds the store's frontier moved since writes nothing, takes the store's and reads again, so a
@@ -197,7 +205,7 @@ pub struct Reader {
     times: Vec<i64>,
     /// The cleanup job's cap of the log and the limit in force (`tidy_job`), read before the store
     /// is taken: at each look of the evaluator (`relist`), and by a full check before its run lock
-    /// (`read`).
+    /// (`read_after`).
     tidy: TidyJob,
     /// The file the collector writes now, as the latest look told it (`writing`).
     writing: Option<(Key, String)>,
@@ -423,7 +431,7 @@ impl Reader {
     /// Reads on from the listing held (`self.listed`) through the handles the look opened, in the
     /// order files are written, until the batch charge since the last write reaches `budget`. Once
     /// the store holds the level's row, a batch ends at the end of a file so earlier files are
-    /// written before a later file is read.
+    /// written before a later file is read; one read ahead goes on into the next file.
     fn read_listed(&mut self, now: i64, budget: u64) {
         if !matches!(self.found, Found::Read) {
             return;
@@ -438,7 +446,8 @@ impl Reader {
             }
             // End the batch at the allowance, or at the end of a file once the store holds the
             // level's row, so an earlier file's matches are written before a later file is tried.
-            if self.batch.charge() >= budget || (self.begun && self.batch.bytes > 0) {
+            let file_ends = self.begun && !self.batch.ahead && self.batch.bytes > 0;
+            if self.batch.charge() >= budget || file_ends {
                 self.next_file = k;
                 self.more = true;
                 return;
@@ -464,6 +473,19 @@ impl Reader {
         self.tidy = tidy_job(&self.root);
         self.look(watch);
         self.read_listed(now, budget);
+    }
+
+    /// This reader once it took one look and read what that listed, in one batch that ends where
+    /// what it keeps in memory reaches `budget`: what a full check reads before it takes the store,
+    /// for `read_after` to record. `None` when the log was not found or not read: the reading under
+    /// the store meets the same and records it. The files' handles are let go of, as that reading
+    /// looks anew.
+    pub fn read_ahead(mut self, now: i64, budget: u64) -> Option<Reader> {
+        self.batch.ahead = true;
+        self.look(|_, _| {});
+        self.read_listed(now, budget);
+        self.listed.clear();
+        matches!(self.found, Found::Read).then_some(self)
     }
 
     fn place(&self, f: &LogFile) -> Option<(u64, u64)> {
@@ -509,21 +531,31 @@ impl Reader {
 
     /// What became of each log file the store holds a place for, as a look lists the folder
     /// (`files`, none when the collector is not installed), once the root side's notes are counted
-    /// (`removed`). A file that left, or is another file under its name (another inode, or shorter
-    /// than where it was read to), is let go in this pass (`Batch::lets_go`): unless it was read to
-    /// its end once its hour was over (`FileAt::ended`), its lines past its place are lost to the
-    /// record, and with `charge` it counts as deleted unread, so no conclusion of the pass that saw
-    /// it go says nothing was lost. When unsure, the loss is counted. A file that left stays marked
-    /// gone until the next look, so the note the root side writes just after it deletes is not
-    /// counted again; one that comes back is another file, read from its start. A file over and
-    /// read to its length is ended.
+    /// (`removed`). A file that left, or is another file under its name (another inode, other first
+    /// bytes, or shorter than where it was read to: `FileAt::goes_on`), is let go in this pass
+    /// (`Batch::lets_go`): unless it was read to its end once its hour was over (`FileAt::ended`),
+    /// its lines past its place are lost to the record, and with `charge` it counts as deleted
+    /// unread, so no conclusion of the pass that saw it go says nothing was lost. When unsure, the
+    /// loss is counted. A file that left stays marked gone until the next look, so the note the
+    /// root side writes just after it deletes is not counted again; one that comes back is another
+    /// file, read from its start. A file over and read to its length is ended.
     fn settle(&mut self, files: &[LogFile], charge: bool) {
         let listed: BTreeMap<&str, &LogFile> = files.iter().map(|f| (f.name.as_str(), f)).collect();
         let names: Vec<String> = self.left.files.keys().cloned().collect();
         for name in names {
             let at = self.left.files[&name].clone();
             let f = listed.get(name.as_str());
-            let other = f.is_some_and(|f| at.gone || at.inode != f.inode || at.offset > f.len);
+            // Only the file rotatelogs has open is emptied and written again, so the first bytes of
+            // one that is over and was read to its end are not read at every look. One that cannot
+            // be read fails the reading of what it holds past its place.
+            let again = |f: &LogFile| {
+                let first = f.handle().and_then(|h| head_of(h, f.len));
+                first.is_ok_and(|first| !at.goes_on(f.inode, &first, f.len))
+            };
+            let other = f.is_some_and(|f| {
+                let moved = at.gone || at.inode != f.inode || at.offset > f.len;
+                moved || (!(at.ended && f.over) && again(f))
+            });
             if f.is_none() || other {
                 // One marked gone was let go when it was seen to go.
                 self.batch.lets_go(&name, !at.gone && !at.ended, charge);
@@ -1099,7 +1131,35 @@ impl Drain {
 /// One reading of the event level under `root`, at `now`, recorded in `tx`, as a full check
 /// reads it: everything from the store's frontier to the end of the log, drained in batches of
 /// `BATCH_BUDGET` inside the open transaction, and the conclusion, with `tidy`, the cleanup job
-/// the check read before it took the store (`tidy_job`).
+/// the check read before it took the store (`tidy_job`). `ahead` is the reader that read the log
+/// before that (`Reader::read_ahead`): it goes on from there. When the store's frontier is another
+/// one since, what it read is dropped whole and it reads from the store's (`Reader::reload`). It
+/// keeps its memory of processes, which rests on the log's files alone and is built again when
+/// they or the place do not follow on from it (`Table::place`).
+pub fn read_after(
+    tx: &Transaction,
+    run_id: &str,
+    machine: &str,
+    root: &Path,
+    now: i64,
+    tidy: TidyJob,
+    ahead: Option<Reader>,
+) -> rusqlite::Result<Outcome> {
+    let mut r = match ahead {
+        Some(mut r) => {
+            if left(tx)? != r.base {
+                r.reload(tx)?;
+            }
+            r
+        }
+        None => Reader::load(tx, root)?,
+    };
+    r.tidy = tidy;
+    read_whole(tx, run_id, machine, r, now, BATCH_BUDGET, |_| {})
+}
+
+/// `read_after` with nothing read ahead.
+#[cfg(test)]
 pub fn read(
     tx: &Transaction,
     run_id: &str,
@@ -1108,9 +1168,7 @@ pub fn read(
     now: i64,
     tidy: TidyJob,
 ) -> rusqlite::Result<Outcome> {
-    let mut r = Reader::load(tx, root)?;
-    r.tidy = tidy;
-    read_whole(tx, run_id, machine, r, now, BATCH_BUDGET, |_| {})
+    read_after(tx, run_id, machine, root, now, tidy, None)
 }
 
 /// The error returned when a full check's frontier in the store moved between pieces, which should
@@ -1119,9 +1177,10 @@ fn frontier_moved() -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure("the event log's frontier moved during a check".into())
 }
 
-/// `read` with explicit rules, batch allowance and a callback given each batch's charge before it
-/// is flushed. Tests pass a smaller allowance to exercise multi-piece draining or `u64::MAX` for
-/// one piece through the same code, with the cleanup job read as a check reads it.
+/// `read_after` with nothing read ahead, explicit rules, batch allowance and a callback given each
+/// batch's charge before it is flushed. Tests pass a smaller allowance to exercise multi-piece
+/// draining or `u64::MAX` for one piece through the same code, with the cleanup job read as a check
+/// reads it.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn read_with_budget(
@@ -1141,7 +1200,8 @@ pub(super) fn read_with_budget(
 }
 
 /// Reads with `r` everything from the store's frontier to the end of the log and concludes, as
-/// `read` describes.
+/// `read_after` describes. What `r` read ahead is written first, as a piece of its own, so nothing
+/// that cannot be read here takes it along.
 fn read_whole(
     tx: &Transaction,
     run_id: &str,
@@ -1151,8 +1211,14 @@ fn read_whole(
     budget: u64,
     mut observe: impl FnMut(u64),
 ) -> rusqlite::Result<Outcome> {
-    r.look(|_, _| {});
     let mut drain: Option<Drain> = None;
+    if r.batch.ahead {
+        let d = drain.insert(Drain::default());
+        r.write_as(tx, run_id, machine, now, WriteMode::Piece(d))?
+            .ok_or_else(frontier_moved)?;
+        r.wrote();
+    }
+    r.look(|_, _| {});
     loop {
         r.read_listed(now, budget);
         observe(r.batch.charge());

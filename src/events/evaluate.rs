@@ -497,6 +497,17 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
     Ok(())
 }
 
+/// How many lines of a file are read between two marks of progress: a mark reads the clock, and
+/// this many lines take far less than a stall even on a slow Mac.
+pub(super) const MARK_EVERY: u64 = 4_096;
+
+/// Marks progress at the first line of a file, `n` 0, and at every `MARK_EVERY`th after it.
+fn mark_line(n: u64) {
+    if n.is_multiple_of(MARK_EVERY) {
+        crate::progress::mark(crate::progress::Place::Step);
+    }
+}
+
 /// Reads the whole lines of `file` from `from` on, counts them, and evaluates each program
 /// start and file event against the rules, until the end, a line still being written, or the
 /// budget.
@@ -504,7 +515,10 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
     let mut lines = BufReader::new(At { file, pos: from });
     let mut at = from;
     let mut buf = Vec::new();
+    let mut lines_read = 0;
     loop {
+        mark_line(lines_read);
+        lines_read += 1;
         // At the budget, more is left only where a byte is.
         if into.batch.charge() >= into.budget {
             let left = lines.fill_buf().map_err(Stop::Io)?;
@@ -689,7 +703,8 @@ fn join_next(
     read.to += hlen;
     if into.place.is_none() {
         into.parents.reached(read.to, read.len, into.seq.clock());
-        into.parents.enter(g.key, &g.name, next_meta.ino());
+        into.parents
+            .enter(g.key, &g.name, next_meta.ino(), next_head.clone());
         into.parents
             .reached(tail, next_meta.len(), into.seq.clock());
     }
@@ -793,7 +808,8 @@ pub(crate) fn scan(
     let f = &files[i];
     let file = f.handle()?;
     let meta = file.metadata()?;
-    table.enter(f.key, &f.name, meta.ino());
+    table.enter(f.key, &f.name, meta.ino(), head_of(file, meta.len())?);
+    let mut lines = 0;
     let ended = walk_file(
         files,
         i,
@@ -801,6 +817,8 @@ pub(crate) fn scan(
         upto,
         || Ok(meta.len()),
         |at, line| {
+            mark_line(lines);
+            lines += 1;
             let read = match line {
                 Some(bytes) => walk.line(table, f, meta.ino(), at, bytes),
                 None => {
@@ -836,7 +854,8 @@ pub(crate) fn scan(
                 }
             };
             table.reached(meta.len(), meta.len(), walk.state.clock());
-            table.enter(next.key, &next.name, next_meta.ino());
+            let head = head_of(next.handle()?, next_meta.len())?;
+            table.enter(next.key, &next.name, next_meta.ino(), head);
             table.reached(tail, next_meta.len(), walk.state.clock());
             return Ok(());
         }

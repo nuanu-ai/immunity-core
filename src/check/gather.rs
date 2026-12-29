@@ -4,7 +4,8 @@ use super::Args;
 use crate::figures::now_secs;
 use crate::watched::{self, ToolReading};
 use crate::{
-    accounts, agent_folders, brew, checkouts, covered, guarded, integrity, lockfiles, store, tools,
+    accounts, agent_folders, brew, checkouts, covered, events, guarded, integrity, lockfiles,
+    store, tools,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -42,7 +43,10 @@ pub(super) struct Gathered {
     pub(super) crontab: crate::look::Look,
     /// The event level's cleanup job, its cap of the log and the limit in force (`events::tidy_job`),
     /// a file read kept out of the run lock.
-    pub(super) tidy_job: crate::events::TidyJob,
+    pub(super) tidy_job: events::TidyJob,
+    /// The event log read and judged up to its end, or up to what a batch may keep in memory.
+    /// `None` when it could not be: it is then read under the lock.
+    pub(super) events: Option<events::Reader>,
 }
 
 /// Installed software as `integrity::read` read it, with the id of this Mac its subjects and
@@ -113,8 +117,18 @@ pub(super) fn gather(args: &Args) -> Result<Gathered, Box<dyn Error>> {
         session_cursors,
         lockfiles,
         software,
-        tidy_job: crate::events::tidy_job(&args.system_root),
+        tidy_job: events::tidy_job(&args.system_root),
+        events: read_log_ahead(args),
     })
+}
+
+/// Reads the event log on from where the store says it was read to, over a read-only connection
+/// closed before the first line: a long reading holds nothing of the store.
+fn read_log_ahead(args: &Args) -> Option<events::Reader> {
+    let conn = store::open_read_only(&args.store).ok()?;
+    let reader = events::Reader::load(&conn, &args.system_root).ok()?;
+    drop(conn);
+    reader.read_ahead(now_secs(), events::BATCH_BUDGET)
 }
 
 /// Reads installed software (`integrity::read`) over a short read-only connection, closed before

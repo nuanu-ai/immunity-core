@@ -10,13 +10,16 @@ use std::error::Error;
 /// never a failed run. It is read and judged at the
 /// time it is read, not when the check began: the downloads before it can take minutes, and the
 /// collector writes meanwhile. What is since the check goes by the journal (`Since::Check`).
-/// `tidy_job` is the cleanup job's launch daemon as read before the run lock (`gather`).
+/// `tidy_job` is the cleanup job's launch daemon and `ahead` the log read and judged, both before
+/// the run lock (`gather`): only what arrived since is read here.
 pub(super) fn read_events(
     run: &mut Run,
     args: &Args,
     tidy_job: events::TidyJob,
+    ahead: Option<events::Reader>,
 ) -> Result<(), Box<dyn Error>> {
     let root = &args.system_root;
-    events::read(run.tx, run.run_id, run.machine, root, now_secs(), tidy_job)?;
+    let now = now_secs();
+    events::read_after(run.tx, run.run_id, run.machine, root, now, tidy_job, ahead)?;
     Ok(())
 }
