@@ -39,8 +39,9 @@ mod status_on_a_large_store;
 mod watcher_on_a_large_store;
 
 use env::{
-    FeedInputs, StandMac, StandWatcher, benign_exec_line, build_osv_zip, matching_exec_line,
-    now_secs, run_lock_held, write_cargo_lock, write_kev_file, write_npm_lock, write_uv_lock,
+    FeedInputs, LockProbe, StandMac, StandWatcher, benign_exec_line, build_osv_zip,
+    matching_exec_line, now_secs, run_lock_held, write_cargo_lock, write_kev_file, write_npm_lock,
+    write_uv_lock,
 };
 use measure::{
     BusyLoops, Figures, Rng, Sampler, Usage, is_small, median_and_worst, mode_name, store_sizes,
@@ -1021,37 +1022,16 @@ fn lock_under_check() {
 
         let watch_sampler = Sampler::start(watcher.pid());
 
-        // Non-blocking run-lock probe every 5 ms on `store_dir` (`flock` in `src/store.rs`).
-        let probe_stop = Arc::new(AtomicBool::new(false));
-        let probe_stop_bg = Arc::clone(&probe_stop);
-        let probe_dir = mac.store_dir();
-        let probe_handle = std::thread::spawn(move || {
-            let f = File::open(&probe_dir).unwrap();
-            let mut total_held = Duration::ZERO;
-            let mut max_span = Duration::ZERO;
-            let mut span_start: Option<Instant> = None;
-            let mut last_tick = Instant::now();
-            while !probe_stop_bg.load(Ordering::Relaxed) {
-                let now = Instant::now();
-                let dt = now.saturating_duration_since(last_tick);
-                last_tick = now;
-                if run_lock_held(&f) {
-                    total_held += dt;
-                    let start = *span_start.get_or_insert(now);
-                    max_span = max_span.max(now.saturating_duration_since(start));
-                } else {
-                    span_start = None;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            (total_held.as_millis() as u64, max_span.as_millis() as u64)
-        });
+        let probe = LockProbe::start(&mac.store_dir());
 
-        // Cheap stage observer via `immunity status --json` while the check runs.
+        // Cheap stage observer via `immunity status --json` while the check runs. The shared
+        // stage poller does not count its samples, so the case keeps its own and gives the probe
+        // the stage it saw last: held time by stage is as coarse as this poll.
         let stage_stop = Arc::new(AtomicBool::new(false));
         let stage_stop_bg = Arc::clone(&stage_stop);
         let stage_home = mac.home();
         let stage_store = mac.store();
+        let stage_seen = Arc::clone(&probe.stage);
         let stage_handle = std::thread::spawn(move || {
             let mut stages: Vec<String> = Vec::new();
             let mut samples: usize = 0;
@@ -1072,11 +1052,15 @@ fn lock_under_check() {
                 samples += 1;
                 if out.status.success()
                     && let Ok(v) = serde_json::from_slice::<Value>(&out.stdout)
-                    && v["running"].as_bool() == Some(true)
-                    && let Some(st) = v["check_stage"].as_str()
-                    && stages.last().map(String::as_str) != Some(st)
                 {
-                    stages.push(st.to_string());
+                    let running = v["running"].as_bool() == Some(true);
+                    let stage = v["check_stage"].as_str().filter(|_| running);
+                    *stage_seen.lock().unwrap() = stage.unwrap_or("none").to_string();
+                    if let Some(st) = stage
+                        && stages.last().map(String::as_str) != Some(st)
+                    {
+                        stages.push(st.to_string());
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(80));
             }
@@ -1170,9 +1154,8 @@ fn lock_under_check() {
         let check_wall_ms = check_t0.elapsed().as_millis() as u64;
         let run_usage = run_sampler.finish();
 
-        probe_stop.store(true, Ordering::Relaxed);
+        let (lock_held_ms, lock_max_span_ms, lock_held_by_stage_ms) = probe.finish();
         stage_stop.store(true, Ordering::Relaxed);
-        let (lock_held_ms, lock_max_span_ms) = probe_handle.join().unwrap();
         let (stages, status_samples) = stage_handle.join().unwrap();
         let match_seen = match_handle.join().unwrap();
         let match_lateness_ms = if match_seen {
@@ -1225,6 +1208,7 @@ fn lock_under_check() {
             "lock_held_ms": lock_held_ms,
             "lock_held_at_append": lock_held_at_append,
             "lock_max_span_ms": lock_max_span_ms,
+            "lock_held_by_stage_ms": lock_held_by_stage_ms,
             "match_lateness_ms": match_lateness_ms,
             "match_seen": match_seen,
             "stages": stages,
