@@ -703,7 +703,8 @@ fn join_next(
     read.to += hlen;
     if into.place.is_none() {
         into.parents.reached(read.to, read.len, into.seq.clock());
-        into.parents.enter(g.key, &g.name, next_meta.ino());
+        into.parents
+            .enter(g.key, &g.name, next_meta.ino(), next_head.clone());
         into.parents
             .reached(tail, next_meta.len(), into.seq.clock());
     }
@@ -807,7 +808,7 @@ pub(crate) fn scan(
     let f = &files[i];
     let file = f.handle()?;
     let meta = file.metadata()?;
-    table.enter(f.key, &f.name, meta.ino());
+    table.enter(f.key, &f.name, meta.ino(), head_of(file, meta.len())?);
     let mut lines = 0;
     let ended = walk_file(
         files,
@@ -853,7 +854,8 @@ pub(crate) fn scan(
                 }
             };
             table.reached(meta.len(), meta.len(), walk.state.clock());
-            table.enter(next.key, &next.name, next_meta.ino());
+            let head = head_of(next.handle()?, next_meta.len())?;
+            table.enter(next.key, &next.name, next_meta.ino(), head);
             table.reached(tail, next_meta.len(), walk.state.clock());
             return Ok(());
         }

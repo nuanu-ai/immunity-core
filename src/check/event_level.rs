@@ -20,6 +20,6 @@ pub(super) fn read_events(
 ) -> Result<(), Box<dyn Error>> {
     let root = &args.system_root;
     let now = now_secs();
-    events::read(run.tx, run.run_id, run.machine, root, now, tidy_job, ahead)?;
+    events::read_after(run.tx, run.run_id, run.machine, root, now, tidy_job, ahead)?;
     Ok(())
 }

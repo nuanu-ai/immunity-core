@@ -83,6 +83,7 @@ pub use crate::event_log::parent::{Cause, Found, LinePlace, Parent};
 // Only a line holding the key of a program start is read into the table, whether the reading
 // evaluates the line or only reads it into the table (`scanned`), so both are taken by one test.
 use crate::event_log::decode::{forked, keyed};
+use crate::event_log::files::{HEAD, head_of};
 use crate::event_log::types::Fork;
 use crate::events::{FileEvent, Key, Line, LogFile, ProcessStart};
 use std::collections::HashMap;
@@ -160,6 +161,9 @@ struct Consumed {
     key: Key,
     name: String,
     inode: u64,
+    /// Its first bytes (`head_of`) when the table began to read it: one written again from its
+    /// start on the same inode is another file.
+    head: Vec<u8>,
     /// Every byte before this was read.
     to: u64,
     /// The file's length when the table last read in it.
@@ -288,8 +292,10 @@ impl Table {
     /// as long as it was for one it read whole and at least as long as it read for the one it
     /// stands in, its length now from its handle. Any other file deleted, inserted, reordered,
     /// replaced or written to again before the listing fails it (`None`); one deleted or replaced
-    /// since is still read through the handle, as the look saw it. The file of the place is judged
-    /// by its inode alone: the reader took the place within its length.
+    /// since is still read through the handle, as the look saw it. The length of the file of the
+    /// place is not asked: the reader took the place within it. The one the table stands in also
+    /// begins with the bytes it began with when the table read it, unless it cannot be opened now:
+    /// only the file being written is written again from its start.
     fn holds(
         &self,
         files: &[LogFile],
@@ -323,11 +329,16 @@ impl Table {
                 .and_then(|h| h.metadata())
                 .map_or(f.len, |m| m.len())
         };
+        let begins = |f: &LogFile, head: &[u8]| {
+            let first = f.handle().and_then(|h| head_of(h, HEAD as u64));
+            first.map_or(true, |first| first.starts_with(head))
+        };
         let same = ahead
             && self.files[d..].iter().enumerate().all(|(i, c)| {
                 files.get(i).is_some_and(|f| {
                     f.name == c.name
                         && f.inode == c.inode
+                        && (i + 1 < kept || begins(f, &c.head))
                         && match (i == k, i + 1 == kept) {
                             (true, _) => true,
                             (false, true) => len(f) >= c.to,
@@ -338,8 +349,9 @@ impl Table {
         same.then_some(d)
     }
 
-    /// The table starts reading the log file `name`, of inode `inode`, or reads on in it.
-    pub(crate) fn enter(&mut self, key: Key, name: &str, inode: u64) {
+    /// The table starts reading the log file `name`, of inode `inode` and first bytes `head`, or
+    /// reads on in it.
+    pub(crate) fn enter(&mut self, key: Key, name: &str, inode: u64, head: Vec<u8>) {
         if self.files.last().is_some_and(|c| c.key == key) {
             return;
         }
@@ -347,6 +359,7 @@ impl Table {
             key,
             name: name.to_string(),
             inode,
+            head,
             to: 0,
             len: 0,
             clock: None,

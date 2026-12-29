@@ -736,17 +736,9 @@ fn a_reading_keeps_its_record_in_meta_and_the_store_still_opens_and_a_bad_record
         let mut conn = crate::store::open_or_make(&path).unwrap();
         let tx = conn.transaction().unwrap();
         crate::store::put_entity(&tx, "machine:mac").unwrap();
-        let state = read(
-            &tx,
-            "events-1",
-            "machine:mac",
-            root,
-            now,
-            tidy_job(root),
-            None,
-        )
-        .unwrap()
-        .state;
+        let state = read(&tx, "events-1", "machine:mac", root, now, tidy_job(root))
+            .unwrap()
+            .state;
         tx.commit().unwrap();
         state
     };

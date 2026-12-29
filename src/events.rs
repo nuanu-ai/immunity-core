@@ -147,8 +147,10 @@ pub use level::{
     Level, Series, Watching, in_words, level, message, minutes, serve, served_readings, words,
 };
 #[cfg(test)]
+pub use reader::read;
+#[cfg(test)]
 pub(crate) use reader::replay_rows;
-pub use reader::{Outcome, Reader, Replay, read, replay};
+pub use reader::{Outcome, Reader, Replay, read_after, replay};
 pub(crate) use records::line_hash;
 pub use records::{
     AtLine, Evidence, Generation, LineAt, Thing, at_line, evaluated_at, evaluator, generation,
@@ -599,16 +601,7 @@ mod tests {
         let tx = conn.transaction().unwrap();
         crate::store::put_entity(&tx, "machine:mac").unwrap();
         // As a full check reads the cleanup job before it takes the store.
-        let out = read(
-            &tx,
-            "events-1",
-            "machine:mac",
-            root,
-            now,
-            tidy_job(root),
-            None,
-        )
-        .unwrap();
+        let out = read(&tx, "events-1", "machine:mac", root, now, tidy_job(root)).unwrap();
         if commit {
             tx.commit().unwrap();
         }

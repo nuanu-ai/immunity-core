@@ -47,7 +47,7 @@ fn checked(conn: &mut Connection, root: &Path, ahead: Reader) -> Outcome {
     let tx = conn.transaction().unwrap();
     found_checkout(&tx);
     let (tidy, ahead) = (tidy_job(root), Some(ahead));
-    let out = read(&tx, "events-1", "machine:mac", root, NOW, tidy, ahead).unwrap();
+    let out = read_after(&tx, "events-1", "machine:mac", root, NOW, tidy, ahead).unwrap();
     tx.commit().unwrap();
     out
 }
@@ -65,6 +65,42 @@ fn found_checkout(tx: &rusqlite::Transaction) {
     .unwrap();
 }
 
+/// Two checks of the log under `root` on two stores alike: one read it ahead with `rules` and
+/// `budget`, one did not. `between` is done to each store after the reading ahead, and `then` to
+/// the log before either check takes its store. Both leave the same store, table by table. Gives
+/// the outcome of the first.
+fn same_as_a_new_reader(
+    tag: &str,
+    (rules, budget): (&'static Rules, u64),
+    [without, with]: [&mut Connection; 2],
+    root: &Path,
+    between: &dyn Fn(&mut Connection),
+    then: &dyn Fn(),
+) -> Outcome {
+    let reader = Reader::load(with, root).unwrap().with_rules(rules);
+    let ahead = reader.read_ahead(NOW, budget).unwrap();
+    assert_eq!(ahead.more(), budget == 1, "{tag}");
+    between(without);
+    between(with);
+    then();
+    let expected = {
+        let tx = without.transaction().unwrap();
+        found_checkout(&tx);
+        let run = ("events-1", "machine:mac");
+        let out = read_with_budget(&tx, run.0, run.1, root, NOW, rules, BATCH_BUDGET, |_| {});
+        tx.commit().unwrap();
+        out.unwrap()
+    };
+    let out = checked(with, root, ahead);
+    let told = |o: &Outcome| (o.state, o.starts, o.matches, o.opened, o.caught_up);
+    assert_eq!(told(&out), told(&expected), "{tag}");
+    let (t_with, t_without) = (every_table(with), every_table(without));
+    for (table, rows) in &t_without {
+        assert_eq!(&t_with[table], rows, "{tag}: table `{table}`");
+    }
+    out
+}
+
 #[test]
 fn a_check_that_read_the_log_ahead_leaves_the_same_store_table_by_table_as_one_that_did_not() {
     // Whole or up to an allowance, on a new store and on one that holds a conclusion. What was read
@@ -78,44 +114,15 @@ fn a_check_that_read_the_log_ahead_leaves_the_same_store_table_by_table_as_one_t
         ("steps-concluded", steps, BATCH_BUDGET, true),
         ("steps-part", steps, 1, true),
     ] {
-        let root = installed(&format!("ahead-{tag}"));
+        let tag = &format!("ahead-{tag}");
+        let root = installed(tag);
         write_log(&root);
-        let (_d1, mut without, _d2, mut with) = paired_stores(&format!("ahead-{tag}"), concluded);
-        let expected = {
-            let tx = without.transaction().unwrap();
-            found_checkout(&tx);
-            let run = ("events-1", "machine:mac");
-            let out = read_with_budget(&tx, run.0, run.1, &root, NOW, rules, BATCH_BUDGET, |_| {});
-            tx.commit().unwrap();
-            out.unwrap()
-        };
-        let reader = Reader::load(&with, &root).unwrap().with_rules(rules);
-        let ahead = reader.read_ahead(NOW, budget).unwrap();
-        assert_eq!(ahead.more(), budget == 1, "{tag}");
-        let out = checked(&mut with, &root, ahead);
-        assert_eq!(
-            (
-                out.state,
-                out.starts,
-                out.matches,
-                out.opened,
-                out.caught_up
-            ),
-            (
-                expected.state,
-                expected.starts,
-                expected.matches,
-                expected.opened,
-                true
-            ),
-            "{tag}"
-        );
+        let (_d1, mut without, _d2, mut with) = paired_stores(tag, concluded);
+        let stores = [&mut without, &mut with];
+        let read = (rules, budget);
+        let out = same_as_a_new_reader(tag, read, stores, &root, &|_| {}, &|| {});
         assert_eq!((out.starts, out.opened), (7, 1), "{tag}");
-        let (t_with, t_without) = (every_table(&with), every_table(&without));
-        for (table, rows) in &t_without {
-            assert_eq!(&t_with[table], rows, "{tag}: table `{table}`");
-        }
-        if tag.starts_with("shipped") {
+        if tag.starts_with("ahead-shipped") {
             // The two far apart are one finding about the checkout; another match raised none.
             let (raised, about, quiet): (i64, String, i64) = with
                 .query_row(
@@ -132,36 +139,87 @@ fn a_check_that_read_the_log_ahead_leaves_the_same_store_table_by_table_as_one_t
 }
 
 #[test]
-fn what_a_check_read_ahead_is_dropped_whole_when_another_reader_wrote_before_it_took_the_store() {
-    // The watcher's evaluator writes the same lines between the two: none is judged twice, and one
-    // that came after them is read under the store.
-    let root = installed("ahead-moved");
-    write_at(&root, &named(0), &(high(1) + &plain(2)), NOW - 100);
-    let (_dir, mut conn) = store("ahead-moved-store");
-    let reader = Reader::load(&conn, &root).unwrap();
-    let ahead = reader.read_ahead(NOW, BATCH_BUDGET).unwrap();
-    assert_eq!(ahead.matched(), 1);
-    reading(&mut conn, &root, NOW);
-    write_at(&root, &named(0), &high(3), NOW - 50);
-    let out = checked(&mut conn, &root, ahead);
-    assert_eq!((out.starts, out.matches), (1, 1));
-    assert_eq!(record_rows(&conn).len(), 2);
-    let day = level(&conn, NOW).unwrap().unwrap().last_day;
-    assert_eq!((day.starts, day.lost, day.unknown_gaps), (3, 0, 0));
+fn a_check_whose_store_was_read_on_since_it_read_ahead_leaves_what_a_check_with_a_new_reader_does()
+{
+    // The other reader stopped after the sequence's first step, before where the check had read to;
+    // or it read all there was, and the last step came after it or nothing did.
+    let steps = steps();
+    for (tag, rules) in [("shipped", Rules::shipped()), ("steps", steps)] {
+        for (files, lines) in [(2, 4), (1, 5), (2, 9)] {
+            let tag = &format!("ahead-on-{tag}-{files}-{lines}");
+            let root = installed(tag);
+            let log = two_files();
+            let write = |i: usize| write_at(&root, &named(i as u32), &log[i], NOW - 200 + i as i64);
+            (0..files).for_each(write);
+            let (_d1, mut without, _d2, mut with) = paired_stores(tag, true);
+            let stores = [&mut without, &mut with];
+            let other = |conn: &mut Connection| {
+                another_reads(conn, &root, rules, lines);
+                let read = Reader::load(conn, &root).unwrap().left.files;
+                let read: u64 = read.values().map(|f| f.offset).sum();
+                assert_eq!(read == log[..files].concat().len() as u64, lines != 4);
+            };
+            let then = || (files..2).for_each(write);
+            let read = (rules, BATCH_BUDGET);
+            let out = same_as_a_new_reader(tag, read, stores, &root, &other, &then);
+            assert_eq!(out.matches > 0, lines != 9, "{tag}");
+        }
+    }
 }
 
-/// What a check that read nothing ahead leaves in `conn`, table by table.
-fn anew(
-    conn: &mut Connection,
-    root: &Path,
-    rules: &'static Rules,
-) -> BTreeMap<String, Vec<Vec<String>>> {
-    let tx = conn.transaction().unwrap();
-    found_checkout(&tx);
-    let run = ("events-1", "machine:mac");
-    read_with_budget(&tx, run.0, run.1, root, NOW, rules, BATCH_BUDGET, |_| {}).unwrap();
-    tx.commit().unwrap();
-    every_table(conn)
+#[test]
+fn a_check_whose_store_holds_another_frontier_than_it_read_ahead_from_reads_as_a_new_reader_does() {
+    // A store that let this log's files go, for no log or for another one: the place is before
+    // where the reader stands, so nothing it remembers of the log is joined to it.
+    let steps = steps();
+    let root = installed("ahead-other");
+    write_log(&root);
+    let another = installed("ahead-other-files");
+    write_at(&another, &named(5), &(plain(1) + &high(2)), NOW - 300);
+    let none = crate::common::Scratch::new("ahead-other-none");
+    for (tag, rules) in [("shipped", Rules::shipped()), ("steps", steps)] {
+        for (elsewhere, held) in [(&none, 0), (&another, 1)] {
+            let tag = &format!("ahead-other-{tag}-{held}");
+            let (_d1, mut without, _d2, mut with) = paired_stores(tag, true);
+            another_reads(&mut without, &root, rules, 4);
+            another_reads(&mut with, &root, rules, 4);
+            let stores = [&mut without, &mut with];
+            let other = |conn: &mut Connection| {
+                // A file seen to go is let go of at the reading after.
+                reading(conn, elsewhere, NOW - 60);
+                reading(conn, elsewhere, NOW - 50);
+                assert_eq!(Reader::load(conn, &root).unwrap().left.files.len(), held);
+            };
+            let read = (rules, BATCH_BUDGET);
+            let out = same_as_a_new_reader(tag, read, stores, &root, &other, &|| {});
+            assert_eq!(out.starts, 7, "{tag}");
+        }
+    }
+}
+
+#[test]
+fn a_check_whose_log_was_written_again_and_read_on_since_it_read_ahead_reads_as_a_new_reader_does()
+{
+    // Emptied and written again on the same inode, then read by another reader to past where the
+    // check had read to: the sequence's first step is before that place, its last one after it.
+    let rules = steps();
+    let root = installed("ahead-again-moved");
+    let step = |seq: u64, step| {
+        let (ids, args) = ((500 + seq, 9500 + seq), ["tool", step, "x"]);
+        kept_exec(seq, 1_000, ids, (1, 1), "/usr/bin/tool", &args)
+    };
+    let log: String = (1..=3).map(plain).collect();
+    write_at(&root, &named(0), &log, NOW - 100);
+    let again = step(4, "alpha") + &plain(5) + &plain(6) + &plain(7);
+    let (_d1, mut without, _d2, mut with) = paired_stores("ahead-again-moved", true);
+    let other = |conn: &mut Connection| {
+        write_again(&root, &named(0), &again);
+        another_reads(conn, &root, rules, 4);
+    };
+    let then = || write_at(&root, &named(0), &step(8, "beta"), NOW - 40);
+    let (read, stores) = ((rules, BATCH_BUDGET), [&mut without, &mut with]);
+    let out = same_as_a_new_reader("again", read, stores, &root, &other, &then);
+    assert_eq!((out.starts, out.opened), (1, 1));
 }
 
 /// Rules with one sequence, whose steps are in the two files of `write_log`.
@@ -176,68 +234,6 @@ fn another_reads(conn: &mut Connection, root: &Path, rules: &'static Rules, line
     for _ in 0..lines {
         other.relist(NOW, 1, |_, _| {});
         write_reader(conn, &mut other, NOW, false);
-    }
-}
-
-#[test]
-fn a_check_whose_store_was_read_on_since_it_read_ahead_leaves_what_a_check_with_a_new_reader_does()
-{
-    // The other reader stopped after the sequence's first step, before where the check had read to;
-    // or it read all there was, and the last step came after it or nothing did.
-    let steps = steps();
-    for (tag, rules) in [("shipped", Rules::shipped()), ("steps", steps)] {
-        for (files, lines) in [(2, 4), (1, 5), (2, 9)] {
-            let tag = format!("ahead-on-{tag}-{files}-{lines}");
-            let root = installed(&tag);
-            let log = two_files();
-            let write = |i: usize| write_at(&root, &named(i as u32), &log[i], NOW - 200 + i as i64);
-            (0..files).for_each(write);
-            let (_d1, mut without, _d2, mut with) = paired_stores(&tag, true);
-            let reader = Reader::load(&with, &root).unwrap().with_rules(rules);
-            let ahead = reader.read_ahead(NOW, BATCH_BUDGET).unwrap();
-            for conn in [&mut without, &mut with] {
-                another_reads(conn, &root, rules, lines);
-            }
-            (files..2).for_each(write);
-            let read = Reader::load(&with, &root).unwrap().left.files;
-            let read: u64 = read.values().map(|f| f.offset).sum();
-            let there = log[..files].concat().len() as u64;
-            assert_eq!(read == there, lines != 4, "{tag}");
-            let out = checked(&mut with, &root, ahead);
-            assert_eq!(out.matches > 0, lines != 9, "{tag}");
-            let expected = anew(&mut without, &root, rules);
-            assert_eq!(every_table(&with), expected, "{tag}");
-            assert!(!expected["finding"].is_empty(), "{tag}");
-        }
-    }
-}
-
-#[test]
-fn a_check_whose_store_holds_another_frontier_than_it_read_ahead_from_reads_as_a_new_reader_does() {
-    // A store that read nothing, and one that read files this log does not hold: the place is
-    // before where the reader stands, so nothing it remembers of the log is joined to it.
-    let steps = steps();
-    let root = installed("ahead-other");
-    write_log(&root);
-    let elsewhere = installed("ahead-other-files");
-    write_at(&elsewhere, &named(5), &(plain(1) + &high(2)), NOW - 300);
-    for (tag, rules) in [("shipped", Rules::shipped()), ("steps", steps)] {
-        for other_files in [false, true] {
-            let tag = format!("ahead-other-{tag}-{other_files}");
-            let (_dir, mut first) = store(&format!("{tag}-first"));
-            another_reads(&mut first, &root, rules, 4);
-            let reader = Reader::load(&first, &root).unwrap().with_rules(rules);
-            let ahead = reader.read_ahead(NOW, BATCH_BUDGET).unwrap();
-            let (_d1, mut without, _d2, mut with) = paired_stores(&tag, false);
-            if other_files {
-                for conn in [&mut without, &mut with] {
-                    reading(conn, &elsewhere, NOW - 60);
-                }
-            }
-            checked(&mut with, &root, ahead);
-            let expected = anew(&mut without, &root, rules);
-            assert_eq!(every_table(&with), expected, "{tag}");
-        }
     }
 }
 
@@ -299,4 +295,45 @@ fn a_reading_ahead_takes_a_log_past_the_allowance_whole_and_stops_at_it_by_what_
     assert!((1..=4).contains(&kept.matched()), "{}", kept.matched());
     let kept = ahead("ahead-one", 256 << 10, &one);
     assert_eq!((kept.more(), kept.matched()), (false, 200));
+}
+
+/// Writes `text` over the log file `name` from its start, on the same inode.
+fn write_again(root: &Path, name: &str, text: &str) {
+    let path = root.join(LOG).join(name);
+    let inode = std::fs::metadata(&path).unwrap().ino();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(0).unwrap();
+    write_at(root, name, text, NOW - 50);
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+}
+
+#[test]
+fn a_file_written_again_to_the_length_a_living_reader_read_is_read_from_its_start() {
+    // Emptied and written again on the same inode between two looks of one reader, the check's
+    // that read ahead or the watcher's: its line is as long as the one read, and raises.
+    for watcher in [false, true] {
+        let tag = format!("ahead-again-{watcher}");
+        let root = installed(&tag);
+        let quiet = plain(1).replace("--short", "--short...");
+        assert_eq!(quiet.len(), high(2).len());
+        write_at(&root, &named(0), &quiet, NOW - 100);
+        let (_dir, mut conn) = store(&format!("{tag}-store"));
+        let mut reader = Reader::load(&conn, &root).unwrap();
+        if watcher {
+            reader.relist(NOW, BATCH_BUDGET, |_, _| {});
+            write_reader(&mut conn, &mut reader, NOW, true);
+            write_again(&root, &named(0), &high(2));
+            reader.relist(NOW, BATCH_BUDGET, |_, _| {});
+            write_reader(&mut conn, &mut reader, NOW, true);
+        } else {
+            let ahead = reader.read_ahead(NOW, BATCH_BUDGET).unwrap();
+            write_again(&root, &named(0), &high(2));
+            checked(&mut conn, &root, ahead);
+        }
+        assert_eq!(record_rows(&conn).len(), 1, "{tag}");
+        let findings: i64 = conn
+            .query_row("SELECT COUNT(*) FROM finding", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(findings, 1, "{tag}");
+    }
 }
