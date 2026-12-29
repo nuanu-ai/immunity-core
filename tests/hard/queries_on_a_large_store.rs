@@ -4,27 +4,36 @@
 //! Question: which statements does the core run on the store of a Mac checked for a long time,
 //! how often, for how long, and which of them walk a table whole?
 //!
-//! The store is made as `status_on_a_large_store` makes it (real checks of an invented Mac, then
-//! their history copied into the past) and given live facts as `watcher_on_a_large_store` gives
-//! them, past the history by that case's size. Then, with `IMMUNITY_SQL_PROFILE` naming a file
-//! of each group's own, three groups run on it: every command of `immunity help` that reads the
-//! store, one check, and a watcher's start until it is ready. Every distinct statement is then
-//! explained (`EXPLAIN QUERY PLAN`) on the same store. Nothing is read from this Mac, and nothing
-//! here holds a figure to a limit: the table is the result.
+//! The store has the proportions of one real store, a developer's Mac's after three and a half
+//! weeks, counted by table (`Lived`): `IMMUNITY_STAND_QUERIES_SCALE` (4) times that Mac in what
+//! grows with the Mac, and its vulnerability data and its record of rule matches at their real
+//! size. Real checks of an invented Mac with real loads of its data make every table but the
+//! history of readings and most past answers, which are copied. Then, with
+//! `IMMUNITY_SQL_PROFILE` naming a file of each group's own, three groups run on it: every
+//! command of `immunity help` that reads the store, one check, and a watcher's start until it is
+//! ready. Every distinct statement is then explained (`EXPLAIN QUERY PLAN`) on the same store.
+//! Nothing is read from this Mac, and nothing here holds a figure to a limit: the table is the
+//! result.
 //!
-//! The check meets what went away since the check before, in the two shapes a Mac has: files
+//! The check is one of an ordinary hour, packages moved in three projects of each ecosystem, and
+//! says nothing of a bad one, with every lockfile changed.
+//!
+//! It also meets what went away since the check before, in the two shapes a Mac has: files
 //! gone from places still read, `IMMUNITY_STAND_QUERIES_GONE_FILES` git hooks of one checkout and
-//! as many agents in `~/Library/LaunchAgents` (500), and whole checkouts gone,
-//! `IMMUNITY_STAND_QUERIES_GONE_CHECKOUTS` of them with four hooks each (100). All are there for
-//! every earlier check and removed just before it.
+//! as many agents in `~/Library/LaunchAgents` (125 for each of the scale), and whole checkouts
+//! gone, `IMMUNITY_STAND_QUERIES_GONE_CHECKOUTS` of them with four hooks each (25 for each of the
+//! scale). All are there for every earlier check and removed just before it. The watcher's many
+//! readings leave their places out, so that each has as many rows as the real Mac's had.
 //!
 //! The profile's times come from SQLite's own clock for a statement, which counts whole
 //! milliseconds: a statement shorter than one counts as 0 or 1 ms.
 
-use crate::env::{StandMac, StandWatcher};
+use crate::env::{FeedInputs, StandMac, StandWatcher, matching_exec_line, now_secs};
 use crate::measure::{Figures, is_small, mode_name, param, store_sizes};
-use crate::status_on_a_large_store::{Size, check_again, checked_mac, grow_history};
-use crate::watcher_on_a_large_store::{grow_live, live_facts, target_mib};
+use crate::status_on_a_large_store::{
+    Size, check_again, checked_mac, copy_day, copy_reading, latest_check, write_untold_projects,
+};
+use crate::watcher_on_a_large_store::live_facts;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -46,7 +55,8 @@ const GROUPS: [&str; 3] = ["reads", "check", "watcher"];
 #[test]
 #[ignore]
 fn queries_on_a_large_store() {
-    let size = Size::read();
+    let lived = Lived::read();
+    let size = lived.size;
     let mac = StandMac::new("stand-queries");
     mac.install_event_level();
     fs::File::create(mac.log_dir().join("exec-20261207T00.jsonl")).unwrap();
@@ -59,14 +69,12 @@ fn queries_on_a_large_store() {
         r#"{"formulae": [{"full_name": "example-tool", "tap": "homebrew/core", "installed": [{"version": "1.0"}]}], "casks": []}"#,
     )
     .unwrap();
-    let gone = Gone::make(&mac);
+    let gone = Gone::make(&mac, lived.scale);
     let t0 = Instant::now();
-    let (feeds, tailscale) = checked_mac(&mac, &size);
-    let days = grow_history(&mac.store(), size.target_mib << 20, size.checks);
-    let (db, _) = store_sizes(&mac.store());
-    let copies = grow_live(&mac.store(), db + (target_mib() << 20));
+    let (feeds, tailscale, steps) = lived.make(&mac);
     let made_ms = t0.elapsed().as_millis() as u64;
     let (db, wal) = store_sizes(&mac.store());
+    let held = held(&mac.store());
 
     let profiles = mac.scratch.join("profiles");
     fs::create_dir_all(&profiles).unwrap();
@@ -75,10 +83,15 @@ fn queries_on_a_large_store() {
     let commands = read_everything(&mac, &profile("reads"), &tailscale);
     let live = live_facts(&mac.store());
     gone.remove();
+    // Only these projects are written again: the others stay as the check before read them.
+    let moved = Size {
+        per_eco: size.per_eco.min(3),
+        ..size
+    };
     let t0 = Instant::now();
     check_again(
         &mac,
-        &size,
+        &moved,
         &feeds,
         &tailscale,
         size.rounds,
@@ -149,13 +162,25 @@ fn queries_on_a_large_store() {
         "commands": commands,
         "note": format!(
             "{} statements, {marked} walk a table of over {MANY_ROWS} rows whole, \
-             {not_explained} not explained; history copied {days} days back, live facts {copies} \
-             times; the check ({check_ms} ms on {live} live facts) met {n} hooks and {n} agents \
+             {not_explained} not explained; scale {}, made by {steps}; the check \
+             ({check_ms} ms on {live} live facts) met {n} hooks and {n} agents \
              gone and {k} checkouts gone",
             found.len(),
+            lived.scale,
             n = gone.files,
             k = gone.checkouts,
         ),
+    }));
+    let note: Vec<String> = held.iter().map(|(t, n)| format!("{t} {n}")).collect();
+    figs.write(&json!({
+        "case": "queries_on_a_large_store",
+        "kind": "summary",
+        "item": "rows",
+        "mode": mode_name(),
+        "store_bytes": db,
+        "wal_bytes": wal,
+        "rows": held.iter().cloned().collect::<BTreeMap<_, _>>(),
+        "note": note.join(", "),
     }));
     for s in &found {
         figs.write(&s.line());
@@ -165,6 +190,161 @@ fn queries_on_a_large_store() {
     let mut out = std::io::stdout().lock();
     out.write_all(table(&found).as_bytes()).unwrap();
     out.flush().unwrap();
+}
+
+/// The shape of the store: what one real store of a Mac that lived held, by the scale.
+struct Lived {
+    scale: u64,
+    /// The projects with ordinary lockfiles, their packages and the checks that move them.
+    size: Size,
+    /// Checkouts whose lockfile has `UNTOLD` entries not told, for `coverage_unread`.
+    untold: usize,
+    /// The hourly checks of the window the fold keeps whole, and how many readings of every place
+    /// with no difference a watcher makes before each.
+    window: (usize, usize),
+    /// How many days of hourly checks lie before the window, for the fold to thin.
+    days: i64,
+    past_answers: i64,
+    /// Program starts in the log that a published rule matches.
+    matches: u64,
+}
+
+const UNTOLD: usize = 6;
+
+impl Lived {
+    fn read() -> Lived {
+        let scale = param("IMMUNITY_STAND_QUERIES_SCALE", 4, 1);
+        let of = |full: u64, small: u64| if is_small() { small } else { full };
+        Lived {
+            scale,
+            size: Size {
+                per_eco: of(63 * scale, 2) as usize,
+                packages: of(418, 60) as usize,
+                rounds: 6,
+                target_mib: 0,
+                checks: of(24, 2) as i64,
+                records: if is_small() {
+                    (300, 100)
+                } else {
+                    (236_000, 20_000)
+                },
+                sparse: true,
+            },
+            untold: of(25 * scale, 2) as usize,
+            // The fold keeps 20 runs whole: the check that folds and the last 19 of these, with
+            // the readings between them, about 430 of a watcher's.
+            window: (of(20, 3) as usize, of(24, 3) as usize),
+            days: of(24, 2) as i64,
+            past_answers: of(1_099 * scale, 20) as i64,
+            matches: of(20_731, 50),
+        }
+    }
+
+    /// Makes the store. Returns its data, its `tailscale` and how long each step took.
+    fn make(&self, mac: &StandMac) -> (FeedInputs, PathBuf, String) {
+        let mut steps = Vec::new();
+        let mut t0 = Instant::now();
+        let mut step = |name: &str| {
+            steps.push(format!("{name} {} ms", t0.elapsed().as_millis()));
+            t0 = Instant::now();
+        };
+        write_untold_projects(mac, self.untold, UNTOLD, None);
+        let (feeds, tailscale) = checked_mac(mac, &self.size);
+        step("data and first checks");
+
+        let time = crate::common::utc_iso(now_secs());
+        let log: String = (1..=self.matches)
+            .map(|seq| matching_exec_line(seq, &time, 2_000 + seq % 8_000, 1, 1))
+            .collect();
+        fs::write(mac.log_dir().join("exec-20261207T00.jsonl"), log).unwrap();
+        let mut watcher = StandWatcher::start(mac.watch_cmd(&mac.store(), &mac.sys(), 1, false));
+        watcher.wait_ready(&mac.store_dir(), Duration::from_secs(600));
+        let _ = watcher.stop(Duration::from_secs(30));
+        step("a watcher's reading");
+
+        // The projects stay as the last of those checks read them.
+        let still = self.size.rounds - 1;
+        let conn = Connection::open(mac.store()).unwrap();
+        let (reading, at): (String, i64) = conn
+            .query_row(
+                "SELECT run_id, MAX(observed_at) FROM coverage WHERE run_id LIKE 'watch-%'
+                 GROUP BY run_id ORDER BY COUNT(*) DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let ordinary = format!("run_id = '{reading}' AND scope NOT LIKE '%gone-%'");
+        let (checks, readings) = self.window;
+        for c in 0..checks {
+            let tx = conn.unchecked_transaction().unwrap();
+            for r in 0..readings {
+                copy_reading(
+                    &tx,
+                    &ordinary,
+                    &format!("watch-{c}.{r}"),
+                    at - now_secs(),
+                    true,
+                );
+            }
+            tx.commit().unwrap();
+            check_again(mac, &self.size, &feeds, &tailscale, still, None);
+        }
+        step("the window");
+
+        let latest = latest_check(&conn);
+        for k in 1..=self.days {
+            let past = "SELECT COUNT(*) FROM vulnerability_answer_past";
+            let past: i64 = conn.query_row(past, [], |r| r.get(0)).unwrap();
+            let tx = conn.unchecked_transaction().unwrap();
+            let left = (self.past_answers - past).max(0);
+            copy_day(&tx, &latest, k, self.size.checks, left);
+            tx.commit().unwrap();
+        }
+        drop(conn);
+        step("the history");
+
+        check_again(mac, &self.size, &feeds, &tailscale, still, None);
+        step("the check that folds it");
+        (feeds, tailscale, steps.join(", "))
+    }
+}
+
+/// The rows of the tables that make a real store large, and how many readings a watcher wrote.
+fn held(store: &Path) -> Vec<(String, i64)> {
+    let conn = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let count = |of: &str| -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {of}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    let tables = [
+        "assertion",
+        "entity",
+        "unit_read",
+        "journal",
+        "coverage",
+        "coverage_unread",
+        "advisory",
+        "advisory_affects",
+        "vulnerability_answer",
+        "vulnerability_answer_past",
+        "rule_line",
+        "finding",
+    ];
+    let mut held: Vec<(String, i64)> = tables.map(|t| (t.to_string(), count(t))).into();
+    for (name, of) in [
+        ("live assertion", "assertion WHERE layer = 'live'"),
+        (
+            "coverage by a watcher",
+            "coverage WHERE run_id LIKE 'watch-%'",
+        ),
+        (
+            "coverage keys",
+            "(SELECT DISTINCT reader, scope, kind FROM coverage)",
+        ),
+    ] {
+        held.push((name.to_string(), count(of)));
+    }
+    held
 }
 
 /// What the profiled check meets gone: `files` hooks of one checkout and as many agents, and
@@ -177,9 +357,9 @@ struct Gone {
 
 impl Gone {
     /// Makes them on the invented Mac, for the first checks to read.
-    fn make(mac: &StandMac) -> Gone {
-        let files = param("IMMUNITY_STAND_QUERIES_GONE_FILES", 500, 500);
-        let checkouts = param("IMMUNITY_STAND_QUERIES_GONE_CHECKOUTS", 100, 100);
+    fn make(mac: &StandMac, scale: u64) -> Gone {
+        let files = param("IMMUNITY_STAND_QUERIES_GONE_FILES", 125 * scale, 125);
+        let checkouts = param("IMMUNITY_STAND_QUERIES_GONE_CHECKOUTS", 25 * scale, 25);
         let checkout = |rel: &str| {
             let git = mac.home().join(rel).join(".git");
             fs::create_dir_all(git.join("hooks")).unwrap();
@@ -187,7 +367,8 @@ impl Gone {
             fs::write(git.join("config"), "[core]\n\tbare = false\n").unwrap();
             git.join("hooks")
         };
-        let hooks = checkout("dev/hooks-kept");
+        // It stays and its hooks go: named so for the copied readings to leave it out too.
+        let hooks = checkout("dev/gone-hooks");
         let agents = mac.home().join("Library/LaunchAgents");
         fs::create_dir_all(&agents).unwrap();
         let mut paths = Vec::new();
