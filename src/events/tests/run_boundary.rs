@@ -1277,3 +1277,36 @@ fn a_lost_fork_is_counted_when_an_unreadable_line_of_another_kind_was_read_befor
     };
     assert_eq!(after_a_marker("marker-passed-fork", fork), (0, 1, 1));
 }
+
+#[test]
+fn a_replay_counts_a_file_cut_short_under_it_and_none_deleted_before_it() {
+    // A file removed by age, and one of the log.
+    let root = installed("batch-replay-cut");
+    let note = format!("{} {} 500 age\n", NOW - 90_000, run_file(0, 1));
+    let text: String = (1..=6).map(plain).collect();
+    write_at(&root, &run_file(0, 2), &text, NOW - 100);
+    std::fs::write(root.join(LOG).join(REMOVED), note).unwrap();
+    let lost = |cut: bool| {
+        let mut pieces = 0;
+        let read = replay_with_budget(&root, NOW, Rules::shipped(), 1, |b| {
+            pieces += 1;
+            if cut && pieces == 1 {
+                // Emptied in place and written again, with no gap in the numbering.
+                let next = plain(b.tally.starts as u64 + 1);
+                std::fs::write(root.join(LOG).join(run_file(0, 2)), next).unwrap();
+            }
+        });
+        let Replay::Read {
+            tally, file_tally, ..
+        } = read
+        else {
+            panic!("expected Replay::Read");
+        };
+        assert!(pieces > 1);
+        assert_eq!(file_tally, FileTally::default());
+        let others = (tally.lost, tally.unknown_gaps, tally.unreadable);
+        assert_eq!(others, (0, 0, 0));
+        tally.removed_unread
+    };
+    assert_eq!((lost(false), lost(true)), (0, 1));
+}

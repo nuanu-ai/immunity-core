@@ -197,13 +197,7 @@ fn verdicts_cell(matches: &[&v1::RuleMatch]) -> Cell {
 
 /// When the event of a match happened, in seconds since the epoch, where the log says.
 fn happened(m: &v1::RuleMatch) -> Option<i64> {
-    use v1::event::Body;
-    match m.event.as_ref()?.body.as_ref()? {
-        Body::ProgramStart(s) => s.happened_at,
-        Body::FileEvent(f) => f.happened_at,
-        Body::SshSignIn(s) => s.happened_at,
-        Body::Connection(c) => c.happened_at,
-    }
+    crate::finding_evidence::happened_at(m.event.as_ref()?)
 }
 
 /// The program that acted: the one started, or the one that made or renamed the file.
@@ -252,18 +246,21 @@ fn lost_said(s: &v1::Evaluated) -> Vec<String> {
             )
         ));
     }
-    // One restart counts once in each group; take the larger of the two so one restart reads
-    // "once", not "2 times".
-    let restarts = s
-        .program_starts_unknown_losses
-        .max(s.file_events_unknown_losses);
-    if restarts > 0 {
+    let times = |n| match n {
+        1 => "once".to_string(),
+        n => format!("{} times", grouped(n)),
+    };
+    // Two counts that may hold the same restart: each is said as it stands.
+    if s.program_starts_unknown_losses > 0 {
         said.push(format!(
-            "it restarted {}, losing an unknown number of events",
-            match restarts {
-                1 => "once".to_string(),
-                n => format!("{} times", grouped(n)),
-            }
+            "an unknown number of program starts was lost {}",
+            times(s.program_starts_unknown_losses)
+        ));
+    }
+    if s.file_events_unknown_losses > 0 {
+        said.push(format!(
+            "an unknown number of file events or connections was lost {}",
+            times(s.file_events_unknown_losses)
         ));
     }
     if s.unreadable_lines > 0 {
@@ -740,11 +737,15 @@ fn watching_said(r: &v1::RulesNow) -> (String, Style) {
             YELLOW,
         ),
         (Some(true), Some(n)) => {
-            let files = r.watching_file_rules.unwrap_or(0);
+            let [starts, files, connections] = crate::text::watching_by_kind(r);
+            let connections = match connections {
+                0 => String::new(),
+                n => format!(" and {} every connection", grouped(n)),
+            };
             let mut s = format!(
-                "{} this Mac: {} every program start and {} every file event; {} more in part",
+                "{} this Mac: {} every program start and {} every file event{connections}; {} more in part",
                 count(n, "rule watches", "rules watch"),
-                grouped(n.saturating_sub(files)),
+                grouped(starts),
                 grouped(files),
                 grouped(r.in_part)
             );
@@ -874,10 +875,14 @@ fn state_said(r: &v1::ShippedRule, part: Part) -> (&'static str, Style, String) 
         notes.push(&said);
     }
     if r.reads_parent_args {
-        notes.push("it judges a program start only where its parent's own start is in the log");
+        notes.push(
+            "it reads the parent's arguments: where the log does not give them, a start its other conditions do not settle is not judged",
+        );
     }
     if r.reads_parent_signer {
-        notes.push("it reads the parent's signer from the parent's own start in the log");
+        notes.push(
+            "it reads the parent's signer: where the log does not give it, a start its other conditions do not settle is not judged",
+        );
     }
     if r.reads_effective_parent {
         notes.push(
@@ -1243,6 +1248,8 @@ pub fn replay(m: &v1::Replay, screen: &Screen) -> String {
         program_starts_lost: m.lost.unwrap_or_default(),
         program_starts_unknown_losses: m.unknown_losses.unwrap_or_default(),
         file_events_lost: m.file_events_lost.unwrap_or_default(),
+        file_events_unknown_losses: m.file_events_unknown_losses.unwrap_or_default(),
+        files_removed_unread: m.files_removed_unread.unwrap_or_default(),
         unreadable_lines: m.unreadable_lines.unwrap_or_default(),
         unreadable_file_events: m.unreadable_file_events.unwrap_or_default(),
         forks_lost: m.forks_lost.unwrap_or_default(),
@@ -2214,7 +2221,6 @@ mod tests {
         for said in [
             "34 program starts were not recorded",
             "2 file events were not recorded",
-            "it restarted once",
             "3 lines could not be read",
             "4 file events could not be made out",
             "matches or counts after the place given went",
@@ -2256,24 +2262,24 @@ mod tests {
             outcome: v1::ReplayOutcome::Read as i32,
             lost: Some(3),
             unknown_losses: Some(2),
+            file_events_unknown_losses: Some(5),
+            files_removed_unread: Some(7),
             ..Default::default()
         };
         let text = replay(&r, &Screen::pipe());
-        assert!(
-            text.contains("3 program starts were not recorded")
-                && text.contains("restarted 2 times"),
-            "{text}"
-        );
-        // One restart counts once in each group and reads "once", not "2 times"; a larger file
-        // event count still wins.
-        let mut both = m.clone();
-        both.evaluated.as_mut().unwrap().file_events_unknown_losses = 1;
-        let text = matches(&both, false, &Screen::pipe());
-        assert!(text.contains("it restarted once"), "{text}");
-        let mut files = m.clone();
-        files.evaluated.as_mut().unwrap().file_events_unknown_losses = 3;
-        let text = matches(&files, false, &Screen::pipe());
-        assert!(text.contains("it restarted 3 times"), "{text}");
+        let said = line_of(&text, "Lost").map(|l| numbers(&l));
+        assert_eq!(said, Some(vec![3, 2, 5, 7]), "{text}");
+        // Each of the two counts of losses of unknown size is said by itself, whatever the other is.
+        let losses = |program_starts_unknown_losses, file_events_unknown_losses| {
+            lost_said(&v1::Evaluated {
+                program_starts_unknown_losses,
+                file_events_unknown_losses,
+                ..Default::default()
+            })
+        };
+        let said = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(s, f)| losses(s, f).len());
+        assert_eq!(said, [0, 1, 1, 2]);
+        assert_eq!(losses(1, 3), [losses(1, 0), losses(0, 3)].concat());
     }
 
     #[test]
@@ -2842,17 +2848,44 @@ mod tests {
     }
 
     #[test]
-    fn the_full_list_says_a_rule_that_reads_the_parent_s_arguments_or_effective_parent() {
-        let mut m = rules_of("odd");
-        let args = "it judges a program start only where its parent's own start is in the log";
-        let eff = "it reads the effective parent through the responsible process and never answers no match by it";
-        let plain = rules(&m, true, &Screen::pipe());
-        assert!(!plain.contains(args) && !plain.contains(eff));
-        m.evaluated[0].reads_parent_args = true;
-        m.evaluated[0].reads_effective_parent = true;
-        let text = rules(&m, true, &Screen::pipe());
-        assert_eq!(text.matches(args).count(), 1, "{text}");
-        assert_eq!(text.matches(eff).count(), 1, "{text}");
+    fn both_texts_count_the_watching_rules_of_each_kind_of_event_apart() {
+        let now = v1::RulesNow {
+            watching: Some(true),
+            watching_rules: Some(10),
+            watching_file_rules: Some(3),
+            watching_connection_rules: Some(2),
+            file_events_collected: Some(true),
+            ..Default::default()
+        };
+        for said in [watching_said(&now).0, crate::text::rules_said("", &now)] {
+            let n = numbers(&said);
+            assert!([10, 5, 3, 2].iter().all(|k| n.contains(k)), "{said}");
+        }
+    }
+
+    #[test]
+    fn the_full_list_says_a_rule_that_reads_the_parent_s_arguments_signer_or_effective_parent() {
+        // One note for each of the three flags set, each of its own words.
+        let notes = |reads_parent_args, reads_parent_signer, reads_effective_parent| {
+            let r = v1::ShippedRule {
+                reads_parent_args,
+                reads_parent_signer,
+                reads_effective_parent,
+                ..Default::default()
+            };
+            let (.., said) = state_said(&r, Part::Full);
+            let notes = said.split("; ").filter(|s| !s.is_empty());
+            notes.map(str::to_string).collect::<Vec<_>>()
+        };
+        let [args, signer, effective] = [
+            notes(true, false, false),
+            notes(false, true, false),
+            notes(false, false, true),
+        ];
+        assert_eq!(notes(false, false, false).len(), 0);
+        assert_eq!([args.len(), signer.len(), effective.len()], [1, 1, 1]);
+        assert!(args != signer && signer != effective && args != effective);
+        assert_eq!(notes(true, true, true), [args, signer, effective].concat());
     }
 
     #[test]
