@@ -352,36 +352,8 @@ fn print_json(v: &serde_json::Value) {
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    // Asked for, the help is the answer: on stdout, with exit 0. The whole of it alone, or one
-    // command's as `immunity help <command>` or `immunity <command> --help`.
-    let help = match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        ["--help" | "-h" | "help"] => Some(usage::help(&screen::Screen::of_stdout())),
-        ["help", name] | [name, "--help" | "-h"] => {
-            usage::command_help(name, &screen::Screen::of_stdout())
-        }
-        _ => None,
-    };
-    if let Some(help) = help {
-        print!("{help}");
-        return ExitCode::SUCCESS;
-    }
-    // Help asked for a word that is not a command: that word is named, not `help`.
-    if let ["help", name] = args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        eprint!(
-            "{}",
-            usage::unknown(Some(name), &screen::Screen::of_stderr())
-        );
-        return ExitCode::from(EXIT_USAGE);
+    if let Some(exit) = asked_help(&args) {
+        return exit;
     }
     let hourly = args.first().is_some_and(|arg| arg == background::CHECK_ARG);
     if hourly {
@@ -407,72 +379,7 @@ fn main() -> ExitCode {
         &mut finding_write,
     ) {
         Ok(cmd) => cmd,
-        Err(e) => {
-            // Every command but `immunity servers`, `immunity view` and `immunity watch` answers with a
-            // message of the contract, and is refused with `Failure` in the form named.
-            let contract = match op {
-                Some("project") => Some("immunity project ~/<folder> --json"),
-                Some("program") => Some("immunity program /Applications/<name>.app --json"),
-                Some("machine") => Some("immunity machine --json"),
-                Some("matches") => Some("immunity matches --json"),
-                Some("history") => Some("immunity history --instance <word> --json"),
-                Some("findings") => Some("immunity findings --json"),
-                Some("finding") if !finding_write => Some("immunity finding f0123456789 --json"),
-                Some("finding") => Some("immunity finding f0123456789 seen --json"),
-                Some("verdict") => Some("immunity verdict --json < verdict.json"),
-                Some("status") => Some("immunity status --json"),
-                Some("run") => Some("immunity run --json"),
-                Some("rules") => Some("immunity rules --json"),
-                Some("vulnerabilities") => Some("immunity vulnerabilities --json"),
-                Some("vulnerability") => Some("immunity vulnerability CVE-2023-4863 --json"),
-                Some("owner") => Some("immunity owner --json"),
-                Some("sample") => Some("immunity sample --json"),
-                Some("on") => Some("immunity on --json"),
-                Some("off") => Some("immunity off --json"),
-                Some("reset") => Some("immunity reset --refused <outcome> --json"),
-                _ => None,
-            };
-            // For a person, the cause and the command as typed in its right form, never the whole
-            // usage; no command, or a word that is none, also lists the commands in one line each.
-            let screen = screen::Screen::of_stderr();
-            let Some(op) = op.filter(|op| usage::is_command(op)) else {
-                eprint!("{}", usage::unknown(op, &screen));
-                return ExitCode::from(EXIT_USAGE);
-            };
-            let typed = &args[1..];
-            let text = || usage::misuse(op, typed, &e, &screen);
-            if let Some(example) = contract {
-                let error = outcome::error(
-                    "usage",
-                    "the command line is not one Immunity Core understands; the usage is on stderr",
-                    example,
-                    &e,
-                );
-                let form = options.form();
-                let exit = command_output::fail_as(op, form, error, EXIT_USAGE, |_| text());
-                // In a machine form the message says the usage is on stderr, and it is: what was
-                // wrong with the command typed, then the command's own help.
-                if form != answer::Form::Text {
-                    eprint!("{}", text());
-                    if let Some(help) = usage::command_help(op, &screen) {
-                        eprint!("\n{help}");
-                    }
-                }
-                return exit;
-            }
-            // `immunity watch` answers only in machine-readable lines.
-            if op == "watch" {
-                print_json(&status::failure(
-                    Some(op),
-                    "usage",
-                    "the command line is not one Immunity Core understands; the usage is on stderr",
-                    "immunity watch",
-                    &e,
-                ));
-            }
-            eprint!("{}", text());
-            return ExitCode::from(EXIT_USAGE);
-        }
+        Err(e) => return not_understood(op, &args, &e, &options, finding_write),
     };
     let result = match cmd {
         Cmd::Run(args) => return run_cmd(&args, hourly),
@@ -510,6 +417,119 @@ fn main() -> ExitCode {
             ExitCode::from(o.exit())
         }
     }
+}
+
+/// Answers `args` when they ask for the help alone: reads nothing else, and gives the exit code
+/// once the help is printed, or `None` when they are a command's.
+fn asked_help(args: &[String]) -> Option<ExitCode> {
+    // Asked for, the help is the answer: on stdout, with exit 0. The whole of it alone, or one
+    // command's as `immunity help <command>` or `immunity <command> --help`.
+    let help = match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["--help" | "-h" | "help"] => Some(usage::help(&screen::Screen::of_stdout())),
+        ["help", name] | [name, "--help" | "-h"] => {
+            usage::command_help(name, &screen::Screen::of_stdout())
+        }
+        _ => None,
+    };
+    if let Some(help) = help {
+        print!("{help}");
+        return Some(ExitCode::SUCCESS);
+    }
+    // Help asked for a word that is not a command: that word is named, not `help`.
+    if let ["help", name] = args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        eprint!(
+            "{}",
+            usage::unknown(Some(name), &screen::Screen::of_stderr())
+        );
+        return Some(ExitCode::from(EXIT_USAGE));
+    }
+    None
+}
+
+/// Tells that the command line `args` was not understood, for the reason `e`: reads the form
+/// asked from `options` and whether an answer to a finding was being written, and gives the exit
+/// code of a misuse.
+fn not_understood(
+    op: Option<&str>,
+    args: &[String],
+    e: &str,
+    options: &answer::Options,
+    finding_write: bool,
+) -> ExitCode {
+    // Every command but `immunity servers`, `immunity view` and `immunity watch` answers with a
+    // message of the contract, and is refused with `Failure` in the form named.
+    let contract = match op {
+        Some("project") => Some("immunity project ~/<folder> --json"),
+        Some("program") => Some("immunity program /Applications/<name>.app --json"),
+        Some("machine") => Some("immunity machine --json"),
+        Some("matches") => Some("immunity matches --json"),
+        Some("history") => Some("immunity history --instance <word> --json"),
+        Some("findings") => Some("immunity findings --json"),
+        Some("finding") if !finding_write => Some("immunity finding f0123456789 --json"),
+        Some("finding") => Some("immunity finding f0123456789 seen --json"),
+        Some("verdict") => Some("immunity verdict --json < verdict.json"),
+        Some("status") => Some("immunity status --json"),
+        Some("run") => Some("immunity run --json"),
+        Some("rules") => Some("immunity rules --json"),
+        Some("vulnerabilities") => Some("immunity vulnerabilities --json"),
+        Some("vulnerability") => Some("immunity vulnerability CVE-2023-4863 --json"),
+        Some("owner") => Some("immunity owner --json"),
+        Some("sample") => Some("immunity sample --json"),
+        Some("on") => Some("immunity on --json"),
+        Some("off") => Some("immunity off --json"),
+        Some("reset") => Some("immunity reset --refused <outcome> --json"),
+        _ => None,
+    };
+    // For a person, the cause and the command as typed in its right form, never the whole
+    // usage; no command, or a word that is none, also lists the commands in one line each.
+    let screen = screen::Screen::of_stderr();
+    let Some(op) = op.filter(|op| usage::is_command(op)) else {
+        eprint!("{}", usage::unknown(op, &screen));
+        return ExitCode::from(EXIT_USAGE);
+    };
+    let typed = &args[1..];
+    let text = || usage::misuse(op, typed, e, &screen);
+    if let Some(example) = contract {
+        let error = outcome::error(
+            "usage",
+            "the command line is not one Immunity Core understands; the usage is on stderr",
+            example,
+            e,
+        );
+        let form = options.form();
+        let exit = command_output::fail_as(op, form, error, EXIT_USAGE, |_| text());
+        // In a machine form the message says the usage is on stderr, and it is: what was
+        // wrong with the command typed, then the command's own help.
+        if form != answer::Form::Text {
+            eprint!("{}", text());
+            if let Some(help) = usage::command_help(op, &screen) {
+                eprint!("\n{help}");
+            }
+        }
+        return exit;
+    }
+    // `immunity watch` answers only in machine-readable lines.
+    if op == "watch" {
+        print_json(&status::failure(
+            Some(op),
+            "usage",
+            "the command line is not one Immunity Core understands; the usage is on stderr",
+            "immunity watch",
+            e,
+        ));
+    }
+    eprint!("{}", text());
+    ExitCode::from(EXIT_USAGE)
 }
 
 // ---- `immunity sample`: one sample of this user's processes and connections, see
@@ -1164,28 +1184,8 @@ fn read_or_none<T>(
 /// `immunity finding <id>`: one finding with what it rests on; after the owner's answer to it, the
 /// same finding as it stands then. A refusal and a failure are the contract's `Failure`.
 fn finding_cmd(args: &FindingArgs) -> ExitCode {
-    let not_an_id = !findings::is_finding_id(&args.id);
-    let read = || {
-        let next = usage::finding_next(&args.typed, usage::FindingNext::List);
-        let checkouts = std::cell::Cell::default();
-        command_output::command_told_then(
-            "finding",
-            &args.store,
-            args.form,
-            |conn, now| {
-                // For the ancestors, which are read with the store let go.
-                checkouts.set(matches::checkouts(conn)?);
-                finding_answer::one(conn, &args.id, &[], false, now)
-            },
-            // With the store let go, the ancestor chain of a detached process, read from the
-            // event log for this one finding only.
-            |m| finding_answer::with_ancestors(m, &args.system_root, &checkouts.take()),
-            |m| finding_text::finding(m, &screen::Screen::of_stdout()),
-            |f| text::refusal(f, &next, &screen::Screen::of_stderr()),
-        )
-    };
     let Some(act) = &args.act else {
-        return read();
+        return read_finding(args);
     };
     let store_failed = |o: &Outcome| {
         let error = o.error("finding", "immunity finding <id> seen");
@@ -1207,122 +1207,14 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
     // commit: a command that is refused, by a check or by the read, has written nothing, and one
     // that wrote cannot be refused afterwards.
     let answered = store::write(&args.store, store::LOCK_WAIT, store::open, |tx| {
-        // With `--with`, the same answer to every named finding in the same transaction: all are
-        // recorded or none is. Each keeps its own answer, as one given alone; the shared run id
-        // says they were given together. The whole set is read once and checked before anything is
-        // written.
-        let mut ids = vec![args.id.as_str()];
-        ids.extend(args.with.iter().map(String::as_str));
-        let all = findings::all(tx, now)?;
-        let (named, pair) = findings::together(&all, &ids, act)?;
-        // An answer that names what it was read at is refused when anything joined a finding it
-        // names since that the answer did not already take in, before it writes anything.
-        if let Some(seq) = args.journal_seq {
-            findings::unchanged(tx, &all, &ids, seq, act)?;
-        }
-        for (n, f) in named.into_iter().enumerate() {
-            let done = match act {
-                findings::Act::Answer(a) => findings::answer(tx, f, a, args.via, now, &run_id),
-                findings::Act::Reopen => findings::reopen(tx, f, args.via, now, &run_id),
-            };
-            done.map_err(|e| {
-                if n == 0 {
-                    e
-                } else {
-                    findings::of_with(e, &f.id)
-                }
-            })?;
-        }
-        // The answer names the other findings as the command left them. It is read before the
-        // commit, and a read that refuses commits nothing. No test reaches that branch: the
-        // write and the read take a finding by the same predicate (`findings::shown`), so a
-        // finding the write accepts the read shows. The branch stays so that a later difference
-        // between the two refuses with nothing written, never after a commit.
-        let left = finding_answer::one(tx, &args.id, &ids[1..], pair, now)?;
-        left.map_err(Box::<dyn Error>::from)
+        answer_findings(tx, args, act, now, &run_id)
     });
-    // A refusal about a finding named by `--with` quotes its id, and has the code it would
-    // have about the finding the answer is for.
-    let refusal = |r: findings::Refused| {
-        let message = match r {
-            findings::Refused::Unknown if not_an_id => finding_answer::NOT_AN_ID.to_string(),
-            _ => format!("{r}; nothing was changed"),
-        };
-        let (about, detail) = match &r {
-            findings::Refused::With(id, about) => (&**about, Some(id.as_str())),
-            findings::Refused::NotTogether(id)
-            | findings::Refused::Twice(id)
-            | findings::Refused::ChangedSinceRead(id) => (&r, Some(id.as_str())),
-            _ => (&r, None),
-        };
-        // For a person, the command to run next is the one typed in its right form: the
-        // finding read again where what changed has to be seen first, the answer taken back
-        // where it was given, and the finding named by that `--with` left for the person to
-        // name where that one was refused (`usage::finding_next`).
-        use usage::FindingNext as Next;
-        let with_refused = detail.and_then(|id| args.with.iter().position(|w| w == id));
-        let other = |or: Next| with_refused.map_or(or, Next::OtherId);
-        let (code, example, next) = match about {
-            findings::Refused::ChangedSinceRead(_) => (
-                "changed_since_read",
-                "immunity finding <id> --json, then answer with its journal_seq: immunity finding <id> seen --with <other id> --journal-seq <n>",
-                Next::Read,
-            ),
-            findings::Refused::ReadAhead => (
-                "journal_seq_ahead",
-                "immunity finding <id> --json gives the journal_seq to answer with",
-                Next::Read,
-            ),
-            findings::Refused::Unknown => (
-                "unknown_finding",
-                "immunity findings --all lists every finding with its id; then: immunity finding <id> seen",
-                other(Next::List),
-            ),
-            findings::Refused::Twice(_) => (
-                "named_twice",
-                "name each finding once: immunity finding <id> seen --with <other id> --journal-seq <n>",
-                other(Next::Read),
-            ),
-            findings::Refused::NotTogether(_) => (
-                match args.with.len() {
-                    1 => "not_the_pair",
-                    _ => "not_one_group",
-                },
-                "immunity finding <id> --json names the responder's finding about the same rule and thing in verdicts.verdict_finding, and immunity findings --json gives each finding's group",
-                other(Next::Read),
-            ),
-            findings::Refused::NotKnown => (
-                "thing_not_known",
-                "immunity finding <id> seen",
-                other(Next::Read),
-            ),
-            findings::Refused::NotAnswered(_) => (
-                "finding_not_answered",
-                "immunity findings --all lists every finding with its state",
-                other(Next::Read),
-            ),
-            findings::Refused::Closed(state) => (
-                "finding_closed",
-                "immunity findings lists the open findings",
-                other(match state.as_str() {
-                    "seen" => Next::Reopen,
-                    _ => Next::Read,
-                }),
-            ),
-            findings::Refused::With(_, _) => unreachable!(),
-        };
-        let error = outcome::error(code, &message, example, detail.unwrap_or_default());
-        let next = usage::finding_next(&args.typed, next);
-        command_output::fail_as("finding", args.form, error, EXIT_USAGE, |f| {
-            text::refusal(f, &next, &screen::Screen::of_stderr())
-        })
-    };
     match answered {
         Ok(m) => command_output::print("finding", args.form, &m, |m| {
             finding_text::answered(m, &screen::Screen::of_stdout())
         }),
         Err(e) => match e.downcast::<findings::RefusedError>() {
-            Ok(r) => refusal(r.0),
+            Ok(r) => finding_refused(args, r.0),
             Err(e) => match e.downcast::<known::Refused>() {
                 Ok(refused) => {
                     command_output::fail("finding", args.form, refused.error(), EXIT_USAGE)
@@ -1331,6 +1223,155 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
             },
         },
     }
+}
+
+/// `immunity finding <id>` without an answer: reads the finding in one read of the store and,
+/// with the store let go, its ancestors from the event log, and gives the exit code once it is
+/// printed.
+fn read_finding(args: &FindingArgs) -> ExitCode {
+    let next = usage::finding_next(&args.typed, usage::FindingNext::List);
+    let checkouts = std::cell::Cell::default();
+    command_output::command_told_then(
+        "finding",
+        &args.store,
+        args.form,
+        |conn, now| {
+            // For the ancestors, which are read with the store let go.
+            checkouts.set(matches::checkouts(conn)?);
+            finding_answer::one(conn, &args.id, &[], false, now)
+        },
+        // With the store let go, the ancestor chain of a detached process, read from the
+        // event log for this one finding only.
+        |m| finding_answer::with_ancestors(m, &args.system_root, &checkouts.take()),
+        |m| finding_text::finding(m, &screen::Screen::of_stdout()),
+        |f| text::refusal(f, &next, &screen::Screen::of_stderr()),
+    )
+}
+
+/// The person's answer to the findings named, in the transaction `tx`: reads them, checks
+/// everything that can refuse, writes the answer to each, and gives the finding as it then
+/// stands.
+fn answer_findings(
+    tx: &rusqlite::Transaction,
+    args: &FindingArgs,
+    act: &findings::Act,
+    now: i64,
+    run_id: &str,
+) -> Result<contract::v1::Finding, Box<dyn Error>> {
+    // With `--with`, the same answer to every named finding in the same transaction: all are
+    // recorded or none is. Each keeps its own answer, as one given alone; the shared run id
+    // says they were given together. The whole set is read once and checked before anything is
+    // written.
+    let mut ids = vec![args.id.as_str()];
+    ids.extend(args.with.iter().map(String::as_str));
+    let all = findings::all(tx, now)?;
+    let (named, pair) = findings::together(&all, &ids, act)?;
+    // An answer that names what it was read at is refused when anything joined a finding it
+    // names since that the answer did not already take in, before it writes anything.
+    if let Some(seq) = args.journal_seq {
+        findings::unchanged(tx, &all, &ids, seq, act)?;
+    }
+    for (n, f) in named.into_iter().enumerate() {
+        let done = match act {
+            findings::Act::Answer(a) => findings::answer(tx, f, a, args.via, now, run_id),
+            findings::Act::Reopen => findings::reopen(tx, f, args.via, now, run_id),
+        };
+        done.map_err(|e| {
+            if n == 0 {
+                e
+            } else {
+                findings::of_with(e, &f.id)
+            }
+        })?;
+    }
+    // The answer names the other findings as the command left them. It is read before the
+    // commit, and a read that refuses commits nothing. No test reaches that branch: the
+    // write and the read take a finding by the same predicate (`findings::shown`), so a
+    // finding the write accepts the read shows. The branch stays so that a later difference
+    // between the two refuses with nothing written, never after a commit.
+    let left = finding_answer::one(tx, &args.id, &ids[1..], pair, now)?;
+    left.map_err(Box::<dyn Error>::from)
+}
+
+/// Tells why an answer to a finding was refused: reads the refusal and the words typed, and gives
+/// the exit code of a refusal once the code, the message and the command to run next are printed.
+/// A refusal about a finding named by `--with` quotes its id, and has the code it would
+/// have about the finding the answer is for.
+fn finding_refused(args: &FindingArgs, r: findings::Refused) -> ExitCode {
+    let message = match r {
+        findings::Refused::Unknown if !findings::is_finding_id(&args.id) => {
+            finding_answer::NOT_AN_ID.to_string()
+        }
+        _ => format!("{r}; nothing was changed"),
+    };
+    let (about, detail) = match &r {
+        findings::Refused::With(id, about) => (&**about, Some(id.as_str())),
+        findings::Refused::NotTogether(id)
+        | findings::Refused::Twice(id)
+        | findings::Refused::ChangedSinceRead(id) => (&r, Some(id.as_str())),
+        _ => (&r, None),
+    };
+    // For a person, the command to run next is the one typed in its right form: the
+    // finding read again where what changed has to be seen first, the answer taken back
+    // where it was given, and the finding named by that `--with` left for the person to
+    // name where that one was refused (`usage::finding_next`).
+    use usage::FindingNext as Next;
+    let with_refused = detail.and_then(|id| args.with.iter().position(|w| w == id));
+    let other = |or: Next| with_refused.map_or(or, Next::OtherId);
+    let (code, example, next) = match about {
+        findings::Refused::ChangedSinceRead(_) => (
+            "changed_since_read",
+            "immunity finding <id> --json, then answer with its journal_seq: immunity finding <id> seen --with <other id> --journal-seq <n>",
+            Next::Read,
+        ),
+        findings::Refused::ReadAhead => (
+            "journal_seq_ahead",
+            "immunity finding <id> --json gives the journal_seq to answer with",
+            Next::Read,
+        ),
+        findings::Refused::Unknown => (
+            "unknown_finding",
+            "immunity findings --all lists every finding with its id; then: immunity finding <id> seen",
+            other(Next::List),
+        ),
+        findings::Refused::Twice(_) => (
+            "named_twice",
+            "name each finding once: immunity finding <id> seen --with <other id> --journal-seq <n>",
+            other(Next::Read),
+        ),
+        findings::Refused::NotTogether(_) => (
+            match args.with.len() {
+                1 => "not_the_pair",
+                _ => "not_one_group",
+            },
+            "immunity finding <id> --json names the responder's finding about the same rule and thing in verdicts.verdict_finding, and immunity findings --json gives each finding's group",
+            other(Next::Read),
+        ),
+        findings::Refused::NotKnown => (
+            "thing_not_known",
+            "immunity finding <id> seen",
+            other(Next::Read),
+        ),
+        findings::Refused::NotAnswered(_) => (
+            "finding_not_answered",
+            "immunity findings --all lists every finding with its state",
+            other(Next::Read),
+        ),
+        findings::Refused::Closed(state) => (
+            "finding_closed",
+            "immunity findings lists the open findings",
+            other(match state.as_str() {
+                "seen" => Next::Reopen,
+                _ => Next::Read,
+            }),
+        ),
+        findings::Refused::With(_, _) => unreachable!(),
+    };
+    let error = outcome::error(code, &message, example, detail.unwrap_or_default());
+    let next = usage::finding_next(&args.typed, next);
+    command_output::fail_as("finding", args.form, error, EXIT_USAGE, |f| {
+        text::refusal(f, &next, &screen::Screen::of_stderr())
+    })
 }
 
 fn view(args: &ViewArgs) -> Result<(), Box<dyn Error>> {
@@ -1533,101 +1574,8 @@ fn write_view_with(
         // `immunity status`, `immunity findings` with each finding a page opens as `immunity
         // finding` gives it, and `immunity rules` of the event level the status rests on.
         let (state, result) = status_read(tx, store, root, now, space)?;
-        let prepared = finding_answer::Prepared::with_affecting(
-            tx,
-            &state.found,
-            Some(&state.affecting),
-            now,
-        )?;
-        let finding_refs = known::all_finding_refs(&state.found);
-        let owned_groups;
-        let groups = match &state.groups {
-            Some(g) => g.as_slice(),
-            None => {
-                owned_groups = store::machine_groups(tx)?;
-                &owned_groups
-            }
-        };
-        let standing_entities: Vec<String> = state
-            .standing
-            .iter()
-            .map(|s| s.word.entity.clone())
-            .collect();
-        let known_as = store::live_known_as(tx)?;
-        let shared = known::Shared::default();
-        let machine_cache = machine::Cache {
-            finding_refs: &finding_refs,
-            groups,
-            standing: &state.standing,
-            standing_entities: &standing_entities,
-            known_as: &known_as,
-            shared: &shared,
-        };
-        let level = state.event_level.as_ref();
-        // Where every page is written, `immunity vulnerabilities --all` too: a page lists every row.
-        let all = !matches!(current, Current::Events(_));
-        let answers = view::Answers {
-            findings: finding_answer::list_of_prepared(tx, &prepared)?,
-            finding: Box::new(|id| Ok(prepared.of(tx, id)?)),
-            technique: Box::new(|id| prepared.technique(id)),
-            rules: rules_answer::rules_answer(
-                level,
-                state.log_read(),
-                result.store_id.clone(),
-                true,
-                now,
-            ),
-            statements: owner::statements_with(
-                tx,
-                now,
-                Some(groups),
-                Some(&state.standing),
-                &shared,
-            )?,
-            machine: Box::new(|id, files_anywhere| {
-                Ok(machine::answer_with_cache(
-                    tx,
-                    Some(id),
-                    &home_folder,
-                    files_anywhere,
-                    Some(&machine_cache),
-                    now,
-                )?
-                .ok())
-            }),
-            vulnerabilities: all
-                .then(|| {
-                    vulnerability_answer::list_with(
-                        Some(tx),
-                        true,
-                        now,
-                        Some(vulnerability_answer::ListCache {
-                            affecting: &state.affecting,
-                            totals: state.summary.as_ref().map(|s| &s.vulnerabilities),
-                            latest: &state.coverage,
-                            this_machine: state.this_mac.machine.as_deref(),
-                        }),
-                    )
-                })
-                .transpose()?,
-        };
-        let pages = match current {
-            Current::Events(_) => view::event_pages(&result, &answers, now)?,
-            _ => view::pages(&result, &answers, now)?,
-        };
-        // The time until which the headline drawn can stand: the status is fresh until the
-        // earlier of its check's start and finish is older than `FRESH_FOR`. One already stale
-        // stays so.
-        let until = (result.this_mac.as_ref())
-            .filter(|m| m.fresh)
-            .and_then(|_| {
-                let finished = state.this_mac.checked_at?;
-                let earlier = state
-                    .this_mac
-                    .checked_started_at
-                    .map_or(finished, |s| s.min(finished));
-                Some(earlier + status::FRESH_FOR)
-            });
+        let pages = drawn_pages(tx, &state, &result, &home_folder, &current, now)?;
+        let until = headline_until(&state, &result);
         Ok((current, pages, basis, events_basis, until))
     })?;
     std::fs::create_dir_all(folder.join(view_paths::DETAILS))?;
@@ -1640,23 +1588,12 @@ fn write_view_with(
             happens::SCRIPT.as_bytes(),
         )?;
     }
-    let mut written = Vec::new();
-    let mut names = Vec::new();
-    for (rel, html) in pages {
-        let path = std::path::absolute(folder.join(&rel))?;
-        write_view_file_with(
-            &path,
-            html.as_bytes(),
-            #[cfg(test)]
-            || hook(ViewStop::BeforeRename(written.len())),
-        )?;
-        written.push(path);
-        names.push(rel);
+    let (written, names) = write_pages(
+        &folder,
+        pages,
         #[cfg(test)]
-        if !hook(ViewStop::AfterPage(written.len() - 1)) {
-            return Err(std::io::Error::other("stopped after page in test").into());
-        }
-    }
+        hook,
+    )?;
     match current {
         Current::Yes(all) => return Ok(all),
         // Only the pages that show the event level were written: the rest stand as they are.
@@ -1683,6 +1620,134 @@ fn write_view_with(
     });
     write_view_file(&folder.join(view::MADE), made.to_string().as_bytes())?;
     Ok(written)
+}
+
+/// Draws the pages: reads what the commands answer in the read `tx` of the store, whose status is
+/// `state` and `result`, and gives each page's path in the folder and its content; only those
+/// that show the event level when `current` says the rest stand.
+fn drawn_pages(
+    tx: &rusqlite::Connection,
+    state: &status::State,
+    result: &contract::v1::Status,
+    home_folder: &Path,
+    current: &Current,
+    now: i64,
+) -> Result<Vec<(String, String)>, Box<dyn Error>> {
+    let prepared =
+        finding_answer::Prepared::with_affecting(tx, &state.found, Some(&state.affecting), now)?;
+    let finding_refs = known::all_finding_refs(&state.found);
+    let owned_groups;
+    let groups = match &state.groups {
+        Some(g) => g.as_slice(),
+        None => {
+            owned_groups = store::machine_groups(tx)?;
+            &owned_groups
+        }
+    };
+    let standing_entities: Vec<String> = state
+        .standing
+        .iter()
+        .map(|s| s.word.entity.clone())
+        .collect();
+    let known_as = store::live_known_as(tx)?;
+    let shared = known::Shared::default();
+    let machine_cache = machine::Cache {
+        finding_refs: &finding_refs,
+        groups,
+        standing: &state.standing,
+        standing_entities: &standing_entities,
+        known_as: &known_as,
+        shared: &shared,
+    };
+    let level = state.event_level.as_ref();
+    // Where every page is written, `immunity vulnerabilities --all` too: a page lists every row.
+    let all = !matches!(current, Current::Events(_));
+    let answers = view::Answers {
+        findings: finding_answer::list_of_prepared(tx, &prepared)?,
+        finding: Box::new(|id| Ok(prepared.of(tx, id)?)),
+        technique: Box::new(|id| prepared.technique(id)),
+        rules: rules_answer::rules_answer(
+            level,
+            state.log_read(),
+            result.store_id.clone(),
+            true,
+            now,
+        ),
+        statements: owner::statements_with(tx, now, Some(groups), Some(&state.standing), &shared)?,
+        machine: Box::new(|id, files_anywhere| {
+            Ok(machine::answer_with_cache(
+                tx,
+                Some(id),
+                home_folder,
+                files_anywhere,
+                Some(&machine_cache),
+                now,
+            )?
+            .ok())
+        }),
+        vulnerabilities: all
+            .then(|| {
+                vulnerability_answer::list_with(
+                    Some(tx),
+                    true,
+                    now,
+                    Some(vulnerability_answer::ListCache {
+                        affecting: &state.affecting,
+                        totals: state.summary.as_ref().map(|s| &s.vulnerabilities),
+                        latest: &state.coverage,
+                        this_machine: state.this_mac.machine.as_deref(),
+                    }),
+                )
+            })
+            .transpose()?,
+    };
+    match current {
+        Current::Events(_) => view::event_pages(result, &answers, now),
+        _ => view::pages(result, &answers, now),
+    }
+}
+
+/// The time until which the headline drawn can stand, from the status read: the status is fresh
+/// until the earlier of its check's start and finish is older than `FRESH_FOR`. One already stale
+/// stays so.
+fn headline_until(state: &status::State, result: &contract::v1::Status) -> Option<i64> {
+    (result.this_mac.as_ref())
+        .filter(|m| m.fresh)
+        .and_then(|_| {
+            let finished = state.this_mac.checked_at?;
+            let earlier = state
+                .this_mac
+                .checked_started_at
+                .map_or(finished, |s| s.min(finished));
+            Some(earlier + status::FRESH_FOR)
+        })
+}
+
+/// Writes each of `pages` into the folder, in their order: gives the path of every page written
+/// and its name in the folder.
+fn write_pages(
+    folder: &Path,
+    pages: Vec<(String, String)>,
+    #[cfg(test)] hook: &mut dyn FnMut(ViewStop) -> bool,
+) -> Result<(Vec<PathBuf>, Vec<String>), Box<dyn Error>> {
+    let mut written = Vec::new();
+    let mut names = Vec::new();
+    for (rel, html) in pages {
+        let path = std::path::absolute(folder.join(&rel))?;
+        write_view_file_with(
+            &path,
+            html.as_bytes(),
+            #[cfg(test)]
+            || hook(ViewStop::BeforeRename(written.len())),
+        )?;
+        written.push(path);
+        names.push(rel);
+        #[cfg(test)]
+        if !hook(ViewStop::AfterPage(written.len() - 1)) {
+            return Err(std::io::Error::other("stopped after page in test").into());
+        }
+    }
+    Ok((written, names))
 }
 
 /// Whether the pages are current, see `current_view`.
@@ -1850,10 +1915,7 @@ fn survey(args: &ServersArgs) -> Result<Survey, Box<dyn Error>> {
     let mut known = Vec::new();
     let mut traces_of: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();
     let mut names_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    // Entities a trace says are another user's device, and those it says are the owner's
-    // own with a system the server check cannot read, with that system.
-    let mut someone_elses: BTreeSet<String> = BTreeSet::new();
-    let mut own_devices: BTreeMap<String, String> = BTreeMap::new();
+    let (someone_elses, own_devices) = devices_told(&traces);
     // Aliases in the order of the ssh configuration.
     let mut aliases: Vec<String> = Vec::new();
     let (mut said, mut third_party) = (Vec::new(), 0);
@@ -1877,239 +1939,46 @@ fn survey(args: &ServersArgs) -> Result<Survey, Box<dyn Error>> {
             .insert(value.to_string());
     };
     for (reader, kind, basis, found) in &traces {
-        match found {
-            traces::Found::Absent(note) => said.push(format!("{kind}: nothing to read, {note}")),
-            traces::Found::Failed(reason, _) => said.push(trace_failed(kind, reason)),
-            traces::Found::Off(why) => said.push(format!("{kind}: not read, {why}")),
-            traces::Found::Guarded(folder) => said.push(format!(
-                "{kind}: not read, it leads into {}, which macOS asks permission for",
-                escaped::whole(&guarded::shown(folder, &args.home))
-            )),
-            traces::Found::Read(seen) => {
-                let n = seen.hosts.len() as i64;
-                let mut line = if *kind == tailnet::KIND {
-                    format!("{kind}: {}", figures::counted(n, "peer", "peers"))
-                } else {
-                    format!("{kind}: {}", figures::counted(n, "server", "servers"))
-                };
-                let relation = |r: &'static str| {
-                    seen.hosts
-                        .iter()
-                        .filter(move |h| h.relation.map(|x| x.0) == Some(r))
-                };
-                let theirs = relation(tailnet::OTHER_USER).count();
-                if theirs > 0 {
-                    line.push_str(&format!(", {theirs} of them other users' devices"));
-                }
-                let own = relation(tailnet::OWN)
-                    .filter(|h| device(h.platform.as_ref().map(|p| p.0.as_str())))
-                    .count();
-                if own > 0 {
-                    line.push_str(&format!(
-                        ", {} of them phones, tablets or computers of yours",
-                        own
-                    ));
-                }
-                if *kind == tailnet::KIND {
-                    let no_system = seen.hosts.iter().filter(|h| h.platform.is_none()).count();
-                    if no_system > 0 {
-                        line.push_str(&format!(
-                            ", {no_system} whose system the tailnet does not give"
-                        ));
-                    }
-                }
-                if let Some(partial) = &seen.partial {
-                    line.push_str(&format!(", {}", secrets::said(partial)));
-                }
-                if seen.third_party > 0 {
-                    line.push_str(&format!(", {} left out as code hosting", seen.third_party));
-                }
-                said.push(line);
-                third_party += seen.third_party;
-                for host in &seen.hosts {
-                    let id = format!("machine:{}", host.name);
-                    match (host.relation.map(|r| r.0), &host.platform) {
-                        (Some(tailnet::OTHER_USER), _) => {
-                            someone_elses.insert(id.clone());
-                        }
-                        (Some(tailnet::OWN), Some((p, _))) if device(Some(p)) => {
-                            own_devices.insert(id.clone(), p.clone());
-                        }
-                        _ => {}
-                    }
-                    add(&id, reader, kind, basis, "");
-                    for (value, _) in &host.known_as {
-                        add(&id, reader, kind, basis, value);
-                    }
-                    if *kind == ssh_config::KIND {
-                        aliases.push(host.name.clone());
-                    }
-                }
+        said.push(trace_said(kind, found, &args.home));
+        let traces::Found::Read(seen) = found else {
+            continue;
+        };
+        third_party += seen.third_party;
+        for host in &seen.hosts {
+            let id = format!("machine:{}", host.name);
+            add(&id, reader, kind, basis, "");
+            for (value, _) in &host.known_as {
+                add(&id, reader, kind, basis, value);
+            }
+            if *kind == ssh_config::KIND {
+                aliases.push(host.name.clone());
             }
         }
     }
-    // Servers the sweep has read, each under the name of its file, with the names and
-    // addresses it gives itself: the same machines `immunity run` knows from these files.
     if dir.is_dir() {
-        match servers::inputs(&dir) {
-            Err(e) => said.push(format!(
-                "{SWEEP_FILE}s: could not be read, {}",
-                secrets::said(&e)
-            )),
-            Ok(inputs) => {
-                said.push(format!(
-                    "{SWEEP_FILE}s: {}",
-                    figures::counted(inputs.len() as i64, "server", "servers")
-                ));
-                for input in inputs {
-                    let id = format!("machine:{}", input.name);
-                    add(&id, servers::READER, SWEEP_FILE, servers::BASIS, "");
-                    let raw = input.file.as_ref().and_then(|f| f.raw.as_deref());
-                    let text = String::from_utf8_lossy(raw.unwrap_or_default());
-                    for o in servers::readings(&id, &text, "") {
-                        for s in o.statements.iter().filter(|s| s.predicate == "known_as") {
-                            add(&id, servers::READER, SWEEP_FILE, servers::BASIS, &s.object);
-                        }
-                    }
-                }
-            }
-        }
+        said.push(swept_servers(&dir, &mut add));
     }
     let pairs: Vec<(String, String)> = resolver::links(&known)
         .into_iter()
         .map(|l| (l.a, l.b))
         .collect();
-    // The owner's word covers a machine under every name: a group that holds any entity of
-    // the machine the statement names. One that is not contradicted is set aside.
-    let word_of = |group: &[String]| standing.iter().find(|s| group.iter().any(|m| s.covers(m)));
-    let set_aside = |group: &Vec<String>| word_of(group).is_some_and(|s| s.seen.is_none());
-    // Another user's device known from the tailnet alone is not a server. Known from any
-    // other trace as well, it is one the owner uses as a server. `beyond.rs` tells them
-    // apart the same way from the store.
-    // The owner's own device whose system the server check cannot read is not a server
-    // either, on the same condition.
-    let tailnet_only = |m: &String| traces_of.get(m).is_some_and(|t| *t == [tailnet::KIND]);
-    let (devices, groups): (Vec<Vec<String>>, Vec<Vec<String>>) =
-        resolver::groups(traces_of.keys().cloned(), &pairs)
-            .into_iter()
-            .filter(|g| !set_aside(g))
-            .partition(|g| {
-                g.iter()
-                    .all(|m| someone_elses.contains(m) && tailnet_only(m))
-            });
-    let (own, groups): (Vec<Vec<String>>, Vec<Vec<String>>) = groups.into_iter().partition(|g| {
-        g.iter()
-            .all(|m| own_devices.contains_key(m) && tailnet_only(m))
-    });
-    let skip = sweep::skip_list(&dir);
+    let (devices, own, groups) =
+        devices_apart(&traces_of, &pairs, &standing, &someone_elses, &own_devices);
+    let rows = server_rows(&dir, &groups, &standing, &aliases, &names_of, &traces_of);
 
-    let mut rows = Vec::new();
-    for group in &groups {
-        let members: Vec<&str> = group
-            .iter()
-            .map(|m| m.strip_prefix("machine:").unwrap_or(m))
-            .collect();
-        let with_alias: Vec<&str> = aliases
-            .iter()
-            .map(String::as_str)
-            .filter(|a| members.contains(a))
-            .collect();
-        // A machine seen alive after the owner's word is a server again, and still not
-        // visited: the owner said it is not theirs to visit.
-        let word = word_of(group);
-        let offered: Vec<String> = with_alias
-            .iter()
-            .filter(|a| word.is_none() && sweep::not_offered(a, &skip).is_none())
-            .map(|a| a.to_string())
-            .collect();
-        let sweep = if let Some(w) = word {
-            format!(
-                "not offered: {}; seen alive after it: {}",
-                w.summary(),
-                escaped::whole(&w.contradiction().unwrap_or_default())
-            )
-        } else if let Some(first) = offered.first() {
-            let rest: Vec<String> = with_alias
-                .iter()
-                .filter(|a| *a != first)
-                .map(|a| match sweep::not_offered(a, &skip) {
-                    Some(why) => format!("{} ({why})", escaped::whole(a)),
-                    None => escaped::whole(a),
-                })
-                .collect();
-            // The alias visited is the server's name in the row, so it is not said again.
-            let mut sweep = "visited".to_string();
-            if !rest.is_empty() {
-                sweep.push_str(&format!("; not again as {}", rest.join(", ")));
-            }
-            sweep
-        } else if let Some(alias) = with_alias.first() {
-            format!(
-                "not offered: {}",
-                sweep::not_offered(alias, &skip).unwrap_or("")
-            )
-        } else {
-            "not offered: no ssh alias".to_string()
-        };
-        let name = offered
-            .first()
-            .map(String::as_str)
-            .or(with_alias.first().copied())
-            .unwrap_or(members[0])
-            .to_string();
-        let mut others: BTreeSet<String> = group
-            .iter()
-            .flat_map(|m| names_of.get(m).into_iter().flatten().cloned())
-            .collect();
-        others.extend(members.iter().map(|m| m.to_string()));
-        others.remove(&name);
-        let mut traces: Vec<&'static str> = Vec::new();
-        for m in group {
-            for t in traces_of.get(m).into_iter().flatten() {
-                if !traces.contains(t) {
-                    traces.push(t);
-                }
-            }
-        }
-        let (file, read) = last_file(&dir, &members);
-        rows.push(ServerRow {
-            name,
-            others: others.into_iter().collect(),
-            traces,
-            sweep,
-            file,
-            offered,
-            read,
-        });
-    }
-    rows.sort_by(|a, b| a.name.cmp(&b.name));
-
-    // Groups come sorted by their first member, which names the device.
     let theirs: Vec<Vec<String>> = devices
         .iter()
         .map(|group| {
-            let name = group[0].strip_prefix("machine:").unwrap_or(&group[0]);
-            let mut others: BTreeSet<&String> = group
-                .iter()
-                .flat_map(|m| names_of.get(m).into_iter().flatten())
-                .collect();
-            others.retain(|o| *o != name);
-            let others: Vec<&str> = others.into_iter().map(String::as_str).collect();
-            vec![name.to_string(), others.join(", ")]
+            let (name, others) = device_names(group, &names_of);
+            vec![name, others]
         })
         .collect();
     let own: Vec<Vec<String>> = own
         .iter()
         .map(|group| {
-            let name = group[0].strip_prefix("machine:").unwrap_or(&group[0]);
+            let (name, others) = device_names(group, &names_of);
             let system = own_devices.get(&group[0]).cloned().unwrap_or_default();
-            let mut others: BTreeSet<&String> = group
-                .iter()
-                .flat_map(|m| names_of.get(m).into_iter().flatten())
-                .collect();
-            others.retain(|o| *o != name);
-            let others: Vec<&str> = others.into_iter().map(String::as_str).collect();
-            vec![name.to_string(), system, others.join(", ")]
+            vec![name, system, others]
         })
         .collect();
     let machines: Vec<Vec<String>> = rows
@@ -2130,6 +1999,284 @@ fn survey(args: &ServersArgs) -> Result<Survey, Box<dyn Error>> {
         several_names,
         machines,
     })
+}
+
+/// Entities a trace says are another user's device, and those it says are the owner's
+/// own with a system the server check cannot read, with that system: from the hosts of the
+/// traces read.
+fn devices_told(
+    traces: &[(&str, &str, &str, traces::Found)],
+) -> (BTreeSet<String>, BTreeMap<String, String>) {
+    let mut someone_elses: BTreeSet<String> = BTreeSet::new();
+    let mut own_devices: BTreeMap<String, String> = BTreeMap::new();
+    for (_, _, _, found) in traces {
+        let traces::Found::Read(seen) = found else {
+            continue;
+        };
+        for host in &seen.hosts {
+            let id = format!("machine:{}", host.name);
+            match (host.relation.map(|r| r.0), &host.platform) {
+                (Some(tailnet::OTHER_USER), _) => {
+                    someone_elses.insert(id.clone());
+                }
+                (Some(tailnet::OWN), Some((p, _))) if device(Some(p)) => {
+                    own_devices.insert(id.clone(), p.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    (someone_elses, own_devices)
+}
+
+/// What `immunity servers` says of one trace, from what reading it found: what was counted, or
+/// why it was not read.
+fn trace_said(kind: &str, found: &traces::Found, home: &Path) -> String {
+    match found {
+        traces::Found::Absent(note) => format!("{kind}: nothing to read, {note}"),
+        traces::Found::Failed(reason, _) => trace_failed(kind, reason),
+        traces::Found::Off(why) => format!("{kind}: not read, {why}"),
+        traces::Found::Guarded(folder) => format!(
+            "{kind}: not read, it leads into {}, which macOS asks permission for",
+            escaped::whole(&guarded::shown(folder, home))
+        ),
+        traces::Found::Read(seen) => hosts_said(kind, seen),
+    }
+}
+
+/// The hosts one trace names, counted from its reading `seen`: how many, how many of them are no
+/// servers, and what the reading left out.
+fn hosts_said(kind: &str, seen: &traces::Seen) -> String {
+    let n = seen.hosts.len() as i64;
+    let mut line = if kind == tailnet::KIND {
+        format!("{kind}: {}", figures::counted(n, "peer", "peers"))
+    } else {
+        format!("{kind}: {}", figures::counted(n, "server", "servers"))
+    };
+    let relation = |r: &'static str| {
+        seen.hosts
+            .iter()
+            .filter(move |h| h.relation.map(|x| x.0) == Some(r))
+    };
+    let theirs = relation(tailnet::OTHER_USER).count();
+    if theirs > 0 {
+        line.push_str(&format!(", {theirs} of them other users' devices"));
+    }
+    let own = relation(tailnet::OWN)
+        .filter(|h| device(h.platform.as_ref().map(|p| p.0.as_str())))
+        .count();
+    if own > 0 {
+        line.push_str(&format!(
+            ", {} of them phones, tablets or computers of yours",
+            own
+        ));
+    }
+    if kind == tailnet::KIND {
+        let no_system = seen.hosts.iter().filter(|h| h.platform.is_none()).count();
+        if no_system > 0 {
+            line.push_str(&format!(
+                ", {no_system} whose system the tailnet does not give"
+            ));
+        }
+    }
+    if let Some(partial) = &seen.partial {
+        line.push_str(&format!(", {}", secrets::said(partial)));
+    }
+    if seen.third_party > 0 {
+        line.push_str(&format!(", {} left out as code hosting", seen.third_party));
+    }
+    line
+}
+
+/// Servers the sweep has read, each under the name of its file, with the names and
+/// addresses it gives itself: the same machines `immunity run` knows from these files. Reads the
+/// sweep's files in `dir`, hands each name to `add` and gives what is said of the files.
+fn swept_servers(dir: &Path, add: &mut dyn FnMut(&str, &str, &'static str, &str, &str)) -> String {
+    match servers::inputs(dir) {
+        Err(e) => format!("{SWEEP_FILE}s: could not be read, {}", secrets::said(&e)),
+        Ok(inputs) => {
+            let said = format!(
+                "{SWEEP_FILE}s: {}",
+                figures::counted(inputs.len() as i64, "server", "servers")
+            );
+            for input in inputs {
+                let id = format!("machine:{}", input.name);
+                add(&id, servers::READER, SWEEP_FILE, servers::BASIS, "");
+                let raw = input.file.as_ref().and_then(|f| f.raw.as_deref());
+                let text = String::from_utf8_lossy(raw.unwrap_or_default());
+                for o in servers::readings(&id, &text, "") {
+                    for s in o.statements.iter().filter(|s| s.predicate == "known_as") {
+                        add(&id, servers::READER, SWEEP_FILE, servers::BASIS, &s.object);
+                    }
+                }
+            }
+            said
+        }
+    }
+}
+
+/// The statement of the owner's that covers a group of names, from those that stand: the
+/// owner's word covers a machine under every name, so one that names any entity of the group.
+fn word_of<'a>(standing: &'a [owner::Standing], group: &[String]) -> Option<&'a owner::Standing> {
+    standing.iter().find(|s| group.iter().any(|m| s.covers(m)))
+}
+
+/// The machines apart by whether they are servers, from the names each trace gave, the links
+/// between them and the owner's word: other users' devices, the owner's own devices that the
+/// server check cannot read, and the servers. Those the owner set aside are in none.
+#[allow(clippy::type_complexity)]
+fn devices_apart(
+    traces_of: &BTreeMap<String, Vec<&'static str>>,
+    pairs: &[(String, String)],
+    standing: &[owner::Standing],
+    someone_elses: &BTreeSet<String>,
+    own_devices: &BTreeMap<String, String>,
+) -> (Vec<Vec<String>>, Vec<Vec<String>>, Vec<Vec<String>>) {
+    // A machine whose statement is not contradicted is set aside.
+    let set_aside =
+        |group: &Vec<String>| word_of(standing, group).is_some_and(|s| s.seen.is_none());
+    // Another user's device known from the tailnet alone is not a server. Known from any
+    // other trace as well, it is one the owner uses as a server. `beyond.rs` tells them
+    // apart the same way from the store.
+    // The owner's own device whose system the server check cannot read is not a server
+    // either, on the same condition.
+    let tailnet_only = |m: &String| traces_of.get(m).is_some_and(|t| *t == [tailnet::KIND]);
+    let (devices, groups): (Vec<Vec<String>>, Vec<Vec<String>>) =
+        resolver::groups(traces_of.keys().cloned(), pairs)
+            .into_iter()
+            .filter(|g| !set_aside(g))
+            .partition(|g| {
+                g.iter()
+                    .all(|m| someone_elses.contains(m) && tailnet_only(m))
+            });
+    let (own, groups): (Vec<Vec<String>>, Vec<Vec<String>>) = groups.into_iter().partition(|g| {
+        g.iter()
+            .all(|m| own_devices.contains_key(m) && tailnet_only(m))
+    });
+    (devices, own, groups)
+}
+
+/// The rows of the servers, by name: from each group's names and traces, the owner's word over it,
+/// the aliases the sweep may use, and the sweep's files in `dir`, its `skip.txt` included.
+fn server_rows(
+    dir: &Path,
+    groups: &[Vec<String>],
+    standing: &[owner::Standing],
+    aliases: &[String],
+    names_of: &BTreeMap<String, BTreeSet<String>>,
+    traces_of: &BTreeMap<String, Vec<&'static str>>,
+) -> Vec<ServerRow> {
+    let skip = sweep::skip_list(dir);
+    let mut rows = Vec::new();
+    for group in groups {
+        let members: Vec<&str> = group
+            .iter()
+            .map(|m| m.strip_prefix("machine:").unwrap_or(m))
+            .collect();
+        let (name, offered, sweep) =
+            sweep_offer(&members, word_of(standing, group), aliases, &skip);
+        let mut others: BTreeSet<String> = group
+            .iter()
+            .flat_map(|m| names_of.get(m).into_iter().flatten().cloned())
+            .collect();
+        others.extend(members.iter().map(|m| m.to_string()));
+        others.remove(&name);
+        let mut traces: Vec<&'static str> = Vec::new();
+        for m in group {
+            for t in traces_of.get(m).into_iter().flatten() {
+                if !traces.contains(t) {
+                    traces.push(t);
+                }
+            }
+        }
+        let (file, read) = last_file(dir, &members);
+        rows.push(ServerRow {
+            name,
+            others: others.into_iter().collect(),
+            traces,
+            sweep,
+            file,
+            offered,
+            read,
+        });
+    }
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    rows
+}
+
+/// What the sweep does about one server, from its names, the owner's word over it, the ssh aliases
+/// and the names in `skip.txt`: the name of its row, the aliases the sweep may use, and what the
+/// row says of the sweep.
+fn sweep_offer(
+    members: &[&str],
+    word: Option<&owner::Standing>,
+    aliases: &[String],
+    skip: &BTreeSet<String>,
+) -> (String, Vec<String>, String) {
+    let with_alias: Vec<&str> = aliases
+        .iter()
+        .map(String::as_str)
+        .filter(|a| members.contains(a))
+        .collect();
+    // A machine seen alive after the owner's word is a server again, and still not
+    // visited: the owner said it is not theirs to visit.
+    let offered: Vec<String> = with_alias
+        .iter()
+        .filter(|a| word.is_none() && sweep::not_offered(a, skip).is_none())
+        .map(|a| a.to_string())
+        .collect();
+    let sweep = if let Some(w) = word {
+        format!(
+            "not offered: {}; seen alive after it: {}",
+            w.summary(),
+            escaped::whole(&w.contradiction().unwrap_or_default())
+        )
+    } else if let Some(first) = offered.first() {
+        let rest: Vec<String> = with_alias
+            .iter()
+            .filter(|a| *a != first)
+            .map(|a| match sweep::not_offered(a, skip) {
+                Some(why) => format!("{} ({why})", escaped::whole(a)),
+                None => escaped::whole(a),
+            })
+            .collect();
+        // The alias visited is the server's name in the row, so it is not said again.
+        let mut sweep = "visited".to_string();
+        if !rest.is_empty() {
+            sweep.push_str(&format!("; not again as {}", rest.join(", ")));
+        }
+        sweep
+    } else if let Some(alias) = with_alias.first() {
+        format!(
+            "not offered: {}",
+            sweep::not_offered(alias, skip).unwrap_or("")
+        )
+    } else {
+        "not offered: no ssh alias".to_string()
+    };
+    let name = offered
+        .first()
+        .map(String::as_str)
+        .or(with_alias.first().copied())
+        .unwrap_or(members[0])
+        .to_string();
+    (name, offered, sweep)
+}
+
+/// A device's name and what else it is known as, from the names the traces gave its group.
+/// Groups come sorted by their first member, which names the device.
+fn device_names(
+    group: &[String],
+    names_of: &BTreeMap<String, BTreeSet<String>>,
+) -> (String, String) {
+    let name = group[0].strip_prefix("machine:").unwrap_or(&group[0]);
+    let mut others: BTreeSet<&String> = group
+        .iter()
+        .flat_map(|m| names_of.get(m).into_iter().flatten())
+        .collect();
+    others.retain(|o| *o != name);
+    let others: Vec<&str> = others.into_iter().map(String::as_str).collect();
+    (name.to_string(), others.join(", "))
 }
 
 /// Prints the servers this machine knows, and writes the probe and the sweep script next
@@ -2249,10 +2396,7 @@ fn word_line(standing: &[owner::Standing]) -> Option<String> {
 /// Makes or withdraws a statement, or lists those that stand: the contract's `StatementMade` or
 /// `Statements`, in the form asked. A refusal and a failure are its `Failure`.
 fn owner_cmd(args: &OwnerArgs) -> ExitCode {
-    use contract::{v1, value_of};
-    // A refusal's message is the core's own words; what was asked, which may hold a secret, is
-    // its `detail_text`, cut in every form.
-    let refused = outcome::error;
+    use contract::v1;
     let failed = |e: &(dyn Error + 'static)| {
         let o = outcome::of(e);
         command_output::fail(
@@ -2295,78 +2439,7 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
     // A short write, as every command that writes a little writes. A refusal is decided before
     // anything is written.
     let made = store::write(store_path, store::LOCK_WAIT, store::open, |tx| {
-        let (entity, machine) = match owner::find(tx, name)? {
-            owner::Found::One(entity, machine) => (entity, machine),
-            owner::Found::Unknown => {
-                return Ok(Err(refused(
-                    "unknown_machine",
-                    "the store knows no machine by the name asked; nothing was said",
-                    "immunity servers lists the machines the store knows",
-                    name,
-                )));
-            }
-            owner::Found::Several(groups) => {
-                let list: Vec<String> = groups
-                    .iter()
-                    .map(|g| {
-                        let names: Vec<&str> = g.iter().map(|m| owner::bare(m)).collect();
-                        names.join(" = ")
-                    })
-                    .collect();
-                return Ok(Err(refused(
-                    "several_machines",
-                    "the name asked fits several machines that are not known to be one; name one of them; nothing was said",
-                    "immunity owner <full machine id> retired --reason <text>",
-                    &format!("{name} fits: {}", list.join("; ")),
-                )));
-            }
-        };
-        let mut m = v1::StatementMade {
-            format: 1,
-            answered_at: at,
-            store_id: store::id(tx).ok(),
-            machine_text: escaped::whole(owner::bare(&entity)),
-            names_text: machine
-                .iter()
-                .map(|n| escaped::whole(owner::bare(n)))
-                .collect(),
-            via: value_of::<v1::Via>(args.via.literal()),
-            ..Default::default()
-        };
-        m.done = Some(match act {
-            Act::Say(said, reason) => {
-                let (replaced, reason) =
-                    owner::say(tx, &entity, &machine, said, reason, args.via, at, &run_id)?;
-                v1::statement_made::Done::Said(v1::Said {
-                    said: said.to_string(),
-                    at,
-                    reason_text: reason.said(),
-                    reason_cuts: secrets::reason_cuts(&reason),
-                    replaced: replaced as u64,
-                })
-            }
-            Act::Withdraw => {
-                let withdrawn = owner::withdraw(tx, &machine, args.via, at, &run_id)?;
-                if withdrawn.is_empty() {
-                    return Ok(Err(refused(
-                        "no_statement",
-                        "no statement stands about the machine asked; nothing was withdrawn",
-                        "immunity owner --json lists the statements that stand",
-                        name,
-                    )));
-                }
-                v1::statement_made::Done::Withdrawn(v1::Withdrawn {
-                    statements: withdrawn
-                        .iter()
-                        .map(|(e, said)| v1::WithdrawnStatement {
-                            machine_text: escaped::whole(owner::bare(e)),
-                            said: said.clone(),
-                        })
-                        .collect(),
-                })
-            }
-        });
-        Ok::<_, Box<dyn Error>>(Ok(m))
+        owner_word_given(tx, name, act, args.via, at, &run_id)
     });
     let mut m = match made {
         Ok(Ok(m)) => m,
@@ -2395,6 +2468,94 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
         return ExitCode::FAILURE;
     }
     exit
+}
+
+/// Makes or withdraws the owner's statement about the machine `name` in the transaction `tx`, and
+/// gives what was done, or the refusal, which is decided before anything is written.
+fn owner_word_given(
+    tx: &rusqlite::Transaction,
+    name: &str,
+    act: &Act,
+    via: store::Via,
+    at: i64,
+    run_id: &str,
+) -> Result<Result<contract::v1::StatementMade, contract::v1::Error>, Box<dyn Error>> {
+    use contract::{v1, value_of};
+    // A refusal's message is the core's own words; what was asked, which may hold a secret, is
+    // its `detail_text`, cut in every form.
+    let refused = outcome::error;
+    let (entity, machine) = match owner::find(tx, name)? {
+        owner::Found::One(entity, machine) => (entity, machine),
+        owner::Found::Unknown => {
+            return Ok(Err(refused(
+                "unknown_machine",
+                "the store knows no machine by the name asked; nothing was said",
+                "immunity servers lists the machines the store knows",
+                name,
+            )));
+        }
+        owner::Found::Several(groups) => {
+            let list: Vec<String> = groups
+                .iter()
+                .map(|g| {
+                    let names: Vec<&str> = g.iter().map(|m| owner::bare(m)).collect();
+                    names.join(" = ")
+                })
+                .collect();
+            return Ok(Err(refused(
+                "several_machines",
+                "the name asked fits several machines that are not known to be one; name one of them; nothing was said",
+                "immunity owner <full machine id> retired --reason <text>",
+                &format!("{name} fits: {}", list.join("; ")),
+            )));
+        }
+    };
+    let mut m = v1::StatementMade {
+        format: 1,
+        answered_at: at,
+        store_id: store::id(tx).ok(),
+        machine_text: escaped::whole(owner::bare(&entity)),
+        names_text: machine
+            .iter()
+            .map(|n| escaped::whole(owner::bare(n)))
+            .collect(),
+        via: value_of::<v1::Via>(via.literal()),
+        ..Default::default()
+    };
+    m.done = Some(match act {
+        Act::Say(said, reason) => {
+            let (replaced, reason) =
+                owner::say(tx, &entity, &machine, said, reason, via, at, run_id)?;
+            v1::statement_made::Done::Said(v1::Said {
+                said: said.to_string(),
+                at,
+                reason_text: reason.said(),
+                reason_cuts: secrets::reason_cuts(&reason),
+                replaced: replaced as u64,
+            })
+        }
+        Act::Withdraw => {
+            let withdrawn = owner::withdraw(tx, &machine, via, at, run_id)?;
+            if withdrawn.is_empty() {
+                return Ok(Err(refused(
+                    "no_statement",
+                    "no statement stands about the machine asked; nothing was withdrawn",
+                    "immunity owner --json lists the statements that stand",
+                    name,
+                )));
+            }
+            v1::statement_made::Done::Withdrawn(v1::Withdrawn {
+                statements: withdrawn
+                    .iter()
+                    .map(|(e, said)| v1::WithdrawnStatement {
+                        machine_text: escaped::whole(owner::bare(e)),
+                        said: said.clone(),
+                    })
+                    .collect(),
+            })
+        }
+    });
+    Ok(Ok(m))
 }
 
 /// Why the sweep script was not written: the run lock was not had.
