@@ -21,7 +21,7 @@ use crate::store::{Cause, Event, Gap, Reading, Statement, home};
 use crate::unit::Unit;
 use crate::{
     agent_folders, answer, baseline, checkouts, contract, findings, git_hooks, guarded, known,
-    lifecycle, look, observed, open, osv, store, tools, watched,
+    lifecycle, look, observed, open, osv, store, threats, tools, watched,
 };
 use event_level::read_events;
 use gather::gather;
@@ -147,6 +147,16 @@ fn start_run(
     Ok(id)
 }
 
+/// What a check holds once it is ready to take the store (`prepare`).
+type Prepared = (
+    std::fs::File,
+    osv::Check,
+    String,
+    Vec<osv::Got>,
+    threats::Fetched,
+    gather::Gathered,
+);
+
 /// Runs every reader and commits the run.
 pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
@@ -156,45 +166,10 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     // Raw input is kept next to the store so that the store can be rebuilt from it.
     let home = home(&args.store);
     store_folder(&home)?;
-    // The vulnerability data and the threat catalogue are asked for before the run lock is
-    // taken, so that a download of minutes holds up no watcher's reading and no status. What
-    // is asked comes from the feeds' own readings only, read first from the store opened to
-    // read. A second run stops here, at the lock on the downloads, and writes nothing.
-    // A store this build cannot use is refused before anything is written next to it.
-    let (read_only, opened_id) = match store::exists(&args.store)? {
-        true => {
-            let conn = store::open_read_only(&args.store)?;
-            let id = store::id(&conn)?;
-            (Some(conn), Some(id))
-        }
-        false => (None, None),
-    };
-    let _fetching = osv::lock_fetch(&home)
-        .map_err(|e| cannot_write(&home, &e))?
-        .ok_or(Outcome::new(Code::CheckRunning, ""))?;
-    let mut check = osv::lock_check(&home, &run_id).map_err(|e| cannot_write(&home, &e))?;
-    // The check has started, downloads and all: its start is written now, under the run lock
-    // for that write alone, so that a status says from the first minute when it started.
-    let started_id = store::write(&args.store, store::CHECK_WAIT, store::open_or_make, |tx| {
-        start_run(tx, opened_id.as_deref(), at, &run_id)
-    })?;
-    check.stage(CheckStage::Downloading, now_secs());
-    let mut feeds = get_feeds(read_only.as_ref(), args, &home, at)?;
-    let catalogue = get_catalogue(read_only.as_ref(), args)?;
-    drop(read_only);
-    osv::prepare_all(
-        &mut feeds,
-        &args.store,
-        osv::PREPARE_BUDGET,
-        #[cfg(debug_assertions)]
-        args.test_gate.as_ref(),
-    )?;
-    check.stage(CheckStage::Packages, now_secs());
-    let gathered = gather(args)?;
-    #[cfg(debug_assertions)]
-    if let Some(gate) = &args.test_gate {
-        gate.wait("after-gather")?;
-    }
+    // Bound in this order so that on every way out what was gathered goes after the lock on the
+    // store, and the lock on the downloads after both.
+    let (_fetching, mut check, started_id, feeds, catalogue, gathered) =
+        prepare(args, &home, at, &run_id)?;
     // Held until the run returns. Whoever holds it now is a reading or a command, waited out.
     let _lock = take_store(&args.store, store::CHECK_WAIT)?;
     check.hold_store();
@@ -239,17 +214,7 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         BTreeMap::new()
     };
     check.stage(CheckStage::Places, now_secs());
-    let parsed = &mut git_hooks::Parsed::default();
-    let (mut watched, _) = watch_places(
-        &mut run,
-        args,
-        &found,
-        None,
-        walk_failure,
-        parsed,
-        Some(gathered.crontab),
-    )?;
-    read_other_autoruns(&mut run, &args.home, &found, walk_failure)?;
+    let mut watched = read_places(&mut run, args, &found, walk_failure, gathered.crontab)?;
     check.stage(CheckStage::Software, now_secs());
     let (mut changed, replaced) = read_integrity(&mut run, args, gathered.software)?;
     changed.extend(read_indicators(
@@ -285,20 +250,88 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     // The time the run finished, so that its start and its end are both in the journal.
     store::journal_note(&tx, now_secs(), &run_id, "run_finished", "")?;
     tx.commit()?;
+    after_commit(args, &home, &conn, replaced);
+    Ok(())
+}
+
+/// Starts the check and gets all it reads before the store is taken: the lock on the downloads,
+/// the check's note of its stages, the id of the store its start was written to, the
+/// vulnerability data, the threat catalogue and what was gathered from the Mac.
+fn prepare(args: &Args, home: &Path, at: i64, run_id: &str) -> Result<Prepared, Box<dyn Error>> {
+    // The vulnerability data and the threat catalogue are asked for before the run lock is
+    // taken, so that a download of minutes holds up no watcher's reading and no status. What
+    // is asked comes from the feeds' own readings only, read first from the store opened to
+    // read. A second run stops here, at the lock on the downloads, and writes nothing.
+    // A store this build cannot use is refused before anything is written next to it.
+    let (read_only, opened_id) = match store::exists(&args.store)? {
+        true => {
+            let conn = store::open_read_only(&args.store)?;
+            let id = store::id(&conn)?;
+            (Some(conn), Some(id))
+        }
+        false => (None, None),
+    };
+    let fetching = osv::lock_fetch(home)
+        .map_err(|e| cannot_write(home, &e))?
+        .ok_or(Outcome::new(Code::CheckRunning, ""))?;
+    let mut check = osv::lock_check(home, run_id).map_err(|e| cannot_write(home, &e))?;
+    // The check has started, downloads and all: its start is written now, under the run lock
+    // for that write alone, so that a status says from the first minute when it started.
+    let started_id = store::write(&args.store, store::CHECK_WAIT, store::open_or_make, |tx| {
+        start_run(tx, opened_id.as_deref(), at, run_id)
+    })?;
+    check.stage(CheckStage::Downloading, now_secs());
+    let mut feeds = get_feeds(read_only.as_ref(), args, home, at)?;
+    let catalogue = get_catalogue(read_only.as_ref(), args)?;
+    drop(read_only);
+    osv::prepare_all(
+        &mut feeds,
+        &args.store,
+        osv::PREPARE_BUDGET,
+        #[cfg(debug_assertions)]
+        args.test_gate.as_ref(),
+    )?;
+    check.stage(CheckStage::Packages, now_secs());
+    let gathered = gather(args)?;
+    #[cfg(debug_assertions)]
+    if let Some(gate) = &args.test_gate {
+        gate.wait("after-gather")?;
+    }
+    Ok((fetching, check, started_id, feeds, catalogue, gathered))
+}
+
+/// Reads the watched places and the other ways code runs by itself. Returns the rows of what
+/// changed in the watched places.
+fn read_places(
+    run: &mut Run,
+    args: &Args,
+    found: &[checkouts::Checkout],
+    walk_failure: Option<&str>,
+    crontab: look::Look,
+) -> Result<Rows, Box<dyn Error>> {
+    let parsed = &mut git_hooks::Parsed::default();
+    let (watched, _) = watch_places(run, args, found, None, walk_failure, parsed, Some(crontab))?;
+    read_other_autoruns(run, &args.home, found, walk_failure)?;
+    Ok(watched)
+}
+
+/// Lets go of what the store no longer names and folds old readings, once the run is committed.
+fn after_commit(args: &Args, home: &Path, conn: &rusqlite::Connection, replaced: Vec<PathBuf>) {
+    #[cfg(not(debug_assertions))]
+    let _ = args;
     // Files the store no longer names go only now: a check cut short before its commit leaves the
     // store naming them, and the next one compares with them.
     for file in replaced {
         let _ = std::fs::remove_file(file);
     }
-    osv::let_go_failed(&conn, &home);
+    osv::let_go_failed(conn, home);
     // The readings no page or answer asks for one by one any more are folded, under the run
     // lock still held; what the run did is committed, whatever comes of that.
-    store::tidy(&conn);
+    store::tidy(conn);
     #[cfg(debug_assertions)]
     if let Some(gate) = &args.test_gate {
         gate.write_counts();
     }
-    Ok(())
 }
 
 /// Each domain has its own coverage. Nothing trusted is a live fact too, the checksum of an

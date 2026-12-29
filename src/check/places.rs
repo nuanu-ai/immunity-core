@@ -667,30 +667,8 @@ impl<'a> Compared<'a> {
         told: &mut Told,
     ) -> rusqlite::Result<(HashMap<String, Verdict>, BTreeSet<String>)> {
         let (tx, p, pass) = (self.tx, self.p, self.pass);
-        let (machine, raw_file) = (pass.machine, &pass.raw_file);
-        let mut statements = Vec::new();
-        let mut units = HashMap::new();
-        for (e, line) in p.look.entries.iter().zip(self.lines) {
-            progress::mark(progress::Place::Recorded);
-            let subject = pass.file_id(&e.unit);
-            units.insert(subject.clone(), &e.unit);
-            let source_ref = format!("{raw_file}:{line}");
-            statements.push(Statement {
-                subject: subject.clone(),
-                predicate: "watched_as",
-                object: e.watched_as.to_string(),
-                source_ref: source_ref.clone(),
-            });
-            if let Some((t, _)) = self.targets {
-                statements.extend(t.by(&e.unit, &subject, &source_ref));
-            }
-            statements.push(Statement {
-                subject,
-                predicate: "located_on",
-                object: p.scope.clone(),
-                source_ref,
-            });
-        }
+        let machine = pass.machine;
+        let (statements, units) = self.entry_statements();
         // What the reading does not cover keeps what was known of it (`look::Look::covers`), so
         // that the rest of the reading is compared whole: what is gone from a unit read in full
         // is gone, whatever failed elsewhere. A part of a file that could not be read, its
@@ -698,30 +676,7 @@ impl<'a> Compared<'a> {
         let held = baseline::units_of(tx, &self.reading)?;
         let may_go = |f: &lifecycle::Fact| p.look.covers(held.get(f.subject));
         baseline::remember_units(tx, &self.reading, &units)?;
-        let (completeness, reason) = if let Some((completeness, reason, _)) = &p.coverage {
-            (*completeness, reason.clone())
-        } else if p.kind == watched::HOOK_KIND && p.look.entries.is_empty() {
-            match p.look.completeness() {
-                ("full", _) => ("full", Some(watched::NO_HOOKS.to_string())),
-                other => other,
-            }
-        } else {
-            p.look.completeness()
-        };
-        // A place that could not be looked at failed; one that leads into a folder macOS asks
-        // permission for was not given; hooks kept elsewhere have no reader.
-        let mut gap = if let Some((_, gap)) = self.targets {
-            gap.clone()
-        } else if let Some((_, _, cause)) = &p.coverage {
-            Gap::when(*cause)
-        } else {
-            let mut gap = Gap::when(p.look.cause());
-            if p.elsewhere.as_deref() == Some(watched::GIT_FILE) {
-                gap.lacks.push(Lack::new(watched::HOOKS_ELSEWHERE, None));
-            }
-            gap
-        };
-        gap.not_read = p.look.not_read_rows();
+        let (completeness, reason, gap) = self.coverage();
         let with_basis: Vec<(&str, &Statement)> =
             statements.iter().map(|s| (watched::BASIS, s)).collect();
         let applied = Applied {
@@ -767,6 +722,67 @@ impl<'a> Compared<'a> {
         )?;
         let new = self.tell_arrivals(run, events, &units, told)?;
         Ok((judged, new))
+    }
+
+    /// What the entries the reading holds are watched as and where, as statements, and the unit of
+    /// each by the id of its file.
+    fn entry_statements(&self) -> (Vec<Statement>, HashMap<String, &'a Unit>) {
+        let (p, pass) = (self.p, self.pass);
+        let raw_file = &pass.raw_file;
+        let mut statements = Vec::new();
+        let mut units = HashMap::new();
+        for (e, line) in p.look.entries.iter().zip(self.lines) {
+            progress::mark(progress::Place::Recorded);
+            let subject = pass.file_id(&e.unit);
+            units.insert(subject.clone(), &e.unit);
+            let source_ref = format!("{raw_file}:{line}");
+            statements.push(Statement {
+                subject: subject.clone(),
+                predicate: "watched_as",
+                object: e.watched_as.to_string(),
+                source_ref: source_ref.clone(),
+            });
+            if let Some((t, _)) = self.targets {
+                statements.extend(t.by(&e.unit, &subject, &source_ref));
+            }
+            statements.push(Statement {
+                subject,
+                predicate: "located_on",
+                object: p.scope.clone(),
+                source_ref,
+            });
+        }
+        (statements, units)
+    }
+
+    /// The reading's completeness and reason, and its cause with what it did not read.
+    fn coverage(&self) -> (&'static str, Option<String>, Gap) {
+        let p = self.p;
+        let (completeness, reason) = if let Some((completeness, reason, _)) = &p.coverage {
+            (*completeness, reason.clone())
+        } else if p.kind == watched::HOOK_KIND && p.look.entries.is_empty() {
+            match p.look.completeness() {
+                ("full", _) => ("full", Some(watched::NO_HOOKS.to_string())),
+                other => other,
+            }
+        } else {
+            p.look.completeness()
+        };
+        // A place that could not be looked at failed; one that leads into a folder macOS asks
+        // permission for was not given; hooks kept elsewhere have no reader.
+        let mut gap = if let Some((_, gap)) = self.targets {
+            gap.clone()
+        } else if let Some((_, _, cause)) = &p.coverage {
+            Gap::when(*cause)
+        } else {
+            let mut gap = Gap::when(p.look.cause());
+            if p.elsewhere.as_deref() == Some(watched::GIT_FILE) {
+                gap.lacks.push(Lack::new(watched::HOOKS_ELSEWHERE, None));
+            }
+            gap
+        };
+        gap.not_read = p.look.not_read_rows();
+        (completeness, reason, gap)
     }
 
     /// Tells the entries that arrived, and returns those that are new.
@@ -1171,30 +1187,7 @@ pub(super) fn read_other_autoruns(
     walk_failure: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
     let (run_id, machine, at) = (run.run_id.to_string(), run.machine.to_string(), run.at);
-    let mut statements = Vec::new();
-    for c in found {
-        let checkout = format!("checkout:{machine}/{}", c.rel);
-        for point in autorun::present(&c.path, autorun::Scope::Checkout, home) {
-            statements.push(Statement {
-                subject: checkout.clone(),
-                predicate: autorun::HOLDS,
-                object: point.name(),
-                source_ref: c.rel.clone(),
-            });
-        }
-    }
-    let mut in_home = Vec::new();
-    for point in autorun::present(home, autorun::Scope::Home, home) {
-        statements.push(Statement {
-            subject: machine.clone(),
-            predicate: autorun::HOLDS,
-            object: point.name(),
-            source_ref: "~".to_string(),
-        });
-        if !point.read() {
-            in_home.push(point.name());
-        }
-    }
+    let (statements, in_home) = ways_there(&machine, home, found);
     let on_machine = |kind| Reading {
         reader: watched::READER,
         scope: &machine,
@@ -1212,15 +1205,88 @@ pub(super) fn read_other_autoruns(
         present_kind.kind,
         present_kind.run_id,
     )?;
-    // What is held about a checkout this run did not look into is held back as it was, so
-    // the rest is compared whole, and the reading says why it is not.
     let visited = Visited::of(run.tx, &machine, found)?;
+    let missed = visited.missed(walk_failure);
+    let held = write_ways_held(
+        run,
+        &present_kind,
+        &statements,
+        read_before,
+        &visited,
+        missed,
+    )?;
     let prefix = format!("checkout:{machine}/");
+    // The ways not read that checkouts hold, those held back as they were among them.
+    let mut present: BTreeMap<String, usize> = BTreeMap::new();
+    let said = statements.iter().map(|s| (&s.subject, &s.object));
+    for (subject, object) in said.chain(held.iter().map(|(s, _, o)| (s, o))) {
+        let way = autorun::ways().find(|(p, _)| p.name() == *object);
+        if subject.starts_with(&prefix) && way.is_some_and(|(p, _)| !p.read()) {
+            *present.entry(object.clone()).or_default() += 1;
+        }
+    }
+    write_ways_not_read(
+        run,
+        &on_machine(autorun::OTHERS_KIND),
+        &present,
+        missed,
+        found.is_empty(),
+    )?;
+    write_home_not_read(run, &on_machine(autorun::HOME_OTHERS_KIND), &in_home)?;
+    Ok(())
+}
+
+/// Looks on the disk for the known ways in each checkout of `found` and in the home folder.
+/// Returns which each checkout and this machine holds, as statements, and those of the home
+/// folder this build does not read, by name.
+fn ways_there(
+    machine: &str,
+    home: &Path,
+    found: &[checkouts::Checkout],
+) -> (Vec<Statement>, Vec<String>) {
+    let mut statements = Vec::new();
+    for c in found {
+        let checkout = format!("checkout:{machine}/{}", c.rel);
+        for point in autorun::present(&c.path, autorun::Scope::Checkout, home) {
+            statements.push(Statement {
+                subject: checkout.clone(),
+                predicate: autorun::HOLDS,
+                object: point.name(),
+                source_ref: c.rel.clone(),
+            });
+        }
+    }
+    let mut in_home = Vec::new();
+    for point in autorun::present(home, autorun::Scope::Home, home) {
+        statements.push(Statement {
+            subject: machine.to_string(),
+            predicate: autorun::HOLDS,
+            object: point.name(),
+            source_ref: "~".to_string(),
+        });
+        if !point.read() {
+            in_home.push(point.name());
+        }
+    }
+    (statements, in_home)
+}
+
+/// Writes the reading of which ways each checkout and this machine holds. What is held about a
+/// checkout this run did not look into is held back as it was, so the rest is compared whole, and
+/// the reading says why it is not. Returns what was held back.
+fn write_ways_held(
+    run: &mut Run,
+    reading: &Reading,
+    statements: &[Statement],
+    read_before: bool,
+    visited: &Visited,
+    missed: Option<(&str, Cause)>,
+) -> rusqlite::Result<Vec<lifecycle::Held>> {
+    let prefix = format!("checkout:{}/", run.machine);
     let may_go = |f: &lifecycle::Fact| {
         (f.subject.strip_prefix(&prefix))
             .is_none_or(|rel| !visited.held.contains(rel) || visited.looked.contains(rel))
     };
-    let missed = visited.missed(walk_failure);
     let gap = Gap::when(missed.map(|(_, cause)| cause));
     let with_basis: Vec<(&str, &Statement)> =
         statements.iter().map(|s| (watched::BASIS, s)).collect();
@@ -1233,30 +1299,32 @@ pub(super) fn read_other_autoruns(
         places: false,
     };
     // The ways a checkout found in this run holds are judged as finding it was.
-    let tx = run.tx;
-    let (_, held) = run.apply_judged(&present_kind, &applied, &with_basis, &may_go, &mut |e| {
+    let (tx, run_id) = (run.tx, run.run_id);
+    let (_, held) = run.apply_judged(reading, &applied, &with_basis, &may_go, &mut |e| {
         if !read_before {
             return Ok(Verdict::Baseline);
         }
         if e.kind != "added" {
             return Ok(Verdict::Change);
         }
-        Ok(baseline::found_as(tx, run_id.as_str(), &e.subject)?.unwrap_or(Verdict::Change))
+        Ok(baseline::found_as(tx, run_id, &e.subject)?.unwrap_or(Verdict::Change))
     })?;
-    // The ways not read that checkouts hold, those held back as they were among them.
-    let mut present: BTreeMap<String, usize> = BTreeMap::new();
-    let said = statements.iter().map(|s| (&s.subject, &s.object));
-    for (subject, object) in said.chain(held.iter().map(|(s, _, o)| (s, o))) {
-        let way = autorun::ways().find(|(p, _)| p.name() == *object);
-        if subject.starts_with(&prefix) && way.is_some_and(|(p, _)| !p.read()) {
-            *present.entry(object.clone()).or_default() += 1;
-        }
-    }
+    Ok(held)
+}
+
+/// Writes the reading of the ways this build does not read that checkouts hold, `present` with how
+/// many hold each. `missed` is why not every checkout was looked into, and `none_found` whether
+/// none was.
+fn write_ways_not_read(
+    run: &mut Run,
+    reading: &Reading,
+    present: &BTreeMap<String, usize>,
+    missed: Option<(&str, Cause)>,
+    none_found: bool,
+) -> rusqlite::Result<()> {
     let (completeness, reason, gap) = if present.is_empty() {
         match missed {
-            Some((why, cause)) if found.is_empty() => {
-                ("none", Some(why.to_string()), Gap::of(cause))
-            }
+            Some((why, cause)) if none_found => ("none", Some(why.to_string()), Gap::of(cause)),
             Some((why, cause)) => ("partial", Some(why.to_string()), Gap::of(cause)),
             None => ("full", None, Gap::default()),
         }
@@ -1281,12 +1349,15 @@ pub(super) fn read_other_autoruns(
         };
         ("none", Some(format!("not read: {}", named.join("; "))), gap)
     };
-    run.apply(
-        &on_machine(autorun::OTHERS_KIND),
-        completeness,
-        reason.as_deref(),
-        &gap,
-    )?;
+    run.apply(reading, completeness, reason.as_deref(), &gap)
+}
+
+/// Writes the reading of the places of the home folder this build does not read, by name.
+fn write_home_not_read(
+    run: &mut Run,
+    reading: &Reading,
+    in_home: &[String],
+) -> rusqlite::Result<()> {
     let (completeness, reason, gap) = if in_home.is_empty() {
         ("full", None, Gap::default())
     } else {
@@ -1304,13 +1375,7 @@ pub(super) fn read_other_autoruns(
             gap,
         )
     };
-    run.apply(
-        &on_machine(autorun::HOME_OTHERS_KIND),
-        completeness,
-        reason.as_deref(),
-        &gap,
-    )?;
-    Ok(())
+    run.apply(reading, completeness, reason.as_deref(), &gap)
 }
 
 #[cfg(test)]
