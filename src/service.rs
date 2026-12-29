@@ -1158,27 +1158,16 @@ fn on(
     )
 }
 
-fn on_with(
-    launchctl: Launchctl<'_>,
-    home: Option<&Path>,
-    switch: &Switch,
-    root_only: impl Fn(&Path) -> bool,
-) -> Result<v1::Service, Failed> {
-    let (places, plist_there) = refusals(launchctl, home)?;
-    let (exe, same) = source(&places.program)?;
-    let program_there = places.program.is_file();
-    // A core only root can replace is run where it is: a copy under the home folder would be one
-    // any program of the account could replace. The installed copy itself is the account's, so
-    // it is never judged one and never removed as a copy an earlier `on` left.
-    let in_place = root_only(&exe);
-    let runs = if in_place {
-        exe.clone()
-    } else {
-        places.program.clone()
-    };
-
-    // Stage the property list and the copy under temporary names. The job's files in place are
-    // not touched.
+/// Stages the new property list, which names the core `runs`, and with `copied` a copy of the core
+/// at `exe`, under temporary names. The job's files in place are not touched. What was staged is
+/// written into `staged`, the caller's to remove; gives where the new property list is.
+fn stage(
+    places: &Places,
+    exe: &Path,
+    runs: &Path,
+    copied: bool,
+    staged: &mut Staged,
+) -> Result<PathBuf, Failed> {
     let not_staged = |what: &Path, e: String| {
         failed(
             "not_staged",
@@ -1186,7 +1175,6 @@ fn on_with(
             format!("{}: {e}", what.display()),
         )
     };
-    let mut staged = Staged::default();
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -1197,22 +1185,25 @@ fn on_with(
         stage_folder(&places.folder).map_err(|e| not_staged(&places.folder, e.to_string()))?;
     staged.folder = Some(folder.clone());
     let new_plist = folder.join(format!("{LABEL}.plist"));
-    write_plist(&new_plist, &runs, &places.home, &app_bundle_id(&exe))
+    write_plist(&new_plist, runs, &places.home, &app_bundle_id(exe))
         .map_err(|e| not_staged(&new_plist, e))?;
-    if !same && !in_place {
+    if copied {
         match DirBuilder::new().mode(0o700).create(&places.bin) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && places.bin.is_dir() => {}
             Err(e) => return Err(not_staged(&places.bin, e.to_string())),
         }
-        let copy = stage_copy(&exe, &places.bin).map_err(|e| not_staged(&exe, e.to_string()))?;
+        let copy = stage_copy(exe, &places.bin).map_err(|e| not_staged(exe, e.to_string()))?;
         staged.copy = Some(copy);
     }
+    Ok(new_plist)
+}
 
-    // Put the copy and then the property list in place under the running job, which keeps the
-    // binary it opened and the configuration launchd loaded. A file that cannot be replaced
-    // fails here, before anything is stopped. The copy goes first, so a property list never
-    // names a core that is not there. What was staged goes with `staged`.
+/// Puts the copy of `staged`, when there is one, and then the property list at `new_plist` in
+/// place under the running job, which keeps the binary it opened and the configuration launchd
+/// loaded. A file that cannot be replaced fails here, before anything is stopped. The copy goes
+/// first, so a property list never names a core that is not there.
+fn put_in_place(places: &Places, staged: &Staged, new_plist: &Path) -> Result<(), Failed> {
     if let Some(copy) = &staged.copy {
         fs::rename(copy, &places.program).map_err(|e| {
             failed(
@@ -1222,7 +1213,7 @@ fn on_with(
             )
         })?;
     }
-    fs::rename(&new_plist, &places.plist).map_err(|e| {
+    fs::rename(new_plist, &places.plist).map_err(|e| {
         let core = if staged.copy.is_some() {
             "the new core is in place, and"
         } else {
@@ -1235,10 +1226,13 @@ fn on_with(
             ),
             format!("{}: {e}", places.plist.display()),
         )
-    })?;
+    })
+}
 
-    // Stop the job that runs and wait until launchd no longer has it.
-    let loaded_before = match launchctl.job_state(&places.job) {
+/// Stops the job that runs and waits until launchd no longer has it, with the new files already in
+/// place: whether launchd had the job, from its answers.
+fn stop_the_previous(launchctl: Launchctl<'_>, job: &str) -> Result<bool, Failed> {
+    let loaded_before = match launchctl.job_state(job) {
         JobState::Loaded => true,
         JobState::NotLoaded(_) => false,
         JobState::Unknown(said) => {
@@ -1249,7 +1243,7 @@ fn on_with(
             ));
         }
     };
-    if loaded_before && let Err(why) = stop(launchctl, &places.job) {
+    if loaded_before && let Err(why) = stop(launchctl, job) {
         return Err(match why {
             StopFailed::StillLoaded(said) => failed(
                 "stop_failed",
@@ -1279,39 +1273,18 @@ fn on_with(
             ),
         });
     }
-    let replaced = loaded_before || plist_there || program_there;
+    Ok(loaded_before)
+}
 
-    // From here the job may be stopped: every failure says how to recover.
-    let after = |code: &'static str, what: &str, detail: String| {
-        failed(code, format!("could not {what}{RECOVER}"), detail)
-    };
-    // A copy an earlier `on` left goes once no job runs it: the property list in place names
-    // the core where it is.
-    if in_place {
-        remove_copy(&places).map_err(|(path, e)| {
-            after(
-                "not_removed",
-                "remove the copy of the core an earlier immunity on left",
-                format!("{}: {e}", path.display()),
-            )
-        })?;
-    }
-    match launchctl.call(&["enable", &places.job]) {
-        LaunchctlOutcome::Succeeded => {}
-        LaunchctlOutcome::Refused(said) => {
-            return Err(after("not_loaded", "enable the core job", said));
-        }
-        LaunchctlOutcome::NoAnswer(said) => {
-            return Err(failed(
-                "not_loaded",
-                format!("launchd did not answer when asked to enable the core job{RECOVER}"),
-                said,
-            ));
-        }
-    }
-    // Asked before the watcher starts: `off` moved the recording jobs' property lists out of the
-    // folder of launch daemons, and a watcher that read it first would raise their removal.
-    let recording = ask_switch(switch, Verb::On);
+/// Registers the job again and confirms, from what `launchctl print` says, that launchd has it.
+/// `recording` is what the recording switch said it did before; one it started is stopped again
+/// through `switch` when the job is not loaded.
+fn load(
+    launchctl: Launchctl<'_>,
+    places: &Places,
+    switch: &Switch,
+    recording: v1::Recording,
+) -> Result<(), Failed> {
     // What a failure from here says of the recording.
     let said = match recording {
         v1::Recording::Started => "Recording was started",
@@ -1373,6 +1346,67 @@ fn on_with(
             ));
         }
     }
+    Ok(())
+}
+
+fn on_with(
+    launchctl: Launchctl<'_>,
+    home: Option<&Path>,
+    switch: &Switch,
+    root_only: impl Fn(&Path) -> bool,
+) -> Result<v1::Service, Failed> {
+    let (places, plist_there) = refusals(launchctl, home)?;
+    let (exe, same) = source(&places.program)?;
+    let program_there = places.program.is_file();
+    // A core only root can replace is run where it is: a copy under the home folder would be one
+    // any program of the account could replace. The installed copy itself is the account's, so
+    // it is never judged one and never removed as a copy an earlier `on` left.
+    let in_place = root_only(&exe);
+    let runs = if in_place {
+        exe.clone()
+    } else {
+        places.program.clone()
+    };
+
+    // What is staged and not moved into place goes with this, on every way out.
+    let mut staged = Staged::default();
+    let new_plist = stage(&places, &exe, &runs, !same && !in_place, &mut staged)?;
+    put_in_place(&places, &staged, &new_plist)?;
+    let loaded_before = stop_the_previous(launchctl, &places.job)?;
+    let replaced = loaded_before || plist_there || program_there;
+
+    // From here the job may be stopped: every failure says how to recover.
+    let after = |code: &'static str, what: &str, detail: String| {
+        failed(code, format!("could not {what}{RECOVER}"), detail)
+    };
+    // A copy an earlier `on` left goes once no job runs it: the property list in place names
+    // the core where it is.
+    if in_place {
+        remove_copy(&places).map_err(|(path, e)| {
+            after(
+                "not_removed",
+                "remove the copy of the core an earlier immunity on left",
+                format!("{}: {e}", path.display()),
+            )
+        })?;
+    }
+    match launchctl.call(&["enable", &places.job]) {
+        LaunchctlOutcome::Succeeded => {}
+        LaunchctlOutcome::Refused(said) => {
+            return Err(after("not_loaded", "enable the core job", said));
+        }
+        LaunchctlOutcome::NoAnswer(said) => {
+            return Err(failed(
+                "not_loaded",
+                format!("launchd did not answer when asked to enable the core job{RECOVER}"),
+                said,
+            ));
+        }
+    }
+    // Asked before the watcher starts: `off` moved the recording jobs' property lists out of the
+    // folder of launch daemons, and a watcher that read it first would raise their removal.
+    let recording = ask_switch(switch, Verb::On);
+    load(launchctl, &places, switch, recording)?;
     let seen = watcher_after_load(&places.store);
     Ok(answer(
         &places,
