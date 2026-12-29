@@ -254,7 +254,8 @@ CREATE TABLE event_count (
     files_unknown_gaps INTEGER NOT NULL, -- times their numbering started again
     files_unreadable INTEGER NOT NULL, -- file events that could not be made out
     seq_shadowed INTEGER NOT NULL,  -- events judged in a shadow, where a sequence may be cut (`sequences`)
-    forks_lost   INTEGER NOT NULL DEFAULT 0  -- forks missing from their numbering or not made out
+    forks_lost   INTEGER NOT NULL DEFAULT 0, -- forks missing from their numbering or not made out
+    ended_at_bound INTEGER NOT NULL DEFAULT 0 -- times the filter ended a run at its bound
 );
 -- Every count of `event_count` since the store was made, as running totals that only grow, raised
 -- in the transaction that reads: a caller's place holds the totals its answer reached
@@ -291,7 +292,8 @@ CREATE TABLE event_total (
     not_judged_parent           INTEGER NOT NULL DEFAULT 0,
     not_judged_effective_parent INTEGER NOT NULL DEFAULT 0,
     not_judged_signer           INTEGER NOT NULL DEFAULT 0,
-    not_judged_connection       INTEGER NOT NULL DEFAULT 0
+    not_judged_connection       INTEGER NOT NULL DEFAULT 0,
+    ended_at_bound              INTEGER NOT NULL DEFAULT 0
 );
 -- How many program starts matched each published rule, by the hour of the reading that read
 -- them, kept a week. A rule's id and a number: nothing of the start.

@@ -30,6 +30,9 @@ pub struct Tally {
     /// Forks missing from their own numbering, one more each time that number fell, or that did not
     /// say who forked whom.
     pub forks_lost: i64,
+    /// Times the filter ended a run because eslogger held more than its bound. No loss of its own:
+    /// the new run that follows is counted in `unknown_gaps`.
+    pub ended_at_bound: i64,
 }
 
 impl Tally {
@@ -244,11 +247,13 @@ const COUNT_EVERY: i64 = 10;
 /// same names), for each of `MARKS` the writes in which some judged line did not give it, and the
 /// program starts whose parent was found each way (`parents::Found::ALL`), and the pairs of an event
 /// and a rule that could not judge it, by why (`unknown::Why::ALL`).
-pub const TOTALS: usize = 27;
-pub(super) const COUNTS: usize = 13;
-/// Where in `TOTAL_COLUMNS` the events judged in a shadow stand, and the lost forks.
+pub const TOTALS: usize = 28;
+pub(super) const COUNTS: usize = 14;
+/// Where in `TOTAL_COLUMNS` the events judged in a shadow stand, the lost forks and the ends of the
+/// filter at its bound.
 pub(super) const SHADOWED: usize = 11;
 const FORKS_LOST: usize = 12;
+const ENDED_AT_BOUND: usize = 13;
 pub(super) const TOTAL_COLUMNS: [&str; TOTALS] = [
     "starts",
     "lost",
@@ -263,6 +268,7 @@ pub(super) const TOTAL_COLUMNS: [&str; TOTALS] = [
     "files_unreadable",
     "seq_shadowed",
     "forks_lost",
+    "ended_at_bound",
     "lacked_0",
     "lacked_1",
     "lacked_2",
@@ -312,6 +318,7 @@ pub(super) fn put_counts(
         f.unreadable,
         shadowed,
         t.forks_lost,
+        t.ended_at_bound,
     ];
     // A mark of `lacked` and a pair not judged come only with a line judged, which is a start or a
     // file event counted.
@@ -381,6 +388,7 @@ pub(super) fn tallies(n: &[i64]) -> (Tally, FileTally) {
             removed_cap: n[5],
             removed_unread: n[6],
             forks_lost: n[FORKS_LOST],
+            ended_at_bound: n[ENDED_AT_BOUND],
         },
         FileTally {
             files: n[7],

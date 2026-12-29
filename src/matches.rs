@@ -46,7 +46,7 @@ pub const LIMIT: usize = 1000;
 /// does not keep an answer small.
 pub const BYTES: usize = 4 << 20;
 /// The version of a place's encoding, its first number. This build writes it and reads only it.
-const PLACE_VERSION: u64 = 8;
+const PLACE_VERSION: u64 = 9;
 /// How long after its last write an evaluator that had caught up is current though a whole line
 /// waits past where the store says it read, in seconds: silent for longer, it is behind. While
 /// it reads it writes at least once a second (`evaluator::IDLE`), and the time of its write is

@@ -408,7 +408,8 @@ pub(crate) struct Facts {
     /// In milliseconds since the epoch.
     pub time: Option<i64>,
     pub numbered: Numbered,
-    /// The line says that a writer of connections came or went: no event, and it takes no time.
+    /// The line says that a writer of connections came or went, or that the filter ended its run at
+    /// its bound: no event, and it takes no time.
     pub aside: bool,
 }
 
@@ -456,7 +457,7 @@ pub(crate) fn facts(line: &[u8]) -> Facts {
     Facts {
         time,
         numbered,
-        aside: kind == Some(b"connections"),
+        aside: matches!(kind, Some(b"connections" | b"ended_at_bound")),
     }
 }
 

@@ -35,6 +35,8 @@ pub enum Line {
     Attached(Option<i64>),
     /// The filter lost connections here, how many is not known.
     ConnectionsLost,
+    /// The filter ended its run here, because eslogger held more than its bound.
+    EndedAtBound,
     /// A message of another kind.
     Other,
     /// Not a JSON object.
@@ -104,6 +106,9 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
     let mut event = m.event.flatten().ok_or_else(|| changed("an event"))?;
     if event.connection {
         return Ok(connection_line(bytes));
+    }
+    if event.ended_at_bound {
+        return Ok(Line::EndedAtBound);
     }
     // A file event without its number is not made out: what was lost around it could not be
     // counted.
@@ -942,6 +947,7 @@ struct RawEvent {
     fork: Option<Option<RawProcess>>,
     /// It has a key only a line of the connections' pipe has (`of_connections`).
     connection: bool,
+    ended_at_bound: bool,
 }
 
 struct OptEvent;
@@ -965,6 +971,10 @@ impl<'de> JsonKind<'de> for OptEvent {
                 "fork" => e.fork = Some(map.next_value_seed(Forgiving(OptFork))?),
                 k if of_connections(k.as_bytes()) => {
                     e.connection = true;
+                    map.next_value::<SkipJson>()?;
+                }
+                "ended_at_bound" => {
+                    e.ended_at_bound = true;
                     map.next_value::<SkipJson>()?;
                 }
                 _ => {

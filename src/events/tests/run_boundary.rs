@@ -1179,6 +1179,38 @@ fn events_parents_and_sequences_cross_a_new_run_at_the_same_boundary() {
 }
 
 #[test]
+fn an_end_at_the_filter_s_bound_is_counted_and_the_reading_tells_nothing_else_by_it() {
+    use super::sequences::{file, logged, shadow_rules, shadowed, store, whole};
+    let ended = r#"{"schema_version":1,"event":{"ended_at_bound":{}}}"#;
+    let read = |ends: bool, restarts: bool| {
+        let (_dir, root, mut conn) = store("ended-at-bound");
+        let start = |run, seq, ms| (file(run, run), seq_start(seq, ms, &["x"], "k").line());
+        let mut lines = vec![start(0, 1, 1_000), start(0, 2, 10_000)];
+        lines.extend(ends.then(|| (file(0, 0), ended.to_string())));
+        lines.push(match restarts {
+            true => start(1, 1, 11_000),
+            false => start(0, 3, 11_000),
+        });
+        logged(&root, &lines);
+        whole(&mut conn, &root, shadow_rules());
+        let (starts, files) = tallies(&conn, NOW);
+        (starts, files, shadowed(&conn))
+    };
+    // Alone, it is no loss and no event, and opens no shadow of the sequences.
+    let alone = Tally {
+        starts: 3,
+        ended_at_bound: 1,
+        ..Tally::default()
+    };
+    assert_eq!(read(true, false), (alone, FileTally::default(), 1));
+    // The new run after it is the loss it is without the line.
+    let (mut starts, files, shadowed) = read(true, true);
+    assert_eq!((starts.ended_at_bound, starts.unknown_gaps), (1, 1));
+    starts.ended_at_bound = 0;
+    assert_eq!((starts, files, shadowed), read(false, true));
+}
+
+#[test]
 fn a_run_named_before_one_read_earlier_is_crossed_into_once_and_its_own_losses_stay_counted() {
     // A clock set back between two starts of the filter: the run being written has the earlier
     // name, and the file of the run read before it stays in the folder.
