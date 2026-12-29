@@ -883,6 +883,32 @@ pub fn build_osv_zip(
     count: usize,
     matched_pkg_count: usize,
 ) -> PathBuf {
+    let (ids, fixed) = ((id_prefix, pkg_prefix), |_| "1.5.0");
+    build_osv_zip_of(
+        dir,
+        zip_name,
+        ecosystem,
+        ids,
+        count,
+        matched_pkg_count,
+        fixed,
+        1,
+    )
+}
+
+/// `build_osv_zip` with the release that fixes each advisory's first package as `fixed` gives it,
+/// and a second package only in one advisory of `second_every`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_osv_zip_of(
+    dir: &Path,
+    zip_name: &str,
+    ecosystem: &str,
+    (id_prefix, pkg_prefix): (&str, &str),
+    count: usize,
+    matched_pkg_count: usize,
+    fixed: impl Fn(usize) -> &'static str,
+    second_every: usize,
+) -> PathBuf {
     let src = dir.join(format!("{zip_name}-src"));
     let _ = fs::remove_dir_all(&src);
     fs::create_dir_all(&src).unwrap();
@@ -909,9 +935,17 @@ pub fn build_osv_zip(
         } else {
             "[]".to_string()
         };
-        // Advisory affects versions < 1.5.0; packages bumping across 1.5.0 flip affected -> fixed.
+        let second = if i.is_multiple_of(second_every) {
+            format!(
+                r#",{{"package":{{"name":"{pkg_b}","ecosystem":"{ecosystem}"}},"ranges":[{{"type":"{range_type}","events":[{{"introduced":"0"}},{{"fixed":"2.0.0"}}]}}],"versions":["1.0.0","1.1.0","1.2.0"]}}"#
+            )
+        } else {
+            String::new()
+        };
+        let fix = fixed(i);
+        // Fixed at 1.5.0, a package bumping across it flips affected -> fixed.
         let body = format!(
-            r#"{{"schema_version":"1.7.0","id":"{id}","published":"2026-01-15T00:00:00Z","modified":"{modified}","aliases":{alias},"summary":"Invented advisory {id} for {pkg_a}","affected":[{{"package":{{"name":"{pkg_a}","ecosystem":"{ecosystem}"}},"ranges":[{{"type":"{range_type}","events":[{{"introduced":"0"}},{{"fixed":"1.5.0"}}]}}]}},{{"package":{{"name":"{pkg_b}","ecosystem":"{ecosystem}"}},"ranges":[{{"type":"{range_type}","events":[{{"introduced":"0"}},{{"fixed":"2.0.0"}}]}}],"versions":["1.0.0","1.1.0","1.2.0"]}}],"database_specific":{{"cwe_ids":["CWE-79"],"severity":"HIGH"}},"severity":[{{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"}}]}}"#
+            r#"{{"schema_version":"1.7.0","id":"{id}","published":"2026-01-15T00:00:00Z","modified":"{modified}","aliases":{alias},"summary":"Invented advisory {id} for {pkg_a}","affected":[{{"package":{{"name":"{pkg_a}","ecosystem":"{ecosystem}"}},"ranges":[{{"type":"{range_type}","events":[{{"introduced":"0"}},{{"fixed":"{fix}"}}]}}]}}{second}],"database_specific":{{"cwe_ids":["CWE-79"],"severity":"HIGH"}},"severity":[{{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"}}]}}"#
         );
         fs::write(src.join(&file_name), body).unwrap();
         writeln!(list, "{file_name}").unwrap();
