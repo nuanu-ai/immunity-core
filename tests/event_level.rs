@@ -46,14 +46,7 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(tag: &str) -> Dir {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "immunity-events-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(common::unique(&format!("events-{tag}")));
         std::fs::create_dir_all(&path).unwrap();
         Dir(path)
     }
