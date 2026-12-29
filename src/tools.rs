@@ -56,6 +56,10 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod steps;
+
+use steps::*;
+
 /// How the reason of a reading goes on after a tool's name when the tool is not at the places
 /// this version looks and the store holds what an earlier check read from it: lost sight of,
 /// never "not installed". The places follow, for a person; each is also a row of what the
@@ -448,111 +452,48 @@ impl Run {
             }
             let slice = deadline.saturating_duration_since(now).min(POLL_SLICE);
 
-            let mut fds = [libc::pollfd {
-                fd: 0,
-                events: 0,
-                revents: 0,
-            }; 3];
-            let mut nfds = 0usize;
-            let (mut in_idx, mut out_idx, mut err_idx) = (None, None, None);
-            if let Some(p) = &stdin_pipe {
-                in_idx = Some(nfds);
-                fds[nfds] = libc::pollfd {
-                    fd: p.as_raw_fd(),
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
-                nfds += 1;
-            }
-            if let Some(p) = &stdout_pipe {
-                out_idx = Some(nfds);
-                fds[nfds] = libc::pollfd {
-                    fd: p.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                nfds += 1;
-            }
-            if let Some(p) = &stderr_pipe {
-                err_idx = Some(nfds);
-                fds[nfds] = libc::pollfd {
-                    fd: p.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                nfds += 1;
-            }
+            let ready = match poll_open(&stdin_pipe, &stdout_pipe, &stderr_pipe, slice) {
+                Ok(Some(ready)) => ready,
+                Ok(None) => {
+                    std::thread::sleep(slice.min(CLOSED_SLICE));
+                    continue;
+                }
+                Err(e) => {
+                    guard.kill_and_wait();
+                    return Err(Failed::Io(e));
+                }
+            };
+            let [stdin_ready, stdout_ready, stderr_ready] = ready;
 
-            if nfds == 0 {
-                std::thread::sleep(slice.min(CLOSED_SLICE));
-                continue;
-            }
-            if let Err(e) = poll_fds(&mut fds[..nfds], slice) {
-                guard.kill_and_wait();
-                return Err(Failed::Io(e));
-            }
-
-            if let Some(idx) = in_idx
-                && fds[idx].revents != 0
-                && let (Some(bytes), Some(pipe)) = (input, stdin_pipe.as_mut())
-            {
-                match write_once(pipe, &bytes[stdin_pos..]) {
-                    WriteOutcome::Wrote(n) => {
-                        stdin_pos += n;
-                        if stdin_pos == bytes.len() {
-                            stdin_pipe = None;
-                            stdin_written = true;
-                        }
-                    }
-                    WriteOutcome::Again => {}
-                    WriteOutcome::Closed => stdin_pipe = None,
-                    WriteOutcome::Err(e) => {
+            if stdin_ready && let (Some(bytes), Some(pipe)) = (input, stdin_pipe.as_mut()) {
+                match feed(pipe, bytes, &mut stdin_pos, &mut stdin_written) {
+                    Ok(true) => stdin_pipe = None,
+                    Ok(false) => {}
+                    Err(why) => {
                         guard.kill_and_wait();
-                        return Err(Failed::Io(e));
+                        return Err(why);
                     }
                 }
             }
 
-            if let Some(idx) = out_idx
-                && fds[idx].revents != 0
-                && let Some(pipe) = stdout_pipe.as_mut()
-            {
-                let cap = self.stdout_cap.unwrap_or(0);
-                match read_once(pipe, &mut stdout_buf, cap) {
-                    ReadOutcome::Read | ReadOutcome::WouldBlock => {}
-                    ReadOutcome::Eof => stdout_pipe = None,
-                    ReadOutcome::Over => {
+            if stdout_ready && let Some(pipe) = stdout_pipe.as_mut() {
+                match take_in(pipe, &mut stdout_buf, self.stdout_cap, Stream::Stdout) {
+                    Ok(true) => stdout_pipe = None,
+                    Ok(false) => {}
+                    Err(why) => {
                         guard.kill_and_wait();
-                        return Err(Failed::Over {
-                            stream: Stream::Stdout,
-                            cap,
-                        });
-                    }
-                    ReadOutcome::Err(e) => {
-                        guard.kill_and_wait();
-                        return Err(Failed::Io(e));
+                        return Err(why);
                     }
                 }
             }
 
-            if let Some(idx) = err_idx
-                && fds[idx].revents != 0
-                && let Some(pipe) = stderr_pipe.as_mut()
-            {
-                let cap = self.stderr_cap.unwrap_or(0);
-                match read_once(pipe, &mut stderr_buf, cap) {
-                    ReadOutcome::Read | ReadOutcome::WouldBlock => {}
-                    ReadOutcome::Eof => stderr_pipe = None,
-                    ReadOutcome::Over => {
+            if stderr_ready && let Some(pipe) = stderr_pipe.as_mut() {
+                match take_in(pipe, &mut stderr_buf, self.stderr_cap, Stream::Stderr) {
+                    Ok(true) => stderr_pipe = None,
+                    Ok(false) => {}
+                    Err(why) => {
                         guard.kill_and_wait();
-                        return Err(Failed::Over {
-                            stream: Stream::Stderr,
-                            cap,
-                        });
-                    }
-                    ReadOutcome::Err(e) => {
-                        guard.kill_and_wait();
-                        return Err(Failed::Io(e));
+                        return Err(why);
                     }
                 }
             }

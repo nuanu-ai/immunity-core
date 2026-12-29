@@ -15,7 +15,7 @@
 //!    and whether a writer of connections was there. It also says whether one process is
 //!    established, in the order of the log.
 
-use crate::ancestors::{self, Cause, Locate, Query};
+use crate::ancestors::{self, Cause, Locate, Located, Query};
 use crate::contract::{unescape, v1, value_of};
 use crate::event_log::decode::{self, Line};
 use crate::event_log::files::{self, Ended, Joined, LogFile, Presence};
@@ -184,6 +184,80 @@ pub(crate) fn read(args: &HistoryArgs, now: i64) -> Result<v1::History, String> 
     read_deadlines(args, now, (matches::LIMIT, matches::BYTES), (d, d))
 }
 
+/// The process `query` names as `ancestors::locate` finds it in `files`, or why the answer about it
+/// is empty.
+fn find_process(
+    args: &HistoryArgs,
+    files: &[LogFile],
+    query: Query<'_>,
+    deadline: Option<Instant>,
+) -> Result<Result<Box<Located>, Empty>, String> {
+    match ancestors::locate(&args.system_root, files, query, deadline) {
+        Locate::Failed(why) => Err(why),
+        Locate::NotFound {
+            cause,
+            log_first_micros,
+        } => Ok(Err(match cause {
+            Cause::EventLogNotReadInTime => Empty::NotReadInTime,
+            Cause::ProcessAmbiguous => Empty::ProcessAmbiguous,
+            Cause::ProcessNotInLog if matches!(args.target, Target::PidStarted { started, .. } if log_first_micros.is_some_and(|f| f > started)) => {
+                Empty::LogBeginsAfter
+            }
+            _ => Empty::ProcessNotInLog,
+        })),
+        Locate::Found(located) => Ok(Ok(located)),
+    }
+}
+
+/// The gaps known before the tree is read: of what the collector collects, and of what the log
+/// holds of the process `located`, which started at `started`.
+fn gaps_before(collects_files: bool, located: &Located, started: Option<i64>) -> BTreeSet<Gap> {
+    let mut gaps = BTreeSet::new();
+    if !collects_files {
+        gaps.insert(Gap::FileEventsNotCollected);
+    }
+    if located.earlier_images_not_known {
+        gaps.insert(Gap::EarlierImagesNotKnown);
+    }
+    if located
+        .segment_first_micros
+        .zip(started)
+        .is_none_or(|(s, t)| s > t)
+    {
+        gaps.insert(Gap::LogBeginsAfterStart);
+    }
+    gaps
+}
+
+/// Pass 1: adds to `starts` the program starts of the segment after the image `located`. Gives what
+/// `walk_segment` gives: the stop, the bound reached and where the walk ended.
+fn read_starts(
+    files: &[LogFile],
+    located: &Located,
+    deadline: Option<Instant>,
+    starts: &mut Vec<Start>,
+) -> Result<(Option<Stop>, u64, Extent), String> {
+    let start_at = (located.file, Some(located.offset));
+    let mut pass1_seq = located.seq;
+    walk_segment(files, located.run, start_at, None, deadline, |line| {
+        let Some(bytes) = line.filter(|b| decode::keyed(b)) else {
+            return Continue(());
+        };
+        match decode::line(bytes) {
+            Err(why) => Break(Stop::Schema(why)),
+            Ok(Line::Exec { seq, start, .. }) => {
+                if seq <= pass1_seq {
+                    return Break(Stop::Restart);
+                }
+                pass1_seq = seq;
+                starts.push(Start::of(&start));
+                Continue(())
+            }
+            Ok(_) => Continue(()),
+        }
+    })
+}
+
 /// Reads the process history with explicit event/byte limits and deadlines (locate and pass 1,
 /// and pass 2).
 fn read_deadlines(
@@ -208,22 +282,9 @@ fn read_deadlines(
         }
     };
     let (files, removed, collects_files) = snapshot;
-    let located = match ancestors::locate(&args.system_root, &files, query, setup_deadline) {
-        Locate::Failed(why) => return Err(why),
-        Locate::NotFound {
-            cause,
-            log_first_micros,
-        } => {
-            return match cause {
-                Cause::EventLogNotReadInTime => Ok(empty_answer(now, Empty::NotReadInTime)),
-                Cause::ProcessAmbiguous => Ok(empty_answer(now, Empty::ProcessAmbiguous)),
-                Cause::ProcessNotInLog if matches!(args.target, Target::PidStarted { started, .. } if log_first_micros.is_some_and(|f| f > started)) => {
-                    Ok(empty_answer(now, Empty::LogBeginsAfter))
-                }
-                _ => Ok(empty_answer(now, Empty::ProcessNotInLog)),
-            };
-        }
-        Locate::Found(located) => *located,
+    let located = match find_process(args, &files, query, setup_deadline)? {
+        Ok(located) => *located,
+        Err(reason) => return Ok(empty_answer(now, reason)),
     };
     let Some(first_ver) = located.first_start.who.pid_version else {
         return Ok(empty_answer(now, Empty::ProcessAmbiguous));
@@ -233,43 +294,12 @@ fn read_deadlines(
         Target::PidStarted { started, .. } => Some(started),
         _ => started_of(&located.first_start),
     };
-    let mut gaps = BTreeSet::new();
-    if !collects_files {
-        gaps.insert(Gap::FileEventsNotCollected);
-    }
-    if located.earlier_images_not_known {
-        gaps.insert(Gap::EarlierImagesNotKnown);
-    }
-    if located
-        .segment_first_micros
-        .zip(started)
-        .is_none_or(|(s, t)| s > t)
-    {
-        gaps.insert(Gap::LogBeginsAfterStart);
-    }
+    let gaps = gaps_before(collects_files, &located, started);
     let mut tree = Tree::new(located.first_start.pid, started, first_ver);
-    let start_at = (located.file, Some(located.offset));
-    let mut pass1_seq = located.seq;
     // The program starts of the extent, joined by `Tree::settle` once all are read.
     let mut starts = Vec::new();
-    let pass1 = walk_segment(&files, run, start_at, None, setup_deadline, |line| {
-        let Some(bytes) = line.filter(|b| decode::keyed(b)) else {
-            return Continue(());
-        };
-        match decode::line(bytes) {
-            Err(why) => Break(Stop::Schema(why)),
-            Ok(Line::Exec { seq, start, .. }) => {
-                if seq <= pass1_seq {
-                    return Break(Stop::Restart);
-                }
-                pass1_seq = seq;
-                starts.push(Start::of(&start));
-                Continue(())
-            }
-            Ok(_) => Continue(()),
-        }
-    })?;
-    let (pass1_stop, pass1_upper, extent) = pass1;
+    let (pass1_stop, pass1_upper, extent) =
+        read_starts(&files, &located, setup_deadline, &mut starts)?;
     tree.settle(&starts);
     drop(starts);
     #[cfg(test)]
@@ -280,34 +310,21 @@ fn read_deadlines(
     let writer = located.writer_there;
     tree.latest_target_version = first_ver;
     let first = program_start(located.first_start, run);
-    let programs = (first.process.clone())
-        .map(|p| ((tree.target_pid, first_ver), p))
-        .into_iter()
-        .collect();
-    let mut pass2 = Pass2 {
+    let mut pass2 = Pass2::new(
         run,
-        limit,
-        bytes_limit,
+        (limit, bytes_limit),
         tree,
-        images: vec![first],
-        programs,
-        events: Vec::new(),
-        bytes_used: 0,
-        last_exec_seq: located.seq,
-        last_file_seq: [None; FILE_KINDS.len()],
-        pending_markers: 0,
+        first,
+        located.seq,
         gaps,
         writer,
-        // Named unless the log shows a writer of connections there: with no line that tells, an
-        // answer without connections must not read as "it connected nowhere".
-        connections: (writer != Some(true)).then_some(NotRecorded::Connections),
-    };
+    );
     // Pass 2 reads what Pass 1 read and no more: a line written since is left to a later answer.
     // Where it reaches Pass 1's end with no stop of its own, Pass 1's stop is the answer's.
     let walked = walk_segment(
         &files,
         run,
-        start_at,
+        (located.file, Some(located.offset)),
         Some(extent),
         pass2_deadline,
         |line| pass2.step(line),
@@ -335,19 +352,26 @@ fn read_deadlines(
     {
         pass2.gaps.insert(Gap::LogFilesRemoved);
     }
-    Ok(v1::History {
+    Ok(answer_of(now, pass2, located.ancestry, cut))
+}
+
+/// The answer from what Pass 2 read, with the ancestors `ancestry` and what cut it short.
+fn answer_of(
+    now: i64,
+    pass2: Pass2,
+    ancestry: ancestors::Ancestry,
+    cut: Option<Cut>,
+) -> v1::History {
+    v1::History {
         format: FORMAT,
         answered_at: now,
         process: pass2.images,
-        ancestors: located
-            .ancestry
+        ancestors: ancestry
             .chain
             .into_iter()
-            .map(|s| program_start(s, run))
+            .map(|s| program_start(s, pass2.run))
             .collect(),
-        ancestors_cause: Some(value_of::<v1::AncestorsCause>(
-            located.ancestry.cause.word(),
-        )),
+        ancestors_cause: Some(value_of::<v1::AncestorsCause>(ancestry.cause.word())),
         events: pass2.events,
         gaps: pass2.gaps.into_iter().map(|r| r as i32).collect(),
         cut: cut.map(|c| c as i32),
@@ -355,7 +379,7 @@ fn read_deadlines(
         not_recorded: (NEVER_RECORDED.into_iter().chain(pass2.connections))
             .map(|n| n as i32)
             .collect(),
-    })
+    }
 }
 
 enum Stop {
@@ -458,6 +482,40 @@ struct Pass2 {
 }
 
 impl Pass2 {
+    /// Pass 2 before its first line: the image `first` at `seq` is read and nothing else.
+    fn new(
+        run: u64,
+        (limit, bytes_limit): (usize, usize),
+        tree: Tree,
+        first: v1::ProgramStart,
+        seq: u64,
+        gaps: BTreeSet<Gap>,
+        writer: Option<bool>,
+    ) -> Self {
+        let programs = (first.process.clone())
+            .map(|p| ((tree.target_pid, tree.latest_target_version), p))
+            .into_iter()
+            .collect();
+        Self {
+            run,
+            limit,
+            bytes_limit,
+            tree,
+            images: vec![first],
+            programs,
+            events: Vec::new(),
+            bytes_used: 0,
+            last_exec_seq: seq,
+            last_file_seq: [None; FILE_KINDS.len()],
+            pending_markers: 0,
+            gaps,
+            writer,
+            // Named unless the log shows a writer of connections there: with no line that tells, an
+            // answer without connections must not read as "it connected nowhere".
+            connections: (writer != Some(true)).then_some(NotRecorded::Connections),
+        }
+    }
+
     fn over_limit(&self) -> bool {
         self.events.len() >= self.limit || self.bytes_used >= self.bytes_limit
     }
