@@ -463,8 +463,8 @@ INSERT OR IGNORE INTO unread_how (name) VALUES ('looked_for'), ('only_given');
 /// things took seconds: each finding looked up its subject and its basis by a full scan, and
 /// each latest reading looked for its last full one the same way.
 ///
-/// Every reading adds coverage rows, a watcher's too; only those older than the runs kept whole
-/// are folded (`fold`), so the runs kept whole and what came after them can be many. The latest
+/// Every reading adds coverage rows, a watcher's too, and only a full check folds them (`fold`),
+/// so the rows of the runs kept whole and of what came after the last check can be many. The latest
 /// reading of a kind, which a watcher asks for at every reading to know which machine it
 /// reads, is found through `coverage_latest_of_kind`. Without it a watcher's reading looked
 /// through every reading before it: 3 ms after ten readings, 124 ms after ten thousand,

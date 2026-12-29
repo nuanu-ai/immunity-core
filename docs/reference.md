@@ -270,7 +270,7 @@ Creation builds `.store.db.making-…` beside the path in WAL mode with its sche
 
 Every open validates format `19`, WAL mode, `store_id` (32 lowercase hex chars), and exact `sqlite_master` objects (tables, indexes, views, triggers, and normalized SQL text). Only a published older format or registered pre-release draft is migrated; any other mismatch, empty file, or non-SQLite file is refused unchanged.
 
-The store keeps every reading of the last 20 runs and of the latest finished run, folding older runs of unchanged readings to their first and last entries ([how-it-works.md](how-it-works.md#coverage)). Watcher partial readings keep `watched-places-touched.txt` separately from full-place readings.
+The store keeps every reading of the last 20 runs in the journal and of the latest finished run, folding the other unchanged readings to their first and last entries ([how-it-works.md](how-it-works.md#coverage)). Watcher partial readings keep `watched-places-touched.txt` separately from full-place readings.
 
 ## Updating and removing
 
