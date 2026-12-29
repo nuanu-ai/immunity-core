@@ -333,167 +333,203 @@ pub fn service(m: &v1::Service, screen: &Screen) -> String {
         .strip_suffix(&format!("/Library/LaunchAgents/{}.plist", m.label));
     let program = tilde(&m.program_path_text, home);
     let plist = tilde(&m.plist_path_text, home);
-    let mut out: Vec<String> = Vec::new();
     let in_place = m.in_place == Some(true);
-    if m.installed {
-        // The calm mark only when a watcher was seen watching live; a watcher that started and
-        // runs its first check is a plain success of turning on; one that never started is a
-        // failure; unknown is never said as no.
-        let live = crate::calm::calm(&crate::calm::Grounds {
-            fresh: m.watching == Some(true),
-            whole: m.loaded,
-        });
-        let headline = match (m.loaded, m.started, live) {
-            (_, _, Some(leave)) => {
-                let (said, style) = screen::calm(leave, "Immunity Core is on: watching");
-                screen.headline(&said, style, None)
-            }
-            (true, Some(true), _) => screen.headline(
-                "Immunity Core is on: started, the first check is running",
-                BOLD,
-                None,
-            ),
-            (true, Some(false), _) => screen.headline(
-                "Immunity Core is on, but its watcher has not started: check the job and turn it on again",
-                RED.bold(),
-                None,
-            ),
-            (true, None, _) => screen.headline(
-                "Immunity Core is on; whether its watcher started is not known",
-                YELLOW.bold(),
-                None,
-            ),
-            (false, ..) => screen.headline(
-                "Immunity Core is on, but launchd has not loaded its login job",
-                YELLOW.bold(),
-                None,
-            ),
-        };
-        out.extend(headline);
-        out.push(String::new());
-        let core: Step = if in_place {
-            (true, "Core run where it is", &program, PLAIN)
-        } else {
-            (true, "Core in place", &program, PLAIN)
-        };
-        let mut list = vec![core, (true, "Login job written", &plist, PLAIN)];
-        if m.loaded {
-            list.push((true, "Loaded by launchd", &m.label, PLAIN));
-            let note = m.watcher_note.as_deref().unwrap_or("");
-            match (m.started, m.watching) {
-                (_, Some(true)) => {
-                    list.push((true, "Started", "the watcher holds the store", PLAIN));
-                    list.push((true, "Watching", "live", PLAIN));
-                }
-                (Some(true), _) => {
-                    list.push((true, "Started", "the watcher holds the store", PLAIN));
-                    list.push((false, "Not watching yet", note, PLAIN));
-                }
-                (Some(false), _) => list.push((false, "Not started", note, RED)),
-                (None, _) => list.push((false, "Started", "not known", YELLOW)),
-            }
-        } else {
-            list.push((false, "Not loaded", &m.label, YELLOW));
-        }
-        if let Some(rec) = recording_step(m) {
-            list.push(rec);
-        }
-        steps(screen, &mut out, &list);
-        out.push(String::new());
-        let mut said = Vec::new();
-        if m.replaced {
-            said.push("Immunity Core was on before, and this replaced its job.");
-        }
-        if in_place {
-            said.push(
-                "The core is run where the package put it, which only an administrator can change, so nothing was copied.",
-            );
-        }
-        said.push(
-            "The job is set to start a full check when the core starts and every hour after that.",
-        );
-        let not_started = m.loaded && m.started == Some(false);
-        if not_started {
-            said.push(
-                "launchd loaded the job and no watcher took the store within 5 seconds. launchctl print gui/$(id -u)/ai.nuanu.immunity.core.watch shows the job's state and its last exit.",
-            );
-        }
-        out.extend(screen.para(2, &said.join(" "), PLAIN));
-        out.push(String::new());
-        match (m.loaded, m.started, m.watching) {
-            (true, _, Some(true)) => {
-                out.push(screen.next("immunity status", "what has been read so far"));
-            }
-            (true, Some(true), _) => {
-                out.push(screen.next("immunity status", "when watching begins"))
-            }
-            (true, None, _) => {
-                out.push(screen.next("immunity status", "whether the watcher has started"));
-            }
-            _ => out.push(screen.next("immunity on", "registers the job again")),
-        }
+    let out = if m.installed {
+        turned_on(m, screen, in_place, &program, &plist)
     } else if m.replaced {
-        let (said, style) = screen::done("Immunity Core is off for this user of this Mac");
-        out.extend(screen.headline(&said, style, None));
-        out.push(String::new());
-        let loaded: Step = if m.loaded {
-            (false, "Still loaded", &m.label, YELLOW)
-        } else {
-            (true, "Job not loaded", &m.label, PLAIN)
-        };
-        // A core run where it is was not put there by `immunity on`, and stays.
-        let core: Step = if in_place {
-            (false, "Core stays at", &program, PLAIN)
-        } else {
-            (true, "No installed core", &program, PLAIN)
-        };
-        let mut list = vec![loaded, (true, "No property list", &plist, PLAIN), core];
-        if let Some(rec) = recording_step(m) {
-            list.push(rec);
-        }
-        steps(screen, &mut out, &list);
-        out.push(String::new());
-        let kept = "The store was kept.";
-        let said: Vec<String> = std::iter::once(kept.to_string())
-            .chain(not_recorded(m))
-            .collect();
-        out.extend(screen.para(2, &said.join(" "), PLAIN));
-        out.push(String::new());
-        out.push(screen.next("immunity on", "turns it on again"));
+        turned_off(m, screen, in_place, &program, &plist)
     } else {
-        // No login job was there to turn off. "Nothing was turned off" is said only when the
-        // recording is known unchanged too; when it was stopped, that is said, and when what
-        // became of it is not known, the headline speaks of the login job alone.
-        use v1::Recording::*;
-        let recording = m.recording.map(v1::Recording::try_from);
-        let (headline, style) = match recording {
-            Some(Ok(Stopped)) => screen::done(
-                "Immunity Core was not on; the event collector's recording was stopped",
-            ),
-            None | Some(Ok(NothingRecording | NoCollector | OlderCollector | NotPermitted)) => (
-                "Immunity Core was not on, so nothing was turned off".to_string(),
-                BOLD,
-            ),
-            _ => (
-                "Immunity Core was not on: there was no login job to turn off".to_string(),
-                BOLD,
-            ),
-        };
-        out.extend(screen.headline(&headline, style, None));
-        out.push(String::new());
-        let mut list: Vec<Step<'_>> = vec![
-            (false, "No login job", &m.label, PLAIN),
-            (false, "No property list", &plist, PLAIN),
-            (false, "No installed core", &program, PLAIN),
-        ];
-        if let Some(rec) = recording_step(m) {
-            list.push(rec);
-        }
-        steps(screen, &mut out, &list);
-        out.push(String::new());
-        out.push(screen.next("immunity on", "turns it on"));
-    }
+        was_not_on(m, screen, &program, &plist)
+    };
     screen::joined(&out)
+}
+
+/// The headline of `immunity on`, from whether launchd loaded the job and what became of its
+/// watcher.
+fn on_headline(m: &v1::Service, screen: &Screen) -> Vec<String> {
+    // The calm mark only when a watcher was seen watching live; a watcher that started and
+    // runs its first check is a plain success of turning on; one that never started is a
+    // failure; unknown is never said as no.
+    let live = crate::calm::calm(&crate::calm::Grounds {
+        fresh: m.watching == Some(true),
+        whole: m.loaded,
+    });
+    match (m.loaded, m.started, live) {
+        (_, _, Some(leave)) => {
+            let (said, style) = screen::calm(leave, "Immunity Core is on: watching");
+            screen.headline(&said, style, None)
+        }
+        (true, Some(true), _) => screen.headline(
+            "Immunity Core is on: started, the first check is running",
+            BOLD,
+            None,
+        ),
+        (true, Some(false), _) => screen.headline(
+            "Immunity Core is on, but its watcher has not started: check the job and turn it on again",
+            RED.bold(),
+            None,
+        ),
+        (true, None, _) => screen.headline(
+            "Immunity Core is on; whether its watcher started is not known",
+            YELLOW.bold(),
+            None,
+        ),
+        (false, ..) => screen.headline(
+            "Immunity Core is on, but launchd has not loaded its login job",
+            YELLOW.bold(),
+            None,
+        ),
+    }
+}
+
+/// The lines of `immunity on`: the headline, the steps done, what was replaced and when checks run,
+/// and the next command.
+fn turned_on(
+    m: &v1::Service,
+    screen: &Screen,
+    in_place: bool,
+    program: &str,
+    plist: &str,
+) -> Vec<String> {
+    let mut out = on_headline(m, screen);
+    out.push(String::new());
+    let core: Step = if in_place {
+        (true, "Core run where it is", program, PLAIN)
+    } else {
+        (true, "Core in place", program, PLAIN)
+    };
+    let mut list = vec![core, (true, "Login job written", plist, PLAIN)];
+    if m.loaded {
+        list.push((true, "Loaded by launchd", &m.label, PLAIN));
+        let note = m.watcher_note.as_deref().unwrap_or("");
+        match (m.started, m.watching) {
+            (_, Some(true)) => {
+                list.push((true, "Started", "the watcher holds the store", PLAIN));
+                list.push((true, "Watching", "live", PLAIN));
+            }
+            (Some(true), _) => {
+                list.push((true, "Started", "the watcher holds the store", PLAIN));
+                list.push((false, "Not watching yet", note, PLAIN));
+            }
+            (Some(false), _) => list.push((false, "Not started", note, RED)),
+            (None, _) => list.push((false, "Started", "not known", YELLOW)),
+        }
+    } else {
+        list.push((false, "Not loaded", &m.label, YELLOW));
+    }
+    if let Some(rec) = recording_step(m) {
+        list.push(rec);
+    }
+    steps(screen, &mut out, &list);
+    out.push(String::new());
+    let mut said = Vec::new();
+    if m.replaced {
+        said.push("Immunity Core was on before, and this replaced its job.");
+    }
+    if in_place {
+        said.push(
+            "The core is run where the package put it, which only an administrator can change, so nothing was copied.",
+        );
+    }
+    said.push(
+        "The job is set to start a full check when the core starts and every hour after that.",
+    );
+    let not_started = m.loaded && m.started == Some(false);
+    if not_started {
+        said.push(
+            "launchd loaded the job and no watcher took the store within 5 seconds. launchctl print gui/$(id -u)/ai.nuanu.immunity.core.watch shows the job's state and its last exit.",
+        );
+    }
+    out.extend(screen.para(2, &said.join(" "), PLAIN));
+    out.push(String::new());
+    match (m.loaded, m.started, m.watching) {
+        (true, _, Some(true)) => {
+            out.push(screen.next("immunity status", "what has been read so far"));
+        }
+        (true, Some(true), _) => out.push(screen.next("immunity status", "when watching begins")),
+        (true, None, _) => {
+            out.push(screen.next("immunity status", "whether the watcher has started"));
+        }
+        _ => out.push(screen.next("immunity on", "registers the job again")),
+    }
+    out
+}
+
+/// The lines of `immunity off` when a login job was there: what was removed, what stays, and what
+/// the store does not record.
+fn turned_off(
+    m: &v1::Service,
+    screen: &Screen,
+    in_place: bool,
+    program: &str,
+    plist: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let (said, style) = screen::done("Immunity Core is off for this user of this Mac");
+    out.extend(screen.headline(&said, style, None));
+    out.push(String::new());
+    let loaded: Step = if m.loaded {
+        (false, "Still loaded", &m.label, YELLOW)
+    } else {
+        (true, "Job not loaded", &m.label, PLAIN)
+    };
+    // A core run where it is was not put there by `immunity on`, and stays.
+    let core: Step = if in_place {
+        (false, "Core stays at", program, PLAIN)
+    } else {
+        (true, "No installed core", program, PLAIN)
+    };
+    let mut list = vec![loaded, (true, "No property list", plist, PLAIN), core];
+    if let Some(rec) = recording_step(m) {
+        list.push(rec);
+    }
+    steps(screen, &mut out, &list);
+    out.push(String::new());
+    let kept = "The store was kept.";
+    let said: Vec<String> = std::iter::once(kept.to_string())
+        .chain(not_recorded(m))
+        .collect();
+    out.extend(screen.para(2, &said.join(" "), PLAIN));
+    out.push(String::new());
+    out.push(screen.next("immunity on", "turns it on again"));
+    out
+}
+
+/// The lines of `immunity off` when there was no login job, by what became of the recording.
+fn was_not_on(m: &v1::Service, screen: &Screen, program: &str, plist: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    // No login job was there to turn off. "Nothing was turned off" is said only when the
+    // recording is known unchanged too; when it was stopped, that is said, and when what
+    // became of it is not known, the headline speaks of the login job alone.
+    use v1::Recording::*;
+    let recording = m.recording.map(v1::Recording::try_from);
+    let (headline, style) = match recording {
+        Some(Ok(Stopped)) => {
+            screen::done("Immunity Core was not on; the event collector's recording was stopped")
+        }
+        None | Some(Ok(NothingRecording | NoCollector | OlderCollector | NotPermitted)) => (
+            "Immunity Core was not on, so nothing was turned off".to_string(),
+            BOLD,
+        ),
+        _ => (
+            "Immunity Core was not on: there was no login job to turn off".to_string(),
+            BOLD,
+        ),
+    };
+    out.extend(screen.headline(&headline, style, None));
+    out.push(String::new());
+    let mut list: Vec<Step<'_>> = vec![
+        (false, "No login job", &m.label, PLAIN),
+        (false, "No property list", plist, PLAIN),
+        (false, "No installed core", program, PLAIN),
+    ];
+    if let Some(rec) = recording_step(m) {
+        list.push(rec);
+    }
+    steps(screen, &mut out, &list);
+    out.push(String::new());
+    out.push(screen.next("immunity on", "turns it on"));
+    out
 }
 
 /// `immunity sample` for a person: what it opened, then what it read, counted.
@@ -526,6 +562,30 @@ pub fn sample(m: &v1::Sample, screen: &Screen) -> String {
     let took = format!("took {} ms", overview::grouped(m.took_ms));
     out.extend(screen.headline(&answer, style, Some(&took)));
     out.push(String::new());
+    let lines = sample_counts(m);
+    let width = lines
+        .iter()
+        .map(|(l, _)| screen::columns(l))
+        .max()
+        .unwrap_or(0);
+    for (label, parts) in &lines {
+        out.extend(beside(screen, width, label, parts));
+    }
+    out.push(String::new());
+    if m.findings_opened > 0 {
+        out.push(screen.next("immunity findings", "lists every one, most urgent first"));
+    } else {
+        out.push(screen.next("immunity status", "what is watched and what was not read"));
+    }
+    screen::joined(&out)
+}
+
+/// What a sample read, a labelled line for each kind of thing: its counts and what it cannot see.
+fn sample_counts(m: &v1::Sample) -> Vec<(&'static str, Vec<(String, Style)>)> {
+    let p = m.processes.unwrap_or_default();
+    let i = m.interpreters.unwrap_or_default();
+    let c = m.connections.unwrap_or_default();
+    let count = crate::figures::count;
     type Parts = Vec<(String, Style)>;
     let mut lines: Vec<(&str, Parts)> = Vec::new();
     // Each part after the first, put after a comma, only when it counts something.
@@ -608,21 +668,7 @@ pub fn sample(m: &v1::Sample, screen: &Screen) -> String {
     if !m.cannot_see.is_empty() {
         lines.push(("Cannot see", vec![(m.cannot_see.join("; "), PLAIN)]));
     }
-    let width = lines
-        .iter()
-        .map(|(l, _)| screen::columns(l))
-        .max()
-        .unwrap_or(0);
-    for (label, parts) in &lines {
-        out.extend(beside(screen, width, label, parts));
-    }
-    out.push(String::new());
-    if m.findings_opened > 0 {
-        out.push(screen.next("immunity findings", "lists every one, most urgent first"));
-    } else {
-        out.push(screen.next("immunity status", "what is watched and what was not read"));
-    }
-    screen::joined(&out)
+    lines
 }
 
 /// `immunity reset` for a person: the new store id, what the old store was moved to, and the
