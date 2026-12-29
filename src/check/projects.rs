@@ -10,7 +10,7 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// What the walk for checkouts gives the readings over checkouts: the checkouts it found, a
@@ -21,6 +21,19 @@ type CheckoutWalk = (
     Option<&'static str>,
     Vec<String>,
 );
+
+/// The checkouts the store holds that a walk did not meet and that are not gone.
+#[derive(Default)]
+struct NotMet {
+    /// All of them, kept as they were, nothing inside them read.
+    kept: Vec<String>,
+    /// Those the disk could not tell of.
+    unknown: Vec<String>,
+    /// Those there through a link on their path.
+    linked: Vec<String>,
+    /// Those in a folder macOS asks permission for.
+    guarded: Vec<String>,
+}
 
 /// Which checkouts are on this machine, with a reason if the walk failed. When its root is
 /// not a folder its reading failed. A walk closes a checkout the store holds only where it
@@ -46,139 +59,25 @@ pub(super) fn read_checkouts(
         observed_at: run.at,
     };
     if !root.is_dir() {
-        let reason = format!(
-            "could not look for checkouts in {}: not a folder",
-            root.display()
-        );
-        // It looked at nothing, so what the walk before it failed to read is still not read.
-        let mut look = look::Look::default();
-        carry_failed(run.tx, &reading, &mut look, |_| true)?;
-        let gap = Gap {
-            not_read: look.not_read_rows(),
-            ..Gap::of(Cause::Failed)
-        };
-        run.apply(&reading, "none", Some(&reason), &gap)?;
-        // Its root is the unit of the failure (`fault.rs`).
-        let unit = Unit::whole(checkouts::rel(&start.home, root));
-        baseline::judged_unread(run.tx, checkouts::READER, checkouts::KIND, &unit, &run_id)?;
-        return Ok((
-            None,
-            Some("the checkout walk could not open its root folder"),
-            Vec::new(),
-        ));
+        return root_not_a_folder(run, start, &reading);
     }
     let mut walk = checkouts::walk(root, &start.home);
-    // A checkout the store holds that the walk did not meet is kept as it was, nothing inside
-    // it read, outside the walk's root, and otherwise as looking again says. One the walk met
-    // comes back gone, as one the disk names as a checkout the walk met: it is held already.
-    let prefix = format!("checkout:{machine}/");
-    let (mut kept, mut unknown, mut linked) = (Vec::new(), Vec::new(), Vec::new());
-    let mut guarded = Vec::new();
-    for rel in store::live_subjects(run.tx, checkouts::READER)?
-        .into_iter()
-        .filter_map(|id| id.strip_prefix(&prefix).map(str::to_string))
-    {
-        let path = start.home.join(&rel);
-        let Ok(under) = path.strip_prefix(root) else {
-            kept.push(rel);
-            continue;
-        };
-        match walk.look_again(under, start) {
-            checkouts::Again::Gone => {}
-            checkouts::Again::Kept => kept.push(rel),
-            checkouts::Again::NotTold => {
-                unknown.push(rel.clone());
-                kept.push(rel);
-            }
-            checkouts::Again::Linked => {
-                linked.push(rel.clone());
-                kept.push(rel);
-            }
-            checkouts::Again::Guarded(g) => {
-                if !walk.guarded.contains(&g) {
-                    walk.guarded.push(g);
-                }
-                guarded.push(rel.clone());
-                kept.push(rel);
-            }
-        }
-    }
+    let not_met = look_again(run, start, &mut walk)?;
     // A known checkout there that is not looked into, under a link, in a folder macOS protects
     // or not told by the disk, has its hooks not read now (`fault.rs`). A reading of them that
     // reads them again ends it; none raises a finding.
-    for rel in unknown.iter().chain(&linked).chain(&guarded) {
+    for rel in (not_met.unknown.iter())
+        .chain(&not_met.linked)
+        .chain(&not_met.guarded)
+    {
         let hooks = Unit::whole(format!("{rel}/.git/hooks"));
         baseline::judged_unread(run.tx, watched::READER, watched::HOOK_KIND, &hooks, &run_id)?;
     }
-    let mut raw = String::new();
-    for c in &walk.checkouts {
-        raw.push_str(&format!("checkout\t{}\n", c.rel));
-    }
-    for rel in &kept {
-        raw.push_str(&format!("kept, not looked into\t{rel}\n"));
-    }
-    for (folder, ..) in &walk.unlisted {
-        raw.push_str(&format!("not listed\t{folder}\n"));
-    }
-    let raw_file = run.keep_raw(checkouts::READER, "checkouts.txt", raw.as_bytes())?;
-    let statements: Vec<Statement> = walk
-        .checkouts
-        .iter()
-        .map(|c| &c.rel)
-        .chain(&kept)
-        .enumerate()
-        .map(|(i, rel)| Statement {
-            subject: format!("{prefix}{rel}"),
-            predicate: "located_on",
-            object: machine.clone(),
-            source_ref: format!("{raw_file}:{}", i + 1),
-        })
-        .collect();
+    let raw_file = keep_walk(run, &walk, &not_met.kept)?;
+    let rels = walk.checkouts.iter().map(|c| &c.rel).chain(&not_met.kept);
+    let statements = located(&machine, &raw_file, rels);
     not_looked_into(run, checkouts::READER, &walk.guarded, &start.home)?;
-    // A folder that could not be listed or a known checkout that could not be looked at
-    // failed; a walk limited to the folder given read what it was given, which does not hold
-    // the rest of the home folder, and a walk does not go into another file system. The worst
-    // is the reading's cause. The root, a folder, is there.
-    let mut look = look::Look::default();
-    look.present = 1;
-    for rel in walk
-        .listed
-        .iter()
-        .chain(walk.checkouts.iter().map(|c| &c.rel))
-    {
-        look.read(Unit::whole(rel));
-    }
-    for (folder, why, errno) in &walk.unlisted {
-        look.not_looked_at(Unit::whole(folder), *errno, why.clone());
-    }
-    // A walk of another folder than the home folder did not read what lies outside it: what
-    // the walk before it failed to read there is still not read. A walk of the home folder
-    // has nothing outside it.
-    let outside = |rel: &str| !start.home.join(rel).starts_with(root);
-    let carried = carry_failed(run.tx, &reading, &mut look, outside)?;
-    if args.checkouts_root.is_some() {
-        let given = checkouts::ONLY_GIVEN.to_string();
-        look.short_as(Cause::NotGiven, checkouts::GIVEN, given);
-    }
-    if !walk.mounted.is_empty() {
-        let why = format!(
-            "{}{}",
-            checkouts::ANOTHER_FILE_SYSTEM,
-            walk.mounted.join(", ")
-        );
-        look.short(Cause::NotGiven, why);
-    }
-    if !unknown.is_empty() {
-        let rels = unknown.join(", ");
-        let why = format!("known checkouts that could not be looked at, kept as they were: {rels}");
-        look.short(Cause::Failed, why);
-    }
-    // A known checkout there through a link on its path was not walked into, as a folder on
-    // another file system is not: nothing in it was read.
-    if !linked.is_empty() {
-        let why = format!("{}{}", checkouts::UNDER_LINK, linked.join(", "));
-        look.short(Cause::NotGiven, why);
-    }
+    let (look, carried) = tell_walk(run, args, start, &reading, &walk, &not_met)?;
     let failure = (!walk.unlisted.is_empty() || carried)
         .then_some("the checkout walk could not list some folders");
     let (completeness, reason) = look.completeness_noted(None);
@@ -196,11 +95,194 @@ pub(super) fn read_checkouts(
         places: false,
     };
     run.apply_found(&reading, checkouts::BASIS, &applied, &statements)?;
+    remember_walk(run, &walk)?;
+    Ok((Some(walk.checkouts), failure, not_met.unknown))
+}
+
+/// The reading of a walk whose root is not a folder, which failed.
+fn root_not_a_folder(
+    run: &mut Run,
+    start: &checkouts::Start,
+    reading: &Reading,
+) -> Result<CheckoutWalk, Box<dyn Error>> {
+    let root = &start.root;
+    let reason = format!(
+        "could not look for checkouts in {}: not a folder",
+        root.display()
+    );
+    // It looked at nothing, so what the walk before it failed to read is still not read.
+    let mut look = look::Look::default();
+    carry_failed(run.tx, reading, &mut look, |_| true)?;
+    let gap = Gap {
+        not_read: look.not_read_rows(),
+        ..Gap::of(Cause::Failed)
+    };
+    run.apply(reading, "none", Some(&reason), &gap)?;
+    // Its root is the unit of the failure (`fault.rs`).
+    let unit = Unit::whole(checkouts::rel(&start.home, root));
+    baseline::judged_unread(
+        run.tx,
+        checkouts::READER,
+        checkouts::KIND,
+        &unit,
+        run.run_id,
+    )?;
+    Ok((
+        None,
+        Some("the checkout walk could not open its root folder"),
+        Vec::new(),
+    ))
+}
+
+/// Looks again at the checkouts the store holds, and names in `walk` the folders macOS asks
+/// permission for that this met.
+///
+/// A checkout the store holds that the walk did not meet is kept as it was, nothing inside
+/// it read, outside the walk's root, and otherwise as looking again says. One the walk met
+/// comes back gone, as one the disk names as a checkout the walk met: it is held already.
+fn look_again(
+    run: &Run,
+    start: &checkouts::Start,
+    walk: &mut checkouts::Walk,
+) -> rusqlite::Result<NotMet> {
+    let prefix = format!("checkout:{}/", run.machine);
+    let mut not_met = NotMet::default();
+    for rel in store::live_subjects(run.tx, checkouts::READER)?
+        .into_iter()
+        .filter_map(|id| id.strip_prefix(&prefix).map(str::to_string))
+    {
+        let path = start.home.join(&rel);
+        let Ok(under) = path.strip_prefix(&start.root) else {
+            not_met.kept.push(rel);
+            continue;
+        };
+        match walk.look_again(under, start) {
+            checkouts::Again::Gone => {}
+            checkouts::Again::Kept => not_met.kept.push(rel),
+            checkouts::Again::NotTold => {
+                not_met.unknown.push(rel.clone());
+                not_met.kept.push(rel);
+            }
+            checkouts::Again::Linked => {
+                not_met.linked.push(rel.clone());
+                not_met.kept.push(rel);
+            }
+            checkouts::Again::Guarded(g) => {
+                if !walk.guarded.contains(&g) {
+                    walk.guarded.push(g);
+                }
+                not_met.guarded.push(rel.clone());
+                not_met.kept.push(rel);
+            }
+        }
+    }
+    Ok(not_met)
+}
+
+/// Keeps what the walk found, what was kept and what was not listed as the raw copy, and returns
+/// its path: a line for each checkout, those of the walk first and then those of `kept`.
+fn keep_walk(run: &Run, walk: &checkouts::Walk, kept: &[String]) -> Result<String, Box<dyn Error>> {
+    let mut raw = String::new();
+    for c in &walk.checkouts {
+        raw.push_str(&format!("checkout\t{}\n", c.rel));
+    }
+    for rel in kept {
+        raw.push_str(&format!("kept, not looked into\t{rel}\n"));
+    }
+    for (folder, ..) in &walk.unlisted {
+        raw.push_str(&format!("not listed\t{folder}\n"));
+    }
+    run.keep_raw(checkouts::READER, "checkouts.txt", raw.as_bytes())
+}
+
+/// Where each checkout is, as statements that point at its line of the raw copy, `rels` in the
+/// order of the lines.
+fn located<'a>(
+    machine: &str,
+    raw_file: &str,
+    rels: impl Iterator<Item = &'a String>,
+) -> Vec<Statement> {
+    rels.enumerate()
+        .map(|(i, rel)| Statement {
+            subject: format!("checkout:{machine}/{rel}"),
+            predicate: "located_on",
+            object: machine.to_string(),
+            source_ref: format!("{raw_file}:{}", i + 1),
+        })
+        .collect()
+}
+
+/// What the walk read and what it did not, and whether what the walk before it failed to read is
+/// still not read.
+///
+/// A folder that could not be listed or a known checkout that could not be looked at
+/// failed; a walk limited to the folder given read what it was given, which does not hold
+/// the rest of the home folder, and a walk does not go into another file system. The worst
+/// is the reading's cause. The root, a folder, is there.
+fn tell_walk(
+    run: &Run,
+    args: &Args,
+    start: &checkouts::Start,
+    reading: &Reading,
+    walk: &checkouts::Walk,
+    not_met: &NotMet,
+) -> rusqlite::Result<(look::Look, bool)> {
+    let mut look = look::Look::default();
+    look.present = 1;
+    for rel in walk
+        .listed
+        .iter()
+        .chain(walk.checkouts.iter().map(|c| &c.rel))
+    {
+        look.read(Unit::whole(rel));
+    }
+    for (folder, why, errno) in &walk.unlisted {
+        look.not_looked_at(Unit::whole(folder), *errno, why.clone());
+    }
+    // A walk of another folder than the home folder did not read what lies outside it: what
+    // the walk before it failed to read there is still not read. A walk of the home folder
+    // has nothing outside it.
+    let outside = |rel: &str| !start.home.join(rel).starts_with(&start.root);
+    let carried = carry_failed(run.tx, reading, &mut look, outside)?;
+    if args.checkouts_root.is_some() {
+        let given = checkouts::ONLY_GIVEN.to_string();
+        look.short_as(Cause::NotGiven, checkouts::GIVEN, given);
+    }
+    if !walk.mounted.is_empty() {
+        let why = format!(
+            "{}{}",
+            checkouts::ANOTHER_FILE_SYSTEM,
+            walk.mounted.join(", ")
+        );
+        look.short(Cause::NotGiven, why);
+    }
+    if !not_met.unknown.is_empty() {
+        let rels = not_met.unknown.join(", ");
+        let why = format!("known checkouts that could not be looked at, kept as they were: {rels}");
+        look.short(Cause::Failed, why);
+    }
+    // A known checkout there through a link on its path was not walked into, as a folder on
+    // another file system is not: nothing in it was read.
+    if !not_met.linked.is_empty() {
+        let why = format!("{}{}", checkouts::UNDER_LINK, not_met.linked.join(", "));
+        look.short(Cause::NotGiven, why);
+    }
+    Ok((look, carried))
+}
+
+/// Remembers for the next checks which folders the walk listed and which it could not.
+fn remember_walk(run: &Run, walk: &checkouts::Walk) -> rusqlite::Result<()> {
     // A folder that could not be listed is a unit not read, and one a listing shows is gone
     // is no longer one (`fault.rs`).
     for (folder, ..) in &walk.unlisted {
         let unit = Unit::whole(folder);
-        baseline::judged_unread(run.tx, checkouts::READER, checkouts::KIND, &unit, &run_id)?;
+        baseline::judged_unread(
+            run.tx,
+            checkouts::READER,
+            checkouts::KIND,
+            &unit,
+            run.run_id,
+        )?;
     }
     let met: BTreeSet<&str> = (walk.listed.iter().chain(&walk.seen))
         .chain(walk.unlisted.iter().map(|(folder, ..)| folder))
@@ -214,12 +296,11 @@ pub(super) fn read_checkouts(
         run.tx,
         checkouts::READER,
         checkouts::KIND,
-        &run_id,
+        run.run_id,
         run.at,
         &walk.listed.iter().map(Unit::whole).collect::<Vec<_>>(),
         &walk.seen.iter().map(Unit::whole).collect::<Vec<_>>(),
-    )?;
-    Ok((Some(walk.checkouts), failure, unknown))
+    )
 }
 
 /// Checkouts in the folders agents worked in. The candidates are the working folders in the
@@ -249,13 +330,85 @@ pub(super) fn read_agent_folders(
     // before it trusts it, so one made a moment ago outside the store is as good as one the
     // store held.
     held.extend(gathered_cursors);
-    // The folders of sessions, each read, not here, failed or not entered, and what was not
-    // read in all of them: completeness, cause and reason follow from it.
+    let (mut look, sessions, not_entered) = read_sessions(args, &homes, &held, look_limit);
+    let read = sessions.is_some();
+    // Why no sessions were read, where some may be: the reading is then `none`, and the checkouts
+    // held before are still looked for on the disk, which alone says whether one is gone.
+    let unread_for = look.cause().filter(|_| !read);
+    let mut s = sessions.unwrap_or_default();
+    if read {
+        // Where each file was read up to, in the run's transaction: committed with the facts
+        // derived from it or not at all.
+        agent_folders::keep(run.tx, &s.held)?;
+    }
+    tell_unread_agents(args, &homes, unread_for, &mut look);
+    look.add(std::mem::take(&mut s.look));
+    // A folder of sessions that leads into a folder macOS asks permission for is told as a
+    // session file that does, last, so that what comes before it names no folder. Where no
+    // sessions were read it is told by `read_sessions`.
+    let not_entered: BTreeSet<PathBuf> = (not_entered.into_iter().filter(|_| read))
+        .map(|(_, g)| g)
+        .collect();
+    for folder in not_entered {
+        let unit = Unit::whole(folder.display().to_string());
+        look.not_into_as(unit, folder, &args.home, look::Said::FilesInto);
+    }
+    let mut found = working_checkouts(&s.folders, &home, &homes, &mut look);
+    let carried = look_for_held(run, args, &homes, &mut found, &mut look)?;
+
+    let mut raw = String::new();
+    for rel in found.keys() {
+        raw.push_str(&format!("checkout\t{rel}\n"));
+    }
+    for rel in &carried {
+        raw.push_str(&format!("kept, not looked into\t{rel}\n"));
+    }
+    let raw_file = run.keep_raw(agent_folders::READER, "agent-folders.txt", raw.as_bytes())?;
+    // Sessions that failed to be read may name working folders in the folders macOS asks
+    // permission for that the reading before named: that reading stays the latest.
+    if unread_for != Some(Cause::Failed) {
+        let mut guarded = look.guarded.clone();
+        guarded.sort();
+        not_looked_into(run, agent_folders::READER, &guarded, &args.home)?;
+    }
+    let statements = located(&machine, &raw_file, found.keys().chain(&carried));
+    let (completeness, reason) = look.completeness_here(agent_folders::NOT_HERE, None);
+    let gap = look.gap();
+    // Every checkout this reader holds is in the statements or was looked for on the disk and
+    // is gone, so the reading is compared whole, whatever its coverage says.
+    let applied = Applied {
+        completeness,
+        reason: reason.as_deref(),
+        gap: &gap,
+        compared: "full",
+        places: false,
+    };
+    run.apply_found(&reading, agent_folders::BASIS, &applied, &statements)?;
+    Ok(found
+        .into_iter()
+        .map(|(rel, path)| checkouts::Checkout { rel, path })
+        .collect())
+}
+
+/// Reads each agent's folder of sessions. Returns the folders of sessions, each read, not here,
+/// failed or not entered, and what was not read in all of them: completeness, cause and reason
+/// follow from it; what the sessions hold, when any folder of them was read; and the folders not
+/// entered, each with the guarded folder it leads into, which are told here when none was read.
+fn read_sessions(
+    args: &Args,
+    homes: &[&Path],
+    held: &BTreeMap<PathBuf, agent_folders::Held>,
+    look_limit: usize,
+) -> (
+    look::Look,
+    Option<agent_folders::Sessions>,
+    Vec<(Unit, PathBuf)>,
+) {
     let (mut look, mut sessions, mut not_entered) = (look::Look::default(), None, Vec::new());
     for source in &agent_folders::SOURCES {
         let dir = session_dir(args, source);
         let unit = Unit::whole(dir.display().to_string());
-        match agent_folders::sessions(source, &dir, &homes, &held, SystemTime::now(), look_limit) {
+        match agent_folders::sessions(source, &dir, homes, held, SystemTime::now(), look_limit) {
             agent_folders::Found::Absent(absent) => look.absent(unit, absent),
             agent_folders::Found::Read(s) => {
                 #[cfg(debug_assertions)]
@@ -273,8 +426,7 @@ pub(super) fn read_agent_folders(
             agent_folders::Found::Guarded(folder) => not_entered.push((unit, folder)),
         }
     }
-    let read = sessions.is_some();
-    if !read {
+    if sessions.is_none() {
         for (unit, folder) in &not_entered {
             look.not_into_as(
                 unit.clone(),
@@ -284,18 +436,19 @@ pub(super) fn read_agent_folders(
             );
         }
     }
-    // Why no sessions were read, where some may be: the reading is then `none`, and the checkouts
-    // held before are still looked for on the disk, which alone says whether one is gone.
-    let unread_for = look.cause().filter(|_| !read);
-    let mut s = sessions.unwrap_or_default();
-    if read {
-        // Where each file was read up to, in the run's transaction: committed with the facts
-        // derived from it or not at all.
-        agent_folders::keep(run.tx, &s.held)?;
-    }
-    // What this version has no reader for: sessions of other agents, named only by the agent.
+    (look, sessions, not_entered)
+}
+
+/// Adds to `look` what this version has no reader for: sessions of other agents, named only by the
+/// agent. Not looked for when no sessions were read where some may be (`unread_for`).
+fn tell_unread_agents(
+    args: &Args,
+    homes: &[&Path],
+    unread_for: Option<Cause>,
+    look: &mut look::Look,
+) {
     let unread = match unread_for {
-        None => agent_folders::unread_here(&args.home, &homes),
+        None => agent_folders::unread_here(&args.home, homes),
         Some(_) => Vec::new(),
     };
     if !unread.is_empty() {
@@ -305,37 +458,46 @@ pub(super) fn read_agent_folders(
     for agent in &unread {
         look.lack(Lack::new(agent_folders::OTHER_AGENT, Some(agent)));
     }
-    look.add(std::mem::take(&mut s.look));
-    // A folder of sessions that leads into a folder macOS asks permission for is told as a
-    // session file that does, last, so that what comes before it names no folder. Where no
-    // sessions were read it is told above.
-    let not_entered: BTreeSet<PathBuf> = (not_entered.into_iter().filter(|_| read))
-        .map(|(_, g)| g)
-        .collect();
-    for folder in not_entered {
-        let unit = Unit::whole(folder.display().to_string());
-        look.not_into_as(unit, folder, &args.home, look::Said::FilesInto);
-    }
+}
+
+/// The checkouts the working folders in the sessions are in, by their paths as ids name them.
+/// Folders macOS asks permission for are not looked into, as in the walk, whatever name
+/// led to them: a working folder or a held checkout is made real without entering one.
+fn working_checkouts(
+    folders: &BTreeSet<String>,
+    home: &Path,
+    homes: &[&Path],
+    look: &mut look::Look,
+) -> BTreeMap<String, PathBuf> {
     let mut found: BTreeMap<String, PathBuf> = BTreeMap::new();
-    // Folders macOS asks permission for are not looked into, as in the walk, whatever name
-    // led to them: a working folder or a held checkout is made real without entering one.
-    for folder in &s.folders {
-        match agent_folders::checkout_of(folder, &home, &homes) {
+    for folder in folders {
+        match agent_folders::checkout_of(folder, home, homes) {
             agent_folders::OnDisk::Checkout(path) => {
-                found.insert(checkouts::rel(&home, &path), path);
+                found.insert(checkouts::rel(home, &path), path);
             }
             agent_folders::OnDisk::Nothing => {}
             agent_folders::OnDisk::Unknown(errno, above) => {
-                found.extend(above.map(|path| (checkouts::rel(&home, &path), path)));
+                found.extend(above.map(|path| (checkouts::rel(home, &path), path)));
                 let why = "the disk could not say whether it is there".to_string();
                 look.unread_as(Unit::whole(folder), look::Said::WorkingFolder, errno, why);
             }
             agent_folders::OnDisk::Guarded(g) => look.met(g),
         }
     }
-    let prefix = format!("checkout:{machine}/");
-    // Held checkouts not found and not known to be gone: kept as they were, nothing inside
-    // them read.
+    found
+}
+
+/// Looks on the disk for the checkouts this reader holds that are not in `found`, and adds those
+/// there to it. Returns those not found and not known to be gone: kept as they were, nothing
+/// inside them read.
+fn look_for_held(
+    run: &Run,
+    args: &Args,
+    homes: &[&Path],
+    found: &mut BTreeMap<String, PathBuf>,
+    look: &mut look::Look,
+) -> rusqlite::Result<BTreeSet<String>> {
+    let prefix = format!("checkout:{}/", run.machine);
     let mut carried = BTreeSet::new();
     for id in store::live_subjects(run.tx, agent_folders::READER)? {
         let Some(rel) = id.strip_prefix(&prefix) else {
@@ -344,7 +506,7 @@ pub(super) fn read_agent_folders(
         if found.contains_key(rel) {
             continue;
         }
-        match held_agent_checkout(rel, &args.home, &homes) {
+        match held_agent_checkout(rel, &args.home, homes) {
             HeldAgentCheckout::Present(path) => {
                 found.insert(rel.to_string(), path);
             }
@@ -364,49 +526,7 @@ pub(super) fn read_agent_folders(
             }
         }
     }
-
-    let mut raw = String::new();
-    for rel in found.keys() {
-        raw.push_str(&format!("checkout\t{rel}\n"));
-    }
-    for rel in &carried {
-        raw.push_str(&format!("kept, not looked into\t{rel}\n"));
-    }
-    let raw_file = run.keep_raw(agent_folders::READER, "agent-folders.txt", raw.as_bytes())?;
-    // Sessions that failed to be read may name working folders in the folders macOS asks
-    // permission for that the reading before named: that reading stays the latest.
-    if unread_for != Some(Cause::Failed) {
-        let mut guarded = look.guarded.clone();
-        guarded.sort();
-        not_looked_into(run, agent_folders::READER, &guarded, &args.home)?;
-    }
-    let statements: Vec<Statement> = found
-        .keys()
-        .chain(&carried)
-        .enumerate()
-        .map(|(i, rel)| Statement {
-            subject: format!("{prefix}{rel}"),
-            predicate: "located_on",
-            object: machine.clone(),
-            source_ref: format!("{raw_file}:{}", i + 1),
-        })
-        .collect();
-    let (completeness, reason) = look.completeness_here(agent_folders::NOT_HERE, None);
-    let gap = look.gap();
-    // Every checkout this reader holds is in the statements or was looked for on the disk and
-    // is gone, so the reading is compared whole, whatever its coverage says.
-    let applied = Applied {
-        completeness,
-        reason: reason.as_deref(),
-        gap: &gap,
-        compared: "full",
-        places: false,
-    };
-    run.apply_found(&reading, agent_folders::BASIS, &applied, &statements)?;
-    Ok(found
-        .into_iter()
-        .map(|(rel, path)| checkouts::Checkout { rel, path })
-        .collect())
+    Ok(carried)
 }
 
 /// Whether the store holds any live `has_lockfile` fact for `checkout_id` that `walk` did not list.
@@ -516,36 +636,49 @@ pub(super) fn read_lockfiles(
             unchanged::record(run.tx, &reading, files)?;
             continue;
         }
-        let o = found.read(&id);
-        // What a partial reading read in full is compared whole: a lockfile with no reader or
-        // of another ecosystem beside it holds nothing back (`lockfiles::may_go`).
-        let applied = Applied {
-            completeness: o.completeness,
-            reason: o.reason.as_deref(),
-            gap: &o.gap,
-            compared: if o.completeness == "none" {
-                "none"
-            } else {
-                "full"
-            },
-            places: true,
-        };
-        let statements: Vec<(&str, &Statement)> =
-            (o.statements.iter().map(|s| (lockfiles::BASIS, s))).collect();
-        let goes = lockfiles::may_go(&id, &o.gap);
-        let may_go = |f: &crate::lifecycle::Fact| goes(f.subject);
-        run.apply_judged(&reading, &applied, &statements, &may_go, &mut |_| {
-            Ok(Verdict::Change)
-        })?;
-        if let (Some(files), "full") = (&files, o.completeness) {
-            unchanged::record(run.tx, &reading, files)?;
-        }
+        write_dependencies(run, &reading, found, files.as_deref())?;
     }
     let guarded: Vec<PathBuf> = guarded.into_iter().collect();
     not_looked_into_when_met(run, lockfiles::READER, &guarded, &args.home)?;
     let path = format!("raw/{run_id}/lockfiles.txt");
     super::write_raw(run.home, &path, manifest.as_bytes())?;
     Ok(used_walks)
+}
+
+/// Parses the lockfiles of one checkout and writes the reading of what they declare, with the
+/// bytes it was made from (`unchanged.rs`) when it is full.
+fn write_dependencies(
+    run: &mut Run,
+    reading: &Reading,
+    found: lockfiles::Opened,
+    files: Option<&[unchanged::File]>,
+) -> rusqlite::Result<()> {
+    let id = reading.scope;
+    let o = found.read(id);
+    // What a partial reading read in full is compared whole: a lockfile with no reader or
+    // of another ecosystem beside it holds nothing back (`lockfiles::may_go`).
+    let applied = Applied {
+        completeness: o.completeness,
+        reason: o.reason.as_deref(),
+        gap: &o.gap,
+        compared: if o.completeness == "none" {
+            "none"
+        } else {
+            "full"
+        },
+        places: true,
+    };
+    let statements: Vec<(&str, &Statement)> =
+        (o.statements.iter().map(|s| (lockfiles::BASIS, s))).collect();
+    let goes = lockfiles::may_go(id, &o.gap);
+    let may_go = |f: &crate::lifecycle::Fact| goes(f.subject);
+    run.apply_judged(reading, &applied, &statements, &may_go, &mut |_| {
+        Ok(Verdict::Change)
+    })?;
+    if let (Some(files), "full") = (files, o.completeness) {
+        unchanged::record(run.tx, reading, files)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -350,29 +350,64 @@ pub(super) fn read_indicators(
         let_go_of_list(run)?;
         return Ok(Vec::new());
     }
-    let (run_id, machine, at) = (run.run_id.to_string(), run.machine.to_string(), run.at);
-    let on_machine = |kind: &'static str| Reading {
-        reader: indicators::READER,
-        scope: &machine,
-        kind,
-        run_id: &run_id,
-        at,
-        observed_at: at,
+    let Some((list, raw)) = read_list(run, &path)? else {
+        return Ok(Vec::new());
     };
-    let given = open::read(&path, open::Reach::Given, indicators::CAP)
+
+    // What matches, as file id and indicator: hashes against watched files, the network
+    // kinds against the texts read in checkouts.
+    let mut matches = indicators::match_hashes(run.tx, &list)?;
+    let (in_texts, read, mut look) = match_texts(run.machine, args, found, walks, &list);
+    matches.extend(in_texts);
+    let visited = tell_not_looked_into(run, found, walk_failure, not_told, &mut look)?;
+    let mut statements: Vec<Statement> = matches
+        .iter()
+        .map(|(file, i)| Statement {
+            subject: file.clone(),
+            predicate: "matches_indicator",
+            object: i.literal(),
+            source_ref: raw.clone(),
+        })
+        .collect();
+    let live = live_matches(run.tx)?;
+    statements.extend(keep_not_read(run, &list, &live, &read, &look, &visited)?);
+    write_matches(run, &look, &statements)?;
+    write_unmatched(run, &list)?;
+    Ok(newly_matched(&live, &statements))
+}
+
+/// A reading this reader makes of this machine in the run.
+fn on_machine<'a>(run: &Run<'a>, kind: &'static str) -> Reading<'a> {
+    Reading {
+        reader: indicators::READER,
+        scope: run.machine,
+        kind,
+        run_id: run.run_id,
+        at: run.at,
+        observed_at: run.at,
+    }
+}
+
+/// Reads the list at `path` and writes the reading of it. Returns the list to match with its raw
+/// copy: the one read, or the one read before when this one cannot be read, if there was any.
+fn read_list(
+    run: &mut Run,
+    path: &Path,
+) -> Result<Option<(indicators::List, String)>, Box<dyn Error>> {
+    let given = open::read(path, open::Reach::Given, indicators::CAP)
         .map_err(|e| e.to_string())
         .and_then(|bytes| Ok((indicators::parse(&bytes)?, bytes)));
-    let (list, raw) = match given {
+    match given {
         Ok((list, bytes)) => {
             let raw = run.keep_raw(indicators::READER, indicators::LIST, &bytes)?;
             let note = format!("{} entries", list.entries);
             run.apply(
-                &on_machine(indicators::LIST_KIND),
+                &on_machine(run, indicators::LIST_KIND),
                 "full",
                 Some(&note),
                 &Gap::default(),
             )?;
-            (list, raw)
+            Ok(Some((list, raw)))
         }
         Err(why) => {
             let before = store::last_raw(run.tx, indicators::READER, indicators::LIST)?;
@@ -387,27 +422,35 @@ pub(super) fn read_indicators(
                 "no list was read before"
             };
             run.apply(
-                &on_machine(indicators::LIST_KIND),
+                &on_machine(run, indicators::LIST_KIND),
                 "none",
                 Some(&format!("{why}; {then}")),
                 &Gap::of(Cause::Failed),
             )?;
-            match previous {
-                Some(p) => p,
-                None => return Ok(Vec::new()),
-            }
+            Ok(previous)
         }
-    };
+    }
+}
 
-    // What matches, as file id and indicator: hashes against watched files, the network
-    // kinds against the texts read in checkouts; which texts were read; and what this run did
-    // not read that could hold a match (`look.rs`), each by its path as ids name it after
-    // `file:{machine}/`: a file that could not be read or looked at and a folder that could
-    // not be listed, each with why; lockfiles found and not opened, and a project whose look
-    // for lockfiles stopped at its limit, said together; and folders the look for lockfiles
-    // leaves out by design, said by nothing. The walk for checkouts that failed and known
-    // checkouts not looked into are no place.
-    let mut matches = indicators::match_hashes(run.tx, &list)?;
+/// Matches the network kinds against the texts of each checkout. Returns what matches, as file id
+/// and indicator; which texts were read, by file id; and what this run did not read that could
+/// hold a match (`look.rs`), each by its path as ids name it after `file:{machine}/`: a file that
+/// could not be read or looked at and a folder that could not be listed, each with why; lockfiles
+/// found and not opened, and a project whose look for lockfiles stopped at its limit, said
+/// together; and folders the look for lockfiles leaves out by design, said by nothing. The walk
+/// for checkouts that failed and known checkouts not looked into are no place.
+fn match_texts(
+    machine: &str,
+    args: &Args,
+    found: &[checkouts::Checkout],
+    walks: &BTreeMap<String, lockfiles::Walk>,
+    list: &indicators::List,
+) -> (
+    Vec<(String, indicators::Indicator)>,
+    BTreeSet<String>,
+    look::Look,
+) {
+    let mut matches = Vec::new();
     let (mut read, mut look) = (BTreeSet::new(), look::Look::default());
     let homes = watched::homes(&args.home);
     let homes = [homes[0].as_path(), homes[1].as_path()];
@@ -445,7 +488,7 @@ pub(super) fn read_indicators(
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     let file = format!("file:{machine}/{shown}");
-                    for i in indicators::match_text(&text, &list) {
+                    for i in indicators::match_text(&text, list) {
                         matches.push((file.clone(), i));
                     }
                     read.insert(file);
@@ -454,12 +497,25 @@ pub(super) fn read_indicators(
             }
         }
     }
+    (matches, read, look)
+}
+
+/// Adds to `look` the checkouts whose texts were not looked at: those a failed walk may not have
+/// found, and the known ones this run did not look into, with what the matching before failed to
+/// read in them. Returns which checkouts the store holds and which were looked into.
+fn tell_not_looked_into(
+    run: &Run,
+    found: &[checkouts::Checkout],
+    walk_failure: Option<&str>,
+    not_told: &[String],
+    look: &mut look::Look,
+) -> rusqlite::Result<Visited> {
     if let Some(why) = walk_failure {
         look.short(Cause::Failed, why.to_string());
     }
     // A known checkout the walk could not look at failed; one it did not look into, as one
     // outside the folder it was given, was not given.
-    let visited = Visited::of(run.tx, &machine, found)?;
+    let visited = Visited::of(run.tx, run.machine, found)?;
     let (failed, omitted): (Vec<&String>, Vec<&String>) =
         (visited.held.difference(&visited.looked)).partition(|rel| not_told.contains(*rel));
     if !failed.is_empty() {
@@ -475,28 +531,45 @@ pub(super) fn read_indicators(
     // into is still not read.
     let looked = &visited.looked;
     let not_looked = |path: &str| visited.owner(path).is_some_and(|o| !looked.contains(o));
-    let matching = on_machine(indicators::MATCH_KIND);
-    carry_failed(run.tx, &matching, &mut look, not_looked)?;
-    let mut statements: Vec<Statement> = matches
-        .iter()
-        .map(|(file, i)| Statement {
-            subject: file.clone(),
-            predicate: "matches_indicator",
-            object: i.literal(),
-            source_ref: raw.clone(),
-        })
-        .collect();
-    // Each live match is decided by its own file. Its indicator off the list, it goes; a hash
-    // match is this run's matching of the digests the store holds; a text read now decides
-    // its own. A text not read now is made again where this run did not look: a unit it did
-    // not read or left aside hides the file, whatever its spelling on a volume that ignores
-    // case; the checkout the file belongs to (`Visited::owner`) was not looked into; or the
-    // file is not one that checkout's reading looks for there. Otherwise, in a checkout this run
-    // looked into, that walk listed the folder where the file was, or a folder above it, in
-    // full and found no text: it goes. In none, nothing looked at the file: it is retired.
+    let matching = on_machine(run, indicators::MATCH_KIND);
+    carry_failed(run.tx, &matching, look, not_looked)?;
+    Ok(visited)
+}
+
+/// The matches the store holds live, each as its file, its indicator and its source.
+fn live_matches(tx: &rusqlite::Transaction) -> rusqlite::Result<Vec<(String, String, String)>> {
+    tx.prepare(
+        "SELECT subject, object, source_ref FROM assertion
+             WHERE layer = 'live' AND reader = ?1 AND predicate = 'matches_indicator'",
+    )?
+    .query_map([indicators::READER], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?
+    .collect()
+}
+
+/// The live matches of `live` that stand though their text was not read now, as statements. One
+/// whose file nothing looked at is retired here.
+///
+/// Each live match is decided by its own file. Its indicator off the list, it goes; a hash
+/// match is this run's matching of the digests the store holds; a text read now decides
+/// its own. A text not read now is made again where this run did not look: a unit it did
+/// not read or left aside hides the file, whatever its spelling on a volume that ignores
+/// case; the checkout the file belongs to (`Visited::owner`) was not looked into; or the
+/// file is not one that checkout's reading looks for there. Otherwise, in a checkout this run
+/// looked into, that walk listed the folder where the file was, or a folder above it, in
+/// full and found no text: it goes. In none, nothing looked at the file: it is retired.
+fn keep_not_read(
+    run: &Run,
+    list: &indicators::List,
+    live: &[(String, String, String)],
+    read: &BTreeSet<String>,
+    look: &look::Look,
+    visited: &Visited,
+) -> rusqlite::Result<Vec<Statement>> {
     let on_list: BTreeMap<String, &indicators::Indicator> =
         list.matched.iter().map(|i| (i.literal(), i)).collect();
-    let in_files = format!("file:{machine}/");
+    let in_files = format!("file:{}/", run.machine);
     let kept = |subject: &str| {
         subject.strip_prefix(&in_files).is_some_and(|path| {
             look.hides_spelled(path)
@@ -510,21 +583,12 @@ pub(super) fn read_indicators(
                 })
         })
     };
-    let live: Vec<(String, String, String)> = run
-        .tx
-        .prepare(
-            "SELECT subject, object, source_ref FROM assertion
-             WHERE layer = 'live' AND reader = ?1 AND predicate = 'matches_indicator'",
-        )?
-        .query_map([indicators::READER], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
     // A match whose file no project this run looked into holds was not looked at: it is set
     // aside as retired, never told as removed.
-    let match_kind = on_machine(indicators::MATCH_KIND);
+    let match_kind = on_machine(run, indicators::MATCH_KIND);
     let unowned = |path: &str| visited.owner(path).is_none();
-    for (subject, object, source_ref) in &live {
+    let mut statements = Vec::new();
+    for (subject, object, source_ref) in live {
         let Some(i) = on_list.get(object) else {
             continue;
         };
@@ -545,6 +609,15 @@ pub(super) fn read_indicators(
             source_ref: source_ref.clone(),
         });
     }
+    Ok(statements)
+}
+
+/// Writes the reading of the matching: every match that stands, and what of `look` was not read.
+fn write_matches(
+    run: &mut Run,
+    look: &look::Look,
+    statements: &[Statement],
+) -> rusqlite::Result<()> {
     // Not full while anything that could hold a match was not read. Hashes are matched
     // against every watched file whatever this run looked into, so it is partial, never none.
     let (_, reason) = look.completeness_noted(None);
@@ -566,10 +639,16 @@ pub(super) fn read_indicators(
     };
     let with_basis: Vec<(&str, &Statement)> =
         statements.iter().map(|s| (indicators::BASIS, s)).collect();
+    let match_kind = on_machine(run, indicators::MATCH_KIND);
     run.apply_judged(&match_kind, &applied, &with_basis, &|_| true, &mut |_| {
         Ok(Verdict::Change)
     })?;
-    let lacks = indicators::lacks(&list);
+    Ok(())
+}
+
+/// Writes the reading of what the list holds and this build does not match.
+fn write_unmatched(run: &mut Run, list: &indicators::List) -> rusqlite::Result<()> {
+    let lacks = indicators::lacks(list);
     let (completeness, reason, gap) = if lacks.is_empty() {
         ("full", None, Gap::default())
     } else {
@@ -584,12 +663,18 @@ pub(super) fn read_indicators(
         ("none", Some(reason), gap)
     };
     run.apply(
-        &on_machine(indicators::UNMATCHED_KIND),
+        &on_machine(run, indicators::UNMATCHED_KIND),
         completeness,
         reason.as_deref(),
         &gap,
-    )?;
+    )
+}
 
+/// The files of `statements` with a match that is not in `live`, for the rule.
+fn newly_matched(
+    live: &[(String, String, String)],
+    statements: &[Statement],
+) -> Vec<observed::Observed> {
     // A file is found once in a run, however many indicators it newly matches.
     let before: BTreeSet<(&str, &str)> = live.iter().map(|(f, i, _)| (&f[..], &i[..])).collect();
     let new: BTreeSet<&String> = statements
@@ -597,14 +682,13 @@ pub(super) fn read_indicators(
         .filter(|s| !before.contains(&(&s.subject[..], &s.object[..])))
         .map(|s| &s.subject)
         .collect();
-    Ok(new
-        .into_iter()
+    new.into_iter()
         .map(|file| observed::Observed {
             change: "new",
             place: indicators::MATCHED.to_string(),
             file: file.clone(),
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]
