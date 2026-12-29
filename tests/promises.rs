@@ -8012,6 +8012,9 @@ fn the_sweep_visits_several_machines_at_a_time_never_more_than_its_limit_and_eac
 : > '{running}/'\"$alias\"
 set -- '{running}'/*
 echo \"$alias $#\" >> '{log}'
+# A visit is not over before a second one began, for as long as `GIVE_UP`.
+n=0
+while [ \"$(/usr/bin/wc -l < '{log}')\" -lt 2 ] && [ \"$n\" -lt 3000 ]; do /bin/sleep 0.1; n=$((n+1)); done
 /bin/sleep 1
 rm -f '{running}/'\"$alias\"
 if [ \"$alias\" = db-1 ]; then echo 'ssh: connect to host db-1 port 22: Connection refused' >&2; exit 255; fi

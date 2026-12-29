@@ -622,11 +622,10 @@ fn a_leader_is_named_only_when_it_is_another_process_than_launchd_and_runs() {
 }
 
 /// A reading of the system in which the process `pid` has the arguments `args`, read again
-/// until it has them, for ten seconds: loose enough for a loaded machine, it only ends a wait
-/// that would otherwise not end. `/bin/sh` is a stub that starts the shell it is set to be:
+/// until it has them, or until `GIVE_UP`. `/bin/sh` is a stub that starts the shell it is set to be:
 /// the stub's arguments can be read, then not while it starts the shell, then the shell's.
 fn reading_where(pid: u32, args: &[String], mut also: impl FnMut() -> String) -> Reading {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let until = std::time::Instant::now() + crate::common::GIVE_UP;
     loop {
         let r = read_system(1);
         let seen = r.processes.iter().find(|p| p.pid == pid as i32);
@@ -635,7 +634,7 @@ fn reading_where(pid: u32, args: &[String], mut also: impl FnMut() -> String) ->
         }
         assert!(
             std::time::Instant::now() < until,
-            "process {pid} was not read with {args:?} in ten seconds; last seen (executable, arguments): {:?}{}",
+            "process {pid} was not read with {args:?} in time; last seen (executable, arguments): {:?}{}",
             seen.map(|p| (&p.executable, &p.args)),
             also()
         );

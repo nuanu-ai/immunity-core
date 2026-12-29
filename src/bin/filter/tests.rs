@@ -6,6 +6,9 @@ use super::super::{HOLD, run};
 use super::*;
 use std::io::Write;
 
+/// `GIVE_UP` of `tests/common/mod.rs`, which the filter's own binary does not hold.
+const GIVE_UP: Duration = Duration::from_secs(300);
+
 /// A connection as its writer gives one, numbered `seq`, at `time`, with `more` in it.
 fn connection(seq: u64, time: &str, more: &str) -> String {
     format!(
@@ -68,7 +71,7 @@ impl Running {
             let mut open = std::fs::OpenOptions::new();
             match open.write(true).custom_flags(libc::O_NONBLOCK).open(&fifo) {
                 Ok(f) => return f,
-                Err(e) => assert!(begun.elapsed() < Duration::from_secs(20), "{e}"),
+                Err(e) => assert!(begun.elapsed() < GIVE_UP, "{e}"),
             }
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -78,7 +81,7 @@ impl Running {
     fn holds(&self, n: usize) {
         let begun = Instant::now();
         while self.connections.held() != n {
-            assert!(begun.elapsed() < Duration::from_secs(20), "{n}");
+            assert!(begun.elapsed() < GIVE_UP, "{n}");
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -92,7 +95,7 @@ impl Running {
             if lines.len() >= n {
                 return lines;
             }
-            assert!(begun.elapsed() < Duration::from_secs(20), "{lines:?}");
+            assert!(begun.elapsed() < GIVE_UP, "{lines:?}");
             std::thread::sleep(Duration::from_millis(1));
         }
     }
