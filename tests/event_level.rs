@@ -3431,6 +3431,15 @@ fn each_new_file_brings_the_log_under_its_cap_through_rotated_sh_with_the_cap_of
         collect.replace(r#""${SEGMENT_MIB}M""#, "1K"),
     )
     .unwrap();
+    // Each tidy.sh that rotated.sh ran leaves a line in `tidied` once it ended.
+    let rotated = std::fs::read_to_string(lib.join("rotated.sh")).unwrap();
+    let runs = r#"exec /bin/sh "$lib/tidy.sh" "$log" "$cap""#;
+    assert!(rotated.contains(runs));
+    let then = format!(
+        "{}\ncode=$?; echo >>\"$lib/tidied\"; exit $code",
+        &runs[5..]
+    );
+    std::fs::write(lib.join("rotated.sh"), rotated.replace(runs, &then)).unwrap();
     // An earlier collector's hours, written before, and a later collector's file that fills
     // the log to its cap.
     let fill = "exec-20261004T020000-20261004T020000.jsonl";
@@ -3510,10 +3519,15 @@ fn each_new_file_brings_the_log_under_its_cap_through_rotated_sh_with_the_cap_of
     let line = kept_with(1, &["ls"], KEPT_OBJECT);
     let line_len = line.len() as u64 + 1;
     let payload = format!("{}\n", full(1, &["ls"], token(402)));
-    let trigger = cap + 1024 + line_len;
+    let mut started = 0;
     let mut most = 0;
     let mut expected_new = 0u64;
     for _ in 0..12 {
+        // rotatelogs starts a file for the first line and for a line that finds the file at its
+        // size, under the name of the one before when both start within a second.
+        let names = files(&log);
+        let last = (names.iter()).rfind(|n| n.starts_with("exec-") && !seeded.contains(&&***n));
+        let starts = last.is_none_or(|n| std::fs::metadata(log.join(n)).unwrap().len() >= 1024);
         w.write_all(payload.as_bytes()).unwrap();
         w.flush().unwrap();
         expected_new += line_len;
@@ -3527,16 +3541,20 @@ fn each_new_file_brings_the_log_under_its_cap_through_rotated_sh_with_the_cap_of
             std::thread::sleep(Duration::from_millis(5));
         }
         most = most.max(total(&log));
-        if total(&log) > trigger {
+        if starts {
+            // The next line waits for the tidy.sh of this file. One that finds another running
+            // leaves the log to it, and that one may have read the sizes before: the log is then
+            // over its cap until the next file or the tidy job's next minute, and here is no job.
+            started += 1;
+            let tidied = || std::fs::read(lib.join("tidied")).map_or(0, |lines| lines.len());
             let end = std::time::Instant::now() + common::GIVE_UP;
-            while total(&log) > cap || log.join("tidy.lock").exists() {
-                assert!(
-                    std::time::Instant::now() < end,
-                    "tidy.sh did not bring log under cap (at {})",
-                    total(&log)
-                );
+            while tidied() < started {
+                assert!(std::time::Instant::now() < end, "tidy.sh did not end");
                 std::thread::sleep(Duration::from_millis(5));
             }
+            // It may have read the sizes before this line was written, and no other line.
+            let left = total(&log);
+            assert!(left <= cap + line_len, "{left} left by a new file");
         }
         if !log.join(fill).exists() {
             break;
