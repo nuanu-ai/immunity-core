@@ -21,7 +21,7 @@ use crate::store::{Cause, Event, Gap, Reading, Statement, home};
 use crate::unit::Unit;
 use crate::{
     agent_folders, answer, baseline, checkouts, contract, findings, git_hooks, guarded, known,
-    lifecycle, look, observed, open, osv, store, tools, watched,
+    lifecycle, look, observed, open, osv, store, threats, tools, watched,
 };
 use event_level::read_events;
 use gather::gather;
@@ -161,14 +161,7 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     // is asked comes from the feeds' own readings only, read first from the store opened to
     // read. A second run stops here, at the lock on the downloads, and writes nothing.
     // A store this build cannot use is refused before anything is written next to it.
-    let (read_only, opened_id) = match store::exists(&args.store)? {
-        true => {
-            let conn = store::open_read_only(&args.store)?;
-            let id = store::id(&conn)?;
-            (Some(conn), Some(id))
-        }
-        false => (None, None),
-    };
+    let (read_only, opened_id) = open_to_read(&args.store)?;
     let _fetching = osv::lock_fetch(&home)
         .map_err(|e| cannot_write(&home, &e))?
         .ok_or(Outcome::new(Code::CheckRunning, ""))?;
@@ -179,16 +172,7 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         start_run(tx, opened_id.as_deref(), at, &run_id)
     })?;
     check.stage(CheckStage::Downloading, now_secs());
-    let mut feeds = get_feeds(read_only.as_ref(), args, &home, at)?;
-    let catalogue = get_catalogue(read_only.as_ref(), args)?;
-    drop(read_only);
-    osv::prepare_all(
-        &mut feeds,
-        &args.store,
-        osv::PREPARE_BUDGET,
-        #[cfg(debug_assertions)]
-        args.test_gate.as_ref(),
-    )?;
+    let (feeds, catalogue) = download(read_only, args, &home, at)?;
     check.stage(CheckStage::Packages, now_secs());
     let gathered = gather(args)?;
     #[cfg(debug_assertions)]
@@ -213,64 +197,7 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         machine: &machine,
         settle: Settle::default(),
     };
-    apply_brew(&mut run, args, gathered.brew)?;
-    let servers = args.servers_input.clone();
-    read_servers(&mut run, servers.as_deref())?;
-    check.stage(CheckStage::Projects, now_secs());
-    // Where the walk starts, made real once: the walk and whether the run is a full check
-    // (`narrowed`) both rest on it.
-    let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);
-    let (walked, walk_failure, not_told) = read_checkouts(&mut run, args, &start)?;
-    let from_agents = read_agent_folders(
-        &mut run,
-        args,
-        agent_folders::LOOK_LIMIT,
-        gathered.session_cursors,
-    )?;
-    let any_checkouts = walked.is_some() || !from_agents.is_empty();
-    // One checkout found by both readers is read once.
-    let mut found = walked.unwrap_or_default();
-    let known: BTreeSet<String> = found.iter().map(|c| c.rel.clone()).collect();
-    found.extend(from_agents.into_iter().filter(|c| !known.contains(&c.rel)));
-    check.stage(CheckStage::Lockfiles, now_secs());
-    let used_walks = if any_checkouts {
-        read_lockfiles(&mut run, args, &found, gathered.lockfiles)?
-    } else {
-        BTreeMap::new()
-    };
-    check.stage(CheckStage::Places, now_secs());
-    let parsed = &mut git_hooks::Parsed::default();
-    let (mut watched, _) = watch_places(
-        &mut run,
-        args,
-        &found,
-        None,
-        walk_failure,
-        parsed,
-        Some(gathered.crontab),
-    )?;
-    read_other_autoruns(&mut run, &args.home, &found, walk_failure)?;
-    check.stage(CheckStage::Software, now_secs());
-    let (mut changed, replaced) = read_integrity(&mut run, args, gathered.software)?;
-    changed.extend(read_indicators(
-        &mut run,
-        args,
-        &found,
-        walk_failure,
-        &not_told,
-        &used_walks,
-    )?);
-    for (reader, domain, answer) in gathered.trust {
-        if let Some(change) = read_trust(&mut run, reader, domain, answer)? {
-            changed.push(change);
-        }
-    }
-    findings::detect(run.tx, run.run_id, run.at, &changed)?;
-    accounts::read_accounts(&mut run, gathered.accounts)?;
-    check.stage(CheckStage::Events, now_secs());
-    read_events(&mut run, args, gathered.tidy_job)?;
-    read_traces(&mut run, args)?;
-    settled(&mut run, &mut watched)?;
+    let (start, replaced) = read_mac(&mut run, args, gathered, &mut check)?;
     check.stage(CheckStage::Saving, now_secs());
     resolve(&mut run)?;
     read_threats(&run, catalogue)?;
@@ -299,6 +226,111 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         gate.write_counts();
     }
     Ok(())
+}
+
+/// The store opened to read, with its id, when there is one.
+fn open_to_read(
+    store: &Path,
+) -> Result<(Option<rusqlite::Connection>, Option<String>), Box<dyn Error>> {
+    Ok(match store::exists(store)? {
+        true => {
+            let conn = store::open_read_only(store)?;
+            let id = store::id(&conn)?;
+            (Some(conn), Some(id))
+        }
+        false => (None, None),
+    })
+}
+
+/// Gets the vulnerability data and the threat catalogue, asked for by what `read_only`, the store
+/// opened to read, says of the last ones, and makes the data ready to write.
+fn download(
+    read_only: Option<rusqlite::Connection>,
+    args: &Args,
+    home: &Path,
+    at: i64,
+) -> Result<(Vec<osv::Got>, threats::Fetched), Box<dyn Error>> {
+    let mut feeds = get_feeds(read_only.as_ref(), args, home, at)?;
+    let catalogue = get_catalogue(read_only.as_ref(), args)?;
+    drop(read_only);
+    osv::prepare_all(
+        &mut feeds,
+        &args.store,
+        osv::PREPARE_BUDGET,
+        #[cfg(debug_assertions)]
+        args.test_gate.as_ref(),
+    )?;
+    Ok((feeds, catalogue))
+}
+
+/// Runs the readers of this Mac and of the servers in turn, notes each stage in `check`, and
+/// settles what they read. Returns where the walk for checkouts started, and the kept copies this
+/// run replaced, for the caller to remove once the run is committed.
+fn read_mac(
+    run: &mut Run,
+    args: &Args,
+    gathered: gather::Gathered,
+    check: &mut osv::Check,
+) -> Result<(checkouts::Start, Vec<PathBuf>), Box<dyn Error>> {
+    apply_brew(run, args, gathered.brew)?;
+    let servers = args.servers_input.clone();
+    read_servers(run, servers.as_deref())?;
+    check.stage(CheckStage::Projects, now_secs());
+    // Where the walk starts, made real once: the walk and whether the run is a full check
+    // (`narrowed`) both rest on it.
+    let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);
+    let (walked, walk_failure, not_told) = read_checkouts(run, args, &start)?;
+    let from_agents = read_agent_folders(
+        run,
+        args,
+        agent_folders::LOOK_LIMIT,
+        gathered.session_cursors,
+    )?;
+    let any_checkouts = walked.is_some() || !from_agents.is_empty();
+    // One checkout found by both readers is read once.
+    let mut found = walked.unwrap_or_default();
+    let known: BTreeSet<String> = found.iter().map(|c| c.rel.clone()).collect();
+    found.extend(from_agents.into_iter().filter(|c| !known.contains(&c.rel)));
+    check.stage(CheckStage::Lockfiles, now_secs());
+    let used_walks = if any_checkouts {
+        read_lockfiles(run, args, &found, gathered.lockfiles)?
+    } else {
+        BTreeMap::new()
+    };
+    check.stage(CheckStage::Places, now_secs());
+    let parsed = &mut git_hooks::Parsed::default();
+    let (mut watched, _) = watch_places(
+        run,
+        args,
+        &found,
+        None,
+        walk_failure,
+        parsed,
+        Some(gathered.crontab),
+    )?;
+    read_other_autoruns(run, &args.home, &found, walk_failure)?;
+    check.stage(CheckStage::Software, now_secs());
+    let (mut changed, replaced) = read_integrity(run, args, gathered.software)?;
+    changed.extend(read_indicators(
+        run,
+        args,
+        &found,
+        walk_failure,
+        &not_told,
+        &used_walks,
+    )?);
+    for (reader, domain, answer) in gathered.trust {
+        if let Some(change) = read_trust(run, reader, domain, answer)? {
+            changed.push(change);
+        }
+    }
+    findings::detect(run.tx, run.run_id, run.at, &changed)?;
+    accounts::read_accounts(run, gathered.accounts)?;
+    check.stage(CheckStage::Events, now_secs());
+    read_events(run, args, gathered.tidy_job)?;
+    read_traces(run, args)?;
+    settled(run, &mut watched)?;
+    Ok((start, replaced))
 }
 
 /// Each domain has its own coverage. Nothing trusted is a live fact too, the checksum of an
