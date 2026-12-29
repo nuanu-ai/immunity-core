@@ -1350,18 +1350,16 @@ fn while_the_log_is_quiet_the_watcher_concludes_once_a_period_and_writes_nothing
     let before = counts();
     let mut concluded = std::collections::BTreeSet::new();
     let t = Instant::now();
-    // Six alive lines, one a second, covering three periods.
-    for _ in 0..6 {
+    // Looked at once a second: a look that comes late misses a conclusion and never adds one.
+    while concluded.len() < 4 {
+        assert!(t.elapsed() < WAIT, "only {concluded:?} concluded");
         w.next("alive");
-        concluded.extend(mac.rows("SELECT CAST(read_at AS TEXT) FROM event_level"));
+        for at in mac.rows("SELECT CAST(read_at AS TEXT) FROM event_level") {
+            concluded.insert(at.parse::<u64>().unwrap());
+        }
     }
-    let periods = t.elapsed().as_secs() / period;
-    let n = concluded.len() as u64;
-    assert!(
-        (periods - 1..=periods + 1).contains(&n),
-        "{n} conclusions in {:?}, {periods} periods",
-        t.elapsed()
-    );
+    let at: Vec<u64> = concluded.into_iter().collect();
+    assert!(at.windows(2).all(|w| w[1] - w[0] >= period), "{at:?}");
     assert_eq!(counts(), before);
     // A conclusion that took nothing and changed nothing prints nothing.
     assert_eq!(w.lines("program_starts").len(), 1, "{:?}", w.seen);

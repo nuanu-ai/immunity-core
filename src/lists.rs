@@ -31,6 +31,9 @@ use crate::secrets::{Name, Said};
 use crate::text::{names, word};
 use std::collections::BTreeMap;
 
+mod steps;
+use steps::*;
+
 /// A first line that may hold text from a source: escaped, then broken to the width, every line
 /// after the first indented by two, so that nothing from a source ever begins a line.
 fn opening(screen: &Screen, text: &str, style: Style) -> Vec<String> {
@@ -453,24 +456,6 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     let mut out: Vec<String> = Vec::new();
     let now = m.answered_at;
     let n = m.matches.len() as u64;
-    let rank = |r: &v1::RuleMatch| screen::rule_level(r.rule.as_ref().map_or(0, |x| x.level)).0;
-    let high = m.matches.iter().filter(|r| rank(r) >= 4).count() as u64;
-    let critical = m.matches.iter().any(|r| rank(r) == 5);
-    // Without a place given the answer starts at the oldest match kept, and a match is kept as
-    // long as its log file is: the message carries no span of time, so the heading says none, and
-    // a page with more to come says it holds the oldest.
-    let what = count(n, "rule match", "rule matches");
-    let (none, held) = match (m.after.is_some(), m.more) {
-        (true, _) => (
-            "No rule matched after the place given",
-            format!("{what} after the place given"),
-        ),
-        (false, false) => ("No rule matches kept", format!("{what} kept")),
-        (false, true) => (
-            "No rule matches among the oldest kept",
-            format!("The oldest {what} kept"),
-        ),
-    };
     let s = m.evaluated.clone().unwrap_or_default();
     let c = m.collector.clone().unwrap_or_default();
     let lost = lost_said(&s);
@@ -483,15 +468,7 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
             && c.file_events_collected
             && m.unevaluated.is_empty(),
     });
-    let answer = match (n, high) {
-        (0, _) => none.to_string(),
-        (_, 0) => held,
-        (_, h) => format!(
-            "{held}, {} of them of a {} level",
-            grouped(h),
-            if critical { "high or critical" } else { "high" }
-        ),
-    };
+    let answer = matches_answer(m);
     let right = c
         .written_at
         .map(|at| format!("log written {}", screen.time(at, now)));
@@ -539,30 +516,9 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
         );
         out.extend(screen.labelled(2, label, "Parents", &said, PLAIN, None, 0));
     }
-    if !s.not_judged_by_reason.is_empty() {
-        use v1::NotJudgedReason as Why;
-        // One for each event and rule, so never told as a number of events.
-        let parts: Vec<String> = (s.not_judged_by_reason.iter())
-            .map(|n| {
-                let why = match n.reason() {
-                    Why::ParentNotKnown => "a rule read a field of the parent that is not known",
-                    Why::EffectiveParentNotKnown => {
-                        "the responsible process standing in for the effective parent did not settle a rule"
-                    }
-                    Why::SignerNotKnown => {
-                        "a rule read whether the process is signed or trusted, which is not known"
-                    }
-                    Why::ConnectionNotKnown => {
-                        "a rule read something of the connection that is not known"
-                    }
-                    Why::Unspecified => {
-                        "a rule could not judge an event for a reason this version does not name"
-                    }
-                };
-                format!("{} {why}", count(n.count, "time", "times"))
-            })
-            .collect();
-        out.extend(screen.labelled(2, label, "Undecided", &parts.join("; "), YELLOW, None, 0));
+    let undecided = undecided_said(&s);
+    if let Some(said) = &undecided {
+        out.extend(screen.labelled(2, label, "Undecided", said, YELLOW, None, 0));
     }
     if let Some(said) = &shadow {
         out.extend(screen.labelled(2, label, "Sequences", said, YELLOW, None, 0));
@@ -572,7 +528,7 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     // The lines above that hold why the collector is not judged running, as the core decides it.
     let why: Vec<&str> = [
         ("Evaluator", s.state != v1::EvaluatorState::Current as i32),
-        ("Undecided", !s.not_judged_by_reason.is_empty()),
+        ("Undecided", undecided.is_some()),
         ("Sequences", shadow.is_some()),
         ("Lost", !lost.is_empty()),
     ]
@@ -582,35 +538,8 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     let parts = collector_said(screen, &c, &why, now);
     let parts: Vec<(&str, Style)> = parts.iter().map(|(t, s)| (t.as_str(), *s)).collect();
     out.extend(screen.labelled_parts(2, label, "Collector", &parts, None, 0));
-    if !m.unevaluated.is_empty() {
-        let in_part = (m.unevaluated)
-            .iter()
-            .filter(|u| u.reason == v1::UnevaluatedReason::InPart as i32)
-            .count() as u64;
-        let not = m.unevaluated.len() as u64 - in_part;
-        let in_part_reason = v1::UnevaluatedReason::InPart as i32;
-        let reasons = by_reason(
-            (m.unevaluated.iter())
-                .map(|u| u.reason)
-                .filter(|r| *r != in_part_reason),
-        );
-        // The three reasons that count most; the rest are counted, and `immunity rules` names them.
-        let mut said: Vec<String> = reasons
-            .iter()
-            .take(REASONS_SHOWN)
-            .map(|(n, w)| format!("{} {w}", grouped(*n)))
-            .collect();
-        let rest = reasons.len().saturating_sub(REASONS_SHOWN) as u64;
-        if rest > 0 {
-            said.push(count(rest, "other reason", "other reasons"));
-        }
-        let value = format!(
-            "{} not evaluated and {} only in part: {}",
-            count(not, "rule is", "rules are"),
-            grouped(in_part),
-            said.join(", ")
-        );
-        out.extend(screen.labelled(2, label, "Not judged", &value, PLAIN, None, 0));
+    if let Some(said) = not_judged_said(m) {
+        out.extend(screen.labelled(2, label, "Not judged", &said, PLAIN, None, 0));
     }
     out.push(String::new());
     let mut next = vec![(
@@ -986,30 +915,7 @@ pub fn rules(m: &v1::Rules, all: bool, screen: &Screen) -> String {
         out.push(screen.next("immunity rules", "the summary"));
         return screen::joined(&out);
     }
-    let rows: Vec<Vec<Cell>> = m
-        .sources
-        .iter()
-        .map(|s| {
-            let t = s.totals.unwrap_or_default();
-            vec![
-                Cell::plain(s.set.clone()),
-                Cell::plain(grouped(t.evaluated)),
-                Cell::plain(grouped(t.in_part)),
-                Cell::plain(grouped(t.not_evaluated)),
-            ]
-        })
-        .collect();
-    out.extend(screen.table(
-        2,
-        &[
-            Column::new(Cut::End),
-            Column::right(Cut::Never),
-            Column::right(Cut::Never),
-            Column::right(Cut::Never),
-        ],
-        Some(&["Source", "In full", "In part", "Not evaluated"]),
-        &rows,
-    ));
+    out.extend(sources_table(m, screen));
     out.push(String::new());
     let label = 23;
     let now = m.now.clone().unwrap_or_default();
@@ -1168,67 +1074,7 @@ pub fn replay(m: &v1::Replay, screen: &Screen) -> String {
         ));
     }
     out.extend(screen.headline(&answer, BOLD, None));
-    if !m.matched.is_empty() {
-        out.push(String::new());
-        let none = v1::Rule::default();
-        let among: Vec<&v1::Rule> = m.matched.iter().filter_map(|h| h.rule.as_ref()).collect();
-        let rows: Vec<Vec<Cell>> = m
-            .matched
-            .iter()
-            .map(|h| {
-                let rule = h.rule.as_ref().unwrap_or(&none);
-                let (_, word, style) = screen::rule_level(rule.level);
-                vec![
-                    Cell::new(word, style),
-                    Cell::plain(title(screen, rule, &among)),
-                    Cell::new(grouped(h.matches), BOLD),
-                ]
-            })
-            .collect();
-        out.extend(screen.table(
-            2,
-            &[
-                Column::new(Cut::Never),
-                Column::new(Cut::End),
-                Column::right(Cut::Never),
-            ],
-            Some(&["Level", "Rule", "Matches"]),
-            &rows,
-        ));
-    }
-    if !m.not_judged.is_empty() {
-        out.push(String::new());
-        out.push(screen.paint(BOLD, "Not judged"));
-        let none = v1::Rule::default();
-        let among: Vec<&v1::Rule> = m
-            .not_judged
-            .iter()
-            .filter_map(|h| h.rule.as_ref())
-            .collect();
-        let rows: Vec<Vec<Cell>> = m
-            .not_judged
-            .iter()
-            .map(|h| {
-                let rule = h.rule.as_ref().unwrap_or(&none);
-                let (_, word, style) = screen::rule_level(rule.level);
-                vec![
-                    Cell::new(word, style),
-                    Cell::plain(title(screen, rule, &among)),
-                    Cell::new(grouped(h.starts + h.file_events), BOLD),
-                ]
-            })
-            .collect();
-        out.extend(screen.table(
-            2,
-            &[
-                Column::new(Cut::Never),
-                Column::new(Cut::End),
-                Column::right(Cut::Never),
-            ],
-            Some(&["Level", "Rule", "Events"]),
-            &rows,
-        ));
-    }
+    out.extend(replay_tables(m, screen));
     out.push(String::new());
     let read = format!(
         "{} and {}; nothing was stored",
@@ -1516,128 +1362,8 @@ pub fn servers(s: &Servers, screen: &Screen) -> String {
         BOLD,
         None,
     ));
-    let server_cols = [
-        Column::new(Cut::Middle),
-        Column::new(Cut::End),
-        Column::new(Cut::End),
-        Column::new(Cut::End),
-        Column::new(Cut::End).giving(1),
-    ];
-    let section = |out: &mut Vec<String>,
-                   title: String,
-                   head: &[&str],
-                   cols: &[Column],
-                   rows: Vec<Vec<Cell>>| {
-        out.push(String::new());
-        out.push(screen.paint(BOLD, &title));
-        if rows.is_empty() {
-            out.push("  none".to_string());
-        } else {
-            out.extend(screen.table(2, cols, Some(head), &rows));
-        }
-    };
-    let server_rows = |list: &[Server]| -> Vec<Vec<Cell>> {
-        list.iter()
-            .map(|r| {
-                vec![
-                    Cell::plain(r.name.clone()),
-                    Cell::plain(r.known_from.clone()),
-                    Cell::plain(r.sweep.clone()),
-                    Cell::plain(r.last_file.clone()),
-                    Cell::plain(r.others.clone()),
-                ]
-            })
-            .collect()
-    };
-    let server_head = [
-        "Server",
-        "Known from",
-        "Sweep",
-        "Last file",
-        "Also known as",
-    ];
-    section(
-        &mut out,
-        format!(
-            "Offered for the sweep: {}",
-            count(s.offered.len() as u64, "server", "servers")
-        ),
-        &server_head,
-        &server_cols,
-        server_rows(&s.offered),
-    );
-    section(
-        &mut out,
-        format!(
-            "Known and not offered: {}",
-            count(s.rest.len() as u64, "server", "servers")
-        ),
-        &server_head,
-        &server_cols,
-        server_rows(&s.rest),
-    );
-    if !s.set_aside.is_empty() {
-        let rows = s
-            .set_aside
-            .iter()
-            .map(|w| {
-                vec![
-                    Cell::plain(w.machine.clone()),
-                    Cell::plain(w.said.clone()),
-                    Cell::new(figures::utc(w.at), DIM),
-                    Cell::plain(w.reason.clone()),
-                    Cell::plain(w.others.clone()),
-                ]
-            })
-            .collect();
-        section(
-            &mut out,
-            format!(
-                "Retired or disowned by the owner, not counted as servers: {}",
-                count(s.set_aside.len() as u64, "machine", "machines")
-            ),
-            &["Machine", "Said", "Since", "Reason", "Also known as"],
-            &[
-                Column::new(Cut::Middle),
-                Column::new(Cut::Never),
-                Column::new(Cut::Never),
-                Column::new(Cut::End).giving(1),
-                Column::new(Cut::End).giving(2),
-            ],
-            rows,
-        );
-    }
-    // Shown with a count, so that nothing the tailnet holds disappears silently.
-    section(
-        &mut out,
-        format!(
-            "Your other devices on the tailnet, not counted as servers: {}",
-            count(s.own.len() as u64, "device", "devices")
-        ),
-        &["Device", "System", "Also known as"],
-        &[
-            Column::new(Cut::Middle),
-            Column::new(Cut::End),
-            Column::new(Cut::End).giving(1),
-        ],
-        s.own
-            .iter()
-            .map(|r| r.iter().map(|c| Cell::plain(c.clone())).collect())
-            .collect(),
-    );
-    section(
-        &mut out,
-        format!(
-            "Other users' devices on the tailnet, not counted as servers: {}",
-            count(s.theirs.len() as u64, "device", "devices")
-        ),
-        &["Device", "Also known as"],
-        &[Column::new(Cut::Middle), Column::new(Cut::End).giving(1)],
-        s.theirs
-            .iter()
-            .map(|r| r.iter().map(|c| Cell::plain(c.clone())).collect())
-            .collect(),
-    );
+    out.extend(server_sections(s, screen));
+    out.extend(device_sections(s, screen));
     out.push(String::new());
     for line in &s.said {
         out.extend(screen.para(2, &format!("{}.", capital(line)), PLAIN));

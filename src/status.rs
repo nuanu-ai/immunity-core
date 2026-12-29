@@ -20,7 +20,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
+mod steps;
 mod totals;
+use steps::*;
 pub use totals::{Totals, totals};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -76,8 +78,9 @@ pub const PROXIES_UNREAD: &str = "a proxy a program sets for itself is not read,
 /// What this version cannot judge of remote access to this Mac.
 pub const SHARING_UNREAD: &str = "sharing settings other than Remote Login, Screen Sharing, Remote Management and Remote Apple Events, such as File Sharing, are not read; a switch turned on and off again between two checks is not seen; and what a profile that manages this Mac sets is not seen";
 pub const CERTIFICATES_UNREAD: &str = "Apple's own list of trusted certificates and the certificates themselves are not read: a certificate replaced by another of the same name and settings is not seen, a setting made and removed between two checks is not seen, and an update of macOS that changes how the settings are printed reads as a change";
-/// What this version cannot judge of the accounts of this Mac.
+/// What this version cannot judge of a Go project.
 pub const GO_MOD_ONLY: &str = "a Go project is compared by what its go.mod lists: Go's own version is not read, so a vulnerability of Go itself, its standard library or its toolchain, is not judged; a project with no go line or one below 1.17, or with a go.work in it or in a folder above it, is read in part; its vendor folder is not checked against its go.mod; and a record that names a package in place of its module is matched only through another record of the same vulnerability that names the module";
+/// What this version cannot judge of the accounts of this Mac.
 pub const ACCOUNTS_UNREAD: &str = "an account whose name begins with an underscore, as the accounts macOS makes for its own services are named, is not told as new or gone; network and mobile accounts are not read; an account hidden by a number under 500 or by the login window's own list is not told as hidden; an account made and removed between two checks is not seen; and the guest account turned on by a profile that manages this Mac is not seen";
 /// What this version cannot judge of software installed on this Mac, whatever the table of
 /// package managers holds.
@@ -737,8 +740,6 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
     // stands for program starts alone, which are then not claimed as seen.
     let watcher = crate::watcher::Lock::read(home);
     let failed = crate::watcher::failures(conn, &watcher)?;
-    let events_failed = failed.iter().any(|f| f.what == crate::watcher::EVENTS);
-    let full_check_failed = failed.iter().any(|f| f.what == crate::watcher::FULL_CHECK);
     let mut this_mac = crate::covered::this_mac_with(
         conn,
         &coverage,
@@ -750,28 +751,7 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
     let recording = |l: &crate::events::Level| {
         ![crate::events::NOT_INSTALLED, crate::events::PAUSED].contains(&l.state.as_str())
     };
-    // One look at the collector's files under `root` once a reading of it is stored: whether it
-    // is there is served from the look, never from the store (`events::serve`), as right after
-    // `immunity off`, which stops the watcher first; and the evaluator below is judged by it.
-    let stored = crate::events::level(conn, now)?;
-    let look = match &stored {
-        Some(_) => Some(crate::events::source_now(conn, root, now)?),
-        None => None,
-    };
-    let mut event_level = crate::events::serve(
-        stored,
-        crate::watcher::events_failed(&failed),
-        look.as_ref(),
-        now,
-    );
-    // A takeover can precede the next stored reading. Never report the earlier job's
-    // cap alongside the single daemon, even when its cap cannot be read.
-    if let Some(level) = &mut event_level
-        && let Some(job) = crate::events::collector_job(root)
-    {
-        level.silent_after = job.silent_after;
-        level.cap = Some(job.cap);
-    }
+    let (event_level, look) = served_level(conn, root, &failed, now)?;
     // No evaluator is said of a collector not installed or paused: nothing records.
     let evaluator = match event_level.as_ref().filter(|l| recording(l)) {
         None => None,
@@ -785,38 +765,7 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
             now,
         )?),
     };
-    // A collector that cannot be read, records nothing, or lost events since the latest
-    // full check leaves this Mac watched in part. A later full check reads what the unseen
-    // moment could have left. The day's caveats and `rules.judged` still report the loss.
-    // Deleting a log file after it was read is no loss. An uninstalled or paused collector
-    // is a limit that `not_covered` reports.
-    if this_mac.state == "watched"
-        && (events_failed
-            || full_check_failed
-            || event_level.as_ref().is_some_and(|l| {
-                [
-                    crate::events::FAILED,
-                    crate::events::REFUSED,
-                    crate::events::FAILING,
-                    crate::events::SILENT,
-                ]
-                .contains(&l.state.as_str())
-                    || (l.state == crate::events::RUNNING && l.lost_since_check())
-            }))
-    {
-        this_mac.state = "watched_in_part";
-    }
-    // Events (program starts and file events) are watched only while the level records them.
-    if let Some(l) = event_level
-        .as_ref()
-        .filter(|l| l.state == crate::events::RUNNING)
-    {
-        this_mac.watched.push((
-            crate::covered::EVENTS,
-            l.last_day.starts + l.files.last_day.files,
-            "events",
-        ));
-    }
+    judge_by_events(&mut this_mac, event_level.as_ref(), &failed);
     this_mac.failed = failed;
     let fallback_catalogue = match &summary {
         Some(_) => None,
@@ -1013,47 +962,7 @@ pub fn message(
 ) -> Res<crate::contract::v1::Status> {
     use crate::contract::v1;
     use crate::escaped::whole;
-    // The state's one reading of the watcher's lock file; without a store, a reading of its own.
-    let watcher = match state {
-        Some(st) => &st.watcher,
-        None => &crate::watcher::Lock::read(&store::home(path)),
-    };
-    let mut out = v1::Status {
-        format: CONTRACT_FORMAT,
-        answered_at: now,
-        running,
-        // The fixed limits, then the autorun points not checked on the macOS this Mac runs.
-        cannot_judge: CANNOT_JUDGE
-            .iter()
-            .map(|s| s.to_string())
-            .chain(crate::autorun::not_checked_said(
-                crate::autorun::MacOs::this_mac(),
-            ))
-            .collect(),
-        rules: Some(rules_now(
-            state.and_then(|s| s.event_level.as_ref()),
-            state.is_some_and(State::log_read),
-        )),
-        watching: crate::watcher::watcher(watcher, conn)?,
-        answers_note: findings::ANSWERS_NOTE.to_string(),
-        login_job_installed: login_job_installed(path),
-        watcher_restarting_since_at: watcher.restarting_since(now),
-        ..Default::default()
-    };
-    out.store = Some(v1::StoreFile {
-        path_text: whole(&path.display().to_string()),
-        exists: state.is_some(),
-        view_sections: match state {
-            Some(_) => view_paths::section_files(path)
-                .into_iter()
-                .map(|(anchor, file)| v1::ViewSection {
-                    section: anchor.to_string(),
-                    path_text: whole(&file.display().to_string()),
-                })
-                .collect(),
-            None => Vec::new(),
-        },
-    });
+    let mut out = base_message(conn, state, running, path, now)?;
     let mut not_computed = Vec::new();
     let mut absent = |section: &str, reason: &str| {
         not_computed.push(v1::NotComputed {
@@ -1072,38 +981,7 @@ pub fn message(
         ));
         return Ok(crate::headline::headed(out));
     };
-    out.store_id = Some(crate::store::id(conn)?);
-    let history = crate::store::history(conn)?;
-    out.history = Some(v1::StoreHistory {
-        since: history.since,
-        reset: history.reset.map(|so| v1::StoreReset {
-            at: so.at,
-            via: crate::contract::value_of::<v1::Via>(so.via.literal()),
-            reason_text: so.reason.as_ref().map(crate::secrets::Text::said),
-            set_aside_text: whole(&so.set_aside),
-            reason_cuts: so
-                .reason
-                .as_ref()
-                .map(crate::secrets::reason_cuts)
-                .unwrap_or_default(),
-        }),
-    });
-    // Of the same state of the store as what needs a look: the caller reads `state` and this in
-    // one transaction.
-    out.journal_seq = Some(findings::journal_seq(conn)?);
-    let latest = |entry: &str| {
-        conn.query_row(
-            "SELECT seq, at FROM journal WHERE run_id = ?1 AND entry = ?2
-             ORDER BY seq DESC LIMIT 1",
-            [JOURNAL_RUN, entry],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-        )
-        .optional()
-    };
-    let (on, off) = (latest("turned_on")?, latest("turned_off")?);
-    (out.turned_on_at, out.turned_off_at) = (on.map(|e| e.1), off.map(|e| e.1));
-    // Which came last by the journal's order: a clock set back between the two changes nothing.
-    out.turned_on_latest = on.or(off).map(|_| on > off);
+    store_sections(conn, &mut out)?;
     out.this_mac = Some(this_mac_message(&st.this_mac, now));
     match &st.event_level {
         Some(l) => {
@@ -1131,83 +1009,7 @@ pub fn message(
         None => absent("last_run", "no run has started"),
     }
     match &st.summary {
-        Some(s) => {
-            let t = &s.totals;
-            out.last_finished_run = Some(v1::FinishedCheck {
-                check: Some(mark(&s.run)),
-                first_run: s.first_run,
-                readings: Some(v1::CheckReadings {
-                    partial: n(t.partial),
-                    failed: n(t.none),
-                    not_repeated: n(t.not_repeated),
-                    machines_unread: n(t.machines_unread),
-                }),
-                since_previous_run: (!s.first_run).then(|| v1::SinceCheck {
-                    added: n(s.since.added),
-                    changed: n(s.since.changed),
-                    removed: n(s.since.removed),
-                }),
-                unknown: if s.first_run {
-                    Vec::new()
-                } else {
-                    unknown(t).into_iter().map(str::to_string).collect()
-                },
-                set_aside: s.set_aside,
-            });
-            let sv = &s.servers;
-            out.estate = Some(v1::Estate {
-                machines: n(t.machines),
-                servers: n(sv.known),
-                servers_offered: n(sv.offered),
-                servers_read: n(sv.read),
-                servers_in_last_check: n(sv.in_last_check),
-                servers_checked_in_last_check: n(sv.checked_in_last_check),
-                server_check_at: sv.last_check_at,
-                server_check_oldest_at: sv.oldest_check_at,
-                servers_system_not_given: n(sv.system_not_given),
-                own_devices: n(sv.own_devices),
-                other_devices: n(sv.other_devices),
-                machines_set_aside: n(sv.set_aside),
-                machines_seen_after_owner_word_text: sv.seen.iter().map(|m| whole(m)).collect(),
-                checkouts: n(t.checkouts),
-                components: n(t.components),
-            });
-            match &s.watched {
-                Some(w) => out.watched = Some(covered::watched_message(st, s, w, now)),
-                None => absent("watched", "watched places have never been read"),
-            }
-            let compared = &s.vulnerabilities.catalogue_compared;
-            out.threats = Some(threats_message(s.catalogue.as_ref(), compared));
-            let feeds: Vec<v1::FeedState> =
-                s.feeds.iter().map(|f| feed_message(f, &s.run.id)).collect();
-            out.vulnerability_data = Some(v1::VulnerabilityData {
-                matched: feeds.iter().all(|f| f.matched),
-                feeds,
-            });
-            out.vulnerabilities = Some(crate::vulnerability_answer::totals_of_with(
-                conn,
-                now,
-                &s.vulnerabilities,
-                Some(&st.coverage),
-                Some(st.this_mac.machine.as_deref()),
-            )?);
-            match &s.integrity {
-                Some(i) => out.integrity = Some(crate::integrity::message(i)),
-                None => absent("integrity", "installed software has never been read"),
-            }
-            out.no_reader_for = Some(v1::NoReaderFor {
-                items: s
-                    .no_reader_for
-                    .iter()
-                    .take(NO_READER_SHOWN)
-                    .map(|r| v1::NoReader {
-                        what: r.what.clone(),
-                        what_text: r.name.as_deref().map(whole),
-                        where_count: n(r.places),
-                    })
-                    .collect(),
-            });
-        }
+        Some(s) => finished_run_sections(conn, st, s, now, &mut out, &mut absent)?,
         None => {
             for section in [
                 "last_finished_run",
@@ -1228,69 +1030,7 @@ pub fn message(
     } else {
         out.coverage = Some(coverage_message(&st.problems));
     }
-    // Every finding, so that a finding named from another (a verdict's) is given by reference.
-    let found = &st.found;
-    let items: Vec<findings::Item> = found.iter().map(findings::item).collect();
-    let refs = crate::finding_answer::refs(&items);
-    let prepared =
-        crate::finding_answer::Prepared::with_affecting(conn, found, Some(&st.affecting), now)?;
-    let all = &st.needs;
-    let judged = prepared.judged_harmless(conn, all)?;
-    // The cut is taken per source, in the one order, urgent first: up to `NEEDS_SHOWN` of
-    // the core's findings and up to as many of the responder's, so that neither source
-    // can push the other's findings out of the list. Within a source the order puts urgent
-    // findings first, so its cut never drops an urgent finding while it keeps one that is
-    // not; `urgent_total` says how many urgent ones there are over both.
-    let mut taken = [0; 2];
-    let mut kept: Vec<&findings::Item> = Vec::new();
-    for i in all {
-        let source = usize::from(i.rule == crate::verdict::RULE);
-        taken[source] += 1;
-        if taken[source] <= NEEDS_SHOWN {
-            kept.push(i);
-        }
-    }
-    let of = kept.iter().filter_map(|i| prepared.found(&i.id));
-    let rests = crate::finding_answer::Rests::of(conn, of, &prepared.checkouts)?;
-    let mut shown = Vec::new();
-    for i in kept {
-        let evidence = match prepared.found(&i.id) {
-            Some(f) => (crate::finding_answer::evidence_with(&prepared, conn, f, &rests)?)
-                .map(|body| v1::Evidence { body: Some(body) }),
-            None => None,
-        };
-        shown.push(v1::LookFinding {
-            finding: Some(prepared.listed(conn, i, &refs, &judged)?),
-            meaning: i.words.meaning.to_string(),
-            advice: i.words.advice.to_string(),
-            value_text: i.value.as_deref().map(whole),
-            technique_text: i.technique.map(whole),
-            change: i.change.as_deref().map(crate::finding_answer::change_of),
-            evidence,
-        });
-    }
-    out.needs_a_look = Some(v1::NeedsALook {
-        items: shown,
-        total: n(all.len()),
-        urgent_total: n(all.iter().filter(|i| i.urgent()).count()),
-        by_rule: by_rule(all),
-        grouped_total: Some(n(grouped_count(all.iter()))),
-        urgent_grouped_total: Some(n(grouped_count(all.iter().filter(|i| i.urgent())))),
-        judged_harmless_total: n(judged.len()),
-    });
-    let outside: Vec<&findings::Item> = st
-        .answered
-        .iter()
-        .filter(|i| i.answer.as_ref().is_some_and(|a| a.via.outside_app()))
-        .collect();
-    out.answered_outside_app = Some(v1::AnsweredOutsideApp {
-        total: n(outside.len()),
-        items: outside
-            .iter()
-            .take(NEEDS_SHOWN)
-            .map(|i| prepared.listed(conn, i, &refs, &judged))
-            .collect::<rusqlite::Result<_>>()?,
-    });
+    findings_sections(conn, st, now, &mut out)?;
     out.statements_outside_app = Some(crate::owner::outside_app(&st.standing, NEEDS_SHOWN));
     out.not_computed = not_computed;
     Ok(crate::headline::headed(out))
@@ -1309,7 +1049,6 @@ pub fn stopped_before(
     (last.finished_at.is_none() && matches!(in_progress(&last.id), Ok(false))).then_some(last.id)
 }
 
-/// A run as the contract gives it.
 /// Adds to `m.last_run` the stage its check noted last in its own file, for a check that did
 /// not finish and does not run, read while no process holds that file's lock. The caller asks
 /// only of a run whose lock it saw free before the state `m` is of was read: a check that ended
@@ -1325,6 +1064,7 @@ pub fn stopped_in(m: &mut crate::contract::v1::Status, home: &Path) {
     }
 }
 
+/// A run as the contract gives it.
 fn mark(r: &store::RunMark) -> crate::contract::v1::CheckMark {
     crate::contract::v1::CheckMark {
         id: r.id.clone(),
@@ -1541,7 +1281,7 @@ pub(crate) fn uncovered_message(u: &crate::covered::Uncovered) -> crate::contrac
     }
 }
 
-/// The latest reading of the catalogue, as `threats_section` says it, and the ecosystems its
+/// The latest reading of the catalogue as the status says it, and the ecosystems its
 /// entries were compared with (`vulnerabilities::catalogue_compared`).
 fn threats_message(c: Option<&Catalogue>, compared: &[&str]) -> crate::contract::v1::Threats {
     use crate::contract::v1::{FeedOutcome, Threats};
@@ -1588,7 +1328,7 @@ fn threats_message(c: Option<&Catalogue>, compared: &[&str]) -> crate::contract:
     t
 }
 
-/// One feed of vulnerability data, as `feeds_section` says it.
+/// One feed of vulnerability data as the status says it.
 fn feed_message(s: &crate::osv::State, run_id: &str) -> crate::contract::v1::FeedState {
     use crate::contract::v1::{FeedChanges, FeedOutcome, FeedState};
     let mut f = FeedState {
@@ -1680,7 +1420,7 @@ pub fn rules_now(
     rules_now_of(crate::sigma::Rules::shipped(), level, log_read)
 }
 
-/// `rules_now` for these rules: see `rules_section`.
+/// `rules_now` for these rules.
 pub(crate) fn rules_now_of(
     rules: &crate::sigma::Rules,
     level: Option<&crate::events::Level>,
@@ -1693,46 +1433,7 @@ pub(crate) fn rules_now_of(
     let running = level.filter(|l| l.state == crate::events::RUNNING);
     let watching = running.filter(|_| log_read);
     let files = running.is_some_and(|l| l.files_watched());
-    let starts_whole = watching.is_none_or(|l| l.last_day.starts_whole());
-    let files_whole = watching.is_none_or(crate::events::Level::files_whole);
-    let (judged, note) = match watching {
-        None => (
-            v1::Judged::None,
-            Some(match running {
-                Some(_) => "Nothing reads the event log, so no event is judged now.",
-                None => "The event level is not running, so no event is judged now.",
-            }),
-        ),
-        Some(_) => match (starts_whole, files_whole) {
-            (true, true) if watching.is_none_or(|l| l.last_day.forks_lost == 0) => {
-                (v1::Judged::All, None)
-            }
-            (true, true) => (
-                v1::Judged::Part,
-                Some(
-                    "Over the last day some forks of processes were lost, so a rule that reads the arguments of a program's parent could not judge every program start.",
-                ),
-            ),
-            (false, true) => (
-                v1::Judged::Part,
-                Some(
-                    "Over the last day some program starts were lost, could not be read or were deleted before they were read, so the rules judged only those that were read.",
-                ),
-            ),
-            (true, false) => (
-                v1::Judged::Part,
-                Some(
-                    "Over the last day some file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read.",
-                ),
-            ),
-            (false, false) => (
-                v1::Judged::Part,
-                Some(
-                    "Over the last day some program starts and file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read.",
-                ),
-            ),
-        },
-    };
+    let (judged, note) = judged_now(running, watching);
     // Whether a rule watches now is one predicate (`events::Watching`); the pages read it here.
     let now = crate::events::Watching::of(watching);
     // While the level runs and is read, a rule evaluated in full that does not watch is named, with why:

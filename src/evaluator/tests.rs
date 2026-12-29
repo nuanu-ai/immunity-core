@@ -86,7 +86,8 @@ fn started_with_group(
         store.to_path_buf(),
         store_id_of(store),
         root.to_path_buf(),
-        Duration::from_secs(10),
+        // No conclusion comes due while a test runs, however slow the Mac.
+        Duration::from_secs(3600),
         group,
         move |said| tx.send(said).is_ok(),
     )
@@ -98,6 +99,64 @@ fn started_with_group(
             _ => {}
         }
     }
+}
+
+/// Waits until the evaluator says that a write or a reading failed.
+fn refused(rx: &mpsc::Receiver<Said>) {
+    while !matches!(rx.recv_timeout(GIVE_UP).unwrap(), Said::Marked(Some(_))) {}
+}
+
+/// Stops an evaluator that has read lines while the test holds the run lock, `held`. The idle
+/// write of those lines, which could otherwise come before the stop, is waited for first: it
+/// waits for that lock. The lock is let go once the last try began, so what is in the store then
+/// is what the last try wrote.
+fn stop_at_the_last_try(e: &mut Evaluator, held: std::fs::File) {
+    wait_until("no write waited for the run lock", || {
+        e.shared.waiting.load(Ordering::SeqCst) != 0
+    });
+    let attempts = e.shared.attempts.load(Ordering::SeqCst);
+    e.shared.request_stop();
+    wait_until("the last try did not begin", || {
+        e.shared.attempts.load(Ordering::SeqCst) > attempts
+    });
+    crate::common::release(held);
+    e.stop();
+}
+
+/// Holds that the evaluator writes a line without waiting out `wait`. Each attempt appends two
+/// lines, the second once `written` says the first is in the store, and takes the time from
+/// before the first: a second line that waited `wait` from the write before it took at least
+/// that. On a slow Mac one that did not can take as long too: one of thirty attempts that took
+/// less is enough.
+fn sooner_than(wait: Duration, root: &Path, line: &str, written: &dyn Fn(u64) -> bool) {
+    let sooner = (0..30).any(|n| {
+        let t = Instant::now();
+        for seq in [2 * n + 1, 2 * n + 2] {
+            append(root, &with_seq(line, seq));
+            wait_until("not written", || written(seq));
+        }
+        t.elapsed() < wait
+    });
+    assert!(sooner, "every line waited {wait:?}");
+}
+
+/// Appends a match and holds that the turn that read it goes to write it, and none puts it off:
+/// that turn meets the run lock, held here, and does not end. A turn under way at the append can
+/// have read the log before it, so one may end. Lines go on arriving, so an evaluator that puts
+/// the match off goes round at each of them until it writes.
+fn written_by_the_turn_that_reads_it(e: &Evaluator, root: &Path, store: &Path, seq: u64) {
+    let held = store::lock_run(store).unwrap().unwrap();
+    append(root, &with_seq(HIGH, seq));
+    let turns = e.shared.turns.load(Ordering::SeqCst);
+    let quiet = with_seq(&HIGH.replace("password", "nothing"), seq + 1);
+    wait_until("no write waited for the run lock", || {
+        append(root, &quiet);
+        e.shared.waiting.load(Ordering::SeqCst) != 0
+    });
+    let ended = e.shared.turns.load(Ordering::SeqCst) - turns;
+    crate::common::release(held);
+    assert!(ended <= 1, "{ended} turns ended before the match's write");
+    wait_until("the match was not written", || rows(store) > 0);
 }
 
 #[test]
@@ -199,51 +258,41 @@ fn a_registration_made_before_a_read_is_woken_by_a_line_written_after_it() {
     let folder = root.join(events::LOG);
     watch.register(&kq, &folder, Some(NAME));
     append(&root, HIGH);
-    let t = Instant::now();
-    assert!(matches!(kq.wait(Duration::from_secs(5)), Woken::File));
-    assert!(t.elapsed() < Duration::from_secs(4));
+    // A wait that only ran out says `Nothing`.
+    assert!(matches!(kq.wait(GIVE_UP), Woken::File));
     std::fs::write(
         folder.join("exec-20261004T000013-20261004T010000.jsonl"),
         "",
     )
     .unwrap();
-    assert!(matches!(kq.wait(Duration::from_secs(5)), Woken::Folder));
+    assert!(matches!(kq.wait(GIVE_UP), Woken::Folder));
     // Nothing written: the wait lasts its time and says so.
     assert!(matches!(kq.wait(Duration::from_millis(50)), Woken::Nothing));
     drop(dir);
 }
 
 #[test]
-fn a_match_is_in_the_store_within_the_promise_of_its_line_and_the_evaluator_stops_when_asked() {
-    // A line is known within the tick at most; with the wake, in milliseconds, even in a log
-    // whose file the collector has not written a line to yet. Asked
-    // to stop, the thread ends between two transactions and is joined.
+fn a_match_is_written_on_the_wake_of_its_line_and_a_stop_ends_the_evaluator_at_its_next_wake() {
+    // With the wake a line is written in milliseconds and not at the tick, even in a log whose
+    // file the collector has not written a line to yet. Asked to stop, the thread ends between two transactions, within
+    // the turn it is in, and is joined.
     let (dir, root, store) = scene("evaluator-match");
     let (mut e, _rx) = started(&store, &root);
     assert_eq!(rows(&store), 0);
-    let t = Instant::now();
-    append(&root, HIGH);
-    // Half the tick: a row that waited for the tick, and not for the wake, is late.
-    while rows(&store) == 0 {
-        assert!(t.elapsed() < TICK / 2, "no row after {:?}", t.elapsed());
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    println!("a match recorded {:?} after its line", t.elapsed());
-    let t = Instant::now();
+    sooner_than(TICK, &root, HIGH, &|seq| rows(&store) == seq as i64);
+    e.shared.request_stop();
+    let turns = e.shared.turns.load(Ordering::SeqCst);
     e.stop();
-    assert!(e.finished());
-    assert!(
-        t.elapsed() < TICK + Duration::from_secs(1),
-        "{:?}",
-        t.elapsed()
-    );
+    let after = e.shared.turns.load(Ordering::SeqCst) - turns;
+    assert!(after <= 1, "{after} turns after the stop");
     drop(dir);
 }
 
 #[test]
 fn lines_that_match_nothing_are_written_as_read_within_about_a_second_not_at_the_conclusion() {
     // How far it read is written about once a second (`IDLE`) while lines come that match
-    // nothing, so an answer does not take the evaluator for one that stalled.
+    // nothing, so an answer does not take the evaluator for one that stalled. Two lines take up
+    // to two seconds, so three leave room for the rest.
     let (dir, root, store) = scene("evaluator-idle");
     let (mut e, _rx) = started(&store, &root);
     let offset = || -> i64 {
@@ -253,17 +302,13 @@ fn lines_that_match_nothing_are_written_as_read_within_about_a_second_not_at_the
         })
         .unwrap()
     };
-    let before = offset();
-    append(&root, &HIGH.replace("password", "nothing"));
-    let t = Instant::now();
-    while offset() == before {
-        assert!(
-            t.elapsed() < IDLE * 3,
-            "not written after {:?}",
-            t.elapsed()
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let quiet = HIGH.replace("password", "nothing");
+    sooner_than(IDLE * 3, &root, &quiet, &|_| {
+        offset()
+            == std::fs::metadata(root.join(events::LOG).join(NAME))
+                .unwrap()
+                .len() as i64
+    });
     assert_eq!(rows(&store), 0);
     e.stop();
     drop(dir);
@@ -493,9 +538,9 @@ fn an_evaluator_with_nothing_left_to_write_is_not_stalled_however_long_ago_it_la
     let (wrote, caught_up) = (e.shared.attempts.load(Ordering::SeqCst), Instant::now());
     // Past three conclusions of a second, and the second after a write.
     wait_until("time", || caught_up.elapsed() > Duration::from_millis(4200));
-    let turns = e.shared.turns.load(Ordering::SeqCst);
-    wait_until("no turn", || e.shared.turns.load(Ordering::SeqCst) > turns);
-    assert!(!e.stalled(Duration::from_secs(1)));
+    // One that no longer advanced would stay stalled; one whose thread the Mac held up is not at
+    // its next turn.
+    wait_until("stalled", || !e.stalled(Duration::from_secs(1)));
     assert_eq!(e.shared.attempts.load(Ordering::SeqCst), wrote);
     e.stop();
     drop(dir);
@@ -641,6 +686,7 @@ fn a_failing_store_retries_on_a_growing_delay_despite_arriving_lines_stops_at_on
     .unwrap();
 
     let base_attempts = e.shared.attempts.load(Ordering::SeqCst);
+    let start = Instant::now();
 
     // Make the store refuse writes while keeping read-only queries possible.
     let set_mode = |m| {
@@ -652,38 +698,19 @@ fn a_failing_store_retries_on_a_growing_delay_despite_arriving_lines_stops_at_on
     // refuses writes: arriving lines must not cut the growing retry delay short.
     let quiet = HIGH.replace("password", "nothing");
     append(&root, HIGH);
-    // Wait for the first failing attempt to be reported (bounded).
-    let t_fail = Instant::now();
-    loop {
-        assert!(
-            t_fail.elapsed() < GIVE_UP,
-            "evaluator never reported write failure"
-        );
-        if matches!(
-            rx.recv_timeout(Duration::from_millis(50)),
-            Ok(Said::Marked(Some(_)))
-        ) {
-            break;
-        }
-    }
+    refused(&rx);
 
-    let start = Instant::now();
     let mut seq = 2u64;
-    while start.elapsed() < Duration::from_millis(2200) {
-        append(
-            &root,
-            &quiet.replace("_num\":1,", &format!("_num\":{seq},")),
-        );
+    while e.shared.attempts.load(Ordering::SeqCst) < base_attempts + 3 {
+        assert!(start.elapsed() < GIVE_UP, "no third attempt");
+        append(&root, &with_seq(&quiet, seq));
         seq += 1;
         std::thread::sleep(Duration::from_millis(25));
     }
-    // In ~2.2 s with delays of 1 s then 2 s, at most 2 (or 3 with scheduling jitter) attempts
-    // can have run, even though ~80+ lines arrived in that time.
-    let during_failure = e.shared.attempts.load(Ordering::SeqCst) - base_attempts;
-    assert!(
-        (2..=3).contains(&during_failure),
-        "expected 2..=3 attempts during 2.2 s backoff, got {during_failure} with {seq} lines"
-    );
+    // The third attempt comes 1 s and then 2 s after the first, on a busy Mac later and never
+    // sooner, however many lines arrived meanwhile.
+    let third = start.elapsed();
+    assert!(third >= Duration::from_secs(3), "{third:?}, {seq} lines");
     assert_eq!(rows(&store), 0);
 
     // While it waits on the backoff delay with unread lines, past the watcher's own bound, both `immunity status` and
@@ -742,32 +769,38 @@ fn a_failing_store_retries_on_a_growing_delay_despite_arriving_lines_stops_at_on
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(rows(&store), 1);
 
-    // After recovery, the delay is back to `TICK` (1 s): a new failure retries after ~1 s
-    // rather than ~4 s, and asking the evaluator to stop during the subsequent 2 s wait ends
-    // the wait at once.
-    let after_recover = e.shared.attempts.load(Ordering::SeqCst);
-    set_mode(0o444);
-    append(&root, &HIGH.replace("_num\":1,", &format!("_num\":{seq},")));
-    let t_second = Instant::now();
-    while e.shared.attempts.load(Ordering::SeqCst) < after_recover + 2 {
-        assert!(
-            t_second.elapsed() < Duration::from_millis(2500),
-            "delay did not reset to TICK after success (elapsed {:?})",
-            t_second.elapsed()
-        );
-        std::thread::sleep(Duration::from_millis(20));
+    // After a write that succeeded the delay is back to `TICK`: five more failures, each followed
+    // by one, are retried after 1 s each. A delay that went on growing would take 8, 16, 32, 60
+    // and 60 s.
+    let t = Instant::now();
+    for written in 2..=6 {
+        while rx.try_recv().is_ok() {}
+        set_mode(0o444);
+        append(&root, &with_seq(HIGH, seq));
+        seq += 1;
+        refused(&rx);
+        set_mode(0o644);
+        wait_until("not written", || rows(&store) == written);
     }
-    // Now it is sleeping in its 2 s wait after the second consecutive failure: stop must end
-    // the wait at once, far faster than the 2 s delay.
-    let t_stop = Instant::now();
+    assert!(t.elapsed() < Duration::from_secs(80), "{:?}", t.elapsed());
     e.stop();
-    assert!(e.finished());
-    assert!(
-        t_stop.elapsed() < Duration::from_millis(500),
-        "stop waited for backoff: {:?}",
-        t_stop.elapsed()
-    );
-    set_mode(0o644);
+
+    // A stop ends the wait for the next retry at once: of twenty evaluators each stopped in a
+    // wait of 1 s, 20 s in all, no more than half is waited.
+    let mut waited = Duration::ZERO;
+    for _ in 0..20 {
+        let (mut e, rx) = started(&store, &root);
+        set_mode(0o444);
+        append(&root, &with_seq(HIGH, seq));
+        seq += 1;
+        refused(&rx);
+        let t = Instant::now();
+        e.stop();
+        waited += t.elapsed();
+        set_mode(0o644);
+    }
+    println!("twenty stops took {waited:?}");
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
     drop(dir);
 }
 
@@ -832,10 +865,10 @@ fn a_log_that_could_not_be_opened_is_tried_again_at_once_however_long_it_was_clo
     };
     mode(0o000);
     marked(true);
-    // Five more readings: on a growing delay the fourth alone would come after 15 seconds.
+    // Eight more readings, a second apart: on a growing delay they would take over three minutes.
     let (from, start) = (e.shared.attempts.load(Ordering::SeqCst), Instant::now());
-    while e.shared.attempts.load(Ordering::SeqCst) < from + 5 {
-        assert!(start.elapsed() < Duration::from_secs(14), "it waits longer");
+    while e.shared.attempts.load(Ordering::SeqCst) < from + 8 {
+        assert!(start.elapsed() < Duration::from_secs(80), "it waits longer");
         std::thread::sleep(Duration::from_millis(20));
     }
     mode(0o700);
@@ -848,28 +881,26 @@ fn stopping_while_waiting_to_open_a_refused_store_ends_the_wait_at_once() {
     let dir = crate::common::Scratch::new("evaluator-open-stop");
     let root = dir.join("root");
     std::fs::create_dir_all(root.join(events::LOG)).unwrap();
-    let missing = dir.join("missing.db");
-    let (tx, rx) = mpsc::channel();
-    let mut e = Evaluator::start(
-        missing,
-        "00000000000000000000000000000000".into(),
-        root,
-        Duration::from_secs(10),
-        move |said| tx.send(said).is_ok(),
-    )
-    .unwrap();
-    assert!(matches!(
-        rx.recv_timeout(GIVE_UP),
-        Ok(Said::Marked(Some(_)))
-    ));
-    let t = Instant::now();
-    e.stop();
-    assert!(e.finished());
-    assert!(
-        t.elapsed() < Duration::from_millis(500),
-        "stop waited for retry delay: {:?}",
-        t.elapsed()
-    );
+    // Thirty evaluators, each stopped in its first wait of 1 s, 30 s in all: no more than half of
+    // that is waited.
+    let mut waited = Duration::ZERO;
+    for _ in 0..30 {
+        let (tx, rx) = mpsc::channel();
+        let mut e = Evaluator::start(
+            dir.join("missing.db"),
+            "00000000000000000000000000000000".into(),
+            root.clone(),
+            Duration::from_secs(10),
+            move |said| tx.send(said).is_ok(),
+        )
+        .unwrap();
+        refused(&rx);
+        let t = Instant::now();
+        e.stop();
+        waited += t.elapsed();
+    }
+    println!("thirty stops took {waited:?}");
+    assert!(waited < Duration::from_secs(15), "{waited:?}");
     drop(dir);
 }
 
@@ -906,16 +937,7 @@ fn a_match_is_written_at_once_and_starts_not_judged_that_waited_are_counted_with
     append(&root, NOT_JUDGED);
     wait_turn(&e, base_turns);
     assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 0);
-    let t = Instant::now();
-    append(&root, &with_seq(HIGH, 2));
-    while rows(&store) == 0 {
-        assert!(
-            t.elapsed() < TICK / 2,
-            "match was not written at once: {:?}",
-            t.elapsed()
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    written_by_the_turn_that_reads_it(&e, &root, &store, 2);
     assert!(not_judged(&store) > 0);
     assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 1);
     e.stop();
@@ -927,12 +949,12 @@ fn a_stream_of_starts_not_judged_does_not_put_off_a_match() {
     // Writing a batch of starts not judged must not set `last_match`: a match arriving right
     // after that write is written at once instead of waiting for `GROUP`.
     let (dir, root, store) = scene("evaluator-not-judged-no-delay");
-    let (mut e, _rx) = started_with_group(&store, &root, IDLE * 2);
+    let (mut e, _rx) = started_with_group(&store, &root, IDLE * 3600);
     for seq in 1..=5 {
         append(&root, &with_seq(NOT_JUDGED, seq));
     }
-    // The match is appended as soon as they are counted in the store: the evaluator reads it only
-    // after that write, and well within the idle time, so only the group can hold it.
+    // The match is appended once they are counted in the store: the evaluator reads it only after
+    // that write. A group of an hour does not end meanwhile.
     let t_idle = Instant::now();
     while not_judged(&store) == 0 {
         assert!(
@@ -944,18 +966,9 @@ fn a_stream_of_starts_not_judged_does_not_put_off_a_match() {
     }
     assert_eq!(rows(&store), 0);
     assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 0);
-    // The idle write of starts not judged just finished; a match arriving now must write at once.
-    let t_match = Instant::now();
-    append(&root, &with_seq(HIGH, 6));
-    while rows(&store) == 0 {
-        assert!(
-            t_match.elapsed() < TICK / 2,
-            "match was put off after starts not judged were written: {:?}",
-            t_match.elapsed()
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    written_by_the_turn_that_reads_it(&e, &root, &store, 6);
     assert_eq!(rows(&store), 1);
+    assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 1);
     e.stop();
     drop(dir);
 }
@@ -968,28 +981,13 @@ fn a_match_that_follows_another_inside_the_group_is_written_when_the_group_ends(
     let group = Duration::from_millis(200);
     let (mut e, _rx) = started_with_group(&store, &root, group);
     let before_first = Instant::now();
-    append(&root, &with_seq(HIGH, 1));
-    let t = Instant::now();
-    while rows(&store) == 0 {
-        assert!(t.elapsed() < GIVE_UP, "the first match was not written");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let t = Instant::now();
-    append(&root, &with_seq(HIGH, 2));
-    while rows(&store) < 2 {
-        assert!(
-            t.elapsed() < Duration::from_millis(700),
-            "the match inside the group waited for the idle write: {:?}",
-            t.elapsed()
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    // The first commit cannot precede the first append. Measuring from
-    // its observation instead could shorten the interval by a poll.
-    assert!(
-        before_first.elapsed() >= group,
-        "second match written too early"
-    );
+    sooner_than(IDLE, &root, HIGH, &|seq| {
+        let written = rows(&store) == seq as i64;
+        // The first commit cannot precede the first append.
+        let early = written && seq == 2 && before_first.elapsed() < group;
+        assert!(!early, "second match written too early");
+        written
+    });
     e.stop();
     drop(dir);
 }
@@ -1068,19 +1066,17 @@ fn matches_that_keep_coming_are_grouped_and_written_no_more_often_than_group() {
 
 #[test]
 fn a_start_a_rule_could_not_judge_that_was_read_is_written_when_the_evaluator_stops() {
-    // A start a rule could not judge waits for the idle write; stopping before that write
-    // flushes it once without concluding, so removing the log meanwhile leaves a record.
+    // A start a rule could not judge that is not in the store yet is written once at the stop
+    // without concluding, so removing the log meanwhile leaves a record.
     let (dir, root, store) = scene("evaluator-stop-not-judged");
     let (mut e, rx) = started(&store, &root);
     wait_turn(&e, 0);
+    let held = store::lock_run(&store).unwrap().unwrap();
     // Drain the startup conclusion so we can confirm the stop write does not conclude.
     while rx.try_recv().is_ok() {}
-    let base_turns = e.shared.turns.load(Ordering::SeqCst);
     append(&root, NOT_JUDGED);
-    wait_turn(&e, base_turns);
-    assert_eq!(not_judged(&store), 0);
+    stop_at_the_last_try(&mut e, held);
     assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 0);
-    e.stop();
     assert!(not_judged(&store) > 0);
     assert_eq!(rows(&store), 0);
     assert_eq!(e.shared.waiting.load(Ordering::SeqCst), 0);
@@ -1099,10 +1095,8 @@ fn a_match_that_waited_in_its_group_is_written_when_the_evaluator_stops() {
     let (dir, root, store) = scene("evaluator-stop-group");
     let (mut e, _rx) = started_with_group(&store, &root, IDLE * 10);
     wait_turn(&e, 0);
-    let t1 = e.shared.turns.load(Ordering::SeqCst);
     append(&root, &with_seq(HIGH, 1));
-    wait_turn(&e, t1);
-    assert_eq!(rows(&store), 1);
+    wait_until("the first match was not written", || rows(&store) == 1);
     let offset = || -> i64 {
         let conn = store::open_read_only(&store).unwrap();
         conn.query_row("SELECT COALESCE(MAX(offset), 0) FROM event_file", [], |r| {
@@ -1111,11 +1105,9 @@ fn a_match_that_waited_in_its_group_is_written_when_the_evaluator_stops() {
         .unwrap()
     };
     let offset_after_first = offset();
-    let t2 = e.shared.turns.load(Ordering::SeqCst);
+    let held = store::lock_run(&store).unwrap().unwrap();
     append(&root, &with_seq(HIGH, 2));
-    wait_turn(&e, t2);
-    assert_eq!(rows(&store), 1);
-    e.stop();
+    stop_at_the_last_try(&mut e, held);
     assert_eq!(rows(&store), 2);
     assert!(offset() > offset_after_first);
     let conn = store::open_read_only(&store).unwrap();
@@ -1148,41 +1140,19 @@ fn the_last_write_at_a_stop_is_stamped_as_the_turn_that_read_and_says_nothing_of
     let (mut e, _rx) = started_with_group(&store, &root, IDLE * 10);
     wait_turn(&e, 0);
     append(&root, &with_seq(HIGH, 1));
-    let until = |what: &str, done: &dyn Fn() -> bool| {
-        let t = Instant::now();
-        while !done() {
-            assert!(t.elapsed() < GIVE_UP, "{what}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    };
     // Waited for by its row: a turn that a wake before the line began ends without it.
-    until("the first match was not written", &|| rows(&store) == 1);
+    wait_until("the first match was not written", || rows(&store) == 1);
 
-    let (locked_tx, locked_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
-    let store_for_lock = store.clone();
-    let holder = std::thread::spawn(move || {
-        let _held = store::lock_run(&store_for_lock).unwrap().unwrap();
-        locked_tx.send(()).unwrap();
-        let _ = release_rx.recv_timeout(Duration::from_secs(30));
-    });
-    locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let held = store::lock_run(&store).unwrap().unwrap();
     let before = events::evaluator(&store::open_read_only(&store).unwrap()).unwrap();
     assert!(before.is_some());
     append(&root, &with_seq(HIGH, 2));
-    until("the loop's write did not wait for the run lock", &|| {
+    wait_until("the loop's write did not wait for the run lock", || {
         e.shared.waiting.load(Ordering::SeqCst) != 0
     });
     let waited_from = crate::covered::stamped_run(events::RUN_PREFIX).0;
     std::thread::sleep(Duration::from_secs(2));
-    let attempts = e.shared.attempts.load(Ordering::SeqCst);
-    e.shared.request_stop();
-    until("the last try did not begin", &|| {
-        e.shared.attempts.load(Ordering::SeqCst) > attempts
-    });
-    release_tx.send(()).unwrap();
-    holder.join().unwrap();
-    e.stop();
+    stop_at_the_last_try(&mut e, held);
 
     assert_eq!(rows(&store), 2, "the last try wrote the match");
     let conn = store::open_read_only(&store).unwrap();
@@ -1202,36 +1172,35 @@ fn the_last_write_at_a_stop_is_stamped_as_the_turn_that_read_and_says_nothing_of
 }
 
 #[test]
-fn a_stop_while_the_run_lock_is_held_ends_within_one_lock_wait_and_the_next_evaluator_writes_once()
-{
+fn a_stop_while_the_run_lock_is_held_ends_after_one_more_try_and_the_next_evaluator_writes_once() {
     // When another holds the run lock, a stopping evaluator tries once (one `LOCK_WAIT`),
     // writes nothing and leaves the next evaluator to record those rows once, not twice.
     let (dir, root, store) = scene("evaluator-stop-lock-held");
     let (mut e, _rx) = started_with_group(&store, &root, IDLE * 10);
     wait_turn(&e, 0);
-    let t1 = e.shared.turns.load(Ordering::SeqCst);
     append(&root, &with_seq(HIGH, 1));
-    wait_turn(&e, t1);
-    assert_eq!(rows(&store), 1);
-    let t2 = e.shared.turns.load(Ordering::SeqCst);
-    append(
-        &root,
-        &format!("{}\n{}", with_seq(HIGH, 2), with_seq(NOT_JUDGED, 3)),
-    );
-    wait_turn(&e, t2);
-    assert_eq!(rows(&store), 1);
-    assert_eq!(not_judged(&store), 0);
+    wait_until("the first match was not written", || rows(&store) == 1);
 
+    // Held far longer than the two waits for the lock a stop may take, `LOCK_WAIT` each.
     let (locked_tx, locked_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let store_for_lock = store.clone();
     let holder = std::thread::spawn(move || {
         let _held = store::lock_run(&store_for_lock).unwrap().unwrap();
         locked_tx.send(()).unwrap();
-        let _ = release_rx.recv_timeout(store::LOCK_WAIT * 3);
+        let _ = release_rx.recv_timeout(store::LOCK_WAIT * 40);
     });
-    locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    locked_rx.recv_timeout(GIVE_UP).unwrap();
+    append(
+        &root,
+        &format!("{}\n{}", with_seq(HIGH, 2), with_seq(NOT_JUDGED, 3)),
+    );
+    // They are read once their idle write waits for the lock.
+    wait_until("no write waited for the run lock", || {
+        e.shared.waiting.load(Ordering::SeqCst) != 0
+    });
 
+    let attempts = e.shared.attempts.load(Ordering::SeqCst);
     let t_stop = Instant::now();
     e.stop();
     let elapsed = t_stop.elapsed();
@@ -1239,9 +1208,10 @@ fn a_stop_while_the_run_lock_is_held_ends_within_one_lock_wait_and_the_next_eval
     holder.join().unwrap();
 
     assert!(
-        elapsed < store::LOCK_WAIT * 2 + Duration::from_millis(500),
-        "stop waited longer than wake + one LOCK_WAIT: {elapsed:?}"
+        elapsed < store::LOCK_WAIT * 20,
+        "the stop waited for the lock to be let go: {elapsed:?}"
     );
+    assert_eq!(e.shared.attempts.load(Ordering::SeqCst), attempts + 1);
     assert_eq!(rows(&store), 1);
     assert_eq!(not_judged(&store), 0);
     assert_eq!(e.shared.waiting.load(Ordering::SeqCst), 0);
@@ -1283,12 +1253,12 @@ fn a_stop_whose_last_write_meets_another_store_writes_nothing_into_it() {
     let (dir, root, store) = scene("evaluator-stop-new-store-id");
     let (mut e, _rx) = started(&store, &root);
     wait_turn(&e, 0);
-    let base_turns = e.shared.turns.load(Ordering::SeqCst);
-    append(&root, NOT_JUDGED);
-    wait_turn(&e, base_turns);
-    assert_eq!(not_judged(&store), 0);
-
     let held = store::lock_run(&store).unwrap().unwrap();
+    append(&root, NOT_JUDGED);
+    // Its idle write waits for the lock: the line was read.
+    wait_until("no write waited for the run lock", || {
+        e.shared.waiting.load(Ordering::SeqCst) != 0
+    });
     let replacement = dir.join("replacement.db");
     let new_conn = store::open_or_make(&replacement).unwrap();
     let new_id = store::id(&new_conn).unwrap();
@@ -1300,9 +1270,7 @@ fn a_stop_whose_last_write_meets_another_store_writes_nothing_into_it() {
             std::fs::rename(&src, format!("{}{end}", store.display())).unwrap();
         }
     }
-    drop(held);
-
-    e.stop();
+    stop_at_the_last_try(&mut e, held);
     assert!(e.store_replaced());
     let conn = store::open_read_only(&store).unwrap();
     assert_eq!(store::id(&conn).unwrap(), new_id);

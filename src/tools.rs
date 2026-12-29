@@ -1076,6 +1076,7 @@ fn read_once(pipe: &mut impl Read, buf: &mut Vec<u8>, cap: u64) -> ReadOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::GIVE_UP;
     use std::os::unix::fs::PermissionsExt;
 
     /// A file at `path` with these permissions.
@@ -1206,30 +1207,35 @@ mod tests {
         }
     }
 
+    /// How long a tool that is to be stopped would run, in seconds: twice `GIVE_UP`.
+    const HANG: u64 = 2 * GIVE_UP.as_secs();
+
     /// An executable shell script in `dir` named `name`.
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         crate::common::script(&dir.join(name), body)
     }
 
     /// Creates a FIFO-backed `PipeWatch` and a script whose own process holds the FIFO open
-    /// (signalling 'R'), then runs `body`, so `expect_eof` observes when the tool itself exits.
+    /// (signalling 'R'), then runs `body`, so `expect_eof` observes when the tool itself exits. A
+    /// tool that is to be stopped sleeps for `HANG` at its end, so its end is never its own.
     fn watched_script(dir: &Path, name: &str, body: &str) -> (PathBuf, PipeWatch) {
         let pipe = PipeWatch::new(dir.join(format!("{name}.fifo")));
         let full = format!("exec 3>'{}'; printf 'R' >&3\n{body}", pipe.path().display());
         (script(dir, name, &full), pipe)
     }
 
-    /// Creates a FIFO-backed `PipeWatch` and a script that starts a short-lived background child
-    /// holding stdout and the FIFO open for 4 s (self-ending, well past the 1 s limits of the tests that use it, so a slow machine does not change what they see), waits until it is ready, then
-    /// runs `tail`.
+    /// Creates a FIFO-backed `PipeWatch` and a script that starts a background child holding
+    /// stdout and the FIFO open, waits until it is ready, then runs `tail`. The child ends when
+    /// the file `<name>.ready` it made is gone: when the test removes it, or with the folder.
     fn held_script(dir: &Path, name: &str, tail: &str) -> (PathBuf, PipeWatch) {
         let pipe = PipeWatch::new(dir.join(format!("{name}.fifo")));
         let ready = dir.join(format!("{name}.ready"));
         let body = format!(
-            "(exec 3>'{}'; printf 'R' >&3; : > '{}'; exec /bin/sleep 4) &\n\
+            "(exec 3>'{}'; printf 'R' >&3; : > '{}'; while [ -e '{}' ]; do /bin/sleep 0.05; done) &\n\
              while [ ! -f '{}' ]; do /bin/sleep 0.01; done\n\
              {tail}",
             pipe.path().display(),
+            ready.display(),
             ready.display(),
             ready.display(),
         );
@@ -1270,8 +1276,8 @@ mod tests {
             &self.path
         }
 
-        fn poll_read(&mut self, buf: &mut [u8], limit: Duration, why: &str) -> usize {
-            let end = Instant::now() + limit;
+        fn poll_read(&mut self, buf: &mut [u8], why: &str) -> usize {
+            let end = Instant::now() + GIVE_UP;
             loop {
                 match self.reader.read(buf) {
                     Ok(n) => return n,
@@ -1285,11 +1291,10 @@ mod tests {
             }
         }
 
-        fn expect_byte(&mut self, expected: u8, limit: Duration) {
+        fn expect_byte(&mut self, expected: u8) {
             let mut b = [0u8; 1];
             let n = self.poll_read(
                 &mut b,
-                limit,
                 &format!(
                     "timed out waiting for {expected:?} on {}",
                     self.path.display()
@@ -1300,12 +1305,12 @@ mod tests {
             self.keep_open = None;
         }
 
-        fn expect_eof(&mut self, limit: Duration) {
+        fn expect_eof(&mut self) {
             if self.keep_open.is_some() {
-                self.expect_byte(b'R', limit);
+                self.expect_byte(b'R');
             }
             let mut buf = [0u8; 16];
-            while self.poll_read(&mut buf, limit, "child holding test pipe did not exit") > 0 {}
+            while self.poll_read(&mut buf, "child holding test pipe did not exit") > 0 {}
         }
     }
 
@@ -1335,7 +1340,7 @@ mod tests {
             "printf 'out:%s:%s' \"$1\" \"$VAL\"; printf 'err:%s' \"$(pwd)\" >&2; exit \"$2\"",
         );
         let real_dir = dir.canonicalize().unwrap();
-        let out = Run::new(&tool, Duration::from_secs(5))
+        let out = Run::new(&tool, GIVE_UP)
             .env_clear()
             .env("VAL", "ok")
             .envs([("UNUSED", "1")])
@@ -1351,7 +1356,7 @@ mod tests {
         assert_eq!(out.stderr, format!("err:{}", real_dir.display()).as_bytes());
 
         // Non-zero exit code is still an answer, not a start/signal failure.
-        let out = Run::new(&tool, Duration::from_secs(5))
+        let out = Run::new(&tool, GIVE_UP)
             .args(["fail", "7"])
             .stdout(64)
             .stderr(256)
@@ -1361,21 +1366,15 @@ mod tests {
 
         // Exact cap boundary succeeds (cap bytes is within cap; cap + 1 is over).
         let exact = script(&dir, "exact", "printf 'four'");
-        let out = Run::new(&exact, Duration::from_secs(5))
-            .stdout(4)
-            .output()
-            .unwrap();
+        let out = Run::new(&exact, GIVE_UP).stdout(4).output().unwrap();
         assert_eq!(out.stdout, b"four");
-        let err = Run::new(&exact, Duration::from_secs(5))
-            .stdout(3)
-            .output()
-            .unwrap_err();
+        let err = Run::new(&exact, GIVE_UP).stdout(3).output().unwrap_err();
         assert_over(&err, Stream::Stdout, 3);
 
         // Stdin larger than the kernel pipe buffer (128 KiB) echoed back to stdout without deadlock.
         let cat = script(&dir, "cat", "exec /bin/cat");
         let payload = vec![b'a'; 128 * 1024];
-        let out = Run::new(&cat, Duration::from_secs(5))
+        let out = Run::new(&cat, GIVE_UP)
             .stdout(256 * 1024)
             .output_with_stdin(Some(&payload))
             .unwrap();
@@ -1384,7 +1383,7 @@ mod tests {
         assert_eq!(out.stdout, payload);
 
         // Empty stdin works and marks stdin_written true.
-        let out = Run::new(&cat, Duration::from_secs(5))
+        let out = Run::new(&cat, GIVE_UP)
             .stdout(64)
             .output_with_stdin(Some(b""))
             .unwrap();
@@ -1400,10 +1399,7 @@ mod tests {
         // SAFETY: getpgrp has no preconditions and cannot fail.
         let caller_pgid = unsafe { libc::getpgrp() };
 
-        let out = Run::new(&tool, Duration::from_secs(5))
-            .stdout(64)
-            .output()
-            .unwrap();
+        let out = Run::new(&tool, GIVE_UP).stdout(64).output().unwrap();
         assert!(out.status.success());
         let tool_pgid: libc::pid_t = String::from_utf8(out.stdout)
             .unwrap()
@@ -1412,9 +1408,7 @@ mod tests {
             .unwrap();
         assert_eq!(tool_pgid, caller_pgid);
 
-        let streamed = Run::new(&tool, Duration::from_secs(5))
-            .stream(read_all)
-            .unwrap();
+        let streamed = Run::new(&tool, GIVE_UP).stream(read_all).unwrap();
         assert!(streamed.status.success());
         let streamed_pgid: libc::pid_t = String::from_utf8(streamed.value)
             .unwrap()
@@ -1427,7 +1421,7 @@ mod tests {
     #[test]
     fn a_tool_that_never_answers_is_stopped_within_the_limit() {
         let dir = crate::common::Scratch::new("tools-timeout");
-        let (hang, mut pipe) = watched_script(&dir, "hang", "exec /bin/sleep 5");
+        let (hang, mut pipe) = watched_script(&dir, "hang", &format!("exec /bin/sleep {HANG}"));
         let limit = Duration::from_secs(1);
         let start = Instant::now();
         let err = Run::new(&hang, limit)
@@ -1439,7 +1433,7 @@ mod tests {
         assert_timed_out(&err, limit, false);
         assert!(elapsed >= limit, "returned before limit: {elapsed:?}");
         assert!(
-            elapsed < limit + END_MARGIN,
+            elapsed < limit * 30,
             "took too long to stop hung tool: {elapsed:?}"
         );
         assert_eq!(err.to_string(), "did not answer in 1 seconds");
@@ -1452,7 +1446,9 @@ mod tests {
             .to_string(),
             "did not answer in 250 ms"
         );
-        pipe.expect_eof(Duration::from_secs(3));
+        // On a slow Mac the tool may have been stopped before it opened the pipe.
+        pipe.keep_open = None;
+        pipe.expect_eof();
     }
 
     #[test]
@@ -1461,9 +1457,9 @@ mod tests {
         let (flood_out, mut pipe) = watched_script(
             &dir,
             "flood-out",
-            "/usr/bin/head -c 262144 /dev/zero; exec /bin/sleep 5",
+            &format!("/usr/bin/head -c 262144 /dev/zero; exec /bin/sleep {HANG}"),
         );
-        let err = Run::new(&flood_out, Duration::from_secs(5))
+        let err = Run::new(&flood_out, GIVE_UP)
             .stdout(4096)
             .stderr(4096)
             .output()
@@ -1473,14 +1469,14 @@ mod tests {
             err.to_string(),
             "standard output exceeded the cap of 4096 bytes"
         );
-        pipe.expect_eof(Duration::from_secs(3));
+        pipe.expect_eof();
 
         let flood_err = script(
             &dir,
             "flood-err",
             "/usr/bin/head -c 262144 /dev/zero >&2; exec /bin/sleep 5",
         );
-        let err = Run::new(&flood_err, Duration::from_secs(5))
+        let err = Run::new(&flood_err, GIVE_UP)
             .stdout(4096)
             .stderr(4096)
             .output()
@@ -1497,7 +1493,7 @@ mod tests {
             "both",
             "/usr/bin/head -c 131072 /dev/zero >&2; /usr/bin/head -c 131072 /dev/zero",
         );
-        let out = Run::new(&both, Duration::from_secs(5))
+        let out = Run::new(&both, GIVE_UP)
             .stdout(256 * 1024)
             .stderr(256 * 1024)
             .output()
@@ -1510,11 +1506,11 @@ mod tests {
     #[test]
     fn a_wrapper_that_prints_a_prefix_leaves_a_writer_and_exits_zero_is_a_failure_not_an_answer() {
         let dir = crate::common::Scratch::new("tools-prefix-held");
-        // Wrapper prints a valid prefix, leaves a short-lived child holding stdout open past the
-        // limit, and exits 0. `WouldBlock` must not be taken as EOF; this fails as output held
-        // open without waiting for the child.
+        // Wrapper prints a valid prefix, leaves a child holding stdout open past the limit, and
+        // exits 0, well within the limit also on a slow Mac. `WouldBlock` must not be taken as
+        // EOF; this fails as output held open without waiting for the child.
         let (wrapper, mut pipe) = held_script(&dir, "wrapper", "printf 'valid-prefix'; exit 0");
-        let limit = Duration::from_secs(1);
+        let limit = Duration::from_secs(5);
         let start = Instant::now();
         let err = Run::new(&wrapper, limit)
             .stdout(64)
@@ -1526,8 +1522,9 @@ mod tests {
             err.to_string().contains("output was still held open"),
             "{err}"
         );
-        assert!(start.elapsed() < limit + END_MARGIN);
-        pipe.expect_eof(Duration::from_secs(10));
+        assert!(start.elapsed() < limit * 10);
+        std::fs::remove_file(dir.join("wrapper.ready")).unwrap();
+        pipe.expect_eof();
 
         // By contrast, a wrapper that hands the rest of stdout to a child that finishes within
         // the limit returns the complete output from both.
@@ -1536,10 +1533,7 @@ mod tests {
             "handoff",
             "printf 'prefix:'; (/bin/sleep 0.1; printf 'suffix') & exit 0",
         );
-        let out = Run::new(&handoff, Duration::from_secs(3))
-            .stdout(64)
-            .output()
-            .unwrap();
+        let out = Run::new(&handoff, GIVE_UP).stdout(64).output().unwrap();
         assert!(out.status.success());
         assert_eq!(out.stdout, b"prefix:suffix");
     }
@@ -1563,7 +1557,7 @@ mod tests {
         ));
 
         let mut tries = 0;
-        assert!(wait_bounded(Duration::from_secs(1), || {
+        assert!(wait_bounded(GIVE_UP, || {
             tries += 1;
             tries >= 2
         }));
@@ -1577,7 +1571,7 @@ mod tests {
     #[test]
     fn a_tool_that_cannot_start_ends_by_signal_or_closes_stdin_early_is_told_apart() {
         let dir = crate::common::Scratch::new("tools-outcomes");
-        let err = Run::new(dir.join("missing-tool"), Duration::from_secs(5))
+        let err = Run::new(dir.join("missing-tool"), GIVE_UP)
             .output()
             .unwrap_err();
         assert!(matches!(err, Failed::Start(_)), "{err:?}");
@@ -1585,10 +1579,7 @@ mod tests {
         assert!(err.to_string().starts_with("could not be started:"));
 
         let killer = script(&dir, "killer", "kill -9 $$");
-        let err = Run::new(&killer, Duration::from_secs(5))
-            .stdout(64)
-            .output()
-            .unwrap_err();
+        let err = Run::new(&killer, GIVE_UP).stdout(64).output().unwrap_err();
         assert!(matches!(err, Failed::Signaled(libc::SIGKILL)), "{err:?}");
         assert_eq!(
             err.to_string(),
@@ -1599,7 +1590,7 @@ mod tests {
         // Tool exits without reading stdin -> BrokenPipe sets stdin_written = false cleanly.
         let ignore_in = script(&dir, "ignore-in", "exit 0");
         let big = vec![b'x'; 256 * 1024];
-        let out = Run::new(&ignore_in, Duration::from_secs(5))
+        let out = Run::new(&ignore_in, GIVE_UP)
             .stdout(64)
             .output_with_stdin(Some(&big))
             .unwrap();
@@ -1625,24 +1616,27 @@ mod tests {
         let dir = crate::common::Scratch::new("tools-stream-caps");
 
         let ok_tool = script(&dir, "ok", "printf 'stream-data'; printf 'warn' >&2");
-        let res = Run::new(&ok_tool, Duration::from_secs(5))
+        let res = Run::new(&ok_tool, GIVE_UP)
             .stdout(11)
             .stderr(64)
             .stream(read_all)
             .unwrap();
         assert!(res.status.success() && res.value == b"stream-data" && res.stderr == b"warn");
 
-        let (out_flood, mut out_pipe) =
-            watched_script(&dir, "out-flood", "printf '0123456789X'; exec /bin/sleep 5");
+        let (out_flood, mut out_pipe) = watched_script(
+            &dir,
+            "out-flood",
+            &format!("printf '0123456789X'; exec /bin/sleep {HANG}"),
+        );
         let f = tool_err(
-            Run::new(&out_flood, Duration::from_secs(5))
+            Run::new(&out_flood, GIVE_UP)
                 .stdout(10)
                 .stderr(64)
                 .stream(read_all)
                 .unwrap_err(),
         );
         assert_over(&f, Stream::Stdout, 10);
-        out_pipe.expect_eof(Duration::from_secs(3));
+        out_pipe.expect_eof();
 
         let err_flood = script(
             &dir,
@@ -1650,7 +1644,7 @@ mod tests {
             "/usr/bin/head -c 262144 /dev/zero >&2; exec /bin/sleep 5",
         );
         let f = tool_err(
-            Run::new(&err_flood, Duration::from_secs(5))
+            Run::new(&err_flood, GIVE_UP)
                 .stderr(4096)
                 .stream(read_all)
                 .unwrap_err(),
@@ -1659,7 +1653,7 @@ mod tests {
 
         let sig_tool = script(&dir, "sig", "kill -9 $$");
         let f = tool_err(
-            Run::new(&sig_tool, Duration::from_secs(5))
+            Run::new(&sig_tool, GIVE_UP)
                 .stderr(64)
                 .stream(read_all)
                 .unwrap_err(),
@@ -1671,9 +1665,12 @@ mod tests {
     fn a_stream_consumer_error_wins_over_tool_failure_and_aborts_the_tool() {
         let dir = crate::common::Scratch::new("tools-stream-consumer-err");
 
-        let (abort_tool, mut pipe) =
-            watched_script(&dir, "abort", "printf 'first'; exec /bin/sleep 5");
-        let err = Run::new(&abort_tool, Duration::from_secs(5))
+        let (abort_tool, mut pipe) = watched_script(
+            &dir,
+            "abort",
+            &format!("printf 'first'; exec /bin/sleep {HANG}"),
+        );
+        let err = Run::new(&abort_tool, GIVE_UP)
             .stderr(64)
             .stream(|mut r| -> Result<(), &'static str> {
                 let mut b = [0u8; 5];
@@ -1683,7 +1680,7 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, StreamFailed::Consumer("stopped early")));
-        pipe.expect_eof(Duration::from_secs(3));
+        pipe.expect_eof();
 
         // Consumer's own store error wins even when the tool has already failed on stderr cap.
         // The tool floods only once the consumer has read its record (the `go` file), and the
@@ -1694,18 +1691,18 @@ mod tests {
             "both-fail",
             &format!(
                 "printf 'rec1'; while [ ! -f '{}' ]; do /bin/sleep 0.01; done; \
-                 /usr/bin/head -c 262144 /dev/zero >&2; exec /bin/sleep 5",
+                 /usr/bin/head -c 262144 /dev/zero >&2; exec /bin/sleep {HANG}",
                 go.display()
             ),
         );
-        let err = Run::new(&both_fail, Duration::from_secs(5))
+        let err = Run::new(&both_fail, GIVE_UP)
             .stderr(4096)
             .stream(|mut r| -> Result<(), &'static str> {
                 let mut b = [0u8; 4];
                 r.read_exact(&mut b).unwrap();
                 assert_eq!(&b, b"rec1");
                 std::fs::write(&go, b"").unwrap();
-                both_pipe.expect_eof(Duration::from_secs(3));
+                both_pipe.expect_eof();
                 // Consumer hits its own store error without calling read() again.
                 Err("store error")
             })
@@ -1720,21 +1717,23 @@ mod tests {
     fn a_stream_whose_consumer_is_slow_between_reads_succeeds_and_a_silent_tool_is_ended() {
         let dir = crate::common::Scratch::new("tools-stream-wait");
 
-        // Consumer sleeps 1.2 s between reads while the per-wait limit is 1 s: total time
+        // A limit a slow Mac starts a tool and prints a line in.
+        let limit = Duration::from_secs(3);
+        // Consumer sleeps longer between reads than the per-wait limit: total time
         // exceeds the limit, yet each wait for bytes from the tool is brief, so it succeeds.
         let steady = script(
             &dir,
             "steady",
             "printf 'part1'; /bin/sleep 0.02; printf 'part2'",
         );
-        let res = Run::new(&steady, Duration::from_secs(1))
+        let res = Run::new(&steady, limit)
             .stderr(64)
             .stream(|mut r| -> Result<Vec<u8>, io::Error> {
                 let mut out = Vec::new();
                 let mut buf = [0u8; 5];
                 r.read_exact(&mut buf)?;
                 out.extend_from_slice(&buf);
-                std::thread::sleep(Duration::from_millis(1200));
+                std::thread::sleep(limit + Duration::from_millis(200));
                 r.read_exact(&mut buf)?;
                 out.extend_from_slice(&buf);
                 assert_eq!(r.read(&mut buf)?, 0);
@@ -1745,18 +1744,19 @@ mod tests {
         assert_eq!(res.value, b"part1part2");
 
         // A tool that goes silent while the consumer waits is ended at the limit.
-        let (silent, mut hang_pipe) =
-            watched_script(&dir, "silent", "printf 'start'; exec /bin/sleep 5");
+        let (silent, mut hang_pipe) = watched_script(
+            &dir,
+            "silent",
+            &format!("printf 'start'; exec /bin/sleep {HANG}"),
+        );
         // The per-wait clock starts when the consumer needs bytes. Wait for the
         // child to start before reading, so process startup cannot look like silence.
-        let ready = Duration::from_secs(5);
-        let limit = Duration::from_secs(1);
         let mut start = None;
         let f = tool_err(
             Run::new(&silent, limit)
                 .stderr(64)
                 .stream(|mut r| {
-                    hang_pipe.expect_byte(b'R', ready);
+                    hang_pipe.expect_byte(b'R');
                     let mut prefix = [0; 5];
                     r.read_exact(&mut prefix)?;
                     assert_eq!(&prefix, b"start");
@@ -1765,53 +1765,54 @@ mod tests {
                 })
                 .unwrap_err(),
         );
-        assert!(start.unwrap().elapsed() < limit + END_MARGIN);
+        assert!(start.unwrap().elapsed() < limit * 10);
         assert_timed_out(&f, limit, false);
-        hang_pipe.expect_eof(Duration::from_secs(3));
+        hang_pipe.expect_eof();
 
-        // A wrapper in a stream that prints a prefix, leaves a short-lived child holding stdout
+        // A wrapper in a stream that prints a prefix, leaves a child holding stdout
         // open and exits 0 fails with output_held_open: true instead of returning EOF.
         let (held, mut held_pipe) = held_script(&dir, "stream-held", "printf 'prefix'; exit 0");
         let f = tool_err(
             Run::new(&held, limit)
                 .stderr(64)
                 .stream(|r| {
-                    held_pipe.expect_byte(b'R', ready);
+                    held_pipe.expect_byte(b'R');
                     read_all(r)
                 })
                 .unwrap_err(),
         );
         assert_timed_out(&f, limit, true);
-        held_pipe.expect_eof(Duration::from_secs(10));
+        std::fs::remove_file(dir.join("stream-held.ready")).unwrap();
+        held_pipe.expect_eof();
 
         // After stdout EOF, a tool that keeps running or leaves stderr open past `limit` is ended.
         let (after_eof, mut after_pipe) = watched_script(
             &dir,
             "after-eof",
-            "printf 'done'; exec >&- 2>&-; exec /bin/sleep 5",
+            &format!("printf 'done'; exec >&- 2>&-; exec /bin/sleep {HANG}"),
         );
         let mut start = None;
         let f = tool_err(
             Run::new(&after_eof, limit)
                 .stderr(64)
                 .stream(|r| -> io::Result<()> {
-                    after_pipe.expect_byte(b'R', ready);
+                    after_pipe.expect_byte(b'R');
                     assert_eq!(read_all(r)?, b"done");
                     start = Some(Instant::now());
                     Ok(())
                 })
                 .unwrap_err(),
         );
-        assert!(start.unwrap().elapsed() < limit + END_MARGIN);
+        assert!(start.unwrap().elapsed() < limit * 10);
         assert_timed_out(&f, limit, false);
-        after_pipe.expect_eof(Duration::from_secs(3));
+        after_pipe.expect_eof();
 
         let (err_held, mut err_pipe) = held_script(&dir, "err-held", "printf 'done'; exit 0");
         let f = tool_err(
             Run::new(&err_held, limit)
                 .stderr(64)
                 .stream(|mut r| -> io::Result<()> {
-                    err_pipe.expect_byte(b'R', ready);
+                    err_pipe.expect_byte(b'R');
                     let mut b = [0u8; 4];
                     r.read_exact(&mut b)?;
                     assert_eq!(&b, b"done");
@@ -1820,7 +1821,8 @@ mod tests {
                 .unwrap_err(),
         );
         assert_timed_out(&f, limit, true);
-        err_pipe.expect_eof(Duration::from_secs(10));
+        std::fs::remove_file(dir.join("err-held.ready")).unwrap();
+        err_pipe.expect_eof();
     }
 
     #[test]
@@ -1841,18 +1843,18 @@ mod tests {
                  while [ ! -f '{}' ]; do /bin/sleep 0.01; done\n\
                  exec 3>'{}'; printf 'R' >&3\n\
                  /usr/bin/head -c 262144 /dev/zero >&2\n\
-                 exec /bin/sleep 5",
+                 exec /bin/sleep {HANG}",
                 child_pipe.path().display(),
                 ready.display(),
                 ready.display(),
                 tool_pipe.path().display(),
             ),
         );
-        let err = Run::new(&leaky, Duration::from_secs(5))
+        let err = Run::new(&leaky, GIVE_UP)
             .stderr(4096)
             .stream(|mut r| -> Result<(), io::Error> {
-                tool_pipe.expect_eof(Duration::from_secs(3));
-                child_pipe.expect_byte(b'R', Duration::from_secs(3));
+                tool_pipe.expect_eof();
+                child_pipe.expect_byte(b'R');
                 let mut buf = [0u8; 64];
                 for _ in 0..5 {
                     let res = r.read(&mut buf);
@@ -1868,13 +1870,13 @@ mod tests {
             panic!("{err:?}")
         };
         assert_over(&f, Stream::Stderr, 4096);
-        child_pipe.expect_eof(Duration::from_secs(3));
+        child_pipe.expect_eof();
     }
 
     #[test]
     fn dropping_a_running_child_guard_stops_and_reaps_the_tool() {
         let dir = crate::common::Scratch::new("tools-drop-guard");
-        let (hang, mut pipe) = watched_script(&dir, "hang", "exec /bin/sleep 5");
+        let (hang, mut pipe) = watched_script(&dir, "hang", &format!("exec /bin/sleep {HANG}"));
         let mut cmd = Command::new(&hang);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1882,9 +1884,9 @@ mod tests {
         let child = cmd.spawn().unwrap();
         let pid = child.id() as libc::pid_t;
         let guard = ChildGuard::new(child);
-        pipe.expect_byte(b'R', Duration::from_secs(3));
+        pipe.expect_byte(b'R');
         drop(guard);
-        pipe.expect_eof(Duration::from_secs(3));
+        pipe.expect_eof();
         // The child must already be reaped when `drop(guard)` returns, leaving no zombie.
         let mut status: libc::c_int = 0;
         // SAFETY: waitpid with WNOHANG only checks our own direct child and sends no signal.

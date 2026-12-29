@@ -1615,7 +1615,7 @@ mod tests {
     /// What `bundles` makes of apps under `/Applications` of a new system root, each a name and
     /// what to put at its `Contents/Info.plist`: each app's id and version, and each one not
     /// read with why. It runs on a thread of its own, so that a reading that waits fails the
-    /// test after ten seconds.
+    /// test at `GIVE_UP`.
     #[allow(clippy::type_complexity)]
     fn read_apps(
         apps: Vec<(&'static str, Box<dyn FnOnce(&Path) + Send>)>,
@@ -1651,7 +1651,7 @@ mod tests {
                 .map(|u| (u.unit.path.clone(), u.why.clone()));
             let _ = tx.send((read.collect(), unread.collect()));
         });
-        rx.recv_timeout(std::time::Duration::from_secs(10))
+        rx.recv_timeout(crate::common::GIVE_UP)
             .expect("the reading of the apps waited")
     }
 

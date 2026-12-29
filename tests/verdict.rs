@@ -1923,6 +1923,7 @@ fn two_processes_that_send_the_same_id_at_once_record_it_once_and_both_answer_wi
     );
     let folder = std::fs::File::open(mac.store().parent().unwrap()).unwrap();
     folder.lock().unwrap();
+    let begun = std::time::Instant::now();
     let children: Vec<_> = (0..2)
         .map(|_| {
             let mut child = mac
@@ -1948,6 +1949,9 @@ fn two_processes_that_send_the_same_id_at_once_record_it_once_and_both_answer_wi
         .into_iter()
         .map(|c| {
             let out = c.wait_with_output().unwrap();
+            if refused_after_its_wait(&out, begun) {
+                return mac.send(&v);
+            }
             assert!(
                 out.status.success(),
                 "{}",
@@ -3755,6 +3759,27 @@ fn a_verdict_an_answer_or_a_statement_while_another_writer_holds_the_store_is_on
     assert_eq!(mac.recorded(), (1, 1));
 }
 
+/// Whether a command begun at `begun` was refused for the run lock, which a test holds for a
+/// moment: on a slow Mac that can outlast the 2 s a command waits, and the test then gives the
+/// command again. One refused sooner did not wait.
+fn refused_after_its_wait(out: &Output, begun: std::time::Instant) -> bool {
+    let refused = out.status.code() == Some(4);
+    let waited = begun.elapsed() >= std::time::Duration::from_secs(2);
+    assert!(!refused || waited, "refused without waiting: {out:?}");
+    refused
+}
+
+/// What `command` answered once the run lock was let go.
+fn once_let_go(command: impl Fn() -> Output) -> Output {
+    loop {
+        let begun = std::time::Instant::now();
+        let out = command();
+        if !refused_after_its_wait(&out, begun) {
+            return out;
+        }
+    }
+}
+
 #[test]
 fn a_verdict_an_answer_or_a_statement_given_during_a_check_is_taken_once_the_check_lets_go() {
     let mac = Mac::new("let-go");
@@ -3770,11 +3795,11 @@ fn a_verdict_an_answer_or_a_statement_given_during_a_check_is_taken_once_the_che
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
     let outs = std::thread::scope(|s| {
-        let verdict = s.spawn(|| mac.send_output(&v));
-        let answer = s.spawn(|| mac.answer(&id, &["seen"]));
+        let verdict = s.spawn(|| once_let_go(|| mac.send_output(&v)));
+        let answer = s.spawn(|| once_let_go(|| mac.answer(&id, &["seen"])));
         let said = s.spawn(|| {
             let statement = ["owner", "mac", "retired", "--reason", "invented", "--json"];
-            mac.command(&statement).output().unwrap()
+            once_let_go(|| mac.command(&statement).output().unwrap())
         });
         // The check ends well within the 2 s every command waits for the run lock.
         std::thread::sleep(std::time::Duration::from_millis(500));

@@ -186,13 +186,12 @@ pub(crate) fn statfs(file: &File) -> Option<libc::statfs> {
 pub mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::time::Duration;
 
-    /// What `f` returns, or `None` when it waited past ten seconds.
+    /// What `f` returns, or `None` when it waited past `GIVE_UP`.
     pub fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(f()));
-        rx.recv_timeout(Duration::from_secs(10)).ok()
+        rx.recv_timeout(crate::common::GIVE_UP).ok()
     }
 
     /// In `dir`: a named pipe, a link to `/dev/zero`, a folder, a file of four bytes and a name

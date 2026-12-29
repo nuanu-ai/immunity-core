@@ -1360,7 +1360,7 @@ fn listed(checkout: &Checkout) -> Vec<(String, u64)> {
 }
 
 /// Both readings of `dir` with a named pipe made at `rel`, or a failed test when either has
-/// not returned in ten seconds: a reading that waits on the pipe never holds the suite.
+/// not returned by `GIVE_UP`: a reading that waits on the pipe never holds the suite.
 fn read_with_pipe(dir: &Dir, rel: &str) -> (super::Outcome, super::Texts) {
     let pipe = std::ffi::CString::new(dir.0.join(rel).to_str().unwrap()).unwrap();
     // SAFETY: `pipe` is a valid NUL-terminated path.
@@ -1370,8 +1370,8 @@ fn read_with_pipe(dir: &Dir, rel: &str) -> (super::Outcome, super::Texts) {
         let o = read(&checkout, "checkout:machine:mac/dev/shop").unwrap();
         tx.send((o, read_as_text(&checkout))).unwrap();
     });
-    let wait = std::time::Duration::from_secs(10);
-    rx.recv_timeout(wait).expect("the reading waited on a pipe")
+    rx.recv_timeout(crate::common::GIVE_UP)
+        .expect("the reading waited on a pipe")
 }
 
 #[test]

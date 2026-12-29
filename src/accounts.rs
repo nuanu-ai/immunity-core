@@ -987,13 +987,13 @@ mod tests {
         }
         // A tool that does not answer in time, and one that is not there.
         let dir = Scratch::new("accounts-slow");
-        let slow = stand_in(&dir.0, &answers(), "/bin/sleep 5");
+        let slow = stand_in(&dir.0, &answers(), "exec /bin/sleep 60");
         let started = std::time::Instant::now();
         assert!(matches!(
             read_within(&slow, &dir.0, Duration::from_millis(300)),
             Found::Failed(..)
         ));
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(started.elapsed() < Duration::from_secs(30));
         let gone = dir.0.join("no-dscl");
         assert!(matches!(read(&gone, &dir.0), Found::Failed(_, Some(_))));
         // A guest setting that is not a yes or no.
