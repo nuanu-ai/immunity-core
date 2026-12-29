@@ -196,7 +196,7 @@ fn watcher_on_a_large_store_becomes_ready() {
 }
 
 /// The size the copies of live facts grow the store to, in MiB.
-pub(crate) fn target_mib() -> u64 {
+fn target_mib() -> u64 {
     if is_small() {
         32
     } else {
@@ -235,7 +235,7 @@ pub(crate) fn live_facts(store: &Path) -> i64 {
 /// Copies the live facts the check left, but where a thing is, under a scope and a subject of
 /// their own (`~<copy>` after each), below every id the store holds, each copy in a transaction
 /// of its own, until the store holds `target` bytes. Returns how many copies were made.
-pub(crate) fn grow_live(store: &Path, target: u64) -> i64 {
+fn grow_live(store: &Path, target: u64) -> i64 {
     let conn = Connection::open(store).unwrap();
     let (low, high): (i64, i64) = conn
         .query_row("SELECT MIN(id), MAX(id) FROM assertion", [], |r| {

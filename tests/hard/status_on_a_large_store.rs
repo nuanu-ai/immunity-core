@@ -50,7 +50,7 @@
 //! against that store instead of generating new history. Compare JSON apart from
 //! answered_at, as both processes can take more than one second.
 
-use crate::env::{FeedInputs, StandMac, build_osv_zip, now_secs, write_kev_file};
+use crate::env::{FeedInputs, StandMac, build_osv_zip_of, now_secs, write_kev_file};
 use crate::env::{write_cargo_lock, write_npm_lock, write_uv_lock};
 use crate::measure::{Figures, Sampler, Usage, is_small, param, store_sizes, wait_measured};
 use rusqlite::Connection;
@@ -83,6 +83,12 @@ pub(crate) struct Size {
     pub target_mib: u64,
     /// How many checks' readings a copied day holds.
     pub checks: i64,
+    /// Records of vulnerability data: npm's, and those of each of the other two.
+    pub records: (usize, usize),
+    /// Vulnerability data and moves of a real Mac's proportions: one record of 18 names a second
+    /// package, one of the packages matched is affected, in PyPI alone, and one package of 40
+    /// moves each round.
+    pub sparse: bool,
 }
 
 impl Size {
@@ -110,6 +116,12 @@ impl Size {
             rounds,
             target_mib,
             checks,
+            records: if is_small() {
+                (300, 100)
+            } else {
+                (12_000, 3_000)
+            },
+            sparse: false,
         }
     }
 }
@@ -118,7 +130,7 @@ impl Size {
 /// into the store. Returns its vulnerability data and its stand-in for `tailscale`, to check it
 /// again with.
 pub(crate) fn checked_mac(mac: &StandMac, size: &Size) -> (FeedInputs, PathBuf) {
-    let feeds = feeds(mac, size.packages);
+    let feeds = feeds(mac, size);
     let tailscale = tailnet(mac, if is_small() { 6 } else { 60 });
     for round in 0..size.rounds {
         check_again(mac, size, &feeds, &tailscale, round, None);
@@ -142,7 +154,7 @@ pub(crate) fn check_again(
 ) {
     let overlap = param("IMMUNITY_STAND_STATUS_OVERLAP", 0, 0) > 0 && round >= size.rounds;
     let version = if overlap { size.rounds - 1 } else { round };
-    write_projects(mac, size.per_eco, size.packages, version);
+    write_projects(mac, size, version);
     if overlap {
         let all = param("IMMUNITY_STAND_STATUS_UNREAD_PROJECTS", 0, 0);
         let first = param("IMMUNITY_STAND_STATUS_FIRST_PARTIAL", all, all);
@@ -175,6 +187,7 @@ fn status_on_a_large_store() {
         rounds,
         target_mib,
         checks,
+        ..
     } = size;
     let before = std::env::var_os("IMMUNITY_STAND_STATUS_BEFORE").map(PathBuf::from);
     let mac = StandMac::new("stand-status-large");
@@ -395,34 +408,34 @@ fn first_difference(a: &[u8], b: &[u8]) -> String {
 }
 
 /// An invented catalogue and vulnerability data for the three ecosystems, matching a quarter of
-/// each project's packages.
-fn feeds(mac: &StandMac, packages: usize) -> FeedInputs {
+/// each project's packages, or a ninth when `size.sparse`.
+fn feeds(mac: &StandMac, size: &Size) -> FeedInputs {
     let dir = mac.scratch.join("feeds");
     fs::create_dir_all(&dir).unwrap();
-    let default = (packages / 4).min(150) as u64;
+    let share = if size.sparse { 9 } else { 4 };
+    let default = (size.packages / share).min(150) as u64;
     let matched = param("IMMUNITY_STAND_STATUS_MATCHES", default, default) as usize;
-    let (npm, other) = if is_small() {
-        (300, 100)
-    } else {
-        (12_000, 3_000)
+    let (npm, other) = size.records;
+    let zip = |name, eco, ids, count, affected| {
+        let fixed = |i| {
+            if !size.sparse || Some(i) == affected {
+                "1.5.0"
+            } else {
+                "1.1.0"
+            }
+        };
+        let every = if size.sparse { 18 } else { 1 };
+        Some(build_osv_zip_of(
+            &dir, name, eco, ids, count, matched, fixed, every,
+        ))
     };
+    let crates = ("INV-CRATE", "crate-pkg");
     FeedInputs {
         threats: Some(write_kev_file(&dir.join("kev.json"), 20)),
-        crates: Some(build_osv_zip(
-            &dir,
-            "crates.zip",
-            "crates.io",
-            "INV-CRATE",
-            "crate-pkg",
-            other,
-            matched,
-        )),
-        npm: Some(build_osv_zip(
-            &dir, "npm.zip", "npm", "INV-NPM", "npm-pkg", npm, matched,
-        )),
-        pypi: Some(build_osv_zip(
-            &dir, "pypi.zip", "PyPI", "INV-PYPI", "pypi-pkg", other, matched,
-        )),
+        crates: zip("crates.zip", "crates.io", crates, other, None),
+        npm: zip("npm.zip", "npm", ("INV-NPM", "npm-pkg"), npm, None),
+        // Package 4 of a sparse Mac moves past the fix at round 4 and back at round 5.
+        pypi: zip("pypi.zip", "PyPI", ("INV-PYPI", "pypi-pkg"), other, Some(4)),
     }
 }
 
@@ -452,22 +465,24 @@ fn tailnet(mac: &StandMac, peers: usize) -> PathBuf {
     script
 }
 
-/// The projects' lockfiles at `round`: a quarter of the packages moves to a new release each
-/// round, some across the fix at 1.5.0, so answers change and past ones are kept.
-fn write_projects(mac: &StandMac, per_eco: usize, packages: usize, round: usize) {
+/// The projects' lockfiles at `round`: a quarter of the packages (a fortieth when `size.sparse`)
+/// moves to a new release each round, some across the fix at 1.5.0, so answers change and past
+/// ones are kept.
+fn write_projects(mac: &StandMac, size: &Size, round: usize) {
+    let every = if size.sparse { 40 } else { 4 };
     let release = |i: usize| {
-        if i % 4 == round % 4 && round > 0 {
+        if i % every == round % every && round > 0 {
             format!("1.{}.{}", round % 9 + 1, round / 9)
         } else {
             "1.2.0".to_string()
         }
     };
     let set = |prefix: &str| -> Vec<(String, String)> {
-        (0..packages)
+        (0..size.packages)
             .map(|i| (format!("{prefix}-{i:04}"), release(i)))
             .collect()
     };
-    for p in 0..per_eco {
+    for p in 0..size.per_eco {
         write_npm_lock(&mac.home().join(format!("dev/npm-{p}")), &set("npm-pkg"));
         write_cargo_lock(
             &mac.home().join(format!("dev/cargo-{p}")),
@@ -480,7 +495,12 @@ fn write_projects(mac: &StandMac, per_eco: usize, packages: usize, round: usize)
 /// Projects whose `package-lock.json` holds one package told and `entries` not told, which name no
 /// version: the reading of each is partial with a row for each of those. The first three keys
 /// are short, since the reading's reason names three and a long reason is another cost.
-fn write_untold_projects(mac: &StandMac, projects: usize, entries: usize, reuse: Option<usize>) {
+pub(crate) fn write_untold_projects(
+    mac: &StandMac,
+    projects: usize,
+    entries: usize,
+    reuse: Option<usize>,
+) {
     let mut lock = String::from(r#"{"lockfileVersion": 3, "packages": {"#);
     for i in 0..entries {
         let pad = if i < 3 { 0 } else { UNTOLD_KEY };
@@ -535,7 +555,7 @@ fn write_agents(mac: &StandMac, round: usize) {
 /// the facts they made, retracted, and the vulnerability answers they gave, as past ones, once,
 /// and the readings of the latest real check `checks` times, as the hourly checks of a day leave
 /// the readings that changed.
-pub(crate) fn grow_history(store: &Path, target: u64, checks: i64) -> i64 {
+fn grow_history(store: &Path, target: u64, checks: i64) -> i64 {
     let conn = Connection::open(store).unwrap();
     let span = |table: &str, id: &str| -> i64 {
         let (low, high): (i64, i64) = conn
@@ -548,13 +568,7 @@ pub(crate) fn grow_history(store: &Path, target: u64, checks: i64) -> i64 {
         high - low.min(1) + 1
     };
     let (assertion, journal) = (span("assertion", "id"), span("journal", "seq"));
-    let latest: String = conn
-        .query_row(
-            "SELECT run_id FROM journal WHERE entry = 'run_finished' ORDER BY seq DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let latest = latest_check(&conn);
     let bytes = |conn: &Connection| -> u64 {
         conn.query_row(
             "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
@@ -581,46 +595,75 @@ pub(crate) fn grow_history(store: &Path, target: u64, checks: i64) -> i64 {
              SELECT seq - {j}, at - {back}, {run}, entry, reader, scope, kind, subject, predicate,
                     old_value, new_value, text
              FROM journal WHERE seq > 0;
-             INSERT INTO vulnerability_answer_past
-             SELECT checkout, ecosystem, package, source, advisory, modified, answer, reason,
-                    detail, entries, fixed, reading, read_at, since_run || '~{k}', since_at - {back},
-                    {run}, at - {back}, {run}, at - {back} + 60
-             FROM vulnerability_answer;
              INSERT INTO unit_read (reader, kind, unit, how, run_id, at)
              SELECT reader, kind, unit || '~{k}', how, {run}, at - {back} FROM unit_read
              WHERE run_id NOT LIKE '%~%';"
         ))
         .unwrap();
-        for h in 0..checks {
-            // Below every reading there is: the readings of this hour, then their gaps by the
-            // ids they were given.
-            let low: i64 = tx
-                .query_row("SELECT MIN(id) FROM coverage", [], |r| r.get(0))
-                .unwrap();
-            let back = back + h * 3600;
-            tx.execute_batch(&format!(
-                "CREATE TEMP TABLE hour AS
-                 SELECT id AS was, {low} - 1 - ROW_NUMBER() OVER (ORDER BY id DESC) AS id
-                 FROM coverage WHERE run_id = '{latest}';
-                 INSERT INTO coverage (id, reader, run_id, observed_at, scope, kind, completeness,
-                                       reason, cause)
-                 SELECT h.id, c.reader, c.run_id || '~{k}.{h}', c.observed_at - {back}, c.scope,
-                        c.kind, c.completeness, c.reason, c.cause
-                 FROM temp.hour h JOIN coverage c ON c.id = h.was;
-                 INSERT INTO coverage_lack (coverage, what, name)
-                 SELECT h.id, l.what, l.name FROM temp.hour h JOIN coverage_lack l ON l.coverage = h.was;
-                 INSERT INTO coverage_unread (coverage, path, part, cause, how, errno, said)
-                 SELECT h.id, u.path, u.part, u.cause, u.how, u.errno, u.said
-                 FROM temp.hour h JOIN coverage_unread u ON u.coverage = h.was;
-                 DROP TABLE temp.hour;"
-            ))
-            .unwrap();
-        }
+        copy_day(&tx, &latest, k, checks, -1);
         tx.commit().unwrap();
     }
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
         .unwrap();
     days
+}
+
+/// The run id of the latest check that finished.
+pub(crate) fn latest_check(conn: &Connection) -> String {
+    conn.query_row(
+        "SELECT run_id FROM journal WHERE entry = 'run_finished' ORDER BY seq DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// Copies `k` days back the vulnerability answers, as past ones and at most `answers` of them
+/// (-1: all), and the readings of the check `latest`, `checks` times an hour apart.
+pub(crate) fn copy_day(conn: &Connection, latest: &str, k: i64, checks: i64, answers: i64) {
+    let back = k * COPY_SPAN;
+    let run = format!("run_id || '~{k}'");
+    conn.execute_batch(&format!(
+        "INSERT INTO vulnerability_answer_past
+         SELECT checkout, ecosystem, package, source, advisory, modified, answer, reason,
+                detail, entries, fixed, reading, read_at, since_run || '~{k}', since_at - {back},
+                {run}, at - {back}, {run}, at - {back} + 60
+         FROM vulnerability_answer LIMIT {answers};"
+    ))
+    .unwrap();
+    let of_latest = format!("run_id = '{latest}'");
+    for h in 0..checks {
+        let as_run = format!("{latest}~{k}.{h}");
+        copy_reading(conn, &of_latest, &as_run, back + h * 3600, false);
+    }
+}
+
+/// Copies the readings the condition `which` names as the run `as_run`, `back` seconds earlier:
+/// after every reading there is when `after`, else below them all, with their gaps by the ids
+/// they are given.
+pub(crate) fn copy_reading(conn: &Connection, which: &str, as_run: &str, back: i64, after: bool) {
+    let id = if after {
+        "(SELECT MAX(id) FROM coverage) + ROW_NUMBER() OVER (ORDER BY id)"
+    } else {
+        "(SELECT MIN(id) FROM coverage) - 1 - ROW_NUMBER() OVER (ORDER BY id DESC)"
+    };
+    conn.execute_batch(&format!(
+        "CREATE TEMP TABLE hour AS
+         SELECT id AS was, {id} AS id
+         FROM coverage WHERE {which};
+         INSERT INTO coverage (id, reader, run_id, observed_at, scope, kind, completeness,
+                               reason, cause)
+         SELECT h.id, c.reader, '{as_run}', c.observed_at - {back}, c.scope,
+                c.kind, c.completeness, c.reason, c.cause
+         FROM temp.hour h JOIN coverage c ON c.id = h.was;
+         INSERT INTO coverage_lack (coverage, what, name)
+         SELECT h.id, l.what, l.name FROM temp.hour h JOIN coverage_lack l ON l.coverage = h.was;
+         INSERT INTO coverage_unread (coverage, path, part, cause, how, errno, said)
+         SELECT h.id, u.path, u.part, u.cause, u.how, u.errno, u.said
+         FROM temp.hour h JOIN coverage_unread u ON u.coverage = h.was;
+         DROP TABLE temp.hour;"
+    ))
+    .unwrap();
 }
 
 /// A check that started after the latest one and never finished: its start in the journal and
