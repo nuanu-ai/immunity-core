@@ -10,7 +10,6 @@ use immunity_contract::v1;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist";
 const LOG: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/log";
@@ -22,14 +21,7 @@ struct Estate(PathBuf);
 
 impl Estate {
     fn new(tag: &str) -> Estate {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "immunity-contract-crate-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(common::unique(&format!("contract-crate-{tag}")));
         for dir in ["home", "system"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
