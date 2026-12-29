@@ -844,7 +844,8 @@ pub(crate) fn events(events: &[v1::Event]) -> impl Iterator<Item = Block> {
     grouped(events).into_iter().map(|group| event(&group, ""))
 }
 
-fn happened_at(e: &v1::Event) -> Option<i64> {
+/// When an event happened, in seconds since the epoch, where the log says.
+pub(crate) fn happened_at(e: &v1::Event) -> Option<i64> {
     use v1::event::Body;
     match e.body.as_ref()? {
         Body::ProgramStart(p) => p.happened_at,

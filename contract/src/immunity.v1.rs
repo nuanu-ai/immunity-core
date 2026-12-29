@@ -7171,13 +7171,14 @@ pub struct ShippedRule {
     /// not be read. Since 1.38.0.
     #[prost(string, optional, tag = "15")]
     pub description_text: ::core::option::Option<::prost::alloc::string::String>,
-    /// It reads the arguments of a program start's parent, which are known only where the parent's
-    /// own start is in the log: it judges a start only there. Elsewhere a start it could match is not
-    /// judged, and `immunity matches` counts it in `evaluated.not_judged_by_reason`. Since 1.43.0.
+    /// It reads the arguments of a program start's parent, which come from the start `ParentFound`
+    /// names (`event.proto`). Where that start is not in the log, a start the rule's other conditions
+    /// do not settle is not judged, and `immunity matches` counts it in
+    /// `evaluated.not_judged_by_reason`. Since 1.43.0.
     #[prost(bool, tag = "16")]
     pub reads_parent_args: bool,
-    /// It reads the signer of a program start's parent, known only where the parent's own
-    /// start is in the log and keeps the signer. Since 1.69.0.
+    /// The same for the signer of a program start's parent, which that start may also not keep. Since
+    /// 1.69.0.
     #[prost(bool, tag = "19")]
     pub reads_parent_signer: bool,
     /// It reads Elastic's effective parent (`process.Ext.effective_parent.executable` or `.name`),
@@ -7475,6 +7476,16 @@ pub struct Replay {
     /// Lost forks, as `Evaluated.forks_lost`. Absent unless `outcome` is `read`. Since 1.88.0.
     #[prost(uint64, optional, tag = "16")]
     pub forks_lost: ::core::option::Option<u64>,
+    /// Losses of unknown size among file events and connections: their numbering started again, or
+    /// connections were lost or no longer came. A restart of eslogger counts here and in
+    /// `unknown_losses`. Absent unless `outcome` is `read`. Since 1.90.0.
+    #[prost(uint64, optional, tag = "17")]
+    pub file_events_unknown_losses: ::core::option::Option<u64>,
+    /// Log files emptied, and perhaps written again, after the replay had read a part of them: the
+    /// rest of that content was not evaluated. A file deleted before the replay began is not of the
+    /// log it reads and is not counted. Absent unless `outcome` is `read`. Since 1.90.0.
+    #[prost(uint64, optional, tag = "18")]
+    pub files_removed_unread: ::core::option::Option<u64>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]

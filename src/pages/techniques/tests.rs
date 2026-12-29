@@ -486,6 +486,25 @@ fn while_no_watcher_runs_no_technique_is_drawn_as_watched_and_an_open_finding_st
     assert_eq!(drawn(&r), (0, look, Some(0)));
 }
 
+#[test]
+fn events_the_status_counts_as_watched_are_never_nothing_watched_on_the_page() {
+    // The recorder runs and no watcher reads its log: events are recorded, and no rule judges them.
+    let mut r = v1::Status {
+        event_level: Some(crate::events::message(&all_arriving())),
+        this_mac: Some(v1::ThisMac {
+            watched: vec![v1::WatchedThing {
+                what: crate::covered::EVENTS.to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(matches!(off(&r, false, false), Some(Off::Rules(_))));
+    r.this_mac.as_mut().unwrap().watched.clear();
+    assert!(matches!(off(&r, false, false), Some(Off::All)));
+}
+
 /// Every square of a section (`<span class="tq ...">` and alert `<a class="tq ...">`): its
 /// attributes, by name.
 fn squares(page: &str) -> Vec<BTreeMap<String, String>> {
