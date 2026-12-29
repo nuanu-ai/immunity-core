@@ -37,9 +37,9 @@ mod status_on_a_large_store;
 mod watcher_on_a_large_store;
 
 use env::{
-    FeedInputs, StandMac, StandWatcher, benign_exec_line, build_osv_zip, matching_exec_line,
-    now_secs, run_lock_held, write_backlog, write_backlog_parts, write_cargo_lock, write_kev_file,
-    write_long_parent_backlog, write_npm_lock, write_uv_lock,
+    FeedInputs, LockProbe, StandMac, StandWatcher, benign_exec_line, build_osv_zip,
+    matching_exec_line, now_secs, run_lock_held, write_backlog, write_backlog_parts,
+    write_cargo_lock, write_kev_file, write_long_parent_backlog, write_npm_lock, write_uv_lock,
 };
 use measure::{
     BusyLoops, Figures, Rng, Sampler, Usage, is_small, median_and_worst, mode_name, store_sizes,
@@ -868,7 +868,8 @@ fn log_left_unread() {
         fs::create_dir_all(&store_run_dir).unwrap();
         let store_run = store_run_dir.join("store.db");
 
-        let (run_status_stop, run_status_handle) = spawn_status_poller(&mac, &store_run);
+        let probe = LockProbe::start(&store_run_dir);
+        let (run_status_stop, run_status_handle) = spawn_status_poller(&mac, &store_run, &probe);
         let mut cmd = mac.run_cmd(&store_run, &mac.sys(), &FeedInputs::default(), false);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -878,6 +879,7 @@ fn log_left_unread() {
         let status = wait_measured(&mut child, timeout, &sampler)
             .unwrap_or_else(|| panic!("immunity run timed out on {size_mib} MiB backlog"));
         let run_usage = sampler.finish();
+        let lock_held = probe.finish();
         run_status_stop.store(true, Ordering::Relaxed);
         let (run_status_ok, run_status_times, run_status_said) = run_status_handle.join().unwrap();
         assert!(
@@ -921,6 +923,9 @@ fn log_left_unread() {
             "status_median_ms": run_st_med,
             "status_worst_ms": run_st_max,
             "status_said": run_status_said,
+            "lock_held_ms": lock_held.0,
+            "lock_max_span_ms": lock_held.1,
+            "lock_held_by_stage_ms": lock_held.2,
             "note": format!(
                 "lines={written_lines} status(n={} med={run_st_med}ms max={run_st_max}ms {})",
                 run_status_times.len(),
@@ -933,13 +938,16 @@ fn log_left_unread() {
         fs::create_dir_all(&store_watch_dir).unwrap();
         let store_watch = store_watch_dir.join("store.db");
 
-        let (watch_status_stop, watch_status_handle) = spawn_status_poller(&mac, &store_watch);
+        let probe = LockProbe::start(&store_watch_dir);
+        let (watch_status_stop, watch_status_handle) =
+            spawn_status_poller(&mac, &store_watch, &probe);
         let mut watcher =
             StandWatcher::start(mac.watch_cmd(&store_watch, &mac.sys(), events_every, false));
         let w_sampler = Sampler::start(watcher.pid());
         let ready = watcher.wait_lock_ready(&store_watch_dir, timeout);
         let at_end = ready && read_to(&store_watch, written_bytes);
         let watch_usage = w_sampler.finish();
+        let lock_held = probe.finish();
         watch_status_stop.store(true, Ordering::Relaxed);
         let (watch_status_ok, watch_status_times, watch_status_said) =
             watch_status_handle.join().unwrap();
@@ -982,6 +990,9 @@ fn log_left_unread() {
             "status_median_ms": w_st_med,
             "status_worst_ms": w_st_max,
             "status_said": watch_status_said,
+            "lock_held_ms": lock_held.0,
+            "lock_max_span_ms": lock_held.1,
+            "lock_held_by_stage_ms": lock_held.2,
             "note": format!(
                 "lines={written_lines} status(n={} med={w_st_med}ms max={w_st_max}ms {})",
                 watch_status_times.len(),
@@ -1002,7 +1013,8 @@ fn log_left_unread() {
         let target = size_mib << 20;
         let (written_bytes, written_lines, _) =
             write_backlog_parts(&mac.log_dir(), target, target / 4, 1, 1);
-        let (st_stop, st_handle) = spawn_status_poller(&mac, &mac.store());
+        let probe = LockProbe::start(&mac.store_dir());
+        let (st_stop, st_handle) = spawn_status_poller(&mac, &mac.store(), &probe);
         let mut cmd = mac.run_cmd(&mac.store(), &mac.sys(), &FeedInputs::default(), false);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1012,6 +1024,7 @@ fn log_left_unread() {
         let status =
             wait_measured(&mut child, timeout, &sampler).expect("concluded immunity run timed out");
         let usage = sampler.finish();
+        let lock_held = probe.finish();
         st_stop.store(true, Ordering::Relaxed);
         let (st_ok, st_times, st_said) = st_handle.join().unwrap();
         assert!(
@@ -1051,6 +1064,9 @@ fn log_left_unread() {
             "status_median_ms": st_med,
             "status_worst_ms": st_max,
             "status_said": st_said,
+            "lock_held_ms": lock_held.0,
+            "lock_max_span_ms": lock_held.1,
+            "lock_held_by_stage_ms": lock_held.2,
             "note": format!(
                 "lines={written_lines} files=4 status(n={} med={st_med}ms max={st_max}ms {})",
                 st_times.len(),
@@ -1070,7 +1086,8 @@ fn log_left_unread() {
         mac.install_event_level();
         let (written_bytes, written_lines) =
             write_long_parent_backlog(&mac.log_dir(), size_mib << 20);
-        let (st_stop, st_handle) = spawn_status_poller(&mac, &mac.store());
+        let probe = LockProbe::start(&mac.store_dir());
+        let (st_stop, st_handle) = spawn_status_poller(&mac, &mac.store(), &probe);
         let mut cmd = mac.run_cmd(&mac.store(), &mac.sys(), &FeedInputs::default(), false);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1082,6 +1099,7 @@ fn log_left_unread() {
         let status = wait_measured(&mut child, timeout, &sampler)
             .expect("long-parent immunity run timed out");
         let usage = sampler.finish();
+        let lock_held = probe.finish();
         st_stop.store(true, Ordering::Relaxed);
         let (st_ok, st_times, st_said) = st_handle.join().unwrap();
         assert!(
@@ -1129,6 +1147,9 @@ fn log_left_unread() {
             "status_median_ms": st_med,
             "status_worst_ms": st_max,
             "status_said": st_said,
+            "lock_held_ms": lock_held.0,
+            "lock_max_span_ms": lock_held.1,
+            "lock_held_by_stage_ms": lock_held.2,
             "note": format!(
                 "lines={written_lines} ev={with_parent_args} status(n={} med={st_med}ms max={st_max}ms {})",
                 st_times.len(),
@@ -1191,14 +1212,18 @@ fn log_left_unread() {
 
 type StatusPoll = (bool, Vec<u64>, Vec<Value>);
 
+/// Asks for the status every second and gives `probe` the stage it says. So the lock's held time
+/// by stage is no finer than that second, and a watcher's, which is in no stage, is all `none`.
 fn spawn_status_poller(
     mac: &StandMac,
     store: &Path,
+    probe: &LockProbe,
 ) -> (Arc<AtomicBool>, std::thread::JoinHandle<StatusPoll>) {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_bg = Arc::clone(&stop);
     let home = mac.home();
     let store = store.to_path_buf();
+    let stage = Arc::clone(&probe.stage);
     let handle = std::thread::spawn(move || {
         let mut all_ok = true;
         let mut times = Vec::new();
@@ -1223,6 +1248,9 @@ fn spawn_status_poller(
             all_ok &= ok;
             times.push(ms);
             let parsed: Option<Value> = serde_json::from_slice(&out.stdout).ok();
+            if let Some(v) = &parsed {
+                *stage.lock().unwrap() = v["check_stage"].as_str().unwrap_or("none").to_string();
+            }
             said.push(match &parsed {
                 Some(v) => json!({
                     "ok": ok,

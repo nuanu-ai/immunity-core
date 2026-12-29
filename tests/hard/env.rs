@@ -13,9 +13,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Where the event level's log lives under the invented system root.
@@ -521,20 +520,29 @@ pub fn run_lock_held(store_dir_file: &File) -> bool {
 }
 
 /// Looks at the core's run lock on a store's folder every 5 ms until finished: how long it was
-/// held in all, and its longest unbroken stretch, which is how long another writer would wait.
+/// held in all, its longest unbroken stretch, which is how long another writer would wait, and
+/// the time it was held under each value of `stage`, in the order met.
 pub struct LockProbe {
+    /// The stage a check is in, set by whoever watches it; held time counts under it.
+    pub stage: Arc<Mutex<String>>,
     stop: Arc<AtomicBool>,
-    handle: std::thread::JoinHandle<(u64, u64)>,
+    handle: std::thread::JoinHandle<LockHeld>,
 }
+
+/// `(held_ms, longest_span_ms, held_ms by stage)`.
+pub type LockHeld = (u64, u64, Vec<(String, u64)>);
 
 impl LockProbe {
     pub fn start(store_dir: &Path) -> LockProbe {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
+        let stage = Arc::new(Mutex::new("none".to_string()));
+        let stage_bg = Arc::clone(&stage);
         let f = File::open(store_dir).unwrap();
         let handle = std::thread::spawn(move || {
             let mut total_held = Duration::ZERO;
             let mut max_span = Duration::ZERO;
+            let mut by_stage: Vec<(String, Duration)> = Vec::new();
             let mut span_start: Option<Instant> = None;
             let mut last_tick = Instant::now();
             while !stop_bg.load(Ordering::Relaxed) {
@@ -545,18 +553,33 @@ impl LockProbe {
                     total_held += dt;
                     let start = *span_start.get_or_insert(now);
                     max_span = max_span.max(now.saturating_duration_since(start));
+                    let stage = stage_bg.lock().unwrap();
+                    match by_stage.iter_mut().find(|(name, _)| *name == *stage) {
+                        Some((_, held)) => *held += dt,
+                        None => by_stage.push((stage.clone(), dt)),
+                    }
                 } else {
                     span_start = None;
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            (total_held.as_millis() as u64, max_span.as_millis() as u64)
+            (
+                total_held.as_millis() as u64,
+                max_span.as_millis() as u64,
+                (by_stage.into_iter())
+                    .map(|(name, held)| (name, held.as_millis() as u64))
+                    .collect(),
+            )
         });
-        LockProbe { stop, handle }
+        LockProbe {
+            stage,
+            stop,
+            handle,
+        }
     }
 
-    /// Stops looking and returns `(held_ms, longest_span_ms)`.
-    pub fn finish(self) -> (u64, u64) {
+    /// Stops looking and returns what it saw.
+    pub fn finish(self) -> LockHeld {
         self.stop.store(true, Ordering::Relaxed);
         self.handle.join().unwrap()
     }

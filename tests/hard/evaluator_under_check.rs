@@ -850,7 +850,7 @@ fn run_part2() -> Part2Result {
     };
     let usage = sampler.finish();
 
-    let (lock_held_ms, lock_max_span_ms) = probe.finish();
+    let (lock_held_ms, lock_max_span_ms, _) = probe.finish();
 
     // Wait briefly for any matches delayed by the check to commit so we record true lateness.
     let flush_deadline = Instant::now() + Duration::from_secs(30);
