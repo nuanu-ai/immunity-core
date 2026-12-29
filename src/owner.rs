@@ -564,7 +564,7 @@ pub(crate) fn statements_with(
 ) -> rusqlite::Result<crate::contract::v1::Statements> {
     use crate::contract::v1;
     use crate::escaped::whole;
-    let this = crate::covered::this_machine(conn)?.unwrap_or_default();
+    let this = store::this_machine(conn)?.unwrap_or_default();
     let owned_groups;
     let groups = match preloaded_groups {
         Some(g) => g,

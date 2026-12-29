@@ -8,9 +8,9 @@
 
 use crate::contract::v1;
 use crate::finding_text::{ancestors_lines, command_line, event_lines, signer};
-use crate::overview::grouped;
 use crate::screen::{self, BOLD, DIM, PLAIN, Screen, Style, YELLOW};
 use crate::secrets::Name;
+use crate::text::grouped;
 
 const LABEL: usize = 10;
 const BESIDE: usize = 24;

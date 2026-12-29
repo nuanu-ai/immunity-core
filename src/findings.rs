@@ -883,8 +883,7 @@ fn detached_inline_code() -> Rule {
 pub const DEPENDENCY: &str = "lockfile dependency";
 
 /// The ids of the rules about packages the projects depend on.
-pub const MALICIOUS_PACKAGE: &str = "lockfiles.malicious-package";
-pub const MALICIOUS_NAME_REMOVED: &str = "lockfiles.malicious-name-removed";
+pub use crate::vulnerabilities::{MALICIOUS_NAME_REMOVED, MALICIOUS_PACKAGE};
 pub const EXPLOITED_VULNERABILITY: &str = "lockfiles.exploited-vulnerability";
 
 fn malicious_package() -> Rule {

@@ -11,6 +11,7 @@
 //! program's own words. Words without the suffix are the core's own vocabulary.
 
 use crate::contract::v1;
+use crate::figures::count;
 use crate::screen::{Screen, Step};
 use crate::secrets::{Name, Said};
 use crate::store;
@@ -41,14 +42,25 @@ pub fn word<E: TryFrom<i32> + serde::Serialize>(value: i32) -> String {
         .unwrap_or_else(|| "unspecified".to_string())
 }
 
-/// `n one` or `n many`, with thousands grouped.
-fn count(n: u64, one: &str, many: &str) -> String {
-    crate::figures::counted(i64::try_from(n).unwrap_or(i64::MAX), one, many)
+/// An enum's value in words: the JSON's name with spaces for underscores.
+pub(crate) fn words<E: TryFrom<i32> + serde::Serialize>(value: i32) -> String {
+    word::<E>(value).replace('_', " ")
 }
 
 /// `n` with thousands grouped.
-fn grouped(n: u64) -> String {
+pub(crate) fn grouped(n: u64) -> String {
     count(n, "", "").trim_end().to_string()
+}
+
+/// When an event happened, in seconds since the epoch, where the log says.
+pub(crate) fn happened_at(e: &v1::Event) -> Option<i64> {
+    use v1::event::Body;
+    match e.body.as_ref()? {
+        Body::ProgramStart(p) => p.happened_at,
+        Body::FileEvent(f) => f.happened_at,
+        Body::SshSignIn(s) => s.happened_at,
+        Body::Connection(c) => c.happened_at,
+    }
 }
 
 /// Why a rule checked in full does not watch on this Mac, as the status names it.

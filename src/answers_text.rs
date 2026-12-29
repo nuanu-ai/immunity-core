@@ -27,11 +27,11 @@ use crate::contract::v1;
 use crate::covered::Found;
 use crate::escaped;
 use crate::figures::count;
-use crate::overview::{grouped, level, rank, short_title, urgent_cell};
+use crate::overview::{level, rank, short_title, urgent_cell};
 use crate::pages::findings_table::is_open;
 use crate::screen::{self, BOLD, Cell, Column, Cut, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW};
 use crate::secrets::{self, Name};
-use crate::text::names;
+use crate::text::{grouped, names};
 use crate::view;
 use std::collections::BTreeMap;
 

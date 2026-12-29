@@ -110,22 +110,6 @@ const SECTIONS: [&str; 15] = [
     "no_reader_for",
 ];
 
-/// Whether the latest check that started holds the store now: its own lock is held
-/// (`osv::check_in_progress`) and its note says it holds the store (`osv::check_holds_store`),
-/// set when the run lock is taken and gone when its lock drops (so it stays true while it tidies
-/// after commit). Before the run lock is taken, or with no readable note, it does not hold the
-/// store; a note written by an older build without that mark is read by its rule.
-pub fn check_holds_store(conn: &Connection, home: &Path) -> rusqlite::Result<bool> {
-    let latest: Option<String> = conn
-        .query_row(
-            "SELECT run_id FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(latest.is_some_and(|id| crate::osv::check_holds_store(home, &id)))
-}
-
 /// Things added, changed and removed by a run, each counted once however many assertions.
 pub struct Since {
     pub added: usize,
@@ -1516,26 +1500,6 @@ pub(crate) fn rules_now_of(
 /// How many rules that matched in the last day the status lists; the rest are counted.
 const MATCHED_SHOWN: usize = 10;
 
-/// The class of a reading, from the store's own data: an incomplete reading is classed by its
-/// cause, and one written without a cause, before causes were kept, is `failed`; a full
-/// reading with a note is `read_nothing`, whatever the note says. A full reading without a note is
-/// no problem.
-pub fn class(
-    completeness: &str,
-    reason: Option<&str>,
-    cause: Option<&str>,
-) -> Option<&'static str> {
-    match (completeness, reason, cause) {
-        // Read as far as this account may, by its attributes: what the file says is not given.
-        ("full", Some(why), _) if why == crate::watched::ATTRIBUTES_ONLY => Some("not_given"),
-        ("full", Some(_), _) => Some("read_nothing"),
-        ("full", None, _) => None,
-        (_, _, Some("no_reader")) => Some("no_reader"),
-        (_, _, Some("not_given")) => Some("not_given"),
-        _ => Some("failed"),
-    }
-}
-
 /// The classes in the order the problems are listed: worst first.
 pub const CLASSES: [&str; 4] = ["failed", "no_reader", "not_given", "read_nothing"];
 
@@ -1614,7 +1578,9 @@ pub fn problems(conn: &Connection, latest: &[Latest]) -> rusqlite::Result<Proble
     };
     let mut index: HashMap<(&str, &str, &str, Option<&str>), usize> = HashMap::new();
     for r in latest {
-        let Some(class) = class(&r.completeness, r.reason.as_deref(), r.cause.as_deref()) else {
+        let Some(class) =
+            crate::known::class(&r.completeness, r.reason.as_deref(), r.cause.as_deref())
+        else {
             p.full += 1;
             continue;
         };

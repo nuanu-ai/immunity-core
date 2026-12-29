@@ -603,11 +603,11 @@ pub fn read_not_current(read_at: Option<i64>, now: i64, current_for: i64) -> Opt
 }
 
 /// A record's time as OSV writes it (`osv::parse`), in UTC seconds; `None` when it is no date,
-/// such as one of a thirteenth month. The C library reads it (`events::instant`), and it is
+/// such as one of a thirteenth month. The C library reads it (`decode::instant`), and it is
 /// taken only when the time it gives is said with the same date, hour and minute, since
 /// `timegm` carries a 31 February into March. The fraction of a second is never said.
 fn record_time(t: &str) -> Option<i64> {
-    let (secs, _) = crate::events::instant(&format!("{}Z", t.get(..19)?))?;
+    let (secs, _) = crate::event_log::decode::instant(&format!("{}Z", t.get(..19)?))?;
     (crate::figures::utc(secs).get(..16)? == t.get(..16)?.replace('T', " ")).then_some(secs)
 }
 
@@ -1850,6 +1850,10 @@ fn only_placeholder<'a>(ecosystem: &str, mut releases: impl Iterator<Item = &'a 
     ecosystem == "npm" && releases.all(|v| v == PLACEHOLDER)
 }
 
+/// The ids of the rules about a malicious package, which `findings` holds with the others.
+pub const MALICIOUS_PACKAGE: &str = "lockfiles.malicious-package";
+pub const MALICIOUS_NAME_REMOVED: &str = "lockfiles.malicious-name-removed";
+
 /// Whether the finding of `rule` about `about` rests on the answer `a`, as a run raises it
 /// (`match_dependencies`): a malicious record, naming only npm's placeholder for a removed name
 /// or not; or, for an exploited vulnerability, a record linked to the catalogue.
@@ -1857,8 +1861,8 @@ fn fires(rule: &str, a: &Affecting, about: &str) -> bool {
     let affected = a.affected_of(about);
     let placeholder = only_placeholder(&a.ecosystem, affected.iter().map(|(v, _)| v));
     match rule {
-        crate::findings::MALICIOUS_PACKAGE => a.kind == "malicious" && !placeholder,
-        crate::findings::MALICIOUS_NAME_REMOVED => a.kind == "malicious" && placeholder,
+        MALICIOUS_PACKAGE => a.kind == "malicious" && !placeholder,
+        MALICIOUS_NAME_REMOVED => a.kind == "malicious" && placeholder,
         _ => a.exploited,
     }
 }

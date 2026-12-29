@@ -19,9 +19,10 @@
 use crate::contract::v1;
 use crate::figures::{count, unstopped};
 use crate::finding_evidence::{self as blocks, Block, Part, Row, Tone};
-use crate::overview::{level, words};
+use crate::overview::level;
 use crate::screen::{self, BOLD, CYAN, DIM, GREEN, PLAIN, RED, Screen, Style};
 use crate::secrets::{Name, Said};
+use crate::text::words;
 use crate::{escaped, findings, store, view};
 
 /// The labels beside the core's words and the person's answer: "Your answer" is the widest.
