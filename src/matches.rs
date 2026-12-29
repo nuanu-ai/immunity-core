@@ -230,33 +230,91 @@ fn answered(
     let id = store::id(tx)?;
     let (given, removed) = events::marks(tx)?;
     let totals = events::totals(tx)?;
-    let (seq, from) = match &args.after {
-        None => (0, [0; events::TOTALS]),
-        Some((_, p)) => {
-            let ours = Place::of(&id, 0, &[0; events::TOTALS]).is_some_and(|o| o.store == p.store);
-            // A number past any this store gave, or past what its totals reached, was never
-            // printed by it; one that does not fit the store's numbers is no place at all.
-            let seq = i64::try_from(p.seq).ok().filter(|s| *s <= given);
-            let mut from = [0; events::TOTALS];
-            let fits = from
-                .iter_mut()
-                .zip(&p.totals)
-                .zip(&totals)
-                .all(|((f, p), now)| {
-                    i64::try_from(*p).is_ok_and(|p| {
-                        *f = p;
-                        p <= *now
-                    })
-                });
-            match seq {
-                Some(seq) if ours && fits => (seq, from),
-                _ => return Ok(Err(Failure::Place)),
-            }
-        }
+    let Some((seq, from)) = start(args.after.as_ref().map(|(_, p)| p), &id, given, &totals) else {
+        return Ok(Err(Failure::Place));
     };
     let home = store::home(&args.store);
     let lock = crate::watcher::Lock::read(&home);
-    let failed = crate::watcher::failures(tx, &lock)?;
+    let (source, level) = source_and_level(tx, args, &lock, now)?;
+    let (rows, mut last, events_gone) = match rows_after(tx, rules, args, now, &id, seq)? {
+        Ok(given) => given,
+        Err(why) => return Ok(Err(Failure::Log(why))),
+    };
+    let gone = removed > seq || events_gone;
+    let mut answer = v1::Matches {
+        format: FORMAT,
+        answered_at: now,
+        after: args.after.as_ref().map(|(text, _)| text.clone()),
+        store_id: Some(id.clone()),
+        ..rows
+    };
+    // With nothing left, the next answer starts after every number given so far: a row is given a
+    // number larger than any before it, so none can come before it later.
+    if !answer.more {
+        last = last.max(given);
+    }
+    // The counts are the totals now less the place's.
+    let counted = events::counted_between(&from, &totals);
+    let state = evaluator(tx, &home, &lock, level.as_ref(), &source, now)?;
+    let not_judged = events::not_judged_after(tx, seq)?;
+    let evaluated = evaluated(tx, state, &counted, &not_judged, gone)?;
+    let delay = delay.filter(|_| source.runs());
+    answer.collector = Some(v1::Collector {
+        sensor_delay_seconds: delay.map(|d| d.seconds),
+        sensor_delay_at: delay.map(|d| d.at),
+        ..collector(level.as_ref(), &evaluated, &source)
+    });
+    answer.unevaluated = unevaluated_here(tx, rules, level.as_ref(), &source, &counted.lacked)?;
+    answer
+        .unevaluated
+        .extend(not_judged_unevaluated(rules, &not_judged));
+    answer.evaluated = Some(evaluated);
+    answer.continue_after = Place::of(&id, last, &totals).map(|p| p.to_string());
+    Ok(Ok(answer))
+}
+
+/// Where the answer starts: the number of the last row the caller was given and the totals its
+/// place reached, both nothing without a place. The place is checked against the store's `id`,
+/// the last number it gave a row (`given`) and its `totals` now; `None` for one it never printed.
+fn start(
+    after: Option<&Place>,
+    id: &str,
+    given: i64,
+    totals: &[i64; events::TOTALS],
+) -> Option<(i64, [i64; events::TOTALS])> {
+    let Some(p) = after else {
+        return Some((0, [0; events::TOTALS]));
+    };
+    let ours = Place::of(id, 0, &[0; events::TOTALS]).is_some_and(|o| o.store == p.store);
+    // A number past any this store gave, or past what its totals reached, was never
+    // printed by it; one that does not fit the store's numbers is no place at all.
+    let seq = i64::try_from(p.seq).ok().filter(|s| *s <= given);
+    let mut from = [0; events::TOTALS];
+    let fits = from
+        .iter_mut()
+        .zip(&p.totals)
+        .zip(totals)
+        .all(|((f, p), now)| {
+            i64::try_from(*p).is_ok_and(|p| {
+                *f = p;
+                p <= *now
+            })
+        });
+    match seq {
+        Some(seq) if ours && fits => Some((seq, from)),
+        _ => None,
+    }
+}
+
+/// What the collector's own files say now, and the evaluator's latest conclusion on the level as
+/// it is served beside them, read from the store with what failed in the watcher holding `lock`.
+fn source_and_level(
+    tx: &Connection,
+    args: &MatchesArgs,
+    lock: &crate::watcher::Lock,
+    now: i64,
+) -> rusqlite::Result<(events::Source, Option<events::Level>)> {
+    let failed = crate::watcher::failures(tx, lock)?;
     // The source as its own files say now, never as the last conclusion left it: it serves the
     // level when it found the collector stopped since that conclusion (`events::serve`).
     let source = events::source_now(tx, &args.system_root, now)?;
@@ -266,13 +324,22 @@ fn answered(
         Some(&source),
         now,
     );
-    let mut answer = v1::Matches {
-        format: FORMAT,
-        answered_at: now,
-        after: args.after.as_ref().map(|(text, _)| text.clone()),
-        store_id: Some(id.clone()),
-        ..Default::default()
-    };
+    Ok((source, level))
+}
+
+/// The rows of the record after `seq`, as many as the answer holds: the matches, the starts a rule
+/// could not judge and whether more are left, in a message with nothing else set; the number of
+/// the last row given, `seq` when none is; and whether the event of a row given is gone. Reads
+/// from the store the rows, the findings, the checkouts, and each row's verdicts and sequence, and
+/// from the log each row's lines; a failure to read the log is the reason.
+fn rows_after(
+    tx: &Connection,
+    rules: &Rules,
+    args: &MatchesArgs,
+    now: i64,
+    id: &str,
+    seq: i64,
+) -> rusqlite::Result<Result<(v1::Matches, i64, bool), String>> {
     // The rows after the place, one more than asked to tell whether more are left.
     let rows = events::recorded_after(tx, seq, args.limit + 1)?;
     // Polling an empty page still reports the frontier and losses, but has no
@@ -282,9 +349,10 @@ fn answered(
     } else {
         (finding_refs(tx, now)?, checkouts(tx)?)
     };
+    let mut answer = v1::Matches::default();
     let mut last = seq;
     let mut bytes = 0;
-    let mut gone = removed > seq;
+    let mut gone = false;
     for row in &rows {
         if answer.matches.len() + answer.not_judged.len() == args.limit || bytes >= BYTES {
             answer.more = true;
@@ -300,7 +368,7 @@ fn answered(
                     row.responsible.as_ref(),
                 ) {
                     Ok(parent_len) => bytes += parent_len,
-                    Err(why) => return Ok(Err(Failure::Log(why))),
+                    Err(why) => return Ok(Err(why)),
                 }
                 Some(self::event(&e, row.at.run(), &checkouts))
             }
@@ -310,52 +378,22 @@ fn answered(
                 gone = true;
                 None
             }
-            Err(why) => return Ok(Err(Failure::Log(why))),
+            Err(why) => return Ok(Err(why)),
         };
-        let loaded = rules.by_name(&row.rule);
-        let (rule, (raised, mut findings)) =
-            match loaded.and_then(|l| Some((l.file, l.meta.as_ref()?))) {
-                Some((file, meta)) => (
-                    sigma::rule(file, meta),
-                    raised(meta, row.finding.as_deref(), &refs),
-                ),
-                // A rule this build no longer ships, recorded by an earlier build of the same format:
-                // given by its name, never left out, and what it raised left to the reader.
-                None => (
-                    v1::Rule {
-                        name: row.rule.clone(),
-                        ..Default::default()
-                    },
-                    (v1::Raised::Unspecified, Vec::new()),
-                ),
-            };
+        let (rule, raised, mut findings) =
+            rule_and_raised(rules, &row.rule, row.finding.as_deref(), &refs);
         let position = row.at.to_string();
         // The responder's verdicts about the match, read by the match; the finding its
         // latest suspicious one went to is named after the core's.
-        let said = verdict::listed(tx, "position = ?1 AND rule = ?2", &[&position, &row.rule])?;
-        if let Some(f) = verdict::finding_of_match(tx, &position, &row.rule)?
-            && let Some(r) = refs.get(&f)
-        {
-            findings.push(r.clone());
-        }
-        let verdicts = verdict::verdicts(said, Some(&id), &refs, None);
-        // The earlier events of a sequence, each read again at its place, as the match's own.
-        let mut steps = Vec::new();
-        for (at, inode, line) in events::steps_of(tx, row.seq)? {
-            let event = match events::at_line(&args.system_root, &at, inode, &line) {
-                Ok(AtLine::Event(e, len)) => {
-                    bytes += len;
-                    Some(self::event(&e, at.run(), &checkouts))
-                }
-                Ok(AtLine::Gone | AtLine::NoLine) => None,
-                Err(why) => return Ok(Err(Failure::Log(why))),
-            };
-            steps.push(v1::Step {
-                position: at.to_string(),
-                gone: event.is_none(),
-                event,
-            });
-        }
+        let (verdicts, went_to) = verdicts_on(tx, id, &position, &row.rule, &refs)?;
+        findings.extend(went_to);
+        let steps = match steps_again(tx, &args.system_root, row.seq, &checkouts)? {
+            Ok((steps, len)) => {
+                bytes += len;
+                steps
+            }
+            Err(why) => return Ok(Err(why)),
+        };
         match &row.not_judged {
             None => answer.matches.push(v1::RuleMatch {
                 verdicts,
@@ -368,11 +406,7 @@ fn answered(
             }),
             // A start the rule could not judge raised nothing: its findings are its verdicts'.
             Some(why) => {
-                let reason = value_of::<v1::NotJudgedReason>(why);
-                let cause = (reason == v1::NotJudgedReason::ParentNotKnown as i32)
-                    .then(|| row.parent.as_ref().and_then(|p| p.cause))
-                    .flatten()
-                    .map(|c| value_of::<v1::ParentCause>(c.word()));
+                let (reason, cause) = why_not_judged(why, row.parent.as_ref());
                 answer.not_judged.push(v1::NotJudged {
                     position,
                     rule: Some(rule),
@@ -386,23 +420,109 @@ fn answered(
         }
         last = row.seq;
     }
-    // With nothing left, the next answer starts after every number given so far: a row is given a
-    // number larger than any before it, so none can come before it later.
-    if !answer.more {
-        last = last.max(given);
+    Ok(Ok((answer, last, gone)))
+}
+
+/// The rule named `name` as this build ships it, what became of its match by the `finding` the
+/// record holds, and the findings it went to, named from `refs`.
+fn rule_and_raised(
+    rules: &Rules,
+    name: &str,
+    finding: Option<&str>,
+    refs: &BTreeMap<String, v1::FindingRef>,
+) -> (v1::Rule, v1::Raised, Vec<v1::FindingRef>) {
+    let loaded = rules.by_name(name);
+    match loaded.and_then(|l| Some((l.file, l.meta.as_ref()?))) {
+        Some((file, meta)) => {
+            let (raised, findings) = raised(meta, finding, refs);
+            (sigma::rule(file, meta), raised, findings)
+        }
+        // A rule this build no longer ships, recorded by an earlier build of the same format:
+        // given by its name, never left out, and what it raised left to the reader.
+        None => (
+            v1::Rule {
+                name: name.to_string(),
+                ..Default::default()
+            },
+            v1::Raised::Unspecified,
+            Vec::new(),
+        ),
     }
-    // The counts are the totals now less the place's.
+}
+
+/// The responder's verdicts about the match of `rule` at `position`, read by the match, and the
+/// finding its latest suspicious one went to, named from `refs`. `id` is the store's.
+fn verdicts_on(
+    tx: &Connection,
+    id: &str,
+    position: &str,
+    rule: &str,
+    refs: &BTreeMap<String, v1::FindingRef>,
+) -> rusqlite::Result<(Option<v1::Verdicts>, Option<v1::FindingRef>)> {
+    let said = verdict::listed(tx, "position = ?1 AND rule = ?2", &[&position, &rule])?;
+    let went_to = verdict::finding_of_match(tx, position, rule)?;
+    let went_to = went_to.and_then(|f| refs.get(&f).cloned());
+    Ok((verdict::verdicts(said, Some(id), refs, None), went_to))
+}
+
+/// The earlier events of the sequence the row `seq` completed, each read again from the log at its
+/// place, as the match's own, with the bytes read for them; a failure to read the log is the reason.
+fn steps_again(
+    tx: &Connection,
+    root: &Path,
+    seq: i64,
+    checkouts: &Checkouts,
+) -> rusqlite::Result<Result<(Vec<v1::Step>, usize), String>> {
+    let mut steps = Vec::new();
+    let mut bytes = 0;
+    for (at, inode, line) in events::steps_of(tx, seq)? {
+        let event = match events::at_line(root, &at, inode, &line) {
+            Ok(AtLine::Event(e, len)) => {
+                bytes += len;
+                Some(self::event(&e, at.run(), checkouts))
+            }
+            Ok(AtLine::Gone | AtLine::NoLine) => None,
+            Err(why) => return Ok(Err(why)),
+        };
+        steps.push(v1::Step {
+            position: at.to_string(),
+            gone: event.is_none(),
+            event,
+        });
+    }
+    Ok(Ok((steps, bytes)))
+}
+
+/// Why the rule could not judge the row's start, by the record's word for it, `why`, and for a
+/// parent not known what kept `parent` from being found, as the contract gives both.
+fn why_not_judged(why: &str, parent: Option<&crate::parents::Parent>) -> (i32, Option<i32>) {
+    let reason = value_of::<v1::NotJudgedReason>(why);
+    let cause = (reason == v1::NotJudgedReason::ParentNotKnown as i32)
+        .then(|| parent.and_then(|p| p.cause))
+        .flatten()
+        .map(|c| value_of::<v1::ParentCause>(c.word()));
+    (reason, cause)
+}
+
+/// How far the evaluator read and what the lines after the caller's place held: its `state`, the
+/// counts (`counted`), the rows no rule could judge (`not_judged`), whether events or rows are
+/// `gone`, and the time of its last write, read from the store.
+fn evaluated(
+    tx: &Connection,
+    state: (v1::EvaluatorState, v1::BehindReason, Option<String>),
+    counted: &events::Counted,
+    not_judged: &BTreeMap<(String, String), i64>,
+    gone: bool,
+) -> rusqlite::Result<v1::Evaluated> {
     let events::Counted {
         tally,
         file_tally,
         shadowed,
-        lacked,
+        lacked: _,
         parents,
-    } = events::counted_between(&from, &totals);
-    let state = evaluator(tx, &home, &lock, level.as_ref(), &source, now)?;
+    } = counted;
     let n = |v: i64| v.max(0) as u64;
-    let not_judged = events::not_judged_after(tx, seq)?;
-    let evaluated = v1::Evaluated {
+    Ok(v1::Evaluated {
         state: state.0 as i32,
         behind: state.1 as i32,
         reason_text: state.2.map(|r| whole(&r)),
@@ -426,20 +546,26 @@ fn answered(
             forked: n(parents.0[4]),
         }),
         not_judged: not_judged.values().map(|c| n(*c)).sum(),
-        sequence_shadowed: n(shadowed),
+        sequence_shadowed: n(*shadowed),
         forks_lost: n(tally.forks_lost),
-    };
-    let delay = delay.filter(|_| source.runs());
-    answer.collector = Some(v1::Collector {
-        sensor_delay_seconds: delay.map(|d| d.seconds),
-        sensor_delay_at: delay.map(|d| d.at),
-        ..collector(level.as_ref(), &evaluated, &source)
-    });
+    })
+}
+
+/// The rules that judge nothing here, or only in part (`unevaluated`), by what the collector's
+/// files say now (`source`), the level as served, and what the lines counted did not give
+/// (`lacked`). Reads from the store only why file events are not collected.
+fn unevaluated_here(
+    tx: &Connection,
+    rules: &Rules,
+    level: Option<&events::Level>,
+    source: &events::Source,
+    lacked: &Lacked,
+) -> rusqlite::Result<Vec<v1::Unevaluated>> {
     // Not installed as the source says now, whatever the last conclusion said.
     let all_err = |why: &str| -> [Result<(), String>; events::FILE_KINDS.len()] {
         std::array::from_fn(|_| Err(why.to_string()))
     };
-    answer.unevaluated = match &level {
+    Ok(match level {
         _ if matches!(source, events::Source::NotInstalled) => {
             unevaluated(rules, &all_err(NOT_INSTALLED), None, None)
         }
@@ -447,44 +573,8 @@ fn answered(
             unevaluated(rules, &all_err(PAUSED), None, None)
         }
         Some(l) => {
-            use rusqlite::OptionalExtension;
-            // Why file events are not collected, with what the system said when the record of
-            // what the collector records could not be read: as the files' coverage keeps it.
-            let failed_files = (!l.files.collected)
-                .then(|| {
-                    tx.query_row(
-                        "SELECT reason FROM coverage WHERE reader = ?1 AND kind = ?2
-                         AND cause = 'failed' ORDER BY id DESC LIMIT 1",
-                        rusqlite::params![events::READER, events::KIND_FILES],
-                        |r| r.get::<_, Option<String>>(0),
-                    )
-                    .optional()
-                })
-                .transpose()?
-                .flatten()
-                .flatten();
-            let now_kinds = match &source {
-                events::Source::Read(s) => Some(&s.kinds),
-                _ => None,
-            };
-            let collects: [Result<(), String>; events::FILE_KINDS.len()] =
-                std::array::from_fn(|k| {
-                    if k == events::CONNECTION_AT {
-                        let why = l.connections_not_collected();
-                        return why.map_or(Ok(()), |why| Err(why.to_string()));
-                    }
-                    if let Some(Err(not_collected)) = now_kinds.map(|ks| &ks[k]) {
-                        return Err(not_collected.reason());
-                    }
-                    match l.files.kinds[k].collected {
-                        true => Ok(()),
-                        false => Err(failed_files
-                            .clone()
-                            .or_else(|| l.files.kinds[k].why.clone())
-                            .unwrap_or_default()),
-                    }
-                });
-            unevaluated(rules, &collects, Some(&l.arrivals), Some(&lacked))
+            let collects = kinds_collected(tx, l, source)?;
+            unevaluated(rules, &collects, Some(&l.arrivals), Some(lacked))
         }
         // Before any conclusion on the level nothing is known of what it records, but what the
         // lines counted so far, of a first pass under way, did not give.
@@ -492,15 +582,54 @@ fn answered(
             rules,
             &all_err(NOT_READ),
             Some(&Arrivals::default()),
-            Some(&lacked),
+            Some(lacked),
         ),
+    })
+}
+
+/// Whether each kind of file event is collected here, or why not, by the level as served and what
+/// the collector's files say now (`source`). Reads from the store why the files' reading failed.
+fn kinds_collected(
+    tx: &Connection,
+    l: &events::Level,
+    source: &events::Source,
+) -> rusqlite::Result<[Result<(), String>; events::FILE_KINDS.len()]> {
+    use rusqlite::OptionalExtension;
+    // Why file events are not collected, with what the system said when the record of
+    // what the collector records could not be read: as the files' coverage keeps it.
+    let failed_files = (!l.files.collected)
+        .then(|| {
+            tx.query_row(
+                "SELECT reason FROM coverage WHERE reader = ?1 AND kind = ?2
+                         AND cause = 'failed' ORDER BY id DESC LIMIT 1",
+                rusqlite::params![events::READER, events::KIND_FILES],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+        })
+        .transpose()?
+        .flatten()
+        .flatten();
+    let now_kinds = match source {
+        events::Source::Read(s) => Some(&s.kinds),
+        _ => None,
     };
-    answer
-        .unevaluated
-        .extend(not_judged_unevaluated(rules, &not_judged));
-    answer.evaluated = Some(evaluated);
-    answer.continue_after = Place::of(&id, last, &totals).map(|p| p.to_string());
-    Ok(Ok(answer))
+    Ok(std::array::from_fn(|k| {
+        if k == events::CONNECTION_AT {
+            let why = l.connections_not_collected();
+            return why.map_or(Ok(()), |why| Err(why.to_string()));
+        }
+        if let Some(Err(not_collected)) = now_kinds.map(|ks| &ks[k]) {
+            return Err(not_collected.reason());
+        }
+        match l.files.kinds[k].collected {
+            true => Ok(()),
+            false => Err(failed_files
+                .clone()
+                .or_else(|| l.files.kinds[k].why.clone())
+                .unwrap_or_default()),
+        }
+    }))
 }
 
 /// Whether the evaluator has read the log up to about now, why not, and what failed, from the
@@ -1040,27 +1169,6 @@ fn unevaluated(
         let kinds = l.kinds(rules).into_iter();
         lacked.map_or(0, |lk| kinds.fold(0, |set, k| set | lk.of(k)))
     };
-    let missing_file_detail = |file_kinds: events::FileKinds| -> Option<String> {
-        let mut missing_mask: events::FileKinds = 0;
-        let mut first_why: Option<&str> = None;
-        for (k, c) in collects.iter().enumerate() {
-            if file_kinds & (1 << k) != 0
-                && let Err(why) = c
-            {
-                missing_mask |= 1 << k;
-                first_why.get_or_insert(why.as_str());
-            }
-        }
-        let why = first_why?;
-        // For create and rename, keep the existing message verbatim; for any rare kind, name the
-        // kind in the detail.
-        if missing_mask & !events::FILE_CREATE_RENAME == 0 {
-            Some(why.to_string())
-        } else {
-            let names = events::file_kind_names(missing_mask).join(", ");
-            Some(format!("{names}: {why}"))
-        }
-    };
     use v1::UnevaluatedReason as Why;
     let texts = |items: &[String]| items.iter().map(|s| whole(s)).collect();
     rules
@@ -1069,7 +1177,7 @@ fn unevaluated(
         .filter_map(|l| {
             // For a rule a translated set did not take, what the translation said of it.
             let said = l.detail.map(str::to_string);
-            let missing_file = missing_file_detail(l.file_kinds);
+            let missing_file = missing_file_detail(collects, l.file_kinds);
             let (why, fields, detail): (Why, Vec<String>, Option<String>) =
                 match (&l.placement, missing_file) {
                     (Placement::NotEvaluated(r), _) => match r {
@@ -1128,6 +1236,33 @@ fn unevaluated(
             })
         })
         .collect()
+}
+
+/// Why the kinds of file events a rule reads, `file_kinds`, are not all collected, by `collects`;
+/// `None` when they are.
+fn missing_file_detail(
+    collects: &[Result<(), String>; events::FILE_KINDS.len()],
+    file_kinds: events::FileKinds,
+) -> Option<String> {
+    let mut missing_mask: events::FileKinds = 0;
+    let mut first_why: Option<&str> = None;
+    for (k, c) in collects.iter().enumerate() {
+        if file_kinds & (1 << k) != 0
+            && let Err(why) = c
+        {
+            missing_mask |= 1 << k;
+            first_why.get_or_insert(why.as_str());
+        }
+    }
+    let why = first_why?;
+    // For create and rename, keep the existing message verbatim; for any rare kind, name the
+    // kind in the detail.
+    if missing_mask & !events::FILE_CREATE_RENAME == 0 {
+        Some(why.to_string())
+    } else {
+        let names = events::file_kind_names(missing_mask).join(", ");
+        Some(format!("{names}: {why}"))
+    }
 }
 
 /// A shipped rule as `unevaluated` names it, with `why`.
