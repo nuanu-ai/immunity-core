@@ -250,20 +250,17 @@ fn lost_said(s: &v1::Evaluated) -> Vec<String> {
         1 => "once".to_string(),
         n => format!("{} times", grouped(n)),
     };
-    let restarts = s.program_starts_unknown_losses;
-    if restarts > 0 {
+    // Two counts that may hold the same restart: each is said as it stands.
+    if s.program_starts_unknown_losses > 0 {
         said.push(format!(
-            "it restarted {}, losing an unknown number of events",
-            times(restarts)
+            "an unknown number of program starts was lost {}",
+            times(s.program_starts_unknown_losses)
         ));
     }
-    // A restart counts once in each group. What the other group counts beyond them is a loss of its
-    // own, such as of connections, and no restart.
-    let others = s.file_events_unknown_losses.saturating_sub(restarts);
-    if others > 0 {
+    if s.file_events_unknown_losses > 0 {
         said.push(format!(
             "an unknown number of file events or connections was lost {}",
-            times(others)
+            times(s.file_events_unknown_losses)
         ));
     }
     if s.unreadable_lines > 0 {
@@ -879,12 +876,12 @@ fn state_said(r: &v1::ShippedRule, part: Part) -> (&'static str, Style, String) 
     }
     if r.reads_parent_args {
         notes.push(
-            "it judges a program start only where the start of its parent, or of the process its parent was forked from, is in the log",
+            "it reads the parent's arguments: where the log does not give them, a start its other conditions do not settle is not judged",
         );
     }
     if r.reads_parent_signer {
         notes.push(
-            "it reads the parent's signer from the start of the parent, or of the process it was forked from, in the log",
+            "it reads the parent's signer: where the log does not give it, a start its other conditions do not settle is not judged",
         );
     }
     if r.reads_effective_parent {
@@ -1252,6 +1249,7 @@ pub fn replay(m: &v1::Replay, screen: &Screen) -> String {
         program_starts_unknown_losses: m.unknown_losses.unwrap_or_default(),
         file_events_lost: m.file_events_lost.unwrap_or_default(),
         file_events_unknown_losses: m.file_events_unknown_losses.unwrap_or_default(),
+        files_removed_unread: m.files_removed_unread.unwrap_or_default(),
         unreadable_lines: m.unreadable_lines.unwrap_or_default(),
         unreadable_file_events: m.unreadable_file_events.unwrap_or_default(),
         forks_lost: m.forks_lost.unwrap_or_default(),
@@ -2223,7 +2221,6 @@ mod tests {
         for said in [
             "34 program starts were not recorded",
             "2 file events were not recorded",
-            "it restarted once",
             "3 lines could not be read",
             "4 file events could not be made out",
             "matches or counts after the place given went",
@@ -2265,16 +2262,14 @@ mod tests {
             outcome: v1::ReplayOutcome::Read as i32,
             lost: Some(3),
             unknown_losses: Some(2),
+            file_events_unknown_losses: Some(5),
+            files_removed_unread: Some(7),
             ..Default::default()
         };
         let text = replay(&r, &Screen::pipe());
-        assert!(
-            text.contains("3 program starts were not recorded")
-                && text.contains("restarted 2 times"),
-            "{text}"
-        );
-        // One restart counts once in each group and is one loss, not two; what the file events
-        // count beyond it is another.
+        let said = line_of(&text, "Lost").map(|l| numbers(&l));
+        assert_eq!(said, Some(vec![3, 2, 5, 7]), "{text}");
+        // Each of the two counts of losses of unknown size is said by itself, whatever the other is.
         let losses = |program_starts_unknown_losses, file_events_unknown_losses| {
             lost_said(&v1::Evaluated {
                 program_starts_unknown_losses,
@@ -2282,11 +2277,9 @@ mod tests {
                 ..Default::default()
             })
         };
-        assert_eq!(losses(0, 0).len(), 0);
-        assert_eq!(losses(1, 1), losses(1, 0));
-        assert_eq!(losses(1, 0).len(), 1);
-        assert_eq!(losses(1, 3), [losses(1, 1), losses(0, 2)].concat());
-        assert_ne!(losses(0, 1), losses(1, 0));
+        let said = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(s, f)| losses(s, f).len());
+        assert_eq!(said, [0, 1, 1, 2]);
+        assert_eq!(losses(1, 3), [losses(1, 0), losses(0, 3)].concat());
     }
 
     #[test]

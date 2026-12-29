@@ -322,6 +322,25 @@ impl Dir {
         )
     }
 
+    /// The fields of losses a replay gives above zero.
+    fn replay_lost(&self) -> Vec<&'static str> {
+        let (ok, out) = self.replay(&["--json"]);
+        assert!(ok, "{out}");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let mut told = vec![
+            "lost",
+            "unknown_losses",
+            "forks_lost",
+            "unreadable_lines",
+            "file_events_lost",
+            "file_events_unknown_losses",
+            "unreadable_file_events",
+            "files_removed_unread",
+        ];
+        told.retain(|f| v[*f].as_u64().unwrap() > 0);
+        told
+    }
+
     /// Asserts that `marker` is in no file of the store's folder.
     fn nowhere_in_the_store(&self, marker: &str) {
         let mut stack = vec![self.store().parent().unwrap().to_path_buf()];
@@ -8576,6 +8595,12 @@ fn a_loss_of_connections_leaves_this_mac_watched_in_part_until_a_check() {
         let files = &r["event_level"]["file_events"];
         assert_eq!(files["lost"]["last_day"], lost.0, "{tag}");
         assert_eq!(files["unknown_losses"]["last_day"], lost.1, "{tag}");
+        let told = match lost {
+            (0, 0) => vec![],
+            (_, 0) => vec!["file_events_lost"],
+            _ => vec!["file_events_unknown_losses"],
+        };
+        assert_eq!(dir.replay_lost(), told, "{tag}");
         let because: Vec<&Value> = (r["conditions"].as_array().into_iter().flatten())
             .filter(|c| c["reason"] == "events_lost_since_check")
             .collect();
@@ -8590,60 +8615,27 @@ fn a_loss_of_connections_leaves_this_mac_watched_in_part_until_a_check() {
 
 #[test]
 fn a_replay_of_a_log_with_any_loss_never_answers_that_nothing_was_lost() {
-    const LOSSES: [&str; 7] = [
-        "lost",
-        "unknown_losses",
-        "forks_lost",
-        "unreadable_lines",
-        "file_events_lost",
-        "file_events_unknown_losses",
-        "unreadable_file_events",
-    ];
-    let line = |body: Value| body.to_string() + "\n";
-    let writer = |attached: bool| {
-        line(
-            json!({"schema_version": 1, "event": {"connections": {"at": 7, "attached": attached}}}),
+    // The losses of connections are in the cases of the test above.
+    let unmade = |body: &str| {
+        format!(
+            "{{\"schema_version\":1,\"seq_num\":1,\"time\":\"2026-10-04T00:00:03Z\",\"event\":{body}}}\n"
         )
     };
-    let begun = |seq: u64| {
-        line(
-            json!({"schema_version": 1, "seq_num": seq, "time": "2026-10-04T00:00:03.000003Z",
-            "event": {"started": {}}}),
-        )
-    };
-    let fork = line(json!({"schema_version": 1, "seq_num": 1, "event": {"fork": {}}}));
-    for (tag, text, lost) in [
-        ("whole", writer(true) + &begun(0) + &exec(2), None),
-        ("start-missing", exec(3), Some("lost")),
-        ("numbered-again", exec(2) + &exec(1), Some("unknown_losses")),
-        ("fork-not-made-out", fork, Some("forks_lost")),
-        ("line-not-read", "{\n".to_string(), Some("unreadable_lines")),
+    for (tag, text, told) in [
+        ("start-missing", exec(3), "lost"),
+        ("numbered-again", exec(2) + &exec(1), "unknown_losses"),
+        ("fork", unmade("{\"fork\":{}}"), "forks_lost"),
+        ("line", "{\n".to_string(), "unreadable_lines"),
         (
-            "writer-again",
-            begun(0) + &begun(0),
-            Some("file_events_unknown_losses"),
-        ),
-        (
-            "connections-lost",
-            line(json!({"schema_version": 1, "event": {"connections_lost": {}}})),
-            Some("file_events_unknown_losses"),
-        ),
-        (
-            "writer-went",
-            writer(true) + &writer(false),
-            Some("file_events_unknown_losses"),
+            "file-event",
+            unmade("{\"create\":{}}"),
+            "unreadable_file_events",
         ),
     ] {
         let dir = Dir::new(&format!("replay-{tag}"));
         dir.install();
         dir.append("exec-20261004T00.jsonl", &(exec(1) + &text));
-        let (ok, out) = dir.replay(&["--json"]);
-        assert!(ok, "{out}");
-        let v: Value = serde_json::from_str(&out).unwrap();
-        let told: Vec<&str> = (LOSSES.into_iter())
-            .filter(|f| v[*f].as_u64().is_some_and(|n| n > 0))
-            .collect();
-        assert_eq!(told, Vec::from_iter(lost), "{tag}: {v:#}");
+        assert_eq!(dir.replay_lost(), [told], "{tag}");
     }
 }
 
