@@ -368,46 +368,10 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
     }
     let results = pairs(&s, "results").into_iter();
     let results = Results(results.map(|(_, name, status)| (name, status)).collect());
-    let at = |n: usize| format!("{raw_file}:{n}");
-    let say = |out: &mut Vec<Statement>, subject: &str, predicate, object: &str, n| {
-        out.push(Statement {
-            subject: subject.to_string(),
-            predicate,
-            object: object.to_string(),
-            source_ref: at(n),
-        });
-    };
     let mut out = Vec::new();
 
-    // The server's own names and addresses. Loopback, link-local and bridge addresses are
-    // the same on unrelated servers and are left out: they would join them into one.
-    // A name printed twice, as `uname -n` and `hostname -f` often are, is kept once by the
-    // lifecycle, which promotes one of the repeated statements. The status of `hostname -f`
-    // decides nothing: it fails for good on a healthy server whose name has no domain.
     if s.contains_key("names") {
-        let mut st: Vec<Statement> = Vec::new();
-        for (n, line) in s.get("names").map(Vec::as_slice).unwrap_or_default() {
-            let line = line.trim();
-            if !line.is_empty() {
-                say(&mut st, machine, "known_as", line, *n);
-            }
-        }
-        let addresses = pairs(&s, "addresses");
-        for (n, interface, address) in &addresses {
-            if let Some(address) = own_address(interface, address) {
-                say(&mut st, machine, "known_as", &address, *n);
-            }
-        }
-        // A server is reached at an address, so a list with none beyond loopback is not whole.
-        let listed = |a: &(_, _, &str)| ip(a.2).is_some_and(|ip| !ip.is_loopback());
-        let unlisted = (!addresses.iter().any(listed)).then(|| {
-            let why = "the server's addresses could not be listed".to_string();
-            (Cause::NotGiven, why, Unknown::Addresses)
-        });
-        let addresses = results.failed("addresses", "ip addr", Unknown::Addresses);
-        let names = results.failed("uname_n", "uname -n", Unknown::Names);
-        let misses = names.into_iter().chain(addresses.or(unlisted));
-        out.push(reading(machine, IDENTITY, misses, st));
+        out.push(own_names(machine, &s, &results, raw_file));
     }
     if from_earlier_probe(text) {
         // Its names are not compared: they tell `immunity servers` which files are of one machine.
@@ -436,160 +400,290 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
         .collect();
     let unread: Vec<&str> = managers.iter().copied().filter(|m| *m != "dpkg").collect();
     let no_reader = !managers.contains(&"dpkg");
-    // Package managers there that this build has no reader for.
-    let lacks: Vec<Lack> = unread
+    match packages_not_read(machine, &results, &dpkg, &unread, no_reader) {
+        Some(not_read) => out.extend(not_read),
+        None => {
+            out.push(packages(machine, &s, &results, raw_file, &dpkg, &unread));
+            out.push(package_sources(machine, &results, raw_file, &dpkg, &unread));
+            out.push(kernel_owner(machine, &s, &results, raw_file));
+        }
+    }
+
+    let (listed, containers) = container_list(machine, &s, &results, raw_file);
+    out.push(listed);
+    // What is inside each running container, one reading per kind and container.
+    let variables = s
+        .contains_key("container_versions")
+        .then(|| pairs(&s, "container_versions"));
+    for (container, name) in &containers {
+        let variables = variables.as_deref();
+        out.extend(inside(container, name, variables, &results, raw_file));
+    }
+    out
+}
+
+/// Adds a statement read from line `n` of the server file.
+fn say(
+    out: &mut Vec<Statement>,
+    raw_file: &str,
+    subject: &str,
+    predicate: &'static str,
+    object: &str,
+    n: usize,
+) {
+    out.push(Statement {
+        subject: subject.to_string(),
+        predicate,
+        object: object.to_string(),
+        source_ref: format!("{raw_file}:{n}"),
+    });
+}
+
+/// The server's own names and addresses. Loopback, link-local and bridge addresses are
+/// the same on unrelated servers and are left out: they would join them into one.
+/// A name printed twice, as `uname -n` and `hostname -f` often are, is kept once by the
+/// lifecycle, which promotes one of the repeated statements. The status of `hostname -f`
+/// decides nothing: it fails for good on a healthy server whose name has no domain.
+fn own_names(machine: &str, s: &Sections, results: &Results, raw_file: &str) -> Outcome {
+    let mut st: Vec<Statement> = Vec::new();
+    for (n, line) in s.get("names").map(Vec::as_slice).unwrap_or_default() {
+        let line = line.trim();
+        if !line.is_empty() {
+            say(&mut st, raw_file, machine, "known_as", line, *n);
+        }
+    }
+    let addresses = pairs(s, "addresses");
+    for (n, interface, address) in &addresses {
+        if let Some(address) = own_address(interface, address) {
+            say(&mut st, raw_file, machine, "known_as", &address, *n);
+        }
+    }
+    // A server is reached at an address, so a list with none beyond loopback is not whole.
+    let listed = |a: &(_, _, &str)| ip(a.2).is_some_and(|ip| !ip.is_loopback());
+    let unlisted = (!addresses.iter().any(listed)).then(|| {
+        let why = "the server's addresses could not be listed".to_string();
+        (Cause::NotGiven, why, Unknown::Addresses)
+    });
+    let addresses = results.failed("addresses", "ip addr", Unknown::Addresses);
+    let names = results.failed("uname_n", "uname -n", Unknown::Names);
+    let misses = names.into_iter().chain(addresses.or(unlisted));
+    reading(machine, IDENTITY, misses, st)
+}
+
+/// Package managers there that this build has no reader for.
+fn lacks(unread: &[&str]) -> Vec<Lack> {
+    unread
         .iter()
         .map(|m| Lack::new(PACKAGE_MANAGER, Some(m)))
-        .collect();
-    let snaps = || Unknown::Under(vec![format!("component:{machine}/snap/")]);
-    let debs = || Unknown::Under(vec![format!("component:{machine}/deb/")]);
-    let dpkg_failed = || results.failed("dpkg", "dpkg-query -W", debs());
-    let uname = |unknown| results.failed("uname_r", "uname -r", unknown);
-    let failed = if no_reader && unread.is_empty() {
+        .collect()
+}
+
+/// All that is said of the server's snaps.
+fn snaps(machine: &str) -> Unknown {
+    Unknown::Under(vec![format!("component:{machine}/snap/")])
+}
+
+/// What is not read when dpkg's list failed.
+fn dpkg_failed(machine: &str, results: &Results) -> Option<Miss> {
+    let debs = Unknown::Under(vec![format!("component:{machine}/deb/")]);
+    results.failed("dpkg", "dpkg-query -W", debs)
+}
+
+/// Packages of another manager next to dpkg are not read: what is read is not all there
+/// is. What dpkg and snap list is, so a package they list no more goes.
+fn others(unread: &[&str], without: Vec<String>) -> Option<Miss> {
+    let others = unread.join(", ");
+    let why = format!("only dpkg is read; packages of {others} are not");
+    (!unread.is_empty()).then_some((Cause::NoReader, why, Unknown::Under(without)))
+}
+
+/// The readings of a server whose system packages cannot be read, with why; `None` when dpkg gave
+/// a list, or failed, which the reading of each kind then says.
+fn packages_not_read(
+    machine: &str,
+    results: &Results,
+    dpkg: &[Deb],
+    unread: &[&str],
+    no_reader: bool,
+) -> Option<Vec<Outcome>> {
+    let (gap, reason) = if no_reader && unread.is_empty() {
         let lack = vec![Lack::new(OTHER_MANAGER, None)];
-        Some((
+        (
             Gap {
                 cause: Some(Cause::NoReader),
                 lacks: lack,
                 ..Gap::default()
             },
             "the server has none of the package managers the probe looks for".to_string(),
-        ))
+        )
     } else if no_reader {
-        Some((
+        (
             Gap {
                 cause: Some(Cause::NoReader),
-                lacks: lacks.clone(),
+                lacks: lacks(unread),
                 ..Gap::default()
             },
             format!(
                 "the program has no reader for the package manager this server uses: {}",
                 unread.join(", ")
             ),
-        ))
-    } else if dpkg.is_empty() && dpkg_failed().is_none() {
+        )
+    } else if dpkg.is_empty() && dpkg_failed(machine, results).is_none() {
         // An empty list is a missing dpkg, not a server with nothing installed.
-        Some((
+        (
             Gap::of(Cause::NotGiven),
             "the package list is empty".to_string(),
-        ))
+        )
     } else {
-        None
+        return None;
     };
-    if let Some((gap, reason)) = failed {
-        for kind in [PACKAGES, SOURCES, KERNEL_PACKAGE] {
-            // A server without dpkg has none of its packages, whatever it has of another's.
-            let unknown = (no_reader && results.absent("dpkg")).then(|| {
-                let system = Unknown::Says(&["runs_os", "runs_kernel"]);
-                let snaps = (!results.absent("snap")).then(snaps);
-                [system].into_iter().chain(snaps).collect()
-            });
-            out.push(Outcome {
-                unknown,
-                gap: gap.clone(),
-                ..not_read(machine, kind, Cause::Failed, &reason)
-            });
-        }
-    } else {
-        // Packages of another manager next to dpkg are not read: what is read is not all there
-        // is. What dpkg and snap list is, so a package they list no more goes.
-        let others = |without| {
-            let others = unread.join(", ");
-            let why = format!("only dpkg is read; packages of {others} are not");
-            (!unread.is_empty()).then_some((Cause::NoReader, why, Unknown::Under(without)))
-        };
-        let mut st = Vec::new();
-        if let Some((n, os)) = first_line(&s, "os") {
-            say(&mut st, machine, "runs_os", os, n);
-        }
-        if let Some((n, kernel)) = first_line(&s, "kernel") {
-            say(&mut st, machine, "runs_kernel", kernel, n);
-        }
-        let snap = pairs(&s, "snap");
-        let rows = dpkg
-            .iter()
-            .map(|d| ("deb", d.n, d.name, d.version))
-            .chain(snap.iter().map(|(n, a, b)| ("snap", *n, *a, *b)));
-        for (ecosystem, n, name, version) in rows {
-            let component = format!("component:{machine}/{ecosystem}/{name}");
-            say(&mut st, &component, "part_of", machine, n);
-            say(&mut st, &component, "has_version", version, n);
-        }
-        let os = Unknown::Says(&["runs_os"]);
-        let misses = [
-            results.failed("os_release", "cat /etc/os-release", os),
-            uname(Unknown::Says(&["runs_kernel"])),
-            dpkg_failed(),
-            results.failed("snap", "snap list", snaps()),
-            others(Vec::new()),
-        ];
-        let mut packages = reading(machine, PACKAGES, misses.into_iter().flatten(), st);
-        packages.gap.lacks = lacks.clone();
-        out.push(packages);
-
-        let mut st = Vec::new();
-        for d in &dpkg {
-            if let Some((source, version)) = d.source {
-                let component = format!("component:{machine}/deb/{}", d.name);
-                say(
-                    &mut st,
-                    &component,
-                    "built_from",
-                    &format!("{source} {version}"),
-                    d.n,
-                );
-            }
-        }
-        let without: Vec<String> = (dpkg.iter().filter(|d| d.source.is_none()))
-            .map(|d| format!("component:{machine}/deb/{}", d.name))
-            .collect();
-        let none = (!without.is_empty()).then(|| {
-            let why = format!("{} of the packages give no source", without.len());
-            (Cause::NotGiven, why, Unknown::Under(without.clone()))
+    let mut out = Vec::new();
+    for kind in [PACKAGES, SOURCES, KERNEL_PACKAGE] {
+        // A server without dpkg has none of its packages, whatever it has of another's.
+        let unknown = (no_reader && results.absent("dpkg")).then(|| {
+            let system = Unknown::Says(&["runs_os", "runs_kernel"]);
+            let snaps = (!results.absent("snap")).then(|| snaps(machine));
+            [system].into_iter().chain(snaps).collect()
         });
-        // Packages of a manager without a reader are worse than packages dpkg gives no
-        // source for, and only the worse is said.
-        let miss = dpkg_failed().or(others(without)).or(none);
-        let mut sources = reading(machine, SOURCES, miss, st);
-        if sources.completeness == "none" && !dpkg.is_empty() {
-            sources.completeness = "partial";
-        }
-        sources.gap.lacks = lacks;
-        out.push(sources);
-
-        let mut st = Vec::new();
-        for (n, package) in kernel_packages(&s) {
-            say(&mut st, machine, "runs_kernel_package", package, n);
-        }
-        // Status 1 says that no package owns the kernel. Without its name nothing was asked.
-        let owner = || Unknown::Says(&["runs_kernel_package"]);
-        let asked = results.failed("kernel_package", "dpkg-query -S", owner());
-        let asked = asked.filter(|_| results.0.get("kernel_package") != Some(&"1"));
-        let miss = uname(owner()).or(asked);
-        out.push(reading(machine, KERNEL_PACKAGE, miss, st));
+        out.push(Outcome {
+            unknown,
+            gap: gap.clone(),
+            ..not_read(machine, kind, Cause::Failed, &reason)
+        });
     }
+    Some(out)
+}
 
-    // Containers. Docker that is not installed has nothing to list: that is a full read.
-    let access = first_line(&s, "docker_access").map(|(_, a)| a);
+/// The system packages dpkg and snap list, with the system itself.
+fn packages(
+    machine: &str,
+    s: &Sections,
+    results: &Results,
+    raw_file: &str,
+    dpkg: &[Deb],
+    unread: &[&str],
+) -> Outcome {
+    let mut st = Vec::new();
+    if let Some((n, os)) = first_line(s, "os") {
+        say(&mut st, raw_file, machine, "runs_os", os, n);
+    }
+    if let Some((n, kernel)) = first_line(s, "kernel") {
+        say(&mut st, raw_file, machine, "runs_kernel", kernel, n);
+    }
+    let snap = pairs(s, "snap");
+    let rows = dpkg
+        .iter()
+        .map(|d| ("deb", d.n, d.name, d.version))
+        .chain(snap.iter().map(|(n, a, b)| ("snap", *n, *a, *b)));
+    for (ecosystem, n, name, version) in rows {
+        let component = format!("component:{machine}/{ecosystem}/{name}");
+        say(&mut st, raw_file, &component, "part_of", machine, n);
+        say(&mut st, raw_file, &component, "has_version", version, n);
+    }
+    let os = Unknown::Says(&["runs_os"]);
+    let misses = [
+        results.failed("os_release", "cat /etc/os-release", os),
+        results.failed("uname_r", "uname -r", Unknown::Says(&["runs_kernel"])),
+        dpkg_failed(machine, results),
+        results.failed("snap", "snap list", snaps(machine)),
+        others(unread, Vec::new()),
+    ];
+    let mut packages = reading(machine, PACKAGES, misses.into_iter().flatten(), st);
+    packages.gap.lacks = lacks(unread);
+    packages
+}
+
+/// The sources dpkg's packages were built from.
+fn package_sources(
+    machine: &str,
+    results: &Results,
+    raw_file: &str,
+    dpkg: &[Deb],
+    unread: &[&str],
+) -> Outcome {
+    let mut st = Vec::new();
+    for d in dpkg {
+        if let Some((source, version)) = d.source {
+            let component = format!("component:{machine}/deb/{}", d.name);
+            say(
+                &mut st,
+                raw_file,
+                &component,
+                "built_from",
+                &format!("{source} {version}"),
+                d.n,
+            );
+        }
+    }
+    let without: Vec<String> = (dpkg.iter().filter(|d| d.source.is_none()))
+        .map(|d| format!("component:{machine}/deb/{}", d.name))
+        .collect();
+    let none = (!without.is_empty()).then(|| {
+        let why = format!("{} of the packages give no source", without.len());
+        (Cause::NotGiven, why, Unknown::Under(without.clone()))
+    });
+    // Packages of a manager without a reader are worse than packages dpkg gives no
+    // source for, and only the worse is said.
+    let miss = dpkg_failed(machine, results)
+        .or(others(unread, without))
+        .or(none);
+    let mut sources = reading(machine, SOURCES, miss, st);
+    if sources.completeness == "none" && !dpkg.is_empty() {
+        sources.completeness = "partial";
+    }
+    sources.gap.lacks = lacks(unread);
+    sources
+}
+
+/// The package that owns the running kernel, as dpkg says.
+fn kernel_owner(machine: &str, s: &Sections, results: &Results, raw_file: &str) -> Outcome {
+    let mut st = Vec::new();
+    for (n, package) in kernel_packages(s) {
+        say(
+            &mut st,
+            raw_file,
+            machine,
+            "runs_kernel_package",
+            package,
+            n,
+        );
+    }
+    // Status 1 says that no package owns the kernel. Without its name nothing was asked.
+    let owner = || Unknown::Says(&["runs_kernel_package"]);
+    let asked = results.failed("kernel_package", "dpkg-query -S", owner());
+    let asked = asked.filter(|_| results.0.get("kernel_package") != Some(&"1"));
+    let miss = results.failed("uname_r", "uname -r", owner()).or(asked);
+    reading(machine, KERNEL_PACKAGE, miss, st)
+}
+
+/// The containers docker lists, and each one's id and name. Docker that is not installed has
+/// nothing to list: that is a full read.
+fn container_list<'a>(
+    machine: &str,
+    s: &Sections<'a>,
+    results: &Results,
+    raw_file: &str,
+) -> (Outcome, Vec<(String, &'a str)>) {
+    let access = first_line(s, "docker_access").map(|(_, a)| a);
     let there = Unknown::Under(vec![format!("container:{machine}/")]);
     let listing = results.failed("docker_ps", "docker ps", there);
     let mut containers = Vec::new();
-    match access {
-        None => out.push(not_read(
+    let listed = match access {
+        None => not_read(
             machine,
             CONTAINERS,
             Cause::NotGiven,
             "the sweep has no docker section",
-        )),
+        ),
         // Docker refused the probe: it tried and could not.
-        Some(REFUSED) => out.push(not_read(machine, CONTAINERS, Cause::Failed, NO_RIGHTS)),
-        Some(NOT_INSTALLED) if listing.is_none() => out.push(full(machine, CONTAINERS, Vec::new())),
-        Some(_) if !s.contains_key("docker_ps") => out.push(not_read(
+        Some(REFUSED) => not_read(machine, CONTAINERS, Cause::Failed, NO_RIGHTS),
+        Some(NOT_INSTALLED) if listing.is_none() => full(machine, CONTAINERS, Vec::new()),
+        Some(_) if !s.contains_key("docker_ps") => not_read(
             machine,
             CONTAINERS,
             Cause::NotGiven,
             "the sweep has no container list",
-        )),
+        ),
         Some(_) => {
             let mut st = Vec::new();
             for (n, line) in s.get("docker_ps").map(Vec::as_slice).unwrap_or_default() {
@@ -601,62 +695,72 @@ pub fn readings(machine: &str, text: &str, raw_file: &str) -> Vec<Outcome> {
                     continue;
                 }
                 let container = format!("container:{machine}/{name}");
-                say(&mut st, &container, "located_on", machine, *n);
-                say(&mut st, &container, "runs_image", image, *n);
+                say(&mut st, raw_file, &container, "located_on", machine, *n);
+                say(&mut st, raw_file, &container, "runs_image", image, *n);
                 containers.push((container, name));
             }
-            out.push(reading(machine, CONTAINERS, listing, st));
+            reading(machine, CONTAINERS, listing, st)
         }
-    }
+    };
+    (listed, containers)
+}
 
-    // What is inside each running container, one reading per kind and container.
-    let variables = s
-        .contains_key("container_versions")
-        .then(|| pairs(&s, "container_versions"));
-    for (container, name) in &containers {
-        let (container, name) = (container.as_str(), *name);
-        match &variables {
-            None => out.push(not_read(
-                container,
-                VARIABLES,
-                Cause::NotGiven,
-                "the sweep has no version variables",
-            )),
-            Some(rows) => {
-                let mut st = Vec::new();
-                for (n, _, var) in rows.iter().filter(|r| r.1.trim_start_matches('/') == name) {
-                    let Some((key, value)) = var.split_once('=') else {
-                        continue;
-                    };
-                    let component = key.strip_suffix("_VERSION").unwrap_or("").to_lowercase();
-                    if component.is_empty() || value.trim().is_empty() {
-                        continue;
-                    }
-                    let component = format!("component:{container}/container-env/{component}");
-                    say(&mut st, &component, "part_of", container, *n);
-                    say(&mut st, &component, "has_version", value.trim(), *n);
+/// What is inside one running container: its version variables, and its contents as a whole.
+fn inside(
+    container: &str,
+    name: &str,
+    variables: Option<&[(usize, &str, &str)]>,
+    results: &Results,
+    raw_file: &str,
+) -> [Outcome; 2] {
+    let versions = match variables {
+        None => not_read(
+            container,
+            VARIABLES,
+            Cause::NotGiven,
+            "the sweep has no version variables",
+        ),
+        Some(rows) => {
+            let mut st = Vec::new();
+            for (n, _, var) in rows.iter().filter(|r| r.1.trim_start_matches('/') == name) {
+                let Some((key, value)) = var.split_once('=') else {
+                    continue;
+                };
+                let component = key.strip_suffix("_VERSION").unwrap_or("").to_lowercase();
+                if component.is_empty() || value.trim().is_empty() {
+                    continue;
                 }
-                // One status for all containers: any of them may be the one not read.
-                let inside = Unknown::Under(vec![format!("component:{container}/")]);
-                let miss = results.failed("docker_inspect", "docker inspect", inside);
-                out.push(reading(container, VARIABLES, miss, st));
+                let component = format!("component:{container}/container-env/{component}");
+                say(&mut st, raw_file, &component, "part_of", container, *n);
+                say(
+                    &mut st,
+                    raw_file,
+                    &component,
+                    "has_version",
+                    value.trim(),
+                    *n,
+                );
             }
+            // One status for all containers: any of them may be the one not read.
+            let inside = Unknown::Under(vec![format!("component:{container}/")]);
+            let miss = results.failed("docker_inspect", "docker inspect", inside);
+            reading(container, VARIABLES, miss, st)
         }
-        out.push(Outcome {
-            scope: container.to_string(),
-            kind: CONTENTS,
-            completeness: "partial",
-            reason: Some(CONTENTS_PARTIAL.to_string()),
-            gap: Gap {
-                cause: Some(Cause::NoReader),
-                lacks: vec![Lack::new(CONTAINER_CONTENTS, None)],
-                ..Gap::default()
-            },
-            statements: Vec::new(),
-            unknown: None,
-        });
-    }
-    out
+    };
+    let contents = Outcome {
+        scope: container.to_string(),
+        kind: CONTENTS,
+        completeness: "partial",
+        reason: Some(CONTENTS_PARTIAL.to_string()),
+        gap: Gap {
+            cause: Some(Cause::NoReader),
+            lacks: vec![Lack::new(CONTAINER_CONTENTS, None)],
+            ..Gap::default()
+        },
+        statements: Vec::new(),
+        unknown: None,
+    };
+    [versions, contents]
 }
 
 /// One package dpkg lists as present.
