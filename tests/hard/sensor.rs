@@ -919,6 +919,9 @@ pub struct LogTally {
     last: Option<Vec<u8>>,
 }
 
+/// The line the filter writes when it ends a run at its bound.
+const ENDED_AT_BOUND: &[u8] = br#"{"schema_version":1,"event":{"ended_at_bound":{}}}"#;
+
 impl LogTally {
     pub fn new(dir: &Path) -> LogTally {
         LogTally {
@@ -952,16 +955,16 @@ impl LogTally {
                 continue;
             }
             *offset += new.len() as u64;
-            self.lines += new.iter().filter(|&&b| b == b'\n').count() as u64;
             let mut data = std::mem::take(partial);
             data.extend_from_slice(&new);
             match data.iter().rposition(|&b| b == b'\n') {
                 Some(end) => {
-                    if let Some(line) = data[..end]
-                        .split(|&b| b == b'\n')
-                        .rev()
-                        .find(|l| !l.is_empty())
-                    {
+                    // The filter's own line at its bound is no line of the sensor's: it is not
+                    // counted and is never the last.
+                    let whole =
+                        || (data[..end].split(|&b| b == b'\n')).filter(|l| *l != ENDED_AT_BOUND);
+                    self.lines += whole().count() as u64;
+                    if let Some(line) = whole().rev().find(|l| !l.is_empty()) {
                         self.last = Some(line.to_vec());
                     }
                     *partial = data[end + 1..].to_vec();
