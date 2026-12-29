@@ -1199,7 +1199,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let swapped = path.clone();
         std::thread::spawn(move || tx.send(bytes(&swapped, &looked, open::CAP).err()).unwrap());
-        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
+        let got = rx.recv_timeout(crate::common::GIVE_UP);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(got, Ok(Some(Content::Special("fifo"))));
     }

@@ -377,7 +377,9 @@ fn a_feeds_folder_that_cannot_be_read_is_never_told_as_what_the_server_sent() {
 fn a_listing_that_goes_on_arriving_is_read_whole_however_long_it_takes() {
     use std::time::Duration;
     let dir = Dir::new("slow-listing");
-    let good = npm_zip(&dir.0, "good.zip", vec![]);
+    let more: Vec<String> = (0..40).map(|n| format!("more-{n}.json")).collect();
+    let more = more.iter().map(|n| (n.as_str(), Entry::Text(Vec::new())));
+    let good = npm_zip(&dir.0, "good.zip", more.collect());
     let bsdtar = |name: &str, each: &str| {
         let slow = dir.0.join(name);
         // The real command's own answer, slowed.
@@ -388,11 +390,12 @@ fn a_listing_that_goes_on_arriving_is_read_whole_however_long_it_takes() {
             .unwrap()
             .to_string()
     };
-    let wait = Duration::from_secs(3);
+    // Each line comes in a small part of the wait, and all of them in more than the wait.
+    let wait = Duration::from_secs(5);
     let begun = std::time::Instant::now();
-    let all = super::listing(&bsdtar("slow", "/bin/sleep 1"), &good, wait).unwrap();
+    let all = super::listing(&bsdtar("slow", "/bin/sleep 0.15"), &good, wait).unwrap();
     assert!(begun.elapsed() > wait);
-    assert_eq!(all.split(|b| *b == b'\n').count(), NPM.len() + 1);
+    assert_eq!(all.split(|b| *b == b'\n').count(), NPM.len() + 41);
     // One that gives nothing is stopped, and told as this Mac's.
     let stuck = bsdtar("stuck", "/bin/sleep 60");
     let reason = super::listing(&stuck, &good, Duration::from_millis(200)).unwrap_err();

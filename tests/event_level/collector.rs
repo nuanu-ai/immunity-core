@@ -346,7 +346,8 @@ writer_() {{
             }};
         }}
         $emit_file->($ENV{{EMIT}}) if length($ENV{{EMIT}} // "");
-        my $end = time + 60;
+        # Past GIVE_UP: a wait for this sensor to go never passes by its own end.
+        my $end = time + 600;
         my $more_sent = 0;
         until (time >= $end || !length($ENV{{HOLD}} // "") || -e $ENV{{HOLD}}) {{
             if (!$more_sent && length($ENV{{EMIT_AFTER}} // "") && -e $ENV{{EMIT_AFTER}}) {{
@@ -370,7 +371,7 @@ sleep_() {{
     fi
     if [ -n "${{SLEEP_HOLD:-}}" ]; then
         waited_=0
-        while [ ! -e "$SLEEP_HOLD" ] && [ "$waited_" -lt 200 ]; do
+        while [ ! -e "$SLEEP_HOLD" ] && [ "$waited_" -lt 6000 ]; do
             /bin/sleep 0.05
             waited_=$((waited_ + 1))
         done
@@ -493,11 +494,11 @@ pub fn with_args(path: &Path, args: &[String]) {
 
 /// Waits for collect.sh, started by `alone`, and returns what it printed and its exit code. The
 /// group is killed and the test fails if the script has not ended within the bound, so a script
-/// that waits for good fails in seconds, and the test fails if the filter, rotatelogs or a shell
+/// that waits for good fails, and the test fails if the filter, rotatelogs or a shell
 /// of its own is still there at the bound after the script ended.
 pub fn ended(mut child: std::process::Child) -> std::process::Output {
     let group = child.id() as libc::pid_t;
-    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let end = std::time::Instant::now() + crate::common::GIVE_UP;
     while child.try_wait().unwrap().is_none() {
         if std::time::Instant::now() > end {
             // SAFETY: killpg takes a process group id and a signal; the group is the script's own.
@@ -514,7 +515,7 @@ pub fn ended(mut child: std::process::Child) -> std::process::Output {
     // not wait for, on main as here: a fork of rotatelogs that carries its command line until it
     // runs rotated.sh, and rotated.sh with what it runs. They may outlive the script by a moment,
     // longer on a slower Mac, so the group is looked at until it is clear or the bound passes.
-    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let end = std::time::Instant::now() + crate::common::GIVE_UP;
     let left = loop {
         let ps = Command::new("/bin/ps")
             .args(["-o", "command=", "-g", &group.to_string()])
@@ -537,7 +538,7 @@ pub fn ended(mut child: std::process::Child) -> std::process::Output {
     // What printed on its stderr may still hold it; the wait for it is bounded too.
     let (sent, got) = std::sync::mpsc::channel();
     std::thread::spawn(move || sent.send(child.wait_with_output().unwrap()));
-    let Ok(out) = got.recv_timeout(Duration::from_secs(20)) else {
+    let Ok(out) = got.recv_timeout(crate::common::GIVE_UP) else {
         // SAFETY: killpg takes a process group id and a signal; the group is the script's own.
         unsafe { libc::killpg(group, libc::SIGKILL) };
         panic!("something collect.sh started held its stderr open: {left:?}");
@@ -819,7 +820,7 @@ pub fn connections_writer(fifo: &Path) -> std::fs::File {
         let mut open = std::fs::OpenOptions::new();
         match open.write(true).custom_flags(libc::O_NONBLOCK).open(fifo) {
             Ok(file) => return file,
-            Err(e) => assert!(begun.elapsed() < Duration::from_secs(20), "{e}"),
+            Err(e) => assert!(begun.elapsed() < crate::common::GIVE_UP, "{e}"),
         }
         std::thread::sleep(Duration::from_millis(1));
     }

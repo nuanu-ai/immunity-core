@@ -344,7 +344,7 @@ mod tests {
     /// How a check ended, as the watcher records it in the end: a reason that comes after the
     /// tick that said the failure replaces its text.
     fn finished(checks: &mut Checks, now: i64) -> Result<(), String> {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + crate::common::GIVE_UP;
         let result = loop {
             if let Some(result) = checks.tick(now, Instant::now()) {
                 break result;
@@ -521,7 +521,7 @@ mod tests {
             ));
         });
         // A turn that waits on the check's output fails here instead of hanging.
-        let why = why.recv_timeout(Duration::from_secs(10));
+        let why = why.recv_timeout(crate::common::GIVE_UP);
         if let Some(tool) = std::fs::read_to_string(&pid_file)
             .ok()
             .and_then(|p| p.trim().parse().ok())
@@ -554,7 +554,7 @@ mod tests {
             .arg(dir.join("ran"))
             .arg(failure_json("held"));
         let mut checks = Checks::new(cmd);
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + crate::common::GIVE_UP;
         while checks.tick(10_000, Instant::now()).is_none() {
             assert!(Instant::now() < end, "the invented check did not finish");
             std::thread::sleep(Duration::from_millis(10));
@@ -579,7 +579,7 @@ mod tests {
     #[test]
     fn a_full_check_that_could_not_get_the_store_is_no_failure_and_is_tried_again_within_minutes() {
         let reaped = |checks: &mut Checks, now: i64| {
-            let end = Instant::now() + Duration::from_secs(10);
+            let end = Instant::now() + crate::common::GIVE_UP;
             while checks.running.is_some() {
                 assert!(checks.tick(now, Instant::now()).is_none());
                 assert!(Instant::now() < end, "the skipped check was not reaped");
@@ -608,12 +608,13 @@ mod tests {
     fn the_check_survives_while_it_advances_and_stops_when_it_stalls() {
         use std::os::unix::process::ExitStatusExt;
         const PARENT: &str = "IMMUNITY_TEST_SUPERVISOR";
-        let limit = Duration::from_secs(1);
+        // Far longer than a slow Mac keeps the walks below apart.
+        let limit = Duration::from_secs(5);
         if let Ok(parent) = std::env::var(PARENT) {
             supervise_for(&parent, limit).unwrap();
             let dir = std::env::current_dir().unwrap();
             let start = Instant::now();
-            while start.elapsed() < limit * 2 {
+            while start.elapsed() < limit * 3 / 2 {
                 crate::checkouts::walk(&dir, &dir);
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -691,12 +692,12 @@ mod tests {
         let _removed = crate::common::Scratch::at(dir.clone());
         std::fs::create_dir_all(&dir).unwrap();
         let pid_file = dir.join("child");
-        let mut cmd = command("/bin/sleep 60 & echo $! > \"$1\"; wait");
+        let mut cmd = command("/bin/sleep 600 & echo $! > \"$1\"; wait");
         cmd.arg("check").arg(&pid_file);
         let mut checks = Checks::new(cmd);
         checks.tick(10, Instant::now());
         let pid = checks.running.as_ref().unwrap().child.id() as libc::pid_t;
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + crate::common::GIVE_UP;
         let tool: libc::pid_t = loop {
             if let Ok(contents) = std::fs::read_to_string(&pid_file)
                 && let Ok(pid) = contents.trim().parse()
@@ -808,7 +809,7 @@ mod tests {
     #[test]
     fn a_check_a_loss_brought_that_could_not_get_the_store_is_tried_again_within_minutes() {
         let reaped = |checks: &mut Checks, now: i64| {
-            let end = Instant::now() + Duration::from_secs(10);
+            let end = Instant::now() + crate::common::GIVE_UP;
             while checks.running.is_some() {
                 assert!(checks.tick(now, Instant::now()).is_none());
                 assert!(Instant::now() < end, "the skipped check was not reaped");

@@ -1217,7 +1217,7 @@ fn a_named_pipe_in_place_of_a_session_does_not_hold_the_reading() {
     });
 
     let read = rx
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(crate::common::GIVE_UP)
         .expect("the reading waited on the pipe");
 
     assert_eq!(read, (2, 1, BTreeSet::from(["/invented/w0".to_string()])));

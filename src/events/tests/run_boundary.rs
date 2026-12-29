@@ -1005,7 +1005,7 @@ fn the_evaluator_and_a_full_check_count_a_run_boundary_once_whichever_meets_it_f
         )
         .unwrap();
         loop {
-            match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            match rx.recv_timeout(crate::common::GIVE_UP).unwrap() {
                 Said::CaughtUp => break,
                 Said::Marked(Some(why)) => panic!("{why}"),
                 _ => {}
@@ -1014,7 +1014,7 @@ fn the_evaluator_and_a_full_check_count_a_run_boundary_once_whichever_meets_it_f
         // Write a matching high start and a rising rename into the new run so the evaluator writes
         // at once.
         write_at(&root, &f1, &(high(6) + &rename_line(2)), now - 10);
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + crate::common::GIVE_UP;
         loop {
             let ro = crate::store::open_read_only(&store_path).unwrap();
             let (t, f) = tallies(&ro, now);

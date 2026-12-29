@@ -475,7 +475,7 @@ fn run_tidy_job(
         .spawn()
         .unwrap();
     let group = child.id() as libc::pid_t;
-    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let end = std::time::Instant::now() + common::GIVE_UP;
     while child.try_wait().unwrap().is_none() {
         if std::time::Instant::now() > end {
             // SAFETY: killpg tears down the child's own process group on timeout.
@@ -490,7 +490,7 @@ fn run_tidy_job(
     }
     let (sent, got) = std::sync::mpsc::channel();
     std::thread::spawn(move || sent.send(child.wait_with_output().unwrap()));
-    let Ok(out) = got.recv_timeout(Duration::from_secs(20)) else {
+    let Ok(out) = got.recv_timeout(common::GIVE_UP) else {
         // SAFETY: killpg tears down the child's own process group on timeout.
         unsafe { libc::killpg(group, libc::SIGKILL) };
         panic!("something tidy-job.sh started held stdout or stderr open");
@@ -777,7 +777,7 @@ fn the_collector_makes_the_connections_pipe_and_records_without_it_when_somethin
             while !(files(&logged).iter())
                 .any(|f| std::fs::read_to_string(logged.join(f)).is_ok_and(|t| t.contains(text)))
             {
-                assert!(begun.elapsed() < Duration::from_secs(20), "{text}");
+                assert!(begun.elapsed() < common::GIVE_UP, "{text}");
                 waiting();
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -1040,7 +1040,7 @@ fn when_the_pipe_cannot_be_made_or_opened_the_collector_says_so_and_starts_nothi
 
 /// Waits until `state` holds the stand-in sensor's pid, within the bound.
 fn read_sensor_pid(state: &Path) -> libc::pid_t {
-    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let end = std::time::Instant::now() + common::GIVE_UP;
     loop {
         if let Ok(text) = std::fs::read_to_string(state)
             && let Ok(pid) = text.trim().parse::<libc::pid_t>()
@@ -1059,7 +1059,7 @@ fn read_sensor_pid(state: &Path) -> libc::pid_t {
 /// Waits until process `pid` no longer exists, within the bound; kills it on timeout so no test
 /// leaves a process behind.
 fn wait_gone(pid: libc::pid_t) {
-    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let end = std::time::Instant::now() + common::GIVE_UP;
     loop {
         // SAFETY: kill with signal 0 only checks whether the process exists.
         if unsafe { libc::kill(pid, 0) } == -1
@@ -1078,7 +1078,7 @@ fn wait_gone(pid: libc::pid_t) {
 
 /// Waits until `log` holds at least one non-empty log file, within the bound.
 fn wait_logged(log: &Path) {
-    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let end = std::time::Instant::now() + common::GIVE_UP;
     loop {
         let ready = files(log).iter().any(|n| {
             n.starts_with("exec-") && std::fs::metadata(log.join(n)).is_ok_and(|m| m.len() > 0)
@@ -1106,7 +1106,7 @@ fn read_logged(log: &Path) -> String {
 
 /// Waits until `needle` appears in the `exec-*` log files under `log`, within the bound.
 fn wait_log_contains(log: &Path, needle: &str) {
-    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let end = std::time::Instant::now() + common::GIVE_UP;
     loop {
         let text = read_logged(log);
         if text.contains(needle) {
@@ -1123,7 +1123,7 @@ fn wait_log_contains(log: &Path, needle: &str) {
 
 /// Waits until `path` exists and contains `needle`, within the bound.
 fn wait_file_contains(path: &Path, needle: &str) {
-    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let end = std::time::Instant::now() + common::GIVE_UP;
     loop {
         if std::fs::read_to_string(path).is_ok_and(|t| t.contains(needle)) {
             return;
@@ -1698,7 +1698,7 @@ fn when_the_pipeline_ends_by_itself_the_filter_stops_eslogger_and_keeps_its_exit
         let sensor_pid = read_sensor_pid(&lib.join("running"));
         // Remove the log folder once the sensor is up and the filter holds the FIFO open.
         let mut w = {
-            let end = std::time::Instant::now() + Duration::from_secs(10);
+            let end = std::time::Instant::now() + common::GIVE_UP;
             let w = loop {
                 match std::fs::OpenOptions::new()
                     .write(true)
@@ -3273,7 +3273,7 @@ fn rotatelogs_starts_a_file_at_the_time_and_at_the_size_without_closing_the_pipe
                 .sum()
         };
         let wait_bytes = |log: &Path, expected: u64| {
-            let end = std::time::Instant::now() + Duration::from_secs(5);
+            let end = std::time::Instant::now() + common::GIVE_UP;
             while total_bytes(log) < expected {
                 assert!(
                     std::time::Instant::now() < end,
@@ -3336,7 +3336,7 @@ fn rotatelogs_starts_a_file_at_the_time_and_at_the_size_without_closing_the_pipe
         assert!(names.len() >= 3, "{names:?}");
         // Wait for the asynchronous `-p` hook processes to record every started file.
         let started_path = dir.0.join("started");
-        let end = std::time::Instant::now() + Duration::from_secs(5);
+        let end = std::time::Instant::now() + common::GIVE_UP;
         let mut started: Vec<String> = loop {
             let lines: Vec<String> = std::fs::read_to_string(&started_path)
                 .unwrap_or_default()
@@ -3450,6 +3450,15 @@ fn each_new_file_brings_the_log_under_its_cap_through_rotated_sh_with_the_cap_of
         collect.replace(r#""${SEGMENT_MIB}M""#, "1K"),
     )
     .unwrap();
+    // Each tidy.sh that rotated.sh ran leaves a line in `tidied` once it ended.
+    let rotated = std::fs::read_to_string(lib.join("rotated.sh")).unwrap();
+    let runs = r#"exec /bin/sh "$lib/tidy.sh" "$log" "$cap""#;
+    assert!(rotated.contains(runs));
+    let then = format!(
+        "{}\ncode=$?; echo >>\"$lib/tidied\"; exit $code",
+        &runs[5..]
+    );
+    std::fs::write(lib.join("rotated.sh"), rotated.replace(runs, &then)).unwrap();
     // An earlier collector's hours, written before, and a later collector's file that fills
     // the log to its cap.
     let fill = "exec-20261004T020000-20261004T020000.jsonl";
@@ -3488,7 +3497,7 @@ fn each_new_file_brings_the_log_under_its_cap_through_rotated_sh_with_the_cap_of
     let mut w = {
         use std::os::unix::fs::OpenOptionsExt;
         use std::os::unix::io::AsRawFd;
-        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let end = std::time::Instant::now() + common::GIVE_UP;
         let w = loop {
             match std::fs::OpenOptions::new()
                 .write(true)
@@ -3529,14 +3538,19 @@ fn each_new_file_brings_the_log_under_its_cap_through_rotated_sh_with_the_cap_of
     let line = kept_with(1, &["ls"], KEPT_OBJECT);
     let line_len = line.len() as u64 + 1;
     let payload = format!("{}\n", full(1, &["ls"], token(402)));
-    let trigger = cap + 1024 + line_len;
+    let mut started = 0;
     let mut most = 0;
     let mut expected_new = 0u64;
     for _ in 0..12 {
+        // rotatelogs starts a file for the first line and for a line that finds the file at its
+        // size, under the name of the one before when both start within a second.
+        let names = files(&log);
+        let last = (names.iter()).rfind(|n| n.starts_with("exec-") && !seeded.contains(&&***n));
+        let starts = last.is_none_or(|n| std::fs::metadata(log.join(n)).unwrap().len() >= 1024);
         w.write_all(payload.as_bytes()).unwrap();
         w.flush().unwrap();
         expected_new += line_len;
-        let end = std::time::Instant::now() + Duration::from_secs(5);
+        let end = std::time::Instant::now() + common::GIVE_UP;
         while new_bytes(&log) < expected_new {
             assert!(
                 std::time::Instant::now() < end,
@@ -3546,16 +3560,20 @@ fn each_new_file_brings_the_log_under_its_cap_through_rotated_sh_with_the_cap_of
             std::thread::sleep(Duration::from_millis(5));
         }
         most = most.max(total(&log));
-        if total(&log) > trigger {
-            let end = std::time::Instant::now() + Duration::from_secs(5);
-            while total(&log) > cap || log.join("tidy.lock").exists() {
-                assert!(
-                    std::time::Instant::now() < end,
-                    "tidy.sh did not bring log under cap (at {})",
-                    total(&log)
-                );
+        if starts {
+            // The next line waits for the tidy.sh of this file. One that finds another running
+            // leaves the log to it, and that one may have read the sizes before: the log is then
+            // over its cap until the next file or the tidy job's next minute, and here is no job.
+            started += 1;
+            let tidied = || std::fs::read(lib.join("tidied")).map_or(0, |lines| lines.len());
+            let end = std::time::Instant::now() + common::GIVE_UP;
+            while tidied() < started {
+                assert!(std::time::Instant::now() < end, "tidy.sh did not end");
                 std::thread::sleep(Duration::from_millis(5));
             }
+            // It may have read the sizes before this line was written, and no other line.
+            let left = total(&log);
+            assert!(left <= cap + line_len, "{left} left by a new file");
         }
         if !log.join(fill).exists() {
             break;
@@ -5244,7 +5262,7 @@ fn the_watcher_says_new_starts_and_a_new_state_in_numbers_and_fixed_words_and_no
     let next = |what: &dyn Fn(&Value) -> bool| -> (String, Vec<Value>) {
         let mut before = Vec::new();
         // Bounded in all: an alive line every second must not keep the wait going.
-        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let end = std::time::Instant::now() + common::GIVE_UP;
         loop {
             let line = rx
                 .recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
