@@ -542,56 +542,29 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
         );
         out.extend(screen.labelled(2, label, "Parents", &said, PLAIN, None, 0));
     }
-    let parent_not_known = v1::UnevaluatedReason::ParentNotKnown as i32;
-    let effective_not_known = v1::UnevaluatedReason::EffectiveParentNotKnown as i32;
-    let signer_not_known = v1::UnevaluatedReason::SignerNotKnown as i32;
-    let not_judged_reasons = [parent_not_known, effective_not_known, signer_not_known];
-    if s.not_judged > 0 {
-        let by = |reason: i32| -> Vec<&v1::Unevaluated> {
-            m.unevaluated
-                .iter()
-                .filter(|u| u.reason == reason)
-                .collect()
-        };
-        let named = [
-            (
-                by(parent_not_known),
-                ("program start", "program starts"),
-                "a field of the parent they read is not known",
-            ),
-            (
-                by(effective_not_known),
-                ("program start", "program starts"),
-                "the responsible process standing in for the effective parent did not settle it",
-            ),
-            (
-                by(signer_not_known),
-                ("event", "events"),
-                "whether the process is signed or trusted is not known",
-            ),
-        ];
-        let reasons = named.iter().filter(|(rules, ..)| !rules.is_empty()).count();
-        let mut parts = Vec::new();
-        for (rules, (one, many), why) in &named {
-            if rules.is_empty() {
-                continue;
-            }
-            let events = match reasons {
-                1 => s.not_judged,
-                _ => rules.iter().filter_map(|u| u.starts.or(u.events)).sum(),
-            };
-            parts.push(format!(
-                "{} by {}: {why}",
-                count(events, one, many),
-                count(rules.len() as u64, "rule", "rules")
-            ));
-        }
-        if parts.is_empty() {
-            parts.push(format!(
-                "{} for a reason this version does not name",
-                count(s.not_judged, "program start", "program starts")
-            ));
-        }
+    if !s.not_judged_by_reason.is_empty() {
+        use v1::NotJudgedReason as Why;
+        // One for each event and rule, so never told as a number of events.
+        let parts: Vec<String> = (s.not_judged_by_reason.iter())
+            .map(|n| {
+                let why = match n.reason() {
+                    Why::ParentNotKnown => "a rule read a field of the parent that is not known",
+                    Why::EffectiveParentNotKnown => {
+                        "the responsible process standing in for the effective parent did not settle a rule"
+                    }
+                    Why::SignerNotKnown => {
+                        "a rule read whether the process is signed or trusted, which is not known"
+                    }
+                    Why::ConnectionNotKnown => {
+                        "a rule read something of the connection that is not known"
+                    }
+                    Why::Unspecified => {
+                        "a rule could not judge an event for a reason this version does not name"
+                    }
+                };
+                format!("{} {why}", count(n.count, "time", "times"))
+            })
+            .collect();
         out.extend(screen.labelled(2, label, "Undecided", &parts.join("; "), YELLOW, None, 0));
     }
     if let Some(said) = &shadow {
@@ -602,7 +575,7 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     // The lines above that hold why the collector is not judged running, as the core decides it.
     let why: Vec<&str> = [
         ("Evaluator", s.state != v1::EvaluatorState::Current as i32),
-        ("Undecided", s.not_judged > 0),
+        ("Undecided", !s.not_judged_by_reason.is_empty()),
         ("Sequences", shadow.is_some()),
         ("Lost", !lost.is_empty()),
     ]
@@ -612,19 +585,15 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     let parts = collector_said(screen, &c, &why, now);
     let parts: Vec<(&str, Style)> = parts.iter().map(|(t, s)| (t.as_str(), *s)).collect();
     out.extend(screen.labelled_parts(2, label, "Collector", &parts, None, 0));
-    let unevaluated: Vec<&v1::Unevaluated> = (m.unevaluated.iter())
-        .filter(|u| !not_judged_reasons.contains(&u.reason))
-        .collect();
-    if !unevaluated.is_empty() {
-        let in_part = unevaluated
+    if !m.unevaluated.is_empty() {
+        let in_part = (m.unevaluated)
             .iter()
             .filter(|u| u.reason == v1::UnevaluatedReason::InPart as i32)
             .count() as u64;
-        let not = unevaluated.len() as u64 - in_part;
+        let not = m.unevaluated.len() as u64 - in_part;
         let in_part_reason = v1::UnevaluatedReason::InPart as i32;
         let reasons = by_reason(
-            unevaluated
-                .iter()
+            (m.unevaluated.iter())
                 .map(|u| u.reason)
                 .filter(|r| *r != in_part_reason),
         );
@@ -1868,7 +1837,7 @@ mod tests {
                     file: format!("rules/{r}.yml"),
                     title_text: Some(src(odd)),
                     detail_text: Some(src(odd)),
-                    ..unevaluated(r, None)
+                    ..unevaluated(r)
                 })
                 .collect(),
             store_id: Some("0123456789abcdef0123456789abcdef".to_string()),
@@ -2416,7 +2385,10 @@ mod tests {
         *e = v1::Evaluated {
             state: v1::EvaluatorState::Behind as i32,
             behind: v1::BehindReason::NoWatcher as i32,
-            not_judged: 2,
+            not_judged_by_reason: vec![v1::NotJudgedCount {
+                reason: v1::NotJudgedReason::ParentNotKnown as i32,
+                count: 2,
+            }],
             ..Default::default()
         };
         let text = matches(&m, false, &Screen::pipe());
@@ -2843,48 +2815,36 @@ mod tests {
     }
 
     #[test]
-    fn the_text_says_how_many_starts_were_not_judged_and_by_how_many_rules() {
-        let parent = v1::UnevaluatedReason::ParentNotKnown as i32;
-        let effective = v1::UnevaluatedReason::EffectiveParentNotKnown as i32;
-        // The numbers of the line of starts not judged, none where the text has no such line.
-        let undecided = |not_judged: u64, unevaluated: Vec<v1::Unevaluated>| {
+    fn the_text_gives_every_reason_events_were_not_judged_for_with_its_own_count() {
+        use v1::NotJudgedReason as Why;
+        // The numbers of the line of events not judged, none where the text has no such line.
+        let undecided = |counts: &[(Why, u64)]| {
+            let of = |(reason, count): &(Why, u64)| v1::NotJudgedCount {
+                reason: *reason as i32,
+                count: *count,
+            };
             let m = v1::Matches {
                 answered_at: NOW,
                 evaluated: Some(v1::Evaluated {
                     program_starts: 9,
-                    not_judged,
+                    not_judged_by_reason: counts.iter().map(of).collect(),
                     ..Default::default()
                 }),
-                unevaluated,
                 ..Default::default()
             };
             let text = matches(&m, false, &Screen::pipe());
-            // A rule that left a start not judged is evaluated, so it is not counted as one
-            // that is not.
-            assert_eq!(line_of(&text, "Not judged"), None, "{text}");
             line_of(&text, "Undecided").map(|said| numbers(&said))
         };
-        let two = vec![unevaluated(parent, None), unevaluated(parent, None)];
-        assert_eq!(undecided(0, two.clone()), None);
-        assert_eq!(undecided(7, two), Some(vec![7, 2]));
-        assert_eq!(
-            undecided(2, vec![unevaluated(effective, Some(2))]),
-            Some(vec![2, 1])
-        );
-        // Both causes together: each with its own starts and rules.
-        assert_eq!(
-            undecided(
-                6,
-                vec![
-                    unevaluated(parent, Some(3)),
-                    unevaluated(effective, Some(2)),
-                    unevaluated(effective, Some(1)),
-                ]
-            ),
-            Some(vec![3, 1, 3, 2])
-        );
-        // Where no rule is named with a reason known here, the starts are still counted.
-        assert_eq!(undecided(1, Vec::new()), Some(vec![1]));
+        assert_eq!(undecided(&[]), None);
+        let every = [
+            (Why::ParentNotKnown, 3),
+            (Why::EffectiveParentNotKnown, 5),
+            (Why::SignerNotKnown, 7),
+            (Why::ConnectionNotKnown, 11),
+            // One a later version adds is read so, and is counted all the same.
+            (Why::Unspecified, 13),
+        ];
+        assert_eq!(undecided(&every), Some(vec![3, 5, 7, 11, 13]));
     }
 
     #[test]

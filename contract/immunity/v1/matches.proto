@@ -25,13 +25,13 @@
 // start, as the parent's arguments where its own start is not in the log, or that reads Elastic's
 // effective parent, which the log does not give and macOS's responsible process stands in for,
 // answers with three values: a match only when it matches whatever the field holds, no match only
-// when it matches for no value, and otherwise not judged. A start a rule could not judge is a row
-// of the record beside the matches, given in `not_judged` in the same order and by the same place,
-// never in `matches`: it raised nothing and is counted as no match anywhere. A reader built before
-// 1.43.0 does not read that list, and never takes one for a match. The same holds for a rule that
-// reads whether the process of a program start or a file event is signed or trusted, Elastic's
-// `process.code_signature.exists` and `.trusted`, where its code-signing flags do not settle it,
-// as for a team's signature, whose chain the log does not say is trusted. Since 1.43.0;
+// when it matches for no value, and otherwise not judged. An event a rule could not judge is never
+// in `matches`: it raised nothing and is counted as no match anywhere. It is counted by why in
+// `evaluated.not_judged_by_reason`, and neither the event nor the rule is given. The same holds
+// for a rule that reads whether the process of a program start or a file event is signed or
+// trusted, Elastic's `process.code_signature.exists` and `.trusted`, where its code-signing flags
+// do not settle it, as for a team's signature, whose chain the log does not say is trusted. Since
+// 1.43.0;
 // `effective_parent_not_known` since 1.48.0; `signer_not_known` since 1.68.0.
 // Since 1.69.0 `signer_not_known` also covers a parent whose own start keeps no signer
 // or whose team signature leaves trust unknown when the rule needs it.
@@ -40,22 +40,20 @@
 // these hold:
 // - `evaluated.state` is `current`: the evaluator has read the log up to about now;
 // - `collector.state` is `running`;
-// - `evaluated` shows nothing lost, unreadable or gone: every count in it other than
+// - `evaluated` shows nothing lost, unreadable, not judged or gone: every count in it other than
 //   `program_starts`, `file_events`, `other`, `sequence_shadowed` and those in `parents_seen` is
-//   0, and `gone` is false;
+//   0, `not_judged_by_reason` is empty, and `gone` is false;
 // - for a sequence rule, one whose matches hold steps (`Rule.steps`), `evaluated.sequence_shadowed`
 //   is 0 too;
 // - `collector.file_events_collected` is true;
 // - no rule the reader cares about is in `unevaluated`. A rule there `in_part` is evaluated, and
 //   a match of it is a match; that it did not match says nothing of the alternatives that need
-//   the fields in its `fields_text`. A rule that could not judge an event after `after` is there
-//   with `parent_not_known`, `effective_parent_not_known` or `signer_not_known` and the number of
-//   such events in `starts`, and `evaluated.not_judged` counts them, so an answer with an event
-//   not judged is never quiet.
+//   the fields in its `fields_text`.
 // Otherwise the answer says what the core did not see, and the reader does not take it for calm.
 // A reader built before 1.41.0, which looks for the counts in the field `stretch`, finds none:
-// for it, `collector.state` is `running` only when the answer is quiet by the conditions above
-// that `evaluated` holds, and `behind` or `failed` otherwise.
+// for it, and for one built before 1.89.0, which looks for the events not judged in fields no
+// longer given, `collector.state` is `running` only when the answer is quiet by the conditions
+// above that `evaluated` holds, and `behind` or `failed` otherwise.
 // Quiet rests on `unevaluated`, which covers the lines the counts cover, and not on the lists of
 // what arrives in `collector`, which are the evaluator's latest conclusion. A group that only some
 // lines fill by nature, as `script` is, is judged by that conclusion alone: one start without a
@@ -120,37 +118,13 @@ message Matches {
   // How far the evaluator has read the log, and what the lines it counted after `after` held.
   // Since 1.41.0.
   Evaluated evaluated = 11;
-  // The program starts after `after` a rule could not judge, in the order the evaluator recorded
-  // them, among the matches: paged by the same place and the same limits, a row counted as a
-  // match is. See "Not judged" above. Since 1.43.0.
-  repeated NotJudged not_judged = 12;
+  // 12 was `not_judged`, each event after `after` a rule could not judge with the event itself,
+  // until 1.89.0: `Evaluated.not_judged_by_reason` counts them.
+  reserved 12;
+  reserved "not_judged";
 }
 
-// An event a rule could not judge: it could match, and a field of a program start's parent it
-// reads is not known, the responsible process standing in for Elastic's effective parent did not
-// settle it, or whether the process of a program start or a file event is signed or trusted is
-// not known. Named by its `position` and its rule's `name`, as a match is, and a verdict about it
-// is taken as about a match. Since 1.43.0; a file event since 1.68.0.
-message NotJudged {
-  string position = 1;
-  Rule rule = 2;
-  // The event on the line, read again from the log: a program start with the parent the evaluator
-  // found in `parent_seen` and the responsible process's program in `responsible_program_text`,
-  // or a file event. Absent when the line could not be read again; `Evaluated.gone` then says so.
-  Event event = 3;
-  // Why it was not judged.
-  NotJudgedReason reason = 4;
-  // For `parent_not_known`, why what the rule reads of the parent is not known, as the record kept
-  // it: the parent's cause. Absent for `effective_parent_not_known` and `signer_not_known`, where
-  // the parent is not why.
-  optional ParentCause cause = 5;
-  // The `verdict.suspicious` finding of the latest `suspicious` verdict about it, as for a match.
-  repeated FindingRef findings = 6;
-  // The responder's verdicts about it. Absent when there are none.
-  Verdicts verdicts = 7;
-}
-
-// Why a rule could not judge a start. Values are added within version 1; one the reader does not
+// Why a rule could not judge an event. Values are added within version 1; one the reader does not
 // know is read as not judged for a reason it cannot judge.
 enum NotJudgedReason {
   NOT_JUDGED_REASON_UNSPECIFIED = 0;
@@ -231,10 +205,10 @@ message Evaluated {
   // How the parents of the program starts counted in `program_starts` were found, each start
   // once: together they are `program_starts`. Since 1.42.0.
   ParentsSeen parents_seen = 16;
-  // The rows of the record after `after` that a rule could not judge (`Matches.not_judged`),
-  // as the record holds them at the answer: a row that went with its file is not counted, and
-  // `gone` says it went. Since 1.43.0.
-  uint64 not_judged = 17;
+  // 17 was `not_judged`, how many rows of `Matches.not_judged` the record still held after `after`,
+  // until 1.89.0. `not_judged_by_reason` is no count of rows: nothing is taken from it.
+  reserved 17;
+  reserved "not_judged";
   // Program starts and file events judged in a shadow of the sequences: after a loss, a line that
   // could not be read, a restart of the collector or a boot, the clock set back, or at the start
   // of the log, for as long as the longest span of a sequence rule and a second. A step of a
@@ -245,6 +219,19 @@ message Evaluated {
   // a parent that only forked may not be known for want of them. Each time their numbering fell
   // within a run counts as one, though how many were lost then is not known. Since 1.88.0.
   uint64 forks_lost = 19;
+  // How many times a rule could not judge an event counted here, by why: one for each event and
+  // rule, an entry for each reason whose count is above 0, so empty when every rule judged every
+  // event it was asked about. An entry means a match may be missing here, and nobody can say of
+  // which event: the answer is not quiet. A log file that left takes nothing from a count. Which
+  // rules read what may not be known is in `immunity rules`, and `immunity rules --over-log` counts
+  // by rule over the log on disk. Since 1.89.0.
+  repeated NotJudgedCount not_judged_by_reason = 20;
+}
+
+// How many times a rule could not judge an event for one reason. Since 1.89.0.
+message NotJudgedCount {
+  NotJudgedReason reason = 1;
+  uint64 count = 2;
 }
 
 // How many program starts had their parent found each way (`ParentFound`). Since 1.42.0.
@@ -499,13 +486,10 @@ message Unevaluated {
   // too.
   string source = 9;
   string set = 10;
-  // For `parent_not_known` and `effective_parent_not_known`, how many program starts after `after`
-  // it could not judge for that reason. A rule can appear once for each reason. Since 1.43.0;
-  // `effective_parent_not_known` since 1.48.0.
-  optional uint64 starts = 11;
-  // For `signer_not_known`, how many events after `after`, program starts and file events
-  // together, it could not judge for that reason. Since 1.68.0.
-  optional uint64 events = 12;
+  // 11 was `starts` and 12 `events`, how many events after `after` the rule could not judge for its
+  // `reason`, until 1.89.0.
+  reserved 11, 12;
+  reserved "starts", "events";
 }
 
 // Why a rule judges nothing here, or only part of what it means.
@@ -546,19 +530,9 @@ enum UnevaluatedReason {
   // A part it cannot do without compares one field of the event with another, which a Sigma
   // rule cannot.
   UNEVALUATED_REASON_FUNCTION = 14;
-  // It could not judge program starts after `after`, as many as `starts` says, because a field of
-  // their parent it reads is not known: they are in `Matches.not_judged`. Since 1.43.0.
-  UNEVALUATED_REASON_PARENT_NOT_KNOWN = 15;
-  // It could not judge program starts after `after`, as many as `starts` says, because it reads
-  // Elastic's effective parent and macOS's responsible process did not settle it: they are in
-  // `Matches.not_judged`. Since 1.48.0.
-  UNEVALUATED_REASON_EFFECTIVE_PARENT_NOT_KNOWN = 16;
-  // It could not judge the events counted in `events` because the process's flags did not
-  // settle whether it is signed or trusted. See `Matches.not_judged`. Since 1.68.0.
-  // Since 1.69.0 also when the parent's own start keeps no signer or the rule needs to
-  // know whether the parent's team signature is trusted.
-  UNEVALUATED_REASON_SIGNER_NOT_KNOWN = 17;
-  // It could not judge the connections counted in `events`, because something it reads of them is
-  // not known. See `Matches.not_judged`. Since 1.80.0.
-  UNEVALUATED_REASON_CONNECTION_NOT_KNOWN = 18;
+  // 15 to 18 named a rule that could not judge events after `after`, one for each reason, with their
+  // number, until 1.89.0: `Evaluated.not_judged_by_reason` counts them.
+  reserved 15 to 18;
+  reserved "UNEVALUATED_REASON_PARENT_NOT_KNOWN", "UNEVALUATED_REASON_EFFECTIVE_PARENT_NOT_KNOWN",
+      "UNEVALUATED_REASON_SIGNER_NOT_KNOWN", "UNEVALUATED_REASON_CONNECTION_NOT_KNOWN";
 }

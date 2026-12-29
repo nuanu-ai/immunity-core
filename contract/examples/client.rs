@@ -179,8 +179,12 @@ fn run(a: &Args) -> Result<(), Error> {
         // nothing was lost or left unevaluated: `matches.proto` lists the conditions.
         let state = m.collector.as_ref().map_or(0, |c| c.state);
         let evaluator = m.evaluated.as_ref().map_or(0, |e| e.state);
+        let not_judged: u64 = (m.evaluated.iter())
+            .flat_map(|e| &e.not_judged_by_reason)
+            .map(|n| n.count)
+            .sum();
         println!(
-            "evaluator {}, collector {}, {} rules unevaluated or in part",
+            "evaluator {}, collector {}, {} rules unevaluated or in part, {not_judged} times a rule could not judge an event",
             name(evaluator, v1::EvaluatorState::as_str_name),
             name(state, v1::CollectorState::as_str_name),
             m.unevaluated.len()

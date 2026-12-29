@@ -101,6 +101,7 @@ fn helper_urgency_and_an_unknown_parent_do_not_promote_a_file_match() {
     assert_eq!(counts["with_helper_finding"], 1);
     assert_eq!(counts["with_unjudged_action"], 1);
     assert_eq!(counts["with_high_or_critical_unjudged_action"], 1);
+    assert_eq!(answer["stages"]["one"]["evaluated"]["not_judged"], 1);
     assert_eq!(counts["action_matches_without_action_finding"], 1);
     assert_eq!(counts["urgent_action_findings"], 0);
     assert_eq!(counts["action_findings"], 0);
@@ -191,6 +192,7 @@ fn partial_queues_missing_markers_and_wrong_offsets_fail_the_report() {
         ("store_id", json!("elsewhere")),
         ("evaluated", json!({"state":"behind","not_judged":1})),
         ("not_judged", json!([])),
+        ("not_judged", Value::Null),
     ] {
         let mut bad = queue.clone();
         bad[key] = value;
@@ -206,6 +208,24 @@ fn partial_queues_missing_markers_and_wrong_offsets_fail_the_report() {
     let log = fs::read_to_string(&file).unwrap();
     fs::write(file, log.replace("END=a", "END=b")).unwrap();
     rejected();
+}
+
+#[test]
+fn a_stage_of_a_build_that_counts_events_not_judged_is_read_only_when_it_counts_none() {
+    let root = lab("art-counts");
+    let path = root.join("stages/one/matches.json");
+    let mut queue: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    queue.as_object_mut().unwrap().remove("not_judged");
+    let mut read = |evaluated: Value| {
+        queue["evaluated"] = evaluated;
+        save(&path, &queue);
+        report::run(&root, &root.join("plan"), None)
+    };
+    let none = read(json!({"state":"current","not_judged_by_reason":[]})).unwrap();
+    assert_eq!(none[0]["candidates"].as_array().unwrap().len(), 2);
+    let counts = json!([{"reason":"parent_not_known","count":1}]);
+    assert!(read(json!({"state":"current","not_judged_by_reason":counts})).is_err());
+    assert!(read(json!({"state":"current"})).is_err());
 }
 
 #[test]

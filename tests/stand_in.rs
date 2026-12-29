@@ -1,6 +1,6 @@
 //! End-to-end promises for keeping and telling the responsible process stand-in, splitting
 //! `effective_parent_not_known` from `parent_not_known`, reporting not-judged starts in
-//! `immunity rules --over-log`, and migrating a format 11 store to format 17 through commands.
+//! `immunity rules --over-log`, and migrating a format 11 store to format 18 through commands.
 
 mod common;
 
@@ -136,19 +136,18 @@ impl Env {
         serde_json::from_slice(&out.stdout).unwrap()
     }
 
-    fn matches_text(&self) -> String {
+    /// How many starts `rule` could not judge, as `immunity rules --over-log` counts them.
+    fn not_judged(&self, rule: &str) -> u64 {
         let out = self
-            .cmd(&["matches"])
+            .cmd(&["rules", "--over-log", "--json"])
             .arg("--system-root")
             .arg(self.root())
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap()
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (v["not_judged"].as_array().unwrap().iter())
+            .find(|n| n["rule"]["name"] == rule)
+            .map_or(0, |n| n["starts"].as_u64().unwrap())
     }
 
     fn finding_id(&self, rule: &str) -> String {
@@ -244,18 +243,26 @@ fn filtered(events: &[Value]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-fn rule_line_row(store: &Path, rule: &str) -> (Option<String>, Option<String>) {
+/// The responsible program the record keeps with the match of `rule`; `None` without a match.
+fn matched_row(store: &Path, rule: &str) -> Option<Option<String>> {
     let conn = common::open_store(store);
-    conn.query_row(
-        "SELECT not_judged, responsible_program FROM rule_line WHERE rule = ?1",
-        [rule],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .unwrap()
+    let mut q = conn
+        .prepare("SELECT responsible_program FROM rule_line WHERE rule = ?1")
+        .unwrap();
+    let mut rows = q.query_map([rule], |r| r.get(0)).unwrap();
+    rows.next().map(Result::unwrap)
+}
+
+/// The reasons events were not judged for, as `immunity matches` counts them.
+fn reasons(m: &Value) -> Vec<&str> {
+    (m["evaluated"]["not_judged_by_reason"].as_array().unwrap())
+        .iter()
+        .map(|n| n["reason"].as_str().unwrap())
+        .collect()
 }
 
 #[test]
-fn a_start_excluded_by_its_responsible_program_is_not_judged_with_effective_parent_not_known_and_no_parent_cause()
+fn a_start_excluded_by_its_responsible_program_is_not_judged_with_effective_parent_not_known_and_not_for_its_parent()
  {
     let env = Env::new("eff-excluded");
     env.install();
@@ -281,51 +288,11 @@ fn a_start_excluded_by_its_responsible_program_is_not_judged_with_effective_pare
     env.append(&lines);
     env.run();
 
-    // Record holds `effective_parent_not_known` and the responsible program.
-    assert_eq!(
-        rule_line_row(&env.store(), SYSTEMKEY),
-        (
-            Some("effective_parent_not_known".into()),
-            Some(SYSTEMKEY_EXCLUDED.into()),
-        )
-    );
-
-    // `immunity matches --json` gives reason `effective_parent_not_known`, no parent `cause`,
-    // and the responsible program on the event.
+    assert_eq!(matched_row(&env.store(), SYSTEMKEY), None);
+    assert_eq!(env.not_judged(SYSTEMKEY), 1);
     let m = env.matches_json();
     assert!(m["matches"].as_array().unwrap().is_empty(), "{m:#}");
-    let nj = m["not_judged"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["rule"]["name"] == SYSTEMKEY)
-        .unwrap_or_else(|| panic!("{m:#}"));
-    assert_eq!(nj["reason"], "effective_parent_not_known");
-    assert_eq!(nj["cause"], Value::Null);
-    assert_eq!(
-        nj["event"]["program_start"]["responsible_program_text"],
-        SYSTEMKEY_EXCLUDED
-    );
-    let u = m["unevaluated"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|u| u["name"] == SYSTEMKEY && u["reason"] == "effective_parent_not_known")
-        .unwrap_or_else(|| panic!("{m:#}"));
-    assert_eq!(u["starts"], 1);
-
-    // `immunity matches` text names the effective parent cause and never uses parent-not-known words.
-    let text = env.matches_text();
-    assert!(
-        text.contains(
-            "the responsible process standing in for the effective parent did not settle it"
-        ),
-        "{text}"
-    );
-    assert!(
-        !text.contains("a field of the parent they read is not known"),
-        "{text}"
-    );
+    assert_eq!(reasons(&m), ["effective_parent_not_known"], "{m:#}");
 }
 
 #[test]
@@ -353,23 +320,10 @@ fn a_start_with_responsible_process_not_found_gets_effective_parent_not_known() 
     env.append(&lines);
     env.run();
 
-    assert_eq!(
-        rule_line_row(&env.store(), SYSTEMKEY),
-        (Some("effective_parent_not_known".into()), None)
-    );
+    assert_eq!(matched_row(&env.store(), SYSTEMKEY), None);
+    assert_eq!(env.not_judged(SYSTEMKEY), 1);
     let m = env.matches_json();
-    let nj = m["not_judged"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["rule"]["name"] == SYSTEMKEY)
-        .unwrap_or_else(|| panic!("{m:#}"));
-    assert_eq!(nj["reason"], "effective_parent_not_known");
-    assert_eq!(nj["cause"], Value::Null);
-    assert_eq!(
-        nj["event"]["program_start"]["responsible_program_text"],
-        Value::Null
-    );
+    assert_eq!(reasons(&m), ["effective_parent_not_known"], "{m:#}");
 }
 
 /// This test's own pid and pid version, as the kernel gives them in its audit token
@@ -414,10 +368,7 @@ fn an_app_open_since_before_the_recording_is_named_and_judged_by_unless_its_pid_
     let env = read("eff-running", (pid, version));
     let own = std::env::current_exe().unwrap().canonicalize().unwrap();
     let own = own.to_str().unwrap();
-    assert_eq!(
-        rule_line_row(&env.store(), SYSTEMKEY),
-        (None, Some(own.into()))
-    );
+    assert_eq!(matched_row(&env.store(), SYSTEMKEY), Some(Some(own.into())));
     let m = env.matches_json();
     let matched = m["matches"]
         .as_array()
@@ -431,14 +382,12 @@ fn an_app_open_since_before_the_recording_is_named_and_judged_by_unless_its_pid_
     );
 
     let env = read("eff-reused", (pid, version + 1));
-    assert_eq!(
-        rule_line_row(&env.store(), SYSTEMKEY),
-        (Some("effective_parent_not_known".into()), None)
-    );
+    assert_eq!(matched_row(&env.store(), SYSTEMKEY), None);
+    assert_eq!(env.not_judged(SYSTEMKEY), 1);
 }
 
 #[test]
-fn a_rule_reading_parent_args_only_gets_parent_not_known_with_the_parent_s_cause() {
+fn a_rule_reading_parent_args_only_gets_parent_not_known() {
     let env = Env::new("parent-only");
     env.install();
     let lines = filtered(&[spawned(
@@ -452,30 +401,15 @@ fn a_rule_reading_parent_args_only_gets_parent_not_known_with_the_parent_s_cause
     env.append(&lines);
     env.run();
 
-    assert_eq!(
-        rule_line_row(&env.store(), TOUCH),
-        (Some("parent_not_known".into()), None)
-    );
+    assert_eq!(matched_row(&env.store(), TOUCH), None);
+    assert_eq!(env.not_judged(TOUCH), 1);
     let m = env.matches_json();
-    let nj = m["not_judged"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["rule"]["name"] == TOUCH)
-        .unwrap_or_else(|| panic!("{m:#}"));
-    assert_eq!(nj["reason"], "parent_not_known");
-    assert_eq!(nj["cause"], "parent_start_not_in_log");
-    let text = env.matches_text();
-    assert!(
-        text.contains("a field of the parent they read is not known"),
-        "{text}"
-    );
-    assert!(!text.contains("effective parent"), "{text}");
+    assert_eq!(reasons(&m), ["parent_not_known"], "{m:#}");
 }
 
 #[test]
-fn a_rule_reading_both_gets_parent_not_known_when_neither_is_known_and_appears_for_both_reasons_in_unevaluated()
- {
+fn a_rule_reading_both_gets_parent_not_known_when_neither_is_known_and_is_counted_for_both_reasons()
+{
     let env = Env::new("both-causes");
     env.install();
     let args = ["osascript", "-e", "display dialog \"example\" password"];
@@ -511,46 +445,13 @@ fn a_rule_reading_both_gets_parent_not_known_when_neither_is_known_and_appears_f
     env.append(&lines);
     env.run();
 
+    assert_eq!(matched_row(&env.store(), OSASCRIPT), None);
+    assert_eq!(env.not_judged(OSASCRIPT), 2);
     let m = env.matches_json();
-    let rows: Vec<&Value> = m["not_judged"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|n| n["rule"]["name"] == OSASCRIPT)
-        .collect();
-    assert_eq!(rows.len(), 2, "{m:#}");
-    assert_eq!(rows[0]["reason"], "parent_not_known");
-    assert_eq!(rows[0]["cause"], "parent_start_not_in_log");
-    assert_eq!(rows[1]["reason"], "effective_parent_not_known");
-    assert_eq!(rows[1]["cause"], Value::Null);
-
-    // `unevaluated` names the rule twice for not-judged reasons, once for each with its own count.
-    let named: Vec<(&str, u64)> = m["unevaluated"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|u| {
-            u["name"] == OSASCRIPT
-                && matches!(
-                    u["reason"].as_str(),
-                    Some("parent_not_known" | "effective_parent_not_known")
-                )
-        })
-        .map(|u| (u["reason"].as_str().unwrap(), u["starts"].as_u64().unwrap()))
-        .collect();
     assert_eq!(
-        named,
-        [("parent_not_known", 1), ("effective_parent_not_known", 1)]
-    );
-
-    // Text names both causes apart.
-    let text = env.matches_text();
-    assert!(
-        text.contains("a field of the parent they read is not known")
-            && text.contains(
-                "the responsible process standing in for the effective parent did not settle it"
-            ),
-        "{text}"
+        reasons(&m),
+        ["parent_not_known", "effective_parent_not_known"],
+        "{m:#}"
     );
 }
 
@@ -585,11 +486,8 @@ fn a_match_keeps_the_responsible_program_in_the_record_and_finding_evidence_and_
     env.run();
 
     // Check `rule_line` and `rule_evidence` in the store directly.
-    assert_eq!(
-        rule_line_row(&env.store(), SYSTEMKEY),
-        (None, Some(app.into()))
-    );
-    assert_eq!(rule_line_row(&env.store(), PADDING), (None, None));
+    assert_eq!(matched_row(&env.store(), SYSTEMKEY), Some(Some(app.into())));
+    assert_eq!(matched_row(&env.store(), PADDING), Some(None));
     let syskey_id = env.finding_id(SYSTEMKEY);
     let padding_id = env.finding_id(PADDING);
     {
@@ -747,7 +645,7 @@ fn replay_over_log_reports_not_judged_starts_and_names_their_rules_when_nothing_
 }
 
 #[test]
-fn a_format_11_store_migrates_to_format_17_on_immunity_status_and_immunity_run_keeping_what_it_held()
+fn a_format_11_store_migrates_to_format_18_on_immunity_status_and_immunity_run_keeping_what_it_held()
  {
     const FORMAT_11: &str = include_str!("stores/format-11.sql");
     let load_11 = |path: &Path| {
@@ -769,7 +667,7 @@ fn a_format_11_store_migrates_to_format_17_on_immunity_status_and_immunity_run_k
             .unwrap()
     };
 
-    // 1. Read-only command (`immunity status`) migrates format 11 -> 17 in place, keeps everything,
+    // 1. Read-only command (`immunity status`) migrates format 11 -> 18 in place, keeps everything,
     //    sets the new columns to NULL on carried rows, and a second open changes nothing.
     let status_env = Env::new("migrate-status");
     load_11(&status_env.store());
@@ -779,7 +677,7 @@ fn a_format_11_store_migrates_to_format_17_on_immunity_status_and_immunity_run_k
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    assert_eq!(format_of(&status_env.store()), "17");
+    assert_eq!(format_of(&status_env.store()), "18");
     {
         let conn = common::open_store(&status_env.store());
         let counts: (i64, i64, i64, i64) = conn
@@ -806,11 +704,11 @@ fn a_format_11_store_migrates_to_format_17_on_immunity_status_and_immunity_run_k
         .unwrap();
     assert_eq!(migrations, 1);
 
-    // 2. Write command (`immunity run`) migrates format 11 -> 17 and keeps what the store held.
+    // 2. Write command (`immunity run`) migrates format 11 -> 18 and keeps what the store held.
     let run_env = Env::new("migrate-run");
     load_11(&run_env.store());
     run_env.run();
-    assert_eq!(format_of(&run_env.store()), "17");
+    assert_eq!(format_of(&run_env.store()), "18");
     let conn = common::open_store(&run_env.store());
     let kept: (i64, i64, i64, i64) = conn
         .query_row(

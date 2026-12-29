@@ -774,7 +774,7 @@ fn polling_an_empty_page_costs_the_same_with_many_unrelated_findings() {
     let (dir, root, path, _watcher, _) = calm_scene("matches-empty-history");
     let poll = || store::steps::counted(|| asked(&dir, &root, None, LIMIT, NOW));
     let (before, steps) = poll();
-    assert!(before.matches.is_empty() && before.not_judged.is_empty());
+    assert!(before.matches.is_empty());
 
     let mut conn = store::open(&path).unwrap();
     let tx = conn.transaction().unwrap();

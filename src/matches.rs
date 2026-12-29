@@ -16,17 +16,19 @@
 //! do.
 //!
 //! No false calm. An answer with no matches says how far the evaluator has read and whether it
-//! reads now (`Evaluated`), what the lines it counted after the caller's place held, what was
-//! lost, unreadable or deleted before it was read, whether rows the caller had not been given went
-//! with their files, the collector's state, and which rules judge nothing here and why. All of it
-//! is read in one transaction, so the rows, the counts and how far the evaluator read are of one
-//! moment. A store that is not there, or cannot be read, is a failure.
+//! reads now (`Evaluated`), what the lines it counted after the caller's place held, how many times
+//! a rule could not judge an event of them and why, what was lost, unreadable or deleted before it
+//! was read, whether rows the caller had not been given went with their files, the collector's
+//! state, and which rules judge nothing here and why. All of it is read in one transaction, so the
+//! rows, the counts and how far the evaluator read are of one moment. A store that is not there,
+//! or cannot be read, is a failure.
 
 use crate::contract::{v1, value_of};
 use crate::escaped::whole;
 use crate::events::{self, Arrival, Arrivals, AtLine, Evidence, Lacked};
 use crate::outcome::Outcome;
 use crate::secrets::Args;
+use crate::sigma::unknown::Why;
 use crate::sigma::{self, Loaded, Meta, Placement, Reason, Rules};
 use crate::{answer, codesign, findings, known, store, verdict};
 use rusqlite::Connection;
@@ -44,7 +46,7 @@ pub const LIMIT: usize = 1000;
 /// does not keep an answer small.
 pub const BYTES: usize = 4 << 20;
 /// The version of a place's encoding, its first number. This build writes it and reads only it.
-const PLACE_VERSION: u64 = 7;
+const PLACE_VERSION: u64 = 8;
 /// How long after its last write an evaluator that had caught up is current though a whole line
 /// waits past where the store says it read, in seconds: silent for longer, it is behind. While
 /// it reads it writes at least once a second (`evaluator::IDLE`), and the time of its write is
@@ -256,8 +258,7 @@ fn answered(
     // The counts are the totals now less the place's.
     let counted = events::counted_between(&from, &totals);
     let state = evaluator(tx, &home, &lock, level.as_ref(), &source, now)?;
-    let not_judged = events::not_judged_after(tx, seq)?;
-    let evaluated = evaluated(tx, state, &counted, &not_judged, gone)?;
+    let evaluated = evaluated(tx, state, &counted, gone)?;
     let delay = delay.filter(|_| source.runs());
     answer.collector = Some(v1::Collector {
         sensor_delay_seconds: delay.map(|d| d.seconds),
@@ -265,9 +266,6 @@ fn answered(
         ..collector(level.as_ref(), &evaluated, &source)
     });
     answer.unevaluated = unevaluated_here(tx, rules, level.as_ref(), &source, &counted.lacked)?;
-    answer
-        .unevaluated
-        .extend(not_judged_unevaluated(rules, &not_judged));
     answer.evaluated = Some(evaluated);
     answer.continue_after = Place::of(&id, last, &totals).map(|p| p.to_string());
     Ok(Ok(answer))
@@ -327,8 +325,8 @@ fn source_and_level(
     Ok((source, level))
 }
 
-/// The rows of the record after `seq`, as many as the answer holds: the matches, the starts a rule
-/// could not judge and whether more are left, in a message with nothing else set; the number of
+/// The rows of the record after `seq`, as many as the answer holds: the matches and whether more
+/// are left, in a message with nothing else set; the number of
 /// the last row given, `seq` when none is; and whether the event of a row given is gone. Reads
 /// from the store the rows, the findings, the checkouts, and each row's verdicts and sequence, and
 /// from the log each row's lines; a failure to read the log is the reason.
@@ -354,7 +352,7 @@ fn rows_after(
     let mut bytes = 0;
     let mut gone = false;
     for row in &rows {
-        if answer.matches.len() + answer.not_judged.len() == args.limit || bytes >= BYTES {
+        if answer.matches.len() == args.limit || bytes >= BYTES {
             answer.more = true;
             break;
         }
@@ -394,30 +392,15 @@ fn rows_after(
             }
             Err(why) => return Ok(Err(why)),
         };
-        match &row.not_judged {
-            None => answer.matches.push(v1::RuleMatch {
-                verdicts,
-                position,
-                rule: Some(rule),
-                event: given,
-                raised: raised as i32,
-                findings,
-                steps,
-            }),
-            // A start the rule could not judge raised nothing: its findings are its verdicts'.
-            Some(why) => {
-                let (reason, cause) = why_not_judged(why, row.parent.as_ref());
-                answer.not_judged.push(v1::NotJudged {
-                    position,
-                    rule: Some(rule),
-                    event: given,
-                    reason,
-                    cause,
-                    findings,
-                    verdicts,
-                });
-            }
-        }
+        answer.matches.push(v1::RuleMatch {
+            verdicts,
+            position,
+            rule: Some(rule),
+            event: given,
+            raised: raised as i32,
+            findings,
+            steps,
+        });
         last = row.seq;
     }
     Ok(Ok((answer, last, gone)))
@@ -493,25 +476,13 @@ fn steps_again(
     Ok(Ok((steps, bytes)))
 }
 
-/// Why the rule could not judge the row's start, by the record's word for it, `why`, and for a
-/// parent not known what kept `parent` from being found, as the contract gives both.
-fn why_not_judged(why: &str, parent: Option<&crate::parents::Parent>) -> (i32, Option<i32>) {
-    let reason = value_of::<v1::NotJudgedReason>(why);
-    let cause = (reason == v1::NotJudgedReason::ParentNotKnown as i32)
-        .then(|| parent.and_then(|p| p.cause))
-        .flatten()
-        .map(|c| value_of::<v1::ParentCause>(c.word()));
-    (reason, cause)
-}
-
 /// How far the evaluator read and what the lines after the caller's place held: its `state`, the
-/// counts (`counted`), the rows no rule could judge (`not_judged`), whether events or rows are
-/// `gone`, and the time of its last write, read from the store.
+/// counts (`counted`), whether events or rows are `gone`, and the time of its last write, read from
+/// the store.
 fn evaluated(
     tx: &Connection,
     state: (v1::EvaluatorState, v1::BehindReason, Option<String>),
     counted: &events::Counted,
-    not_judged: &BTreeMap<(String, String), i64>,
     gone: bool,
 ) -> rusqlite::Result<v1::Evaluated> {
     let events::Counted {
@@ -520,6 +491,7 @@ fn evaluated(
         shadowed,
         lacked: _,
         parents,
+        not_judged,
     } = counted;
     let n = |v: i64| v.max(0) as u64;
     Ok(v1::Evaluated {
@@ -545,9 +517,15 @@ fn evaluated(
             not_found: n(parents.0[3]),
             forked: n(parents.0[4]),
         }),
-        not_judged: not_judged.values().map(|c| n(*c)).sum(),
         sequence_shadowed: n(*shadowed),
         forks_lost: n(tally.forks_lost),
+        not_judged_by_reason: (Why::ALL.iter().zip(not_judged))
+            .filter(|(_, count)| **count > 0)
+            .map(|(why, count)| v1::NotJudgedCount {
+                reason: value_of::<v1::NotJudgedReason>(why.word()),
+                count: n(*count),
+            })
+            .collect(),
     })
 }
 
@@ -1105,10 +1083,10 @@ fn collector(
         + e.file_events_lost
         + e.file_events_unknown_losses
         + e.files_removed_unread
-        + e.not_judged
         + e.sequence_shadowed
         + e.forks_lost
         == 0
+        && e.not_judged_by_reason.is_empty()
         && !e.gone;
     use v1::CollectorState as C;
     let state = match (source, e.state()) {
@@ -1279,64 +1257,6 @@ fn listed(l: &Loaded, why: v1::UnevaluatedReason) -> v1::Unevaluated {
         set: l.source.set.to_string(),
         ..Default::default()
     }
-}
-
-/// The rules that could not judge events after the caller's place, by the count of rows
-/// of each rule and reason (`events::not_judged_after`), in the order they are shipped, then any
-/// this build does not ship, by name, as the record names them. A rule can appear once for each
-/// reason.
-fn not_judged_unevaluated(
-    rules: &Rules,
-    counts: &BTreeMap<(String, String), i64>,
-) -> Vec<v1::Unevaluated> {
-    let reasons = [
-        (
-            events::PARENT_NOT_KNOWN,
-            v1::UnevaluatedReason::ParentNotKnown,
-        ),
-        (
-            events::EFFECTIVE_PARENT_NOT_KNOWN,
-            v1::UnevaluatedReason::EffectiveParentNotKnown,
-        ),
-        (
-            events::SIGNER_NOT_KNOWN,
-            v1::UnevaluatedReason::SignerNotKnown,
-        ),
-        (
-            events::CONNECTION_NOT_KNOWN,
-            v1::UnevaluatedReason::ConnectionNotKnown,
-        ),
-    ];
-    // The signer's reason counts starts and the other events together, which the record does not
-    // tell apart; the parent's reasons are of starts alone.
-    let counted = |word: &str, c: &i64, mut u: v1::Unevaluated| {
-        let count = Some(c.max(&0).unsigned_abs());
-        match [events::SIGNER_NOT_KNOWN, events::CONNECTION_NOT_KNOWN].contains(&word) {
-            true => u.events = count,
-            false => u.starts = count,
-        }
-        u
-    };
-    let mut out = Vec::new();
-    for l in &rules.rules {
-        let Some(meta) = &l.meta else { continue };
-        for (word, why) in reasons {
-            if let Some(c) = counts.get(&(meta.name.clone(), word.to_string())) {
-                out.push(counted(word, c, listed(l, why)));
-            }
-        }
-    }
-    for ((name, word), c) in counts {
-        if rules.by_name(name).is_none() {
-            let named = v1::Unevaluated {
-                name: Some(name.clone()),
-                reason: value_of::<v1::UnevaluatedReason>(word),
-                ..Default::default()
-            };
-            out.push(counted(word, c, named));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

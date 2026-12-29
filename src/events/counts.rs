@@ -12,6 +12,7 @@ use super::{
 };
 use crate::event_log::files::NotCollected;
 use crate::event_log::{CONNECTION_AT, FILE_KINDS, FORK};
+use crate::sigma::unknown::Why;
 use crate::store::{Cause, Gap, Reading};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -241,8 +242,9 @@ const COUNT_EVERY: i64 = 10;
 /// The counts `event_total` keeps, by their columns: each of `Tally`, of `FileTally` and the events
 /// judged in a shadow of the sequences (the first `COUNTS`, which `event_count` keeps under the
 /// same names), for each of `MARKS` the writes in which some judged line did not give it, and the
-/// program starts whose parent was found each way (`parents::Found::ALL`).
-pub const TOTALS: usize = 23;
+/// program starts whose parent was found each way (`parents::Found::ALL`), and the pairs of an event
+/// and a rule that could not judge it, by why (`unknown::Why::ALL`).
+pub const TOTALS: usize = 27;
 pub(super) const COUNTS: usize = 13;
 /// Where in `TOTAL_COLUMNS` the events judged in a shadow stand, and the lost forks.
 pub(super) const SHADOWED: usize = 11;
@@ -271,6 +273,10 @@ pub(super) const TOTAL_COLUMNS: [&str; TOTALS] = [
     "parents_image_at_fork",
     "parents_not_found",
     "parents_forked",
+    "not_judged_parent",
+    "not_judged_effective_parent",
+    "not_judged_signer",
+    "not_judged_connection",
 ];
 
 /// Adds what one write read to the row of `event_count` of its ten seconds (`COUNT_EVERY`), the
@@ -283,7 +289,14 @@ pub(super) const TOTAL_COLUMNS: [&str; TOTALS] = [
 pub(super) fn put_counts(
     tx: &Transaction,
     now: i64,
-    (t, f, shadowed, lacked, parents): (&Tally, &FileTally, i64, &Lacked, &Parents),
+    (t, f, shadowed, lacked, parents, not_judged): (
+        &Tally,
+        &FileTally,
+        i64,
+        &Lacked,
+        &Parents,
+        &[i64; Why::ALL.len()],
+    ),
 ) -> rusqlite::Result<()> {
     let n = [
         t.starts,
@@ -300,7 +313,8 @@ pub(super) fn put_counts(
         shadowed,
         t.forks_lost,
     ];
-    // A mark of `lacked` comes only with a judged line, which is a start or a file event counted.
+    // A mark of `lacked` and a pair not judged come only with a line judged, which is a start or a
+    // file event counted.
     if n.iter().all(|c| *c == 0) {
         return Ok(());
     }
@@ -346,7 +360,8 @@ pub(super) fn put_counts(
     )?;
     let by = (n.into_iter())
         .chain(lacked.0.map(i64::from))
-        .chain(parents.0);
+        .chain(parents.0)
+        .chain(*not_judged);
     tx.execute(
         &format!("UPDATE event_total SET {}", raise.join(", ")),
         rusqlite::params_from_iter(by),
@@ -408,18 +423,26 @@ pub fn counted_between(earlier: &[i64; TOTALS], later: &[i64; TOTALS]) -> Counte
         shadowed: d[SHADOWED],
         lacked: Lacked(std::array::from_fn(|i| d[COUNTS + i] > 0)),
         parents: Parents(std::array::from_fn(|i| d[COUNTS + MARKS.len() + i])),
+        not_judged: std::array::from_fn(|i| d[TOTALS - Why::ALL.len() + i]),
     }
 }
 
+/// The pairs of an event and a rule not judged since the store was made, by why (`Why::ALL`).
+#[cfg(test)]
+pub(crate) fn not_judged(conn: &Connection) -> [i64; Why::ALL.len()] {
+    counted_between(&[0; TOTALS], &totals(conn).unwrap()).not_judged
+}
+
 /// What the lines counted between two places held: the counts, the events judged in a shadow of
-/// the sequences, what some judged line did not give, and how the parents of the program starts
-/// were found.
+/// the sequences, what some judged line did not give, how the parents of the program starts were
+/// found, and the pairs of an event and a rule that could not judge it, by why (`Why::ALL`).
 pub struct Counted {
     pub tally: Tally,
     pub file_tally: FileTally,
     pub shadowed: i64,
     pub lacked: Lacked,
     pub parents: Parents,
+    pub not_judged: [i64; Why::ALL.len()],
 }
 
 /// How many program starts had their parent found each way, in the order of

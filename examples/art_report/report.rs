@@ -206,6 +206,37 @@ fn snapshot(path: &Path, store: &str) -> Result<Findings> {
     Ok(snap)
 }
 
+/// An event a rule could not judge, as `immunity matches` listed it in `not_judged` until contract
+/// 1.89.0. The contract's types have it no more, and a saved stage keeps it.
+#[derive(Deserialize)]
+struct NotJudged {
+    position: String,
+    rule: Option<v1::Rule>,
+    event: Option<v1::Event>,
+    reason: v1::NotJudgedReason,
+}
+
+/// The events of a saved answer a rule could not judge. A later build counts them by reason and
+/// names none, so any it counts cannot be told from the tested actions and the stage is refused, as
+/// is an answer that says neither.
+fn not_judged(raw: &Value) -> Result<Vec<NotJudged>> {
+    let eval = &raw["evaluated"];
+    match (&raw["not_judged"], eval["not_judged_by_reason"].as_array()) {
+        (Value::Null, Some(counts)) if counts.is_empty() => Ok(Vec::new()),
+        (Value::Null, Some(_)) => Err(
+            "events a rule could not judge are counted and not named, so none can be attributed to a trial: replay the stage with a build of contract 1.88 or earlier".into(),
+        ),
+        (listed @ Value::Array(_), None) => {
+            let listed: Vec<NotJudged> = serde_json::from_value(listed.clone())?;
+            if eval["not_judged"].as_u64().unwrap_or(0) != listed.len() as u64 {
+                return Err("the count of events not judged is not that of their list".into());
+            }
+            Ok(listed)
+        }
+        _ => Err("the answer does not say which events were not judged".into()),
+    }
+}
+
 struct Attempt {
     facts: Value,
     candidates: Vec<Candidate>,
@@ -220,13 +251,13 @@ fn stage(dir: &Path, used: &mut BTreeSet<(String, u64)>) -> Result<Stage> {
     // The contract accepts omitted protobuf defaults. For this lab an absent page
     // flag or list must never turn a partial export into an empty reading.
     let raw: Value = read(&dir.join("matches.json"))?;
-    if raw["more"] != false
-        || raw.get("after") != Some(&Value::Null)
-        || !raw["matches"].is_array()
-        || !raw["not_judged"].is_array()
+    if raw["more"] != false || raw.get("after") != Some(&Value::Null) || !raw["matches"].is_array()
     {
         return Err("need the complete first and only page of matches".into());
     }
+    let not_judged = not_judged(&raw)?;
+    // As saved: an older answer's own count of events not judged is no field of today's type.
+    let evaluated = raw["evaluated"].clone();
     let q: Matches = serde_json::from_value(raw)?;
     let store = q
         .store_id
@@ -235,11 +266,7 @@ fn stage(dir: &Path, used: &mut BTreeSet<(String, u64)>) -> Result<Stage> {
         .ok_or("missing store id")?;
     let eval = q.evaluated.as_ref().ok_or("missing evaluation")?;
     let collector = q.collector.as_ref().ok_or("missing collector")?;
-    if q.format != 1
-        || eval.state() != EvaluatorState::Current
-        || eval.gone
-        || eval.not_judged != q.not_judged.len() as u64
-    {
+    if q.format != 1 || eval.state() != EvaluatorState::Current || eval.gone {
         return Err(
             "need a complete, current matches answer from the beginning of the stage store".into(),
         );
@@ -289,7 +316,7 @@ fn stage(dir: &Path, used: &mut BTreeSet<(String, u64)>) -> Result<Stage> {
             "steps":m.steps.iter().map(|s|&s.position).collect::<Vec<_>>()
         }));
     }
-    for n in &q.not_judged {
+    for n in &not_judged {
         let at = register(&n.position)?;
         positions.insert(
             at.clone(),
@@ -297,7 +324,7 @@ fn stage(dir: &Path, used: &mut BTreeSet<(String, u64)>) -> Result<Stage> {
         );
         let rule = n.rule.as_ref().ok_or("missing unjudged rule")?;
         signals.entry(at).or_default().push(json!({
-            "kind":"not_judged","position":n.position,"rule":rule.name,"level":rule.level(),"reason":n.reason()
+            "kind":"not_judged","position":n.position,"rule":rule.name,"level":rule.level(),"reason":n.reason
         }));
     }
     let trials = fs::read_to_string(dir.join("trials.tsv"))?;
@@ -364,7 +391,7 @@ fn stage(dir: &Path, used: &mut BTreeSet<(String, u64)>) -> Result<Stage> {
         }
     }
     Ok(Stage {
-        coverage: json!({"store_id":store,"evaluated":eval,"collector_state":collector.state(),
+        coverage: json!({"store_id":store,"evaluated":evaluated,"collector_state":collector.state(),
         "file_events_collected":collector.file_events_collected,"unevaluated_rules":q.unevaluated.len()}),
         attempts,
     })

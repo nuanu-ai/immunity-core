@@ -4,7 +4,8 @@
 //! what the other side chose is given only as data.
 
 use super::sequences::{
-    ask, file, finding_of, logged, reader, recorded, row, shadowed, store, whole, write,
+    ask, file, finding_of, logged, not_judged_by, reader, recorded, row, shadowed, store, whole,
+    write,
 };
 use super::*;
 use crate::contract::v1;
@@ -232,23 +233,30 @@ fn a_connection_whose_process_is_not_known_is_not_judged_by_a_rule_that_reads_a_
         ],
     );
     whole(&mut conn, &root, rules);
-    let of = |o, rule: &str, not| row(&file(0, 0), o, &format!("elastic:{rule}"), not, "");
+    let of = |o, rule: &str| row(&file(0, 0), o, &format!("elastic:{rule}"), "");
     let mut expected: Vec<String> = ["address", "other", "process", "signed", "user"]
-        .map(|r| of(at[0], r, false))
+        .map(|r| of(at[0], r))
         .to_vec();
-    for o in &at[1..] {
-        expected.push(of(*o, "address", false));
-        expected.extend(["other", "process", "signed", "user"].map(|r| of(*o, r, true)));
-    }
+    expected.extend(at[1..].iter().map(|o| of(*o, "address")));
     assert_eq!(recorded(&conn), expected);
+    let open = ["other", "process", "signed", "user"];
+    let open = open.map(|r| format!("elastic:{r}"));
+    assert_eq!(
+        not_judged_by(&root, rules),
+        open.iter().map(|r| (r.as_str(), 3)).collect()
+    );
     let answer = ask(rules, &dir.join("store.db"), &root, None);
-    let reasons: std::collections::BTreeSet<i32> =
-        answer.not_judged.iter().map(|n| n.reason).collect();
-    let why = [
-        v1::NotJudgedReason::SignerNotKnown,
-        v1::NotJudgedReason::ConnectionNotKnown,
+    let counts = [
+        (v1::NotJudgedReason::SignerNotKnown, 3),
+        (v1::NotJudgedReason::ConnectionNotKnown, 9),
     ];
-    assert_eq!(reasons, why.map(|w| w as i32).into());
+    assert_eq!(
+        answer.evaluated.unwrap().not_judged_by_reason,
+        counts.map(|(reason, count)| v1::NotJudgedCount {
+            reason: reason as i32,
+            count,
+        })
+    );
 }
 
 /// Every text of `value` that holds `marker`, by the name of its field.
@@ -371,22 +379,23 @@ fn a_line_gives_a_rule_each_field_from_the_side_that_opened_the_connection() {
     );
     whole(&mut conn, &root, rules);
     let mut expected = Vec::new();
+    let mut not_judged = BTreeMap::new();
     for (n, offset) in at.iter().enumerate() {
         for (i, (_, out, came)) in all.iter().enumerate() {
             // The name of the other side of one that came in is in no field.
             let open = n == 1 && all[i].0.contains("destination.domain");
-            if [*out, *came][n] || open {
-                expected.push(row(
-                    &file(0, 0),
-                    *offset,
-                    &format!("elastic:r{i:02}"),
-                    open,
-                    "",
-                ));
+            let name = format!("elastic:r{i:02}");
+            if open {
+                *not_judged.entry(name).or_insert(0) += 1;
+            } else if [*out, *came][n] {
+                expected.push(row(&file(0, 0), *offset, &name, ""));
             }
         }
     }
     assert_eq!(recorded(&conn), expected);
+    let by: BTreeMap<&str, u64> = (not_judged.iter()).map(|(r, n)| (r.as_str(), *n)).collect();
+    assert!(!by.is_empty());
+    assert_eq!(not_judged_by(&root, rules), by);
 }
 
 #[test]
@@ -404,15 +413,15 @@ fn what_a_line_leaves_out_is_not_known_so_no_rule_matches_or_is_calm_by_it() {
     let bare = json!({"protocol": 1, "local_address": null, "local_port": null});
     let at = connected(&root, &[connection(1, 2_000, 1, bare)]);
     whole(&mut conn, &root, rules);
-    let of = |rule: &str, not| row(&file(0, 0), at[0], &format!("elastic:{rule}"), not, "");
-    let expected = [
-        of("known", false),
-        of("name", true),
-        of("port", true),
-        of("source", true),
-        of("transport", true),
-    ];
-    assert_eq!(recorded(&conn), expected);
+    assert_eq!(
+        recorded(&conn),
+        [row(&file(0, 0), at[0], "elastic:known", "")]
+    );
+    let open = ["name", "port", "source", "transport"].map(|r| format!("elastic:{r}"));
+    assert_eq!(
+        not_judged_by(&root, rules),
+        open.iter().map(|r| (r.as_str(), 1)).collect()
+    );
 }
 
 #[test]
@@ -481,12 +490,9 @@ fn each_part_of_the_account_and_the_signer_a_start_leaves_out_is_not_known_by_it
         );
         connected(&root, &[connection(1, 2_000, 1, json!({}))]);
         whole(&mut conn, &root, rules);
-        let rows = recorded(&conn);
-        let not = |rule| {
-            let mine = format!("elastic:{rule} ");
-            let row = rows.iter().find(|r| r.contains(&mine)).unwrap();
-            row.contains("not_judged=true")
-        };
+        let open = not_judged_by(&root, rules);
+        assert_eq!(recorded(&conn).len() + open.len(), 5);
+        let not = |rule| open.contains_key(format!("elastic:{rule}").as_str());
         ["id", "name", "signing", "team", "program"]
             .map(not)
             .to_vec()
@@ -520,7 +526,7 @@ fn a_connection_is_not_joined_to_a_start_of_an_earlier_run_nor_to_one_whose_time
         ],
     );
     // After a boot the pid and its version may be another process's, before any start is read.
-    let next = logged(
+    logged(
         &root,
         &[
             (file(1, 1), created(1, "/a")),
@@ -528,19 +534,12 @@ fn a_connection_is_not_joined_to_a_start_of_an_earlier_run_nor_to_one_whose_time
         ],
     );
     whole(&mut conn, &root, rules);
-    let of = |f: String, o, not| row(&f, o, "elastic:process", not, "");
-    let expected = [
-        of(file(0, 0), first[0], false),
-        of(file(0, 0), first[1], true),
-        of(file(1, 1), next[1], true),
-    ];
-    assert_eq!(recorded(&conn), expected);
-}
-
-/// The rows of matches alone.
-fn matched(conn: &Connection) -> Vec<String> {
-    let rows = recorded(conn).into_iter();
-    rows.filter(|r| r.contains("not_judged=false")).collect()
+    // That of the first run whose start has no time, and that of the next run.
+    assert_eq!(
+        recorded(&conn),
+        [row(&file(0, 0), first[0], "elastic:process", "")]
+    );
+    assert_eq!(not_judged_by(&root, rules), [("elastic:process", 2)].into());
 }
 
 #[test]
@@ -562,8 +561,8 @@ fn a_connection_a_moment_before_the_step_before_it_completes_nothing_and_leaves_
     );
     whole(&mut conn, &root, rules);
     let steps = format!("{}:{}", file(0, 0), begins[0]);
-    let one = row(&file(0, 0), begins[2], "elastic:beacon", false, &steps);
-    assert_eq!(matched(&conn), [one]);
+    let one = row(&file(0, 0), begins[2], "elastic:beacon", &steps);
+    assert_eq!(recorded(&conn), [one]);
 }
 
 #[test]
@@ -584,13 +583,13 @@ fn a_reader_begun_anew_finds_the_step_of_a_connection_no_start_stands_near() {
         ],
     );
     whole(&mut conn, &root, rules);
-    assert!(matched(&conn).is_empty());
+    assert!(recorded(&conn).is_empty());
     // `whole` reads with a reader that knows only the store.
     let last = connected(&root, &[start(3, 15_000, &["y"], "k").line()]);
     whole(&mut conn, &root, rules);
     let steps = format!("{}:{}", file(0, 0), begins[1]);
-    let one = row(&file(0, 0), last[0], "elastic:after", false, &steps);
-    assert_eq!(matched(&conn), [one]);
+    let one = row(&file(0, 0), last[0], "elastic:after", &steps);
+    assert_eq!(recorded(&conn), [one]);
 }
 
 #[test]
@@ -621,7 +620,7 @@ fn a_step_of_a_sequence_is_joined_to_the_connection_its_process_made_and_a_loss_
     let steps = format!("{}:{}", file(0, 0), begins[0]);
     assert_eq!(
         recorded(&conn),
-        [row(&file(0, 0), at[2], "elastic:beacon", false, &steps)]
+        [row(&file(0, 0), at[2], "elastic:beacon", &steps)]
     );
     connected(&root, &[start(3, 20_000, &["y"], "k").line()]);
     whole(&mut conn, &root, rules);

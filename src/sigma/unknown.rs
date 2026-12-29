@@ -305,7 +305,20 @@ pub enum Why {
 }
 
 impl Why {
-    /// The store's word for it, which is also the contract's (`NotJudgedReason`).
+    /// Every reason, in the order the store's totals and the contract's `NotJudgedReason` have.
+    pub const ALL: [Why; 4] = [
+        Why::Parent,
+        Why::EffectiveParent,
+        Why::Signer,
+        Why::Connection,
+    ];
+
+    /// Where it stands in `ALL`.
+    pub fn at(self) -> usize {
+        self as usize
+    }
+
+    /// The contract's word for it (`NotJudgedReason`).
     pub fn word(self) -> &'static str {
         match self {
             Why::Parent => crate::events::PARENT_NOT_KNOWN,

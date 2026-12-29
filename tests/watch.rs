@@ -1269,8 +1269,8 @@ fn a_line_that_matches_only_a_rule_below_high_is_on_the_record_within_seconds_an
     let name = "exec-20261004T000013-20261004T000000.jsonl";
     recorded_after(&mac, || mac.split_in(name, 1));
     // The line does not say who its parent is, so a sequence rule keyed by the parent could not
-    // judge it and its row is marked so; the match is the row that is not.
-    let row = "SELECT CAST(finding IS NULL AS TEXT) FROM rule_line WHERE not_judged IS NULL";
+    // judge it, which has no row.
+    let row = "SELECT CAST(finding IS NULL AS TEXT) FROM rule_line";
     assert_eq!(mac.rows(row), ["1"]);
     assert!(
         mac.rows("SELECT id FROM finding WHERE rule LIKE 'sigma:%'")

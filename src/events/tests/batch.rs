@@ -1946,7 +1946,8 @@ fn each_match_about_an_item_names_that_item_s_finding_whether_the_log_is_read_at
 }
 
 #[test]
-fn a_line_a_rule_could_not_judge_is_given_no_finding_when_the_log_is_read_in_pieces() {
+fn a_line_a_rule_could_not_judge_is_counted_once_and_given_no_finding_when_the_log_is_read_in_pieces()
+ {
     // The second step reads its parent's arguments. The first pair has a parent whose own start
     // was read, and completes the sequence; the parent of the second was never seen.
     use crate::sequences::tests::{invented, rule_file};
@@ -1981,12 +1982,13 @@ fn a_line_a_rule_could_not_judge_is_given_no_finding_when_the_log_is_read_in_pie
     .unwrap();
     tx.commit().unwrap();
     assert!(pieces > 2, "{pieces}");
-    let rows: Vec<(bool, bool)> = conn
-        .prepare("SELECT not_judged IS NULL, finding IS NOT NULL FROM rule_line ORDER BY seq")
+    let findings: Vec<bool> = conn
+        .prepare("SELECT finding IS NOT NULL FROM rule_line")
         .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_map([], |r| r.get(0))
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    assert_eq!(rows, [(true, true), (false, false)]);
+    assert_eq!(findings, [true]);
+    assert_eq!(crate::events::not_judged(&conn), [1, 0, 0, 0]);
 }

@@ -66,23 +66,22 @@ pub(super) fn whole(conn: &mut Connection, root: &Path, rules: &'static Rules) {
 }
 
 /// Every row of the record, each with its earlier events: the file and offset of its line, the
-/// rule, whether it was not judged, and the steps' files and offsets.
+/// rule, and the steps' files and offsets.
 pub(super) fn recorded(conn: &Connection) -> Vec<String> {
     let mut q = conn
         .prepare(
-            "SELECT f.name, r.offset, r.rule, r.not_judged IS NOT NULL,
+            "SELECT f.name, r.offset, r.rule,
                  (SELECT group_concat(s.file || ':' || s.offset, ' ' ORDER BY s.step)
                   FROM rule_step s WHERE s.seq = r.seq)
              FROM rule_line r JOIN event_file f ON f.id = r.file ORDER BY f.name, r.offset, r.rule",
         )
         .unwrap();
     q.query_map([], |r| {
-        let steps: Option<String> = r.get(4)?;
+        let steps: Option<String> = r.get(3)?;
         Ok(row(
             &r.get::<_, String>(0)?,
             r.get::<_, i64>(1)? as u64,
             &r.get::<_, String>(2)?,
-            r.get(3)?,
             &steps.unwrap_or_default(),
         ))
     })
@@ -91,8 +90,19 @@ pub(super) fn recorded(conn: &Connection) -> Vec<String> {
     .collect()
 }
 
-pub(super) fn row(file: &str, offset: u64, rule: &str, not_judged: bool, steps: &str) -> String {
-    format!("{file}:{offset} {rule} not_judged={not_judged} [{steps}]")
+pub(super) fn row(file: &str, offset: u64, rule: &str, steps: &str) -> String {
+    format!("{file}:{offset} {rule} [{steps}]")
+}
+
+/// How many events of the log each rule could not judge, as `immunity rules --over-log` counts
+/// them.
+pub(super) fn not_judged_by(root: &Path, rules: &'static Rules) -> BTreeMap<&'static str, u64> {
+    let Replay::Read { not_judged, .. } = replay_with(root, NOW, rules) else {
+        panic!("the log is read");
+    };
+    (not_judged.into_iter())
+        .map(|(rule, (_, n))| (rule, n.rows()))
+        .collect()
 }
 
 /// The rows `immunity rules --over-log` would give, in the same words.
@@ -102,13 +112,7 @@ fn replayed(root: &Path, rules: &'static Rules) -> Vec<String> {
             let steps: Vec<String> = (j.steps.iter())
                 .map(|p| format!("{}:{}", p.file, p.offset))
                 .collect();
-            row(
-                &j.at.file,
-                j.at.offset,
-                &j.meta.name,
-                j.not_judged.is_some(),
-                &steps.join(" "),
-            )
+            row(&j.at.file, j.at.offset, &j.meta.name, &steps.join(" "))
         })
         .collect();
     rows.sort();
@@ -162,8 +166,10 @@ struct Event {
 /// rule's span and no less than nothing; an event is taken for the later steps first; a time more
 /// than τ before the latest is the clock set back, and nothing pending before it is joined. Every
 /// pending sequence is kept in a list, none dropped. With the rows, each rule's completions in the
-/// order of the log, each its events by their place in `events`.
-fn naive(events: &[Event]) -> (Vec<String>, BTreeMap<String, Vec<Vec<usize>>>) {
+/// order of the log, each its events by their place in `events`, and how many events the rule whose
+/// first step reads the parent's arguments, never known here, could not judge: every one of that
+/// step.
+fn naive(events: &[Event]) -> (Vec<String>, BTreeMap<String, Vec<Vec<usize>>>, usize) {
     let (mut rows, mut completed) = (Vec::new(), BTreeMap::new());
     for (name, steps, keyed, span) in STREAM_RULES {
         // By step reached and key, every pending sequence: its first time and its events.
@@ -200,7 +206,7 @@ fn naive(events: &[Event]) -> (Vec<String>, BTreeMap<String, Vec<Vec<usize>>>) {
                         .map(|j| format!("{}:{}", events[*j].file, events[*j].offset))
                         .collect();
                     let rule = format!("elastic:{name}");
-                    rows.push(row(&e.file, e.offset, &rule, false, &earlier.join(" ")));
+                    rows.push(row(&e.file, e.offset, &rule, &earlier.join(" ")));
                     completed.entry(rule).or_insert_with(Vec::new).push(seq);
                 } else {
                     lists.entry((k, key)).or_default().push((first, seq));
@@ -208,13 +214,9 @@ fn naive(events: &[Event]) -> (Vec<String>, BTreeMap<String, Vec<Vec<usize>>>) {
             }
         }
     }
-    // The rule whose first step reads the parent's arguments, never known here: a row marked
-    // not judged at every event of that step.
-    for e in events.iter().filter(|e| e.steps.contains(&"n")) {
-        rows.push(row(&e.file, e.offset, "elastic:r4", true, ""));
-    }
+    let not_judged = events.iter().filter(|e| e.steps.contains(&"n")).count();
     rows.sort();
-    (rows, completed)
+    (rows, completed, not_judged)
 }
 
 /// What a finding of each rule should keep of `completed` (`naive`): how many completions, and of
@@ -302,9 +304,10 @@ fn stream(random: &mut Random) -> Vec<(String, String, i64, Vec<&'static str>, &
 fn the_same_rows_and_findings_however_the_log_is_read_and_as_the_meaning_gives_them() {
     // In one pass, in readings cut at random places, with the state built again at random places
     // by a restart or a reload, by two readers taking turns, and by `immunity rules --over-log`:
-    // the same rows, the rows the meaning gives, and the same events counted in a shadow, steps
-    // not judged among them; and in the store the same findings, each with its count and the
-    // events of its first and latest completions. A failure names its seed.
+    // the same rows, the rows the meaning gives, each step not judged counted once, a write that
+    // failed and a reader another overtook adding none, and the same events counted in a shadow;
+    // and in the store the same findings, each with its count and the events of its first and
+    // latest completions. A failure names its seed.
     let files: Vec<String> = (STREAM_RULES.iter())
         .map(|(name, steps, keyed, span)| {
             let key = if *keyed {
@@ -336,7 +339,8 @@ fn the_same_rows_and_findings_however_the_log_is_read_and_as_the_meaning_gives_t
                 key,
             })
             .collect();
-        let (meaning, completed) = naive(&events);
+        let (meaning, completed, not_judged) = naive(&events);
+        let not_judged = [not_judged as i64, 0, 0, 0];
         let evidence = kept_of(&completed);
         whole(&mut one, &root, rules);
         let mut got = recorded(&one);
@@ -348,6 +352,9 @@ fn the_same_rows_and_findings_however_the_log_is_read_and_as_the_meaning_gives_t
             "seed {seed}: the findings in one pass"
         );
         assert_eq!(replayed(&root, rules), meaning, "seed {seed}: over the log");
+        assert_eq!(crate::events::not_judged(&one), not_judged, "seed {seed}");
+        let by_rule: u64 = not_judged_by(&root, rules).values().sum();
+        assert_eq!(by_rule as i64, not_judged[0], "seed {seed}");
         // The same log read again into a store of its own, in parts.
         let (_d2, _r2, mut parts) = store(&format!("rows-parts-{seed}"));
         let mut readers = [reader(&parts, &root, rules), reader(&parts, &root, rules)];
@@ -375,6 +382,11 @@ fn the_same_rows_and_findings_however_the_log_is_read_and_as_the_meaning_gives_t
         let mut got = recorded(&parts);
         got.sort();
         assert_eq!(got, meaning, "seed {seed}: in parts");
+        assert_eq!(
+            crate::events::not_judged(&parts),
+            not_judged,
+            "seed {seed}: in parts"
+        );
         assert_eq!(kept(&parts), evidence, "seed {seed}: the findings in parts");
         assert_eq!(
             shadowed(&parts),
@@ -594,7 +606,7 @@ fn a_completion_and_its_steps_are_written_together_and_a_step_whose_file_left_is
     whole(&mut conn, &root, rules);
     assert_eq!(
         recorded(&conn),
-        [row(&f1, 0, "elastic:tx", false, &format!("{f0}:0"))]
+        [row(&f1, 0, "elastic:tx", &format!("{f0}:0"))]
     );
     let Replay::Read { matched, .. } = replay_with(&root, NOW, rules) else {
         panic!("the log is read");
@@ -705,11 +717,8 @@ fn a_step_not_judged_is_told_as_not_judged_and_never_a_silent_no_hit() {
         ],
     );
     whole(&mut conn, &root, rules);
-    let offset = start(1, 1_000, &["a"], "k").line().len() as u64 + 1;
-    assert_eq!(
-        recorded(&conn),
-        [row(&file(0, 0), offset, "elastic:nj", true, "")]
-    );
+    assert!(recorded(&conn).is_empty());
+    assert_eq!(not_judged_by(&root, rules), [("elastic:nj", 1)].into());
     let Replay::Read { matched, .. } = replay_with(&root, NOW, rules) else {
         panic!("the log is read");
     };
@@ -719,22 +728,41 @@ fn a_step_not_judged_is_told_as_not_judged_and_never_a_silent_no_hit() {
     );
     let answer = ask(rules, &dir.join("store.db"), &root, None);
     assert!(answer.matches.is_empty());
-    assert_eq!(answer.not_judged.len(), 1);
-    let nj_inst = match answer.not_judged[0]
-        .event
-        .as_ref()
-        .and_then(|e| e.body.as_ref())
-    {
-        Some(v1::event::Body::ProgramStart(s)) => {
-            s.process.as_ref().and_then(|p| p.instance.clone())
-        }
-        other => panic!("{other:?}"),
+    let one = v1::NotJudgedCount {
+        reason: v1::NotJudgedReason::ParentNotKnown as i32,
+        count: 1,
     };
-    assert!(nj_inst.is_some(), "not_judged event carries instance");
-    assert_eq!(answer.evaluated.unwrap().not_judged, 1);
-    let why = v1::UnevaluatedReason::ParentNotKnown as i32;
-    let told = answer.unevaluated.iter().find(|u| u.reason == why).unwrap();
-    assert_eq!(told.name.as_deref(), Some("elastic:nj"));
+    assert_eq!(answer.evaluated.unwrap().not_judged_by_reason, [one]);
+}
+
+#[test]
+fn a_rule_alone_and_a_sequence_that_could_not_judge_one_event_are_each_counted_once() {
+    // Both steps of the sequence are the one start, and neither is judged.
+    let parent = "    process.parent.args: 'x'";
+    let seq = rule_file("both", &["a", "b"], &["host.id"], "9s");
+    let seq = ["a", "b"].iter().fold(seq, |text, step| {
+        let sel = format!("process.command_line|contains: ' {step} '");
+        assert_eq!(text.matches(&sel).count(), 1);
+        text.replace(&sel, &format!("{sel}\n{parent}"))
+    });
+    let alone = format!(
+        "title: Invented alone\nid: alone\nstatus: test\nlevel: high\n\
+         logsource: {{\"product\": \"macos\", \"category\": \"process_creation\"}}\n\
+         detection:\n  sel:\n{parent}\n  condition: sel\n{}",
+        crate::sigma::testing::record_of(&crate::sigma::ELASTIC, "\"high\"", "")
+    );
+    let rules = invented(&[seq, alone]);
+    let (_dir, root, mut conn) = store("both-sources");
+    logged(
+        &root,
+        &[(file(0, 0), start(1, 1_000, &["a", "b"], "k").line())],
+    );
+    whole(&mut conn, &root, rules);
+    assert_eq!(crate::events::not_judged(&conn), [2, 0, 0, 0]);
+    assert_eq!(
+        not_judged_by(&root, rules),
+        [("elastic:alone", 1), ("elastic:both", 1)].into()
+    );
 }
 
 /// The finding of the rule `name` under `rules`, by its id, with what it rests on as
@@ -1570,11 +1598,8 @@ fn a_step_alone_or_a_step_not_judged_raises_nothing_and_keeps_no_evidence() {
         ],
     );
     whole(&mut conn, &root, rules);
-    assert_eq!(rows_of(&conn, "rule_line"), 1, "the row marked not judged");
-    assert_eq!(
-        ["finding", "rule_finding", "rule_evidence"].map(|t| rows_of(&conn, t)),
-        [0; 3]
-    );
+    assert_eq!(crate::events::not_judged(&conn), [1, 0, 0, 0]);
+    assert_eq!(nothing(&conn), [0; 4]);
 }
 
 #[test]
@@ -1708,7 +1733,7 @@ fn a_reader_placed_after_a_step_on_a_file_event_takes_it_up() {
     let at = first.len() as u64 + 1;
     assert_eq!(
         recorded(&conn),
-        [row(&f, at, "elastic:fs", false, &format!("{f}:0"))]
+        [row(&f, at, "elastic:fs", &format!("{f}:0"))]
     );
 }
 
@@ -1754,6 +1779,9 @@ fn a_step_not_judged_when_the_state_is_built_again_opens_a_shadow_over_what_foll
     std::fs::remove_file(root.join(LOG).join(&f0)).unwrap();
     whole(&mut conn, &root, rules);
     assert!(recorded(&conn).is_empty());
+    // The step was judged by the reading that evaluated its line: one that builds the state again
+    // over it counts nothing.
+    assert_eq!(crate::events::not_judged(&conn), [0; 4]);
     assert_eq!(
         shadowed(&conn),
         before + 1,

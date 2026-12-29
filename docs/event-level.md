@@ -185,7 +185,7 @@ The filter also writes a line when a writer opens the pipe and when it goes, and
 
 A writer that went is an interruption: it counts as a loss of a size not known, and this Mac is watched in part until the next full check. After that check connections are simply not collected. A Mac that never had a writer counts nothing. `event_level.connections` says whether connections are collected: the event level is `running`, and the latest such line of this run of the collector says a writer is there. Until then no rule about connections counts as watching, and no answer rests on there having been none.
 
-Each connection is joined to the program start in the log with its `pid` and `pid_version`, which gives the process, its arguments, account, signer and parent. Of a connection that matched no rule only its count is kept, and a row for each rule that could not judge it. `immunity history` lists the connections of a process tree, matched or not.
+Each connection is joined to the program start in the log with its `pid` and `pid_version`, which gives the process, its arguments, account, signer and parent. Of a connection that matched no rule only its count is kept, and one more in the total of `connection_not_known` for each rule that could not judge it. `immunity history` lists the connections of a process tree, matched or not.
 
 ## The parent of a program start
 
@@ -353,7 +353,7 @@ Rules reading unknown fields evaluate under three-valued Kleene logic (matching 
 
 `process.code_signature.trusted` and `process.parent.code_signature.trusted` use Elastic's verified signing chain, which `eslogger` does not give. It is taken only from the kernel's flags, true only for Apple's platform code, and not known for a team's signature, so a rule that reads it and is not settled by the rest yields `not_judged` for such a process, on a start or a file event. `exists` and `trusted` are both not known on a line that keeps `signature` without flags. 14 shipped rules read them for the process itself: 6 Elastic detection rules and 8 behaviour rules. 29 read the parent's signer, none of them a sequence: 11 Elastic detection rules and 18 behaviour rules. The sequence matcher holds no step that is not judged, so a step is given neither: a sequence a step of which reads the process's own signer is not taken (`signer_not_judged` in the detail of `rules/elastic-behaviour/not-taken.tsv`), and for a step the parent's signer stays a field the log does not give (`needs_fields`), which leaves the sequence in part where the step has another way to match and not taken where it has none.
 
-Unjudged events raise no finding, never count as matches, and are recorded with `parent_not_known`, `effective_parent_not_known` or `signer_not_known`. See `contract/immunity/v1/matches.proto` (`NotJudged`, `NotJudgedReason`) and `contract/immunity/v1/rules.proto` (`reads_parent_args`, `reads_effective_parent`).
+Unjudged events raise no finding and never count as matches. Each rule that could not judge an event adds one to the store's total of its reason: `parent_not_known`, `effective_parent_not_known`, `signer_not_known` or `connection_not_known`. The totals only grow, and `immunity matches` gives what was added after the caller's place. Which event it was is not kept; `immunity rules --over-log` counts them by rule over the log still there. See `contract/immunity/v1/matches.proto` (`NotJudgedCount`, `NotJudgedReason`) and `contract/immunity/v1/rules.proto` (`reads_parent_args`, `reads_effective_parent`).
 
 ### Sequences
 
