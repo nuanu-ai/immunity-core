@@ -33,7 +33,7 @@
 //! application), `IMMUNITY_STAND_APPS_KEGS` Homebrew kegs (180) and `IMMUNITY_STAND_APPS_NPM`
 //! global npm packages (15). Bundle and keg sizes are spread evenly on a log scale.
 
-use crate::env::{LockProbe, StandMac};
+use crate::env::StandMac;
 use crate::measure::{Figures, Rng, is_small, mode_name, param};
 use crate::phase::{PhaseResult, PhaseSpec, phase_status_word, run_phase};
 use serde_json::{Value, json};
@@ -165,7 +165,6 @@ pub fn many_applications() {
         }
         let bundle_files: usize = apps.iter().map(|a| a.files).sum();
         let files = bundle_files + keg_files + npm_files + code_walked;
-        let probe = LockProbe::start(&mac.store_dir());
         let res = run_phase(
             &mac,
             &mac.store(),
@@ -178,7 +177,7 @@ pub fn many_applications() {
                 limit,
             },
         );
-        let (held_ms, longest_ms) = probe.finish();
+        let (held_ms, longest_ms, _) = res.lock_held;
         let seen = Software::read(&mac);
         // Software is read in the stage before the store is taken, which on this Mac of few
         // projects is little else; what is left of it under the lock is the software stage.
