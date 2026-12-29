@@ -2595,6 +2595,9 @@ fn connections_of(dir: &Dir) -> String {
     format!(" --connections {}", pipe.display())
 }
 
+/// The last line of a run the filter ended at its bound.
+const ENDED_AT_BOUND: &str = r#"{"schema_version":1,"event":{"ended_at_bound":{}}}"#;
+
 /// What the filter writes for the lines of `sent` at `at` (from 0), each read as usual.
 fn filtered_at(sent: &[String], at: &[usize]) -> Vec<String> {
     filtered(
@@ -2609,8 +2612,8 @@ fn the_filter_measures_the_pid_launchd_names_and_a_sensor_over_the_bound_ends_th
  {
     // collect.sh gives the filter the pid launchd names for eslogger's job and the bound. With a
     // bound of 0, which every living process is over, the first look ends the run while the
-    // sensor still holds its end of the pipe open: the filter writes the line it looked at and
-    // ends in silence, collect.sh exits with rotatelogs's 0 and says nothing, and asks launchd
+    // sensor still holds its end of the pipe open: the filter writes the line it looked at and the
+    // line that says why it ends, and ends in silence, collect.sh exits with rotatelogs's 0 and says nothing, and asks launchd
     // to stop the sensor.
     let dir = Dir::new("over-bound");
     let sent: Vec<String> = (1..=120)
@@ -2627,7 +2630,7 @@ fn the_filter_measures_the_pid_launchd_names_and_a_sensor_over_the_bound_ends_th
     );
     assert_eq!(
         run.written.lines().collect::<Vec<_>>(),
-        filtered_at(&sent, &[0])
+        [filtered_at(&sent, &[0]).remove(0).as_str(), ENDED_AT_BOUND]
     );
     assert_eq!(run.out.status.code(), Some(0));
     assert_eq!(String::from_utf8(run.out.stderr).unwrap(), "");
@@ -2727,7 +2730,7 @@ fn the_reader_counts_a_run_the_filter_ended_as_one_loss_of_unknown_size_for_prog
         assert_eq!(run.calls, format!("{KICKSTART}\n{KILL}\n"), "{tag}");
         assert_eq!(
             run.written.lines().collect::<Vec<_>>(),
-            filtered_at(&first, &[0]),
+            [filtered_at(&first, &[0]).remove(0).as_str(), ENDED_AT_BOUND],
             "{tag}"
         );
         // A new run of collect.sh is named by the second it began.
@@ -2738,10 +2741,10 @@ fn the_reader_counts_a_run_the_filter_ended_as_one_loss_of_unknown_size_for_prog
             "{tag}"
         );
         // The script ends well also when its filter was killed, with nothing written: the log
-        // holds the first run's line and the second run's thirty before the reader is asked.
+        // holds the first run's two lines and the second run's thirty before the reader is asked.
         assert_eq!(
             run.written.lines().count(),
-            31,
+            32,
             "{tag}: {}",
             run.filter_args
         );
@@ -2758,6 +2761,16 @@ fn the_reader_counts_a_run_the_filter_ended_as_one_loss_of_unknown_size_for_prog
                 since_check(&l["file_events"], &["events", "lost", "unknown_losses"]),
             ),
             (vec![first_starts + 10, 0, 1], vec![first_files + 20, 0, 1],),
+            "{tag}"
+        );
+        let ended = json!({"since_check": 1, "last_day": 1});
+        assert_eq!(l["ended_at_bound"], ended, "{tag}");
+        // The next full check begins the count anew, and the day keeps it.
+        dir.run_apart();
+        let ended = json!({"since_check": 0, "last_day": 1});
+        assert_eq!(
+            dir.status()["event_level"]["ended_at_bound"],
+            ended,
             "{tag}"
         );
     }

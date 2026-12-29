@@ -787,6 +787,7 @@ pub fn message(l: &Level) -> crate::contract::v1::EventLevel {
             }
         }),
         forks_lost: Some(span(|t| t.forks_lost)),
+        ended_at_bound: Some(span(|t| t.ended_at_bound)),
         ..Default::default()
     }
 }

@@ -1086,6 +1086,7 @@ fn add_tally(dst: &mut Tally, src: &Tally) {
     dst.removed_cap = dst.removed_cap.saturating_add(src.removed_cap);
     dst.removed_unread = dst.removed_unread.saturating_add(src.removed_unread);
     dst.forks_lost = dst.forks_lost.saturating_add(src.forks_lost);
+    dst.ended_at_bound = dst.ended_at_bound.saturating_add(src.ended_at_bound);
 }
 
 fn add_file_tally(dst: &mut FileTally, src: &FileTally) {
