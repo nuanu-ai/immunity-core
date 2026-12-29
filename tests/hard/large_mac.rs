@@ -118,6 +118,7 @@ pub fn large_mac() {
                 outcome_ok: false,
                 stage_ms: BTreeMap::new(),
                 stage_transitions: Vec::new(),
+                lock_held: (0, 0, Vec::new()),
                 snapshots: None,
                 tracked_lockfiles_ok: false,
                 tracked_missing: vec!["skipped: overall case time budget reached".to_string()],

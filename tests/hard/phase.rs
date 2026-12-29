@@ -2,7 +2,7 @@
 //! hard-conditions stand (`large_mac`, `first_check_with_sessions` and `many_applications`).
 
 use crate::env::{
-    BUILT_TREE_NAMES, FeedInputs, LargeMacSpec, StandMac, TRACKED_LOCKFILES,
+    BUILT_TREE_NAMES, FeedInputs, LargeMacSpec, LockHeld, LockProbe, StandMac, TRACKED_LOCKFILES,
     is_finished_check_outcome,
 };
 use crate::measure::{Sampler, Usage, mode_name, store_sizes, wait_measured};
@@ -12,8 +12,8 @@ use std::fs::{self, File};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const STAGE_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -55,6 +55,7 @@ pub struct PhaseResult {
     pub outcome_ok: bool,
     pub stage_ms: BTreeMap<String, u64>,
     pub stage_transitions: Vec<(String, u64)>,
+    pub lock_held: LockHeld,
     pub snapshots: Option<Vec<ProjectSnapshot>>,
     pub tracked_lockfiles_ok: bool,
     pub tracked_missing: Vec<String>,
@@ -65,7 +66,12 @@ pub struct PhaseResult {
 pub type StagePollOut = (BTreeMap<String, u64>, Vec<(String, u64)>);
 
 /// Runs one `immunity run --json` phase with outside `proc_pid_rusage` sampling, a 100 ms stage
-/// poller, and post-check project snapshot verification.
+/// poller, a probe of the run lock, and post-check project snapshot verification.
+///
+/// Time the lock is held counts under the stage the poller saw last (`none` before the first and
+/// after the last), so it is as coarse as the poll: every 100 ms, or as long as one `status`
+/// takes when that is longer. A stage under about 200 ms may be missed, its held time counted
+/// under the stage before it.
 pub fn run_phase(
     mac: &StandMac,
     store: &Path,
@@ -80,7 +86,8 @@ pub fn run_phase(
     let stdout_file = File::create(&stdout_path).unwrap();
     let stderr_file = File::create(&stderr_path).unwrap();
 
-    let (stage_stop, stage_handle) = spawn_stage_poller(mac, store);
+    let probe = LockProbe::start(store.parent().unwrap());
+    let (stage_stop, stage_handle) = spawn_stage_poller(mac, store, Arc::clone(&probe.stage));
 
     let mut cmd = mac.run_cmd_with_sessions(
         store,
@@ -106,6 +113,7 @@ pub fn run_phase(
         unsafe { libc::killpg(pgid, libc::SIGKILL) };
     }
     let usage = sampler.finish();
+    let lock_held = probe.finish();
 
     stage_stop.store(true, Ordering::Relaxed);
     let (stage_ms, stage_transitions) = stage_handle.join().unwrap();
@@ -138,6 +146,7 @@ pub fn run_phase(
         outcome_ok,
         stage_ms,
         stage_transitions,
+        lock_held,
         snapshots,
         tracked_lockfiles_ok,
         tracked_missing,
@@ -194,6 +203,9 @@ pub fn phase_figure(
         "stage_ms": res.stage_ms,
         "lockfiles_stage_ms": lockfiles_ms,
         "stage_transitions_ms": res.stage_transitions,
+        "lock_held_ms": res.lock_held.0,
+        "lock_max_span_ms": res.lock_held.1,
+        "lock_held_by_stage_ms": res.lock_held.2,
         "tracked_lockfiles_ok": res.tracked_lockfiles_ok,
         "below_depth4_in_has_lockfile": res.below_depth4_has_lockfile,
         "below_depth4_with_packages": res.below_depth4_with_packages,
@@ -202,10 +214,12 @@ pub fn phase_figure(
 }
 
 /// Polls `immunity status --json --store <store>` every 100 ms while a check runs and accumulates
-/// time spent in each `check_stage` together with stage transition timestamps.
+/// time spent in each `check_stage` together with stage transition timestamps. The stage seen
+/// last is kept in `seen`.
 pub fn spawn_stage_poller(
     mac: &StandMac,
     store: &Path,
+    seen: Arc<Mutex<String>>,
 ) -> (Arc<AtomicBool>, std::thread::JoinHandle<StagePollOut>) {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_bg = Arc::clone(&stop);
@@ -239,6 +253,7 @@ pub fn spawn_stage_poller(
                 let stage = running
                     .then(|| v["check_stage"].as_str().map(str::to_string))
                     .flatten();
+                *seen.lock().unwrap() = stage.clone().unwrap_or_else(|| "none".to_string());
                 match (&mut current, stage) {
                     (Some((prev, prev_at)), Some(st)) => {
                         let dt = now.saturating_duration_since(*prev_at).as_millis() as u64;
