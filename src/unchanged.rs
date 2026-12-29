@@ -26,17 +26,6 @@ use crate::store::Reading;
 use rusqlite::{Connection, params};
 use std::sync::OnceLock;
 
-/// The record of the files a full reading opened, beside its coverage.
-pub const SCHEMA: &str = "
-CREATE TABLE coverage_file (
-    coverage INTEGER NOT NULL REFERENCES coverage (id) ON DELETE CASCADE,
-    path     TEXT NOT NULL,     -- as the reading's ids name it
-    sha256   TEXT NOT NULL,     -- of its bytes as read
-    build    TEXT NOT NULL,     -- the build that read them (`unchanged::build`)
-    PRIMARY KEY (coverage, path)
-) WITHOUT ROWID;
-";
-
 /// One file a reading opened.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct File {

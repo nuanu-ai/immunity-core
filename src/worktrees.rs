@@ -39,16 +39,13 @@ use std::path::{Path, PathBuf};
 use rusqlite::Transaction;
 use serde_json::json;
 
-use crate::checkouts::Checkout;
+use crate::checkouts::{Checkout, pointer};
 use crate::guarded::{self, Real};
 use crate::store::Reading;
 use crate::{unit::Unit, watched::Entry};
 
 /// The journal's entry for a place that appeared the same as in another checkout.
 pub const SAME: &str = "same_as_sibling";
-
-/// The largest pointer file read: git writes one path and a newline.
-const POINTER_CAP: u64 = 4096;
 
 /// The real common git folder of a checkout, and whether the checkout is a linked worktree of
 /// it. `None` when it is neither a checkout with a `.git` folder nor a worktree git's own folder
@@ -80,14 +77,6 @@ fn at(path: &Path, homes: &[&Path]) -> Option<PathBuf> {
         Real::At(p) => Some(p),
         Real::Guarded(_) | Real::Failed(_) => None,
     }
-}
-
-/// The one line a pointer file of git holds, trimmed. The file is reached without following a
-/// link into a guarded folder and is opened without waiting.
-pub fn pointer(path: &Path, homes: &[&Path]) -> Option<String> {
-    let path = guarded::followed(path, homes).ok()?;
-    let bytes = crate::open::read(&path, crate::open::Reach::Place, POINTER_CAP).ok()?;
-    Some(String::from_utf8(bytes).ok()?.trim().to_string())
 }
 
 /// The new worktrees of a reading, each with the checkouts of its repository that the store

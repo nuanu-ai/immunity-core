@@ -38,7 +38,7 @@ pub const HOW: &str = "guarded";
 /// name from the Mac holding a comma is one folder.
 pub fn gap(folders: &[PathBuf], home: &Path) -> Gap {
     let row = |g: &PathBuf| {
-        let unit = Unit::whole(crate::checkouts::rel(home, g));
+        let unit = Unit::whole(crate::unit::rel(home, g));
         NotRead::said(Some(unit), Cause::NotGiven, HOW)
     };
     Gap {
@@ -333,6 +333,11 @@ fn walk(path: &Path, homes: &[&Path], given: &[&Path], stopped: &mut Stopped) ->
     guarded(&done, false).map_or(Real::At(done), Real::Guarded)
 }
 
+/// A root the readers start from, made real, or as given when it cannot be.
+pub fn real_root(root: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&root).unwrap_or(root)
+}
+
 /// `path` with its last part made real by `real` when that part is a symbolic link, and as
 /// written otherwise. A reader that goes down from a folder it has reached adds one part at
 /// a time, and only the part it adds can lead elsewhere. `Err` is the guarded folder the
@@ -350,10 +355,10 @@ pub fn followed(path: &Path, homes: &[&Path]) -> Result<PathBuf, PathBuf> {
 }
 
 /// `rel` under `base`, each of its parts `followed` in turn. `base` is a folder the reader
-/// was given, made real as it is (`watched::real`), since a place is opened by a path with no
+/// was given, made real as it is (`real_root`), since a place is opened by a path with no
 /// link in it.
 pub fn under(base: &Path, rel: &Path, homes: &[&Path]) -> Result<PathBuf, PathBuf> {
-    let base = crate::watched::real(base.to_path_buf());
+    let base = real_root(base.to_path_buf());
     rel.components()
         .try_fold(base, |at, part| followed(&at.join(part), homes))
 }

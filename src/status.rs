@@ -8,6 +8,7 @@
 //! ends in `_text`, shown as the terminal shows it and cut to `TEXT_CAP` characters. Every
 //! other string is a closed literal of the store or a sentence of the program's own.
 
+pub use crate::answer::TEXT_CAP;
 use crate::beyond::{self, ServerCounts};
 use crate::covered::Latest;
 use crate::figures;
@@ -27,8 +28,6 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 /// The version of the machine-readable form. A field may be added without changing it; one
 /// renamed, removed or changed in meaning changes it.
 pub const FORMAT: i64 = 1;
-/// The most characters of text from a source in one field. A longer text ends in `…`.
-pub const TEXT_CAP: usize = 256;
 /// The most changes of watched places given, newest first; `changes_total` counts them all.
 pub const CHANGES_SHOWN: usize = 50;
 /// The most groups of readings that were not plainly full given; `problems_total` counts

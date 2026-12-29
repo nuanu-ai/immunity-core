@@ -9,6 +9,9 @@
 //! is on stderr and nothing is on stdout. Its exit code says which kind of failure it is, and a
 //! reader checks it first. Every failure of the seven commands goes through `command_output::fail`.
 
+/// The most characters of text from a source in one field. A longer text ends in `…`.
+pub const TEXT_CAP: usize = 256;
+
 /// The form a command of the contract answers in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {

@@ -164,8 +164,6 @@ pub const PRESENCE_ONLY: &str = "a change inside it is not seen, only whether it
 /// The start of the `has_content` literal of a regular file another account closed to this one,
 /// read by its attributes alone (`Content::Attributes`): never a checksum.
 pub const ATTRIBUTES: &str = "attributes: ";
-/// The start of the `has_content` literal of a proxy that is on (`Content::Proxy`).
-pub const PROXY_SET: &str = "proxy ";
 /// What a person or an agent reads of an entry read by its attributes alone. It is never said to
 /// be unchanged in its content, only in what its attributes show.
 pub const ATTRIBUTES_ONLY: &str = "its content is closed to this account: a change is seen by its size, mode, owner, group and modification time, which a program running as root can put back";
@@ -268,7 +266,7 @@ pub fn last_seen(conn: &rusqlite::Connection, subject: &str) -> rusqlite::Result
         Some(content) if content.starts_with(NOT_A_FILE) => Some(Seen::Presence),
         Some(content) if content.starts_with(ATTRIBUTES) => Some(Seen::Attributes),
         Some(content)
-            if ["sha256:", "value sha256:", PROXY_SET]
+            if ["sha256:", "value sha256:", crate::proxies::PROXY_SET]
                 .iter()
                 .any(|p| content.starts_with(p)) =>
         {
@@ -313,7 +311,7 @@ impl Content {
         match self {
             Content::Hash(h) => Some(h.clone()),
             Content::Value(h) => Some(format!("value {h}")),
-            Content::Proxy(json) => Some(format!("{PROXY_SET}{json}")),
+            Content::Proxy(json) => Some(format!("{}{json}", crate::proxies::PROXY_SET)),
             Content::Special(what) => Some(format!("{NOT_A_FILE}{what}")),
             Content::Attributes(said) => Some(format!("{ATTRIBUTES}{said}")),
             Content::Dangling => Some("dangling link".to_string()),
@@ -345,12 +343,10 @@ pub struct Roots<'a> {
 
 /// The home folder by its names, as `guarded::real` takes them: as given and made real.
 pub fn homes(home: &Path) -> [PathBuf; 2] {
-    [home.to_path_buf(), real(home.to_path_buf())]
-}
-
-/// A root the readers start from, made real, or as given when it cannot be.
-pub fn real(root: PathBuf) -> PathBuf {
-    std::fs::canonicalize(&root).unwrap_or(root)
+    [
+        home.to_path_buf(),
+        crate::guarded::real_root(home.to_path_buf()),
+    ]
 }
 
 /// What a tool of macOS answered about a thing no file shows: the digest of its stdout, which is
@@ -591,7 +587,10 @@ fn keys_of(p: &Point) -> Option<Keyed> {
         Part::Keys(keys) => Some((keys, |b, k| crate::plist::values(b, k).map(hashed))),
         Part::FalseKeys(keys) => Some((keys, |b, k| crate::plist::falses(b, k).map(hashed))),
         // No key of it fails alone: what cannot be made out fails the file.
-        Part::Proxies => Some((&[], |b, _| crate::proxies::read(b))),
+        Part::Proxies => Some((&[], |b, _| {
+            let part = |(part, json)| (part, Ok(Content::Proxy(json)));
+            Ok(crate::proxies::read(b)?.into_iter().map(part).collect())
+        })),
         _ => None,
     }
 }
