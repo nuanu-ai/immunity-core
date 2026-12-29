@@ -115,6 +115,15 @@ fn every_table(conn: &Connection) -> BTreeMap<String, Vec<Vec<String>>> {
 }
 
 /// A kept-format program start with explicit pid/version, parent token, executable and args.
+/// A fork by a process no other line of these tests names.
+fn fork_line(seq: u64) -> String {
+    format!(
+        r#"{{"schema_version":1,"seq_num":{seq},"time":"2026-10-04T00:00:02.000002Z","event":{{"fork":{{"child":{{"audit_token":{{"pid":{},"pidversion":{}}},"start_time":null,"executable":{{"path":"/bin/zsh"}}}}}}}},"process":{{"audit_token":{{"pid":8801,"pidversion":98801}}}}}}"#,
+        8810 + seq,
+        98810 + seq
+    ) + "\n"
+}
+
 fn kept_exec(
     seq: u64,
     time_ms: i64,
@@ -217,6 +226,9 @@ fn a_check_over_many_pieces_produces_the_exact_same_store_table_by_table_as_one_
             "/Users/example/bin/launcher",
             &["launcher", "--mode=prod"],
         ));
+        // Forks of one numbering with one lost here and two lost in the last file, so the
+        // pieces each count some and the check has to add them.
+        s0.push_str(&(fork_line(1) + &fork_line(3)));
         let mut seq = 1u64;
         for i in 0..8u64 {
             seq += 1;
@@ -306,6 +318,7 @@ fn a_check_over_many_pieces_produces_the_exact_same_store_table_by_table_as_one_
             "/usr/bin/tool",
             &["tool", "delta", "x"],
         ));
+        s2.push_str(&fork_line(6));
         write_at(&root, &f2, &s2, NOW - 100);
 
         let note = format!(
@@ -367,6 +380,11 @@ fn a_check_over_many_pieces_produces_the_exact_same_store_table_by_table_as_one_
         };
 
         assert!(pieces >= 6, "{tag}: expected many pieces, got {pieces}");
+        assert_eq!(
+            level(&one, NOW).unwrap().unwrap().last_day.forks_lost,
+            3,
+            "{tag}: the forks lost must be counted"
+        );
         assert!(out_many.caught_up, "{tag}: check must report caught_up");
         assert!(out_many.matches > 0, "{tag}: check must report matches");
         let tot = totals(&many).unwrap();
