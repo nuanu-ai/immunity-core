@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod ahead;
+
 const NOW: i64 = 1_791_090_000;
 
 fn named(hour: u32) -> String {
@@ -68,7 +70,8 @@ fn record_rows(conn: &Connection) -> Vec<(i64, String)> {
 
 /// Every user table in `conn` (alphabetical) with every row in it, for table-by-table equality.
 /// In `meta`, `event_level_awake` holds live kernel uptime which may tick by a second between two
-/// runs, so its uptime word is normalized while keeping boot id, written time and quiet count.
+/// runs, so its uptime and the quiet count taken from it are normalized while keeping boot id and
+/// written time.
 fn every_table(conn: &Connection) -> BTreeMap<String, Vec<Vec<String>>> {
     let mut stmt = conn
         .prepare(
@@ -104,7 +107,7 @@ fn every_table(conn: &Connection) -> BTreeMap<String, Vec<Vec<String>>> {
                 {
                     let parts: Vec<&str> = val.split(' ').collect();
                     if parts.len() == 4 {
-                        *val = format!("{} <up> {} {}", parts[0], parts[2], parts[3]);
+                        *val = format!("{} <up> {} <quiet>", parts[0], parts[2]);
                     }
                 }
             }

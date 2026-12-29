@@ -120,6 +120,9 @@ pub struct Matched {
     pub(super) reasons: [i64; Why::ALL.len()],
     /// Bytes kept by the rows in `order`, charged against `BATCH_BUDGET` beside the lines read.
     pub(super) bytes: u64,
+    /// Bytes kept by the occurrences in `rules`, charged in place of the lines read by a reading
+    /// ahead of the store (`Batch::charge`).
+    pub(super) evidence: u64,
 }
 
 /// What a row of the record (`rule_line`) keeps of a program start's parent: how it was found,
@@ -194,13 +197,18 @@ pub struct Hits {
 }
 
 impl Hits {
-    /// Keeps one more occurrence of a rule that raises: the first, and the latest `EVIDENCE`.
-    fn kept(&mut self, o: Occurrence) {
+    /// Keeps one more occurrence of a rule that raises: the first, and the latest `EVIDENCE`. How
+    /// many bytes it took on and how many it let go of.
+    fn kept(&mut self, o: Occurrence) -> (u64, u64) {
+        let mut let_go = 0;
         if self.latest.len() == EVIDENCE {
-            self.latest.pop_front();
+            let_go = self.latest.pop_front().map_or(0, |o| o.charge());
         }
+        let copies = 1 + u64::from(self.first.is_none());
+        let taken = o.charge() * copies;
         self.first.get_or_insert_with(|| o.clone());
         self.latest.push_back(o);
+        (taken, let_go)
     }
 }
 
@@ -212,6 +220,27 @@ pub struct Occurrence {
     pub event: Evidence,
     pub at: LineAt,
     pub steps: Vec<crate::sequences::Place>,
+}
+
+impl Occurrence {
+    /// Bytes this occurrence keeps: itself, its steps, and the arguments of its process and that
+    /// one's parent, which alone of what an event holds can be long beside the event itself.
+    fn charge(&self) -> u64 {
+        let long = |args: &[String]| -> usize {
+            args.iter()
+                .map(|a| std::mem::size_of::<String>() + a.len())
+                .sum()
+        };
+        let args = match &self.event {
+            Evidence::Start(s) => {
+                let parent = s.parent_seen.as_deref().and_then(|p| p.args.as_deref());
+                long(&s.args) + parent.map_or(0, long)
+            }
+            Evidence::File(f) => f.connection.as_deref().map_or(0, |c| long(&c.args)),
+        };
+        let steps = self.steps.len() * std::mem::size_of::<crate::sequences::Place>();
+        (std::mem::size_of::<Occurrence>() + args + steps) as u64
+    }
 }
 
 /// An event a finding rests on: a rule is about one kind, so its finding keeps one kind.
@@ -326,7 +355,7 @@ impl Matched {
             let item = (meta.raises()).then(|| Thing::of(meta, subject)).flatten();
             let hits = self.hits(meta, item.clone());
             if meta.raises() {
-                hits.kept(Occurrence {
+                let (taken, let_go) = hits.kept(Occurrence {
                     event: match subject {
                         Subject::Start(s) => Evidence::Start(s.clone()),
                         Subject::File(f) => Evidence::File(f.clone()),
@@ -334,6 +363,7 @@ impl Matched {
                     at: at.clone(),
                     steps: steps.clone(),
                 });
+                self.evidence = (self.evidence + taken).saturating_sub(let_go);
             }
             let row = Judged {
                 at: at.clone(),

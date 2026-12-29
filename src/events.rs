@@ -147,8 +147,10 @@ pub use level::{
     Level, Series, Watching, in_words, level, message, minutes, serve, served_readings, words,
 };
 #[cfg(test)]
+pub use reader::read;
+#[cfg(test)]
 pub(crate) use reader::replay_rows;
-pub use reader::{Outcome, Reader, Replay, read, replay};
+pub use reader::{Outcome, Reader, Replay, read_after, replay};
 pub(crate) use records::line_hash;
 pub use records::{
     AtLine, Evidence, Generation, LineAt, Thing, at_line, evaluated_at, evaluator, generation,
