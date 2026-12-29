@@ -542,6 +542,17 @@ CREATE TABLE watcher_failed (
 );
 ";
 
+/// The record of the files a full reading opened, beside its coverage.
+pub(super) const UNCHANGED: &str = "
+CREATE TABLE coverage_file (
+    coverage INTEGER NOT NULL REFERENCES coverage (id) ON DELETE CASCADE,
+    path     TEXT NOT NULL,     -- as the reading's ids name it
+    sha256   TEXT NOT NULL,     -- of its bytes as read
+    build    TEXT NOT NULL,     -- the build that read them (`unchanged::build`)
+    PRIMARY KEY (coverage, path)
+) WITHOUT ROWID;
+";
+
 /// The coverage kinds of a sample, vocabulary applied on every open that may write.
 pub(super) const PROCESS_KINDS: &str = "
 INSERT OR IGNORE INTO coverage_kind (name) VALUES

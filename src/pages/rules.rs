@@ -84,40 +84,10 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
         ));
     }
     w("</div>\n".to_string());
-    // The rules that do not watch while the level runs, by name, with why: the status's.
-    let unwatched = |name: &str| {
-        r.not_watching
-            .iter()
-            .find(|n| (n.rule.as_ref()).is_some_and(|x| x.name == name))
-    };
     let on = r.watching == Some(true);
-    // While rules watch, how many events they read in the last day, said once above them: a
-    // day of no match by a collector that ran minutes is a day of few events.
     if let Some(l) = status.event_level.as_ref().filter(|_| on) {
-        let day = |s: Option<&v1::Span>| s.map_or(0, |s| s.last_day) as i64;
-        let starts = crate::figures::counted(
-            day(l.program_starts.as_ref()),
-            "program start",
-            "program starts",
-        );
-        let read = match l.file_events.as_ref().filter(|f| f.collected) {
-            Some(f) => format!(
-                "{starts} and {}",
-                crate::figures::counted(day(f.events.as_ref()), "file event", "file events")
-            ),
-            None => starts,
-        };
-        w(format!(
-            "<p class=\"meta\">In the last day the rules read {read}.</p>\n"
-        ));
+        w(events_read(l));
     }
-    let names = |list: &[String]| {
-        let named: Vec<String> = list
-            .iter()
-            .map(|s| format!("<span class=\"mono\">{}</span>", Name::given(s).html()))
-            .collect();
-        named.join(", ")
-    };
     for (((anchor, title, means), group), full) in PLACED
         .iter()
         .zip([&m.evaluated, &m.in_part])
@@ -146,91 +116,142 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
                 w(format!("<h3>{}</h3>\n", esc(&capital(words))));
                 heading = Some(this);
             }
-            // Its title, else the file of a rule that could not be read, then its set in words.
-            // One element holds both: the heading is a flex row, and its gap is for the chip.
-            let title = rule.map_or(&s.file, |r| &r.title_text);
-            w(format!(
-                "<article class=\"rule\">\n<h4><span>{} ({})</span> <span class=\"chip lvl-{this}\">{said}</span></h4>\n",
-                Name::given(title).html(),
-                esc(&s.set)
-            ));
-            // How many times it matched in the last day; and, only of a rule that watches now,
-            // that it did not match.
-            let missing = rule.and_then(|x| unwatched(&x.name));
-            let matched = s.matches_last_day.unwrap_or(0);
-            if matched > 0 {
-                w(format!(
-                    "<p class=\"meta\">Matched {} in the last day.</p>\n",
-                    crate::sigma::times(matched as i64)
-                ));
-            } else if on && full && rule.is_some() && missing.is_none() {
-                w("<p class=\"meta\">No match in the last day.</p>\n".to_string());
-            }
-            if let Some(n) = missing.filter(|_| on && full) {
-                w(format!(
-                    "<p class=\"missing\">{}</p>\n",
-                    crate::text::not_watching(n.reason, r.file_events_collected == Some(true))
-                ));
-            }
-            // What a rule checked in part goes without is a detail of the rule, said with its
-            // other details.
-            let given_by = match s.events.as_deref() == Some(m.file_events.as_str()) {
-                true => "a file event",
-                false => "a program start",
-            };
-            let without: Vec<String> = s
-                .never_matches
-                .iter()
-                .map(|b| match (&b.selection_text, &b.left_out_text) {
-                    (Some(selection), _) => format!(
-                        "<li>Checked without the alternative {}, which needs {}; {given_by} does not give it.</li>\n",
-                        names(std::slice::from_ref(selection)),
-                        names(&b.fields_text),
-                    ),
-                    (None, _) if !b.fields_text.is_empty() => format!(
-                        "<li>Checked without an alternative of the upstream rule, which needs {}; {given_by} does not give it.</li>\n",
-                        names(&b.fields_text),
-                    ),
-                    (None, said) => format!(
-                        "<li>Checked without an alternative of the upstream rule, left out in translation: {}.</li>\n",
-                        Name::given(&crate::lists::translated(said.as_deref().unwrap_or(""))).html()
-                    ),
-                })
-                .collect();
-            let Some(rule) = rule else {
-                w("</article>\n".to_string());
-                continue;
-            };
-            w(format!(
-                "<details>\n<summary>{}</summary>\n<ul class=\"about\">\n",
-                s.description_text
-                    .as_deref()
-                    .map_or("Details".to_string(), |d| format!(
-                        "<span class=\"desc\">{}</span>",
-                        Name::given(d).html()
-                    ))
-            ));
-            if !rule.techniques_text.is_empty() {
-                w(format!(
-                    "<li>ATT&amp;CK: {}</li>\n",
-                    names(&rule.techniques_text)
-                ));
-            }
-            if let Some(a) = &rule.author_text {
-                w(format!("<li>Author: {}</li>\n", Name::given(a).html()));
-            }
-            w(without.concat());
-            // Its status and its file are its set's words, through the printer.
-            w(format!(
-                "<li>Published as {}, in <span class=\"mono\">{}</span></li>\n</ul>\n</details>\n</article>\n",
-                Name::of(s.status.as_deref().unwrap_or("")).html(),
-                Name::of(&s.file).html()
-            ));
+            w(article(s, (this, said), &r, on && full, &m.file_events));
         }
         w("</section>\n".to_string());
     }
     w(licences());
     out.push_str(FOOT);
+    out
+}
+
+/// How many events the rules read in the last day, said once above them while rules watch: a day
+/// of no match by a collector that ran minutes is a day of few events.
+fn events_read(l: &v1::EventLevel) -> String {
+    let day = |s: Option<&v1::Span>| s.map_or(0, |s| s.last_day) as i64;
+    let starts = crate::figures::counted(
+        day(l.program_starts.as_ref()),
+        "program start",
+        "program starts",
+    );
+    let read = match l.file_events.as_ref().filter(|f| f.collected) {
+        Some(f) => format!(
+            "{starts} and {}",
+            crate::figures::counted(day(f.events.as_ref()), "file event", "file events")
+        ),
+        None => starts,
+    };
+    format!("<p class=\"meta\">In the last day the rules read {read}.</p>\n")
+}
+
+/// Names from a rule's `_text` fields, each in an element of its own, joined by commas.
+fn names(list: &[String]) -> String {
+    let named: Vec<String> = list
+        .iter()
+        .map(|s| format!("<span class=\"mono\">{}</span>", Name::given(s).html()))
+        .collect();
+    named.join(", ")
+}
+
+/// What a rule checked in part goes without, an item for each alternative left out
+/// (`ShippedRule.never_matches`): a detail of the rule, said with its other details.
+fn without(s: &v1::ShippedRule, file_events: &str) -> String {
+    let given_by = match s.events.as_deref() == Some(file_events) {
+        true => "a file event",
+        false => "a program start",
+    };
+    s.never_matches
+        .iter()
+        .map(|b| match (&b.selection_text, &b.left_out_text) {
+            (Some(selection), _) => format!(
+                "<li>Checked without the alternative {}, which needs {}; {given_by} does not give it.</li>\n",
+                names(std::slice::from_ref(selection)),
+                names(&b.fields_text),
+            ),
+            (None, _) if !b.fields_text.is_empty() => format!(
+                "<li>Checked without an alternative of the upstream rule, which needs {}; {given_by} does not give it.</li>\n",
+                names(&b.fields_text),
+            ),
+            (None, said) => format!(
+                "<li>Checked without an alternative of the upstream rule, left out in translation: {}.</li>\n",
+                Name::given(&crate::lists::translated(said.as_deref().unwrap_or(""))).html()
+            ),
+        })
+        .collect()
+}
+
+/// One rule: its title, set and level, as `level` gives it; how many times it matched in the last
+/// day or why it does not watch; and its details, which a rule that could not be read has not.
+/// `watches` is that the level runs and the rule is among those checked in full; `file_events` is
+/// the word `Rules.file_events` names a rule of file events by.
+fn article(
+    s: &v1::ShippedRule,
+    (this, said): (&str, &str),
+    r: &v1::RulesNow,
+    watches: bool,
+    file_events: &str,
+) -> String {
+    let mut out = String::new();
+    let mut w = |s: String| out.push_str(&s);
+    let rule = s.rule.as_ref();
+    // Its title, else the file of a rule that could not be read, then its set in words.
+    // One element holds both: the heading is a flex row, and its gap is for the chip.
+    let title = rule.map_or(&s.file, |r| &r.title_text);
+    w(format!(
+        "<article class=\"rule\">\n<h4><span>{} ({})</span> <span class=\"chip lvl-{this}\">{said}</span></h4>\n",
+        Name::given(title).html(),
+        esc(&s.set)
+    ));
+    // Whether the status names it among the rules that do not watch while the level runs, with why.
+    let missing = rule.and_then(|x| {
+        (r.not_watching.iter()).find(|n| n.rule.as_ref().is_some_and(|y| y.name == x.name))
+    });
+    // How many times it matched in the last day; and, only of a rule that watches now,
+    // that it did not match.
+    let matched = s.matches_last_day.unwrap_or(0);
+    if matched > 0 {
+        w(format!(
+            "<p class=\"meta\">Matched {} in the last day.</p>\n",
+            crate::sigma::times(matched as i64)
+        ));
+    } else if watches && rule.is_some() && missing.is_none() {
+        w("<p class=\"meta\">No match in the last day.</p>\n".to_string());
+    }
+    if let Some(n) = missing.filter(|_| watches) {
+        w(format!(
+            "<p class=\"missing\">{}</p>\n",
+            crate::text::not_watching(n.reason, r.file_events_collected == Some(true))
+        ));
+    }
+    let Some(rule) = rule else {
+        w("</article>\n".to_string());
+        return out;
+    };
+    w(format!(
+        "<details>\n<summary>{}</summary>\n<ul class=\"about\">\n",
+        s.description_text
+            .as_deref()
+            .map_or("Details".to_string(), |d| format!(
+                "<span class=\"desc\">{}</span>",
+                Name::given(d).html()
+            ))
+    ));
+    if !rule.techniques_text.is_empty() {
+        w(format!(
+            "<li>ATT&amp;CK: {}</li>\n",
+            names(&rule.techniques_text)
+        ));
+    }
+    if let Some(a) = &rule.author_text {
+        w(format!("<li>Author: {}</li>\n", Name::given(a).html()));
+    }
+    w(without(s, file_events));
+    // Its status and its file are its set's words, through the printer.
+    w(format!(
+        "<li>Published as {}, in <span class=\"mono\">{}</span></li>\n</ul>\n</details>\n</article>\n",
+        Name::of(s.status.as_deref().unwrap_or("")).html(),
+        Name::of(&s.file).html()
+    ));
     out
 }
 

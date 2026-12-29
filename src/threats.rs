@@ -28,10 +28,17 @@ pub const RAW: &str = "cisa-kev.json";
 /// The catalogue was about 1.8 MB in 2026. Anything larger than this is not read, however
 /// it arrives: compressed or not, from the network or from a file.
 pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// How long data asked for at every check stays current after the start of the check whose
+/// reading was good: two hours, twice the period of the background check. With the service, one
+/// check whose download failed leaves it current until the next check asks again. The bound is
+/// time and not a count of checks: two checks run by hand a few minutes apart can both fail while
+/// it is current, and after a long sleep the first failure finds it not current. The OSV data of
+/// crates.io and the CISA catalogue (`CURRENT_FOR`) are both asked for at every check.
+pub const CURRENT_FOR_EVERY_CHECK: i64 = 2 * store::CHECK_EVERY;
 /// How long the catalogue's last good reading counts as current, in seconds: it is asked for at
 /// every check, as crates.io's data is, so it is current for two hours
-/// (`osv::CURRENT_FOR_EVERY_CHECK`).
-pub const CURRENT_FOR: i64 = crate::osv::CURRENT_FOR_EVERY_CHECK;
+/// (`CURRENT_FOR_EVERY_CHECK`).
+pub const CURRENT_FOR: i64 = CURRENT_FOR_EVERY_CHECK;
 
 /// One entry of the catalogue, its text as the catalogue gives it.
 pub struct Entry {

@@ -14,6 +14,7 @@
 //! person typed in its right form: each word they gave is cut of secrets and escaped
 //! (`secrets::said`), and the line is one command, never read as marks.
 
+use crate::escaped;
 use crate::screen::{BOLD, CYAN, Screen, Step, columns};
 
 /// One command of the binary: its name, its purpose in a few words, its forms, each a list of
@@ -694,8 +695,30 @@ pub fn misuse(op: &str, args: &[String], said: &str, screen: &Screen) -> String 
     screen.error(&cause, &form.steps(), &[])
 }
 
+/// One word of a command Immunity Core prints for pasting, written for a POSIX shell so that the shell
+/// reads back exactly `word`: as it is when it is made only of `A-Z a-z 0-9 _ @ % + = : , . / -`
+/// (not `~`, which the shell would expand), else in single quotes, with a quote in it written
+/// `'\''`. `None` when the word cannot be shown exactly, so that a command holding it would name
+/// another value: a control character, a line break, anything the screen writes as an escape
+/// (`escaped::shown`), a backslash among them, or what reads as a secret (`secrets::said`). The
+/// caller puts the word's placeholder in its place. Every command printed with a word that is
+/// not Immunity Core's own goes through this.
+pub fn shell_word(word: &str) -> Option<String> {
+    if escaped::shown(word) != word || crate::secrets::said(word) != word {
+        return None;
+    }
+    // `=` is not of the set: zsh, the default shell of macOS, reads a word that starts with it as
+    // the path of that command.
+    let safe = |c: char| c.is_ascii_alphanumeric() || "_@%+:,./-".contains(c);
+    if !word.is_empty() && word.chars().all(safe) {
+        Some(word.to_string())
+    } else {
+        Some(format!("'{}'", word.replace('\'', "'\\''")))
+    }
+}
+
 /// A command Immunity Core prints for a person to paste, made from what was typed: every word typed is
-/// either in it exactly as typed (`text::shell_word`) or, where it cannot be shown exactly, its
+/// either in it exactly as typed (`shell_word`) or, where it cannot be shown exactly, its
 /// placeholder; and then the sentence that says which were left out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pasted {
@@ -951,7 +974,7 @@ impl Typed {
     }
 
     /// The line, in the fixed order (`ordered`), each word typed as the shell reads it back
-    /// (`text::shell_word`); a word that cannot be shown exactly is never echoed in it: its
+    /// (`shell_word`); a word that cannot be shown exactly is never echoed in it: its
     /// placeholder takes its place, and a sentence says what was left out.
     fn line(&self, op: &str) -> Pasted {
         let mut out = format!("immunity {op}");
@@ -960,7 +983,7 @@ impl Typed {
             out.push(' ');
             match w {
                 Word::Placeholder(p) => out.push_str(p),
-                Word::Typed(t) => match crate::text::shell_word(t) {
+                Word::Typed(t) => match shell_word(t) {
                     Some(word) => out.push_str(&word),
                     None => {
                         let (shown, named) = match role {

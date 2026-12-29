@@ -17,7 +17,7 @@
 
 use crate::contract::v1::CheckStage;
 use crate::sha256;
-use crate::threats;
+use crate::threats::{self, CURRENT_FOR_EVERY_CHECK};
 use crate::tools::{Failed, Run, Stream, StreamFailed};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -50,14 +50,6 @@ pub struct Feed {
     /// and two hours where once a day.
     pub current_for: i64,
 }
-
-/// How long data asked for at every check stays current after the start of the check whose
-/// reading was good: two hours, twice the period of the background check. With the service, one
-/// check whose download failed leaves it current until the next check asks again. The bound is
-/// time and not a count of checks: two checks run by hand a few minutes apart can both fail while
-/// it is current, and after a long sleep the first failure finds it not current. The OSV data of
-/// crates.io and the CISA catalogue (`threats::CURRENT_FOR`) are both asked for at every check.
-pub const CURRENT_FOR_EVERY_CHECK: i64 = 2 * crate::store::CHECK_EVERY;
 
 // Each download has its own wait, shorter than the stall limit of a background check.
 pub const FEEDS: [Feed; 4] = [

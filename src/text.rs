@@ -13,7 +13,8 @@
 use crate::contract::v1;
 use crate::screen::{Screen, Step};
 use crate::secrets::{Name, Said};
-use crate::{escaped, store};
+use crate::store;
+pub use crate::usage::shell_word;
 
 /// Names from a message's `_text` fields as a list in a sentence, each quoted by itself
 /// (`Name::quoted`), so a name that holds the separator never reads as two.
@@ -23,28 +24,6 @@ pub fn names<S: AsRef<str>>(items: &[S], separator: &str) -> String {
         .map(|n| Name::given(n.as_ref()).quoted())
         .collect();
     quoted.join(separator)
-}
-
-/// One word of a command Immunity Core prints for pasting, written for a POSIX shell so that the shell
-/// reads back exactly `word`: as it is when it is made only of `A-Z a-z 0-9 _ @ % + = : , . / -`
-/// (not `~`, which the shell would expand), else in single quotes, with a quote in it written
-/// `'\''`. `None` when the word cannot be shown exactly, so that a command holding it would name
-/// another value: a control character, a line break, anything the screen writes as an escape
-/// (`escaped::shown`), a backslash among them, or what reads as a secret (`secrets::said`). The
-/// caller puts the word's placeholder in its place. Every command printed with a word that is
-/// not Immunity Core's own goes through this.
-pub fn shell_word(word: &str) -> Option<String> {
-    if escaped::shown(word) != word || crate::secrets::said(word) != word {
-        return None;
-    }
-    // `=` is not of the set: zsh, the default shell of macOS, reads a word that starts with it as
-    // the path of that command.
-    let safe = |c: char| c.is_ascii_alphanumeric() || "_@%+:,./-".contains(c);
-    if !word.is_empty() && word.chars().all(safe) {
-        Some(word.to_string())
-    } else {
-        Some(format!("'{}'", word.replace('\'', "'\\''")))
-    }
 }
 
 /// `shell_word`, or `placeholder` where the word cannot be shown exactly.

@@ -5,12 +5,12 @@
 //! A proxy that is on is one entry of the file, `<file>#/<kind>/<digest>`, of the service, the
 //! server and port or the URL: another of any of them is another entry, so an answer to a finding
 //! about one covers no other. The id holds the digest and not the text, which anyone who can
-//! change the setting wrote; the text is in the entry's content alone (`Content::Proxy`).
+//! change the setting wrote; the text is in the entry's content alone
+//! (`watched::Content::Proxy`).
 
 use crate::contract::v1::{ProxyKind, ProxySet};
 use crate::plist::{self, Text};
 use crate::secrets::{self, Piece};
-use crate::watched::{Content, Parts};
 
 pub const FILE: &str = "Library/Preferences/SystemConfiguration/preferences.plist";
 
@@ -43,16 +43,16 @@ const NOT_NAMED: &str = "the name of a network service cannot be read";
 const NOT_ON_OR_OFF: &str = "whether a proxy is on is neither 0 nor 1";
 const NOT_SAID: &str = "a proxy that is on, and its server, port or URL cannot be read";
 
-/// The proxies that are on, each an entry by its part of the file. Anything in the file that
-/// cannot be made out is a file that was not read.
-pub fn read(bytes: &[u8]) -> Result<Parts, &'static str> {
+/// The proxies that are on, each by its part of the file, with what it is as JSON. Anything in
+/// the file that cannot be made out is a file that was not read.
+pub fn read(bytes: &[u8]) -> Result<Vec<(String, String)>, &'static str> {
     let keys: Vec<String> = (KINDS.iter())
         .flat_map(|(part, ..)| ENDS.map(|end| format!("{part}{end}")))
         .chain([INACTIVE, LINK].map(str::to_string))
         .collect();
     let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
     let services = plist::inside(bytes, "NetworkServices", &[NAME], "Proxies", &keys)?;
-    let mut out = Parts::new();
+    let mut out = Vec::new();
     for service in &services {
         let marked = |key| service.inner.iter().any(|(k, _)| *k == key);
         if marked(LINK) {
@@ -73,7 +73,7 @@ pub fn read(bytes: &[u8]) -> Result<Parts, &'static str> {
                 url_text: set.url_text.as_deref().map(without_query),
                 ..set
             };
-            out.push((format!("{part}/{digest}"), Ok(Content::Proxy(json(&kept)))));
+            out.push((format!("{part}/{digest}"), json(&kept)));
         }
     }
     Ok(out)
@@ -151,9 +151,12 @@ fn without_query(url: &str) -> String {
     }
 }
 
+/// The start of the `has_content` literal of a proxy that is on (`watched::Content::Proxy`).
+pub const PROXY_SET: &str = "proxy ";
+
 /// The proxy a `has_content` literal holds, its texts as they were read.
 pub fn of_content(literal: &str) -> Option<ProxySet> {
-    serde_json::from_str(literal.strip_prefix(crate::watched::PROXY_SET)?).ok()
+    serde_json::from_str(literal.strip_prefix(PROXY_SET)?).ok()
 }
 
 /// The name in System Settings of a kind of proxy.
