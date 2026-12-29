@@ -1574,10 +1574,11 @@ pub(crate) fn all_with(
                 // cleared or its package left. They are read once for all such findings, not once
                 // for each, and the answers that stand are told apart by component once too.
                 if f.rule.starts_with("lockfiles.") {
-                    let kept = kept.get_or_insert_with(|| {
-                        crate::vulnerabilities::kept(conn).unwrap_or_default()
-                    });
                     // One that cannot be read fails the answer: it is never read as none.
+                    let kept = match &kept {
+                        Some(read) => read,
+                        None => kept.insert(crate::vulnerabilities::kept(conn)?),
+                    };
                     let packages = match untold.take() {
                         Some(read) => read,
                         None => crate::vulnerabilities::untold(conn)?,
@@ -1590,9 +1591,11 @@ pub(crate) fn all_with(
                             let list: &[crate::vulnerabilities::Affecting] =
                                 match preloaded_affecting {
                                     Some(pre) => pre,
-                                    None => affecting.get_or_insert_with(|| {
-                                        crate::vulnerabilities::affecting(conn).unwrap_or_default()
-                                    }),
+                                    None => match &affecting {
+                                        Some(read) => read,
+                                        None => affecting
+                                            .insert(crate::vulnerabilities::affecting(conn)?),
+                                    },
                                 };
                             by_component
                                 .get_or_insert_with(|| {
@@ -3541,6 +3544,47 @@ mod tests {
             [same, back, none, held].map(state),
             ["open", "open", "expected", "open"]
         );
+    }
+
+    #[test]
+    fn a_finding_about_a_package_whose_answers_cannot_be_read_fails_the_answer() {
+        // No false calm. What it kept when it ended, and the answers that stand now, are never
+        // read as none when the store cannot give them.
+        let dir = crate::common::Scratch::new("findings-unread-answers");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let about = "component:checkout:machine:mac/dev/shop/npm/left-pad";
+        let hold = |conn: &mut Connection, now: &[super::Held]| {
+            let tx = conn.transaction().unwrap();
+            crate::store::put_entity(&tx, about).unwrap();
+            let (rule, before) = (super::EXPLOITED_VULNERABILITY, super::found(&tx).unwrap());
+            super::hold(&tx, rule, now, &before, &|_| Ok(true), "run", 1).unwrap();
+            tx.commit().unwrap();
+        };
+        let held = super::Held {
+            about: about.to_string(),
+            found: ["CVE-2099-0001".to_string()].into(),
+            release: None,
+            read: None,
+        };
+        hold(&mut conn, &[held]);
+        // The answers that stand, of a finding that kept nothing.
+        let renamed = "ALTER TABLE vulnerability_linked RENAME COLUMN";
+        conn.execute_batch(&format!("{renamed} advisory TO other"))
+            .unwrap();
+        assert!(super::all(&conn, 1).is_err());
+        conn.execute_batch(&format!("{renamed} other TO advisory"))
+            .unwrap();
+        assert_eq!(super::all(&conn, 1).unwrap().len(), 1);
+        // What a finding that ended kept, whose entry holds bytes that are no text.
+        hold(&mut conn, &[]);
+        assert_eq!(super::all(&conn, 1).unwrap()[0].state, "cleared");
+        conn.execute_batch(
+            "INSERT INTO journal (at, run_id, entry, text) VALUES (1, 'run', 'finding_cleared', x'ff');
+             INSERT INTO finding_basis (finding, journal)
+             SELECT id, last_insert_rowid() FROM finding;",
+        )
+        .unwrap();
+        assert!(super::all(&conn, 1).is_err());
     }
 
     #[test]

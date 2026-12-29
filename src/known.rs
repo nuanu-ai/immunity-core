@@ -477,7 +477,10 @@ fn presence<'a>(
         "SELECT DISTINCT reader, scope, kind FROM assertion
          WHERE subject = ?1 AND layer IN ('live', 'retracted')",
     )?;
-    // The run of a retraction, in the store's order: the first reading it wrote.
+    // The run of a retraction, in the store's order: its last entry in the journal, which is never
+    // thinned as the readings are. A check's is `run_finished`, one look-up on `journal_run`; its
+    // first is no place for it, since a watcher's pass can be written between a check's start and
+    // the rest of it. A watcher's pass has no such entry, and its few are gone through.
     let mut set_aside = conn.prepare(
         "SELECT EXISTS (SELECT 1 FROM journal j
                         WHERE j.run_id = a.retracted_by AND j.entry = 'retired'
@@ -486,7 +489,10 @@ fn presence<'a>(
          FROM assertion a
          WHERE a.subject = ?1 AND a.reader = ?2 AND a.scope = ?3 AND a.kind = ?4
            AND a.layer = 'retracted'
-         ORDER BY (SELECT MIN(id) FROM coverage WHERE run_id = a.retracted_by) DESC, a.id DESC
+         ORDER BY COALESCE((SELECT MAX(seq) FROM journal
+                            WHERE run_id = a.retracted_by AND entry = 'run_finished'),
+                           (SELECT MAX(seq) FROM journal WHERE run_id = a.retracted_by)) DESC,
+                  a.id DESC
          LIMIT 1",
     )?;
     let mut aside = false;
@@ -1123,6 +1129,92 @@ mod tests {
         assert_eq!(presence("d"), Gone);
         drop(conn);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_thing_last_set_aside_is_never_gone_when_the_readings_of_its_run_were_folded_or_the_runs_overlapped()
+     {
+        // No false calm. Which of two retractions is the latest is told by the order the runs
+        // wrote the store in: not by their readings, which the fold takes out, nor by when a
+        // check started, since a watcher's pass can be written while a check still downloads.
+        let dir = crate::common::Scratch::new("known-folded");
+        let mut conn = store::open_or_make(&dir.join("store.db")).unwrap();
+        let (kind, place) = crate::watched::PROFILES;
+        let started = |conn: &Connection, run: &str| {
+            store::journal_note(conn, 1, run, "run_started", "").unwrap();
+        };
+        // The reading of `run`, in full with this note: `aside` is set aside, `holds` is there.
+        let read = |conn: &mut Connection, run: &str, note, aside: &[&str], holds: &[&str]| {
+            let tx = conn.transaction().unwrap();
+            store::put_entity(&tx, "machine:mac").unwrap();
+            let r = store::Reading {
+                reader: crate::watched::READER,
+                scope: "machine:mac",
+                kind: place,
+                run_id: run,
+                at: 1,
+                observed_at: 1,
+            };
+            for thing in aside {
+                crate::look::retire_facts(&tx, &r, thing, None, "no row of the table").unwrap();
+            }
+            let facts: Vec<store::Statement> = (holds.iter())
+                .map(|thing| store::Statement {
+                    subject: thing.to_string(),
+                    predicate: "watched_as",
+                    object: kind.to_string(),
+                    source_ref: "raw".to_string(),
+                })
+                .collect();
+            let facts: Vec<_> = facts.iter().map(|f| ("observed", f)).collect();
+            store::put_drafts(&tx, &r, &facts).unwrap();
+            store::put_coverage(&tx, &r, "full", note, &Default::default()).unwrap();
+            let (events, _) = crate::lifecycle::promote(&tx, &r, "full", false, &|_| true).unwrap();
+            for e in &events {
+                store::journal_event(&tx, &r, e, None).unwrap();
+            }
+            if !run.starts_with(store::WATCH_RUN) {
+                store::journal_note(&tx, 1, run, "run_finished", "").unwrap();
+            }
+            tx.commit().unwrap();
+        };
+        let presence = |conn: &Connection, thing: &str| {
+            let unit = thing.to_string();
+            (super::presence(conn, std::iter::once(&unit), false, &[], &[]))
+                .unwrap()
+                .0
+        };
+        let (a, b) = ("file:machine:mac/a", "file:machine:mac/b");
+        // Removed by a run whose reading the fold keeps, the first to say its note; found again;
+        // set aside by a run whose one reading lies between two that say the same.
+        for (run, note, aside, holds) in [
+            ("run-1", None, &[][..], &[a][..]),
+            ("run-2", Some("a note"), &[], &[]),
+            ("run-3", None, &[], &[a]),
+            ("run-4", None, &[a], &[]),
+        ] {
+            started(&conn, run);
+            read(&mut conn, run, note, aside, holds);
+        }
+        assert_eq!(presence(&conn, a), v1::Presence::Unknown);
+        for n in 5..=store::RUNS_KEPT + 6 {
+            let run = format!("run-{n}");
+            started(&conn, &run);
+            read(&mut conn, &run, None, &[], &[]);
+        }
+        store::fold(&conn).unwrap();
+        let left = "SELECT COUNT(*) FROM coverage WHERE run_id = ?1";
+        let left = |run| conn.query_row(left, [run], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!([left("run-2"), left("run-4")], [1, 0]);
+        assert_eq!(presence(&conn, a), v1::Presence::Unknown);
+        // A check starts; while it downloads, a watcher's passes find a thing, lose it and find
+        // it again; the check then sets it aside.
+        started(&conn, "run-late");
+        read(&mut conn, "watch-1", None, &[], &[b]);
+        read(&mut conn, "watch-2", None, &[], &[]);
+        read(&mut conn, "watch-3", None, &[], &[b]);
+        read(&mut conn, "run-late", None, &[b], &[]);
+        assert_eq!(presence(&conn, b), v1::Presence::Unknown);
     }
 
     /// A store with the Mac `machine:mac` and, by the reader of checkouts, its reading of the
