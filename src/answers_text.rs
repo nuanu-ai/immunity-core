@@ -378,6 +378,81 @@ fn points_said(k: &v1::Known, values: &[String]) -> String {
     said.join("; ")
 }
 
+/// The things inside a thing, one labelled line a kind, each by its name, or a file by its path in
+/// `folder`, with the version and the watch the store holds of it.
+fn part_lines(screen: &Screen, k: &v1::Known, folder: Option<&str>) -> Vec<(String, String)> {
+    let mut by_type: BTreeMap<u8, (String, Vec<String>)> = BTreeMap::new();
+    for p in &k.parts {
+        let (at, label) = match p.r#type.as_str() {
+            "checkout" => (0, "Projects".to_string()),
+            "component" if k.question == v1::Question::Project as i32 => {
+                (1, "Packages".to_string())
+            }
+            "component" => (1, "Programs".to_string()),
+            "file" => (2, "Files".to_string()),
+            "container" => (3, "Containers".to_string()),
+            other => (4, screen::capital(&format!("{other}s"))),
+        };
+        let mut item = match (p.r#type.as_str(), crate::unit::place_of(&p.id_text), folder) {
+            // A file inside the thing's folder, by its path in it.
+            ("file", Some((_, rel)), Some(f)) if rel.starts_with(&format!("{f}/")) => {
+                rel[f.len() + 1..].to_string()
+            }
+            _ => name_of(&p.id_text),
+        };
+        item = Name::given(&item).quoted();
+        // A long name is cut in the middle on a terminal, its quotes kept; what is said of it
+        // stays whole.
+        if screen.fits().is_some() {
+            item = screen::cut_middle(&item, ITEM_WIDTH);
+        }
+        if let Some(v) = values(k, &p.id_text, "has_version").first() {
+            item = format!("{item} {}", Name::given(v).quoted());
+        }
+        if let Some(w) = values(k, &p.id_text, "watched_as").first() {
+            item = format!("{item} ({w})");
+        }
+        by_type
+            .entry(at)
+            .or_insert_with(|| (label, Vec::new()))
+            .1
+            .push(item);
+    }
+    by_type
+        .into_values()
+        .map(|(label, items)| (label, named(&items)))
+        .collect()
+}
+
+/// The files under `folder` that the things inside a project were declared in, such as its
+/// lockfiles, each once by its path in the folder, from the sources of the message's facts.
+fn declared_files(k: &v1::Known, folder: &str) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    let parts: Vec<&str> = k.parts.iter().map(|p| p.id_text.as_str()).collect();
+    for fact in k
+        .facts
+        .iter()
+        .filter(|x| parts.contains(&x.subject_text.as_str()))
+    {
+        for a in fact
+            .assertions
+            .iter()
+            .filter(|a| a.basis == v1::Basis::Declared as i32)
+        {
+            let file = a
+                .source_ref_text
+                .split_once('#')
+                .map_or(a.source_ref_text.as_str(), |(file, _)| file);
+            if let Some(rel) = file.strip_prefix(&format!("{folder}/"))
+                && !files.iter().any(|x| x == rel)
+            {
+                files.push(rel.to_string());
+            }
+        }
+    }
+    files
+}
+
 /// What the store holds of the thing, one labelled line a kind: where it is, its own facts, the
 /// other ids it is known by, the things inside it by kind, and the files they were declared in.
 fn known_lines(screen: &Screen, k: &v1::Known, what: &str) -> Vec<(String, String)> {
@@ -429,73 +504,10 @@ fn known_lines(screen: &Screen, k: &v1::Known, what: &str) -> Vec<(String, Strin
         let names: Vec<String> = k.same_as.iter().map(|e| name_of(&e.id_text)).collect();
         lines.push(("Also known as".to_string(), beside(&names)));
     }
-    // The things inside it, by kind.
-    let mut by_type: BTreeMap<u8, (String, Vec<String>)> = BTreeMap::new();
     let folder = crate::unit::place_of(&thing.id_text).map(|(_, rel)| rel);
-    for p in &k.parts {
-        let (at, label) = match p.r#type.as_str() {
-            "checkout" => (0, "Projects".to_string()),
-            "component" if k.question == v1::Question::Project as i32 => {
-                (1, "Packages".to_string())
-            }
-            "component" => (1, "Programs".to_string()),
-            "file" => (2, "Files".to_string()),
-            "container" => (3, "Containers".to_string()),
-            other => (4, screen::capital(&format!("{other}s"))),
-        };
-        let mut item = match (p.r#type.as_str(), crate::unit::place_of(&p.id_text), folder) {
-            // A file inside the thing's folder, by its path in it.
-            ("file", Some((_, rel)), Some(f)) if rel.starts_with(&format!("{f}/")) => {
-                rel[f.len() + 1..].to_string()
-            }
-            _ => name_of(&p.id_text),
-        };
-        item = Name::given(&item).quoted();
-        // A long name is cut in the middle on a terminal, its quotes kept; what is said of it
-        // stays whole.
-        if screen.fits().is_some() {
-            item = screen::cut_middle(&item, ITEM_WIDTH);
-        }
-        if let Some(v) = values(k, &p.id_text, "has_version").first() {
-            item = format!("{item} {}", Name::given(v).quoted());
-        }
-        if let Some(w) = values(k, &p.id_text, "watched_as").first() {
-            item = format!("{item} ({w})");
-        }
-        by_type
-            .entry(at)
-            .or_insert_with(|| (label, Vec::new()))
-            .1
-            .push(item);
-    }
-    for (_, (label, items)) in by_type {
-        lines.push((label, named(&items)));
-    }
-    // The files the things inside a project were declared in, such as its lockfiles.
+    lines.extend(part_lines(screen, k, folder));
     if let (Some(f), true) = (folder, k.question == v1::Question::Project as i32) {
-        let mut files: Vec<String> = Vec::new();
-        let parts: Vec<&str> = k.parts.iter().map(|p| p.id_text.as_str()).collect();
-        for fact in k
-            .facts
-            .iter()
-            .filter(|x| parts.contains(&x.subject_text.as_str()))
-        {
-            for a in fact
-                .assertions
-                .iter()
-                .filter(|a| a.basis == v1::Basis::Declared as i32)
-            {
-                let file = a
-                    .source_ref_text
-                    .split_once('#')
-                    .map_or(a.source_ref_text.as_str(), |(file, _)| file);
-                if let Some(rel) = file.strip_prefix(&format!("{f}/"))
-                    && !files.iter().any(|x| x == rel)
-                {
-                    files.push(rel.to_string());
-                }
-            }
-        }
+        let files = declared_files(k, f);
         if !files.is_empty() {
             lines.push(("Declared in".to_string(), beside(&files)));
         }
@@ -569,58 +581,16 @@ fn time_and_age(screen: &Screen, at: i64, now: i64) -> String {
     }
 }
 
-/// `immunity project`, `immunity program` and `immunity machine` for a person.
-pub fn known(k: &v1::Known, screen: &Screen) -> String {
-    let mut out: Vec<String> = Vec::new();
-    let question = v1::Question::try_from(k.question).unwrap_or(v1::Question::Unspecified);
-    let this_mac = question == v1::Question::Machine && k.asked_text.is_empty();
-    let (label, what) = match question {
-        v1::Question::Project => ("Project", k.asked_text.clone()),
-        v1::Question::Program => ("Program", k.asked_text.clone()),
-        v1::Question::Machine if this_mac => (
-            "This Mac",
-            k.thing
-                .as_ref()
-                .map_or(String::new(), |t| name_of(&t.id_text)),
-        ),
-        v1::Question::Machine => ("Machine", k.asked_text.clone()),
-        v1::Question::Unspecified => ("Asked", k.asked_text.clone()),
-    };
-    let right = match k.latest_run_at {
-        Some(at) => format!("checked {}", screen.time(at, k.answered_at)),
-        None => "no check has finished".to_string(),
-    };
-    out.extend(first_line(screen, label, &what, &right));
-    // The answer: whether it is there, then what needs a look.
-    let open: Vec<&v1::FindingRef> = k.findings.iter().filter(|f| is_open(f.state)).collect();
-    let urgent = open.iter().filter(|f| f.urgent).count() as u64;
-    // Every reading that is not full, those made by rule among them, keeps the answer from calm.
-    let not_full_all = k.coverage.iter().filter(|c| !full(c)).count() as u64;
-    let not_full: Vec<&v1::Coverage> = k
-        .coverage
-        .iter()
-        .filter(|c| c.observed_at.is_some() && !full(c))
-        .collect();
-    let asked: Vec<&v1::Coverage> = k.coverage.iter().filter(|c| about_asked(k, c)).collect();
-    let by_rule: Vec<&v1::Coverage> = k
-        .coverage
-        .iter()
-        .filter(|c| c.observed_at.is_none() && !about_asked(k, c))
-        .collect();
-    let presence = v1::Presence::try_from(k.presence).unwrap_or(v1::Presence::Unspecified);
-    let asked_why: Vec<String> = asked.iter().map(|c| why_said(c)).collect();
-    // A server is read only when the person runs the server check, and every run reads its file
-    // again, so the latest run says nothing of when it was read. Its visits do: one that left a
-    // complete file says its own time, and one that failed says the last that did. The readings
-    // that find machines are of this Mac, made in every run, and are not taken.
-    let complete = v1::Completeness::Full as i32;
-    let visited_at = (k.coverage.iter())
-        .filter(|c| c.reader == crate::servers::READER && c.kind == crate::servers::VISIT)
-        .filter_map(|c| match c.completeness == complete {
-            true => c.observed_at,
-            false => c.last_full_at,
-        })
-        .max();
+/// Whether the thing is there, from the message's presence: nothing where it is held, and a line
+/// where it is gone or not known, with why by `asked_why`, the readings made by rule about what
+/// was asked.
+fn presence_lines(
+    screen: &Screen,
+    k: &v1::Known,
+    presence: v1::Presence,
+    asked_why: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
     match (presence, &k.thing) {
         (v1::Presence::Held, _) => {}
         (v1::Presence::Gone, _) => out.extend(sentence(
@@ -654,6 +624,21 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
             YELLOW.bold(),
         )),
     }
+    out
+}
+
+/// What needs a look, from the findings and the readings: the open findings counted; or, of a
+/// thing that is there, that nothing needs a look, with the reading that withholds the calm mark,
+/// or that not everything could be read. `not_full_all` counts every reading that is not full.
+fn look_lines(
+    screen: &Screen,
+    k: &v1::Known,
+    presence: v1::Presence,
+    not_full_all: u64,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let open: Vec<&v1::FindingRef> = k.findings.iter().filter(|f| is_open(f.state)).collect();
+    let urgent = open.iter().filter(|f| f.urgent).count() as u64;
     if !open.is_empty() {
         let need = count(
             open.len() as u64,
@@ -714,40 +699,54 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
             None,
         ));
     }
-    // The server check never visits this Mac: a file of a server that goes by this Mac's name
-    // is not said of it.
-    if let Some(at) = visited_at.filter(|_| !this_mac) {
-        out.extend(sentence(
-            screen,
-            0,
-            &format!(
-                "Last complete visit by the server check {}",
-                time_and_age(screen, at, k.answered_at)
-            ),
-            PLAIN,
-        ));
-    }
-    // A path answered for the unit that holds it, or spelled otherwise: said near the top.
-    if let (Some(thing), false) = (&k.thing, asked_why.is_empty()) {
-        out.extend(sentence(
-            screen,
-            0,
-            &format!(
-                "Answered for {}: {}",
-                Name::given(&name_of(&thing.id_text)).quoted(),
-                asked_why.join("; ")
-            ),
-            YELLOW,
-        ));
-    }
-    let groups = groups(&k.findings);
-    if !groups.is_empty() {
-        out.push(String::new());
-        out.extend(findings_table(screen, &groups));
-    }
-    // Context: one labelled line each.
+    out
+}
+
+/// When the server check last read the machine whole, from its visits in the message; nothing
+/// where no visit says a time.
+fn last_visit(screen: &Screen, k: &v1::Known) -> Vec<String> {
+    // A server is read only when the person runs the server check, and every run reads its file
+    // again, so the latest run says nothing of when it was read. Its visits do: one that left a
+    // complete file says its own time, and one that failed says the last that did. The readings
+    // that find machines are of this Mac, made in every run, and are not taken.
+    let complete = v1::Completeness::Full as i32;
+    let visited_at = (k.coverage.iter())
+        .filter(|c| c.reader == crate::servers::READER && c.kind == crate::servers::VISIT)
+        .filter_map(|c| match c.completeness == complete {
+            true => c.observed_at,
+            false => c.last_full_at,
+        })
+        .max();
+    let Some(at) = visited_at else {
+        return Vec::new();
+    };
+    sentence(
+        screen,
+        0,
+        &format!(
+            "Last complete visit by the server check {}",
+            time_and_age(screen, at, k.answered_at)
+        ),
+        PLAIN,
+    )
+}
+
+/// The context, one labelled line each: what the store holds of the thing, the count of readings
+/// with those that are not full under it, what is not judged by rule, and the findings that are
+/// not open. `not_full_all` counts every reading that is not full.
+fn context_lines(screen: &Screen, k: &v1::Known, what: &str, not_full_all: u64) -> Vec<String> {
+    let not_full: Vec<&v1::Coverage> = k
+        .coverage
+        .iter()
+        .filter(|c| c.observed_at.is_some() && !full(c))
+        .collect();
+    let by_rule: Vec<&v1::Coverage> = k
+        .coverage
+        .iter()
+        .filter(|c| c.observed_at.is_none() && !about_asked(k, c))
+        .collect();
     type Parts = Vec<(String, Style)>;
-    let mut lines: Vec<(String, Parts)> = known_lines(screen, k, &what)
+    let mut lines: Vec<(String, Parts)> = known_lines(screen, k, what)
         .into_iter()
         .map(|(l, v)| (l, vec![(v, PLAIN)]))
         .collect();
@@ -788,7 +787,7 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
         .map(|(l, _)| screen::columns(l))
         .max()
         .unwrap_or(0);
-    out.push(String::new());
+    let mut out = Vec::new();
     for (i, (label, parts)) in lines.iter().enumerate() {
         let parts: Vec<(&str, Style)> = parts.iter().map(|(t, s)| (t.as_str(), *s)).collect();
         out.extend(screen.labelled_parts(2, width, label, &parts, None, 0));
@@ -796,6 +795,64 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
             out.extend(not_full_lines(screen, k, &not_full));
         }
     }
+    out
+}
+
+/// `immunity project`, `immunity program` and `immunity machine` for a person.
+pub fn known(k: &v1::Known, screen: &Screen) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let question = v1::Question::try_from(k.question).unwrap_or(v1::Question::Unspecified);
+    let this_mac = question == v1::Question::Machine && k.asked_text.is_empty();
+    let (label, what) = match question {
+        v1::Question::Project => ("Project", k.asked_text.clone()),
+        v1::Question::Program => ("Program", k.asked_text.clone()),
+        v1::Question::Machine if this_mac => (
+            "This Mac",
+            k.thing
+                .as_ref()
+                .map_or(String::new(), |t| name_of(&t.id_text)),
+        ),
+        v1::Question::Machine => ("Machine", k.asked_text.clone()),
+        v1::Question::Unspecified => ("Asked", k.asked_text.clone()),
+    };
+    let right = match k.latest_run_at {
+        Some(at) => format!("checked {}", screen.time(at, k.answered_at)),
+        None => "no check has finished".to_string(),
+    };
+    out.extend(first_line(screen, label, &what, &right));
+    // Every reading that is not full, those made by rule among them, keeps the answer from calm.
+    let not_full_all = k.coverage.iter().filter(|c| !full(c)).count() as u64;
+    let asked: Vec<&v1::Coverage> = k.coverage.iter().filter(|c| about_asked(k, c)).collect();
+    let presence = v1::Presence::try_from(k.presence).unwrap_or(v1::Presence::Unspecified);
+    let asked_why: Vec<String> = asked.iter().map(|c| why_said(c)).collect();
+    // The answer: whether it is there, then what needs a look.
+    out.extend(presence_lines(screen, k, presence, &asked_why));
+    out.extend(look_lines(screen, k, presence, not_full_all));
+    // The server check never visits this Mac: a file of a server that goes by this Mac's name
+    // is not said of it.
+    if !this_mac {
+        out.extend(last_visit(screen, k));
+    }
+    // A path answered for the unit that holds it, or spelled otherwise: said near the top.
+    if let (Some(thing), false) = (&k.thing, asked_why.is_empty()) {
+        out.extend(sentence(
+            screen,
+            0,
+            &format!(
+                "Answered for {}: {}",
+                Name::given(&name_of(&thing.id_text)).quoted(),
+                asked_why.join("; ")
+            ),
+            YELLOW,
+        ));
+    }
+    let groups = groups(&k.findings);
+    if !groups.is_empty() {
+        out.push(String::new());
+        out.extend(findings_table(screen, &groups));
+    }
+    out.push(String::new());
+    out.extend(context_lines(screen, k, &what, not_full_all));
     if let Some(first) = groups.first().and_then(|g| g.ids.first()) {
         out.push(String::new());
         out.push(screen.next(
@@ -1032,43 +1089,51 @@ fn own_fixes<'a>(releases: &[&str], fix_of: impl Fn(&str) -> Option<Option<&'a s
     out
 }
 
-/// `immunity vulnerabilities` for a person.
-pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> String {
-    // With `--all`, every row the message carries; without it, the first `ROWS_SHOWN`.
-    let rows_shown = if all { usize::MAX } else { ROWS_SHOWN };
+/// The whole text of a list with no totals: nothing was counted, and why.
+fn nothing_counted(m: &v1::Vulnerabilities, screen: &Screen) -> String {
     let mut out: Vec<String> = Vec::new();
-    let Some(t) = &m.totals else {
-        // Nothing was counted: why, in the core's words, and never a 0. No store is said in the
-        // one wording every command gives it, with what makes one.
-        let why = m
-            .not_computed
-            .first()
-            .map_or(crate::store::NO_STORE_REASON, |n| n.reason.as_str());
-        let no_store = why == crate::store::NO_STORE_REASON;
-        if no_store {
-            out.extend(crate::text::no_store(screen));
-        } else {
-            out.extend(sentence(
-                screen,
-                0,
-                &format!("Nothing is known yet: {why}"),
-                YELLOW.bold(),
-            ));
-        }
-        if !m.declared_note.is_empty() {
-            out.push(String::new());
-            out.extend(screen.labelled(2, 10, "Speaks for", &m.declared_note, PLAIN, None, 0));
-        }
-        if !no_store {
-            out.push(String::new());
-            out.push(screen.next("immunity run", "checks this Mac now"));
-        }
-        return screen::joined(&out);
-    };
-    let items: &[v1::AffectedPackage] = m.affected.as_ref().map_or(&[], |a| &a.items);
-    let total = m.affected.as_ref().map_or(0, |a| a.total);
-    let exploited =
-        |a: &v1::AffectedPackage| a.record.as_ref().and_then(|r| r.exploited) == Some(true);
+    // Nothing was counted: why, in the core's words, and never a 0. No store is said in the
+    // one wording every command gives it, with what makes one.
+    let why = m
+        .not_computed
+        .first()
+        .map_or(crate::store::NO_STORE_REASON, |n| n.reason.as_str());
+    let no_store = why == crate::store::NO_STORE_REASON;
+    if no_store {
+        out.extend(crate::text::no_store(screen));
+    } else {
+        out.extend(sentence(
+            screen,
+            0,
+            &format!("Nothing is known yet: {why}"),
+            YELLOW.bold(),
+        ));
+    }
+    if !m.declared_note.is_empty() {
+        out.push(String::new());
+        out.extend(screen.labelled(2, 10, "Speaks for", &m.declared_note, PLAIN, None, 0));
+    }
+    if !no_store {
+        out.push(String::new());
+        out.push(screen.next("immunity run", "checks this Mac now"));
+    }
+    screen::joined(&out)
+}
+
+/// Whether the record that affects a package is on the list of those used in attacks.
+fn exploited(a: &v1::AffectedPackage) -> bool {
+    a.record.as_ref().and_then(|r| r.exploited) == Some(true)
+}
+
+/// The answer of the list and its style, from its totals: how many vulnerabilities affect how
+/// many projects, with those of `items` used in attacks; or that none is known to, calm only when
+/// the totals allow it; or that it cannot be told. `total` is how many rows `items` is from.
+fn list_said(
+    t: &v1::VulnerabilityTotals,
+    items: &[v1::AffectedPackage],
+    total: u64,
+    found: Found,
+) -> (String, Style) {
     let mut used: Vec<&str> = items
         .iter()
         .filter(|a| exploited(a))
@@ -1076,8 +1141,6 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
         .collect();
     used.sort_unstable();
     used.dedup();
-    // What is said of the projects as a whole speaks only for those found while not all were.
-    let (found, scope) = Found::of(t.projects_found.as_ref());
     // Calm only when a project was compared and nothing at all could not be told.
     let compared = calm(&Grounds {
         // A feed no project here uses, which is downloaded all the same, takes nothing from the
@@ -1086,7 +1149,7 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
         fresh: t.unknown_packages == 0 && crate::text::feeds_used(t).all(|f| f.current),
         whole: crate::text::Matched::of(t).all_compared(),
     });
-    let (said, style) = if t.affected_records > 0 {
+    if t.affected_records > 0 {
         let mut said = format!(
             "✗ {} {} {}",
             count(
@@ -1142,12 +1205,11 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
             "None of the known vulnerabilities affects what could be compared; the rest cannot be told".to_string(),
             YELLOW.bold(),
         )
-    };
-    // The oldest reading the answer rests on.
-    let read_at = crate::text::feeds_used(t).filter_map(|f| f.read_at).min();
-    let right = read_at.map(|at| format!("data read {}", screen.time(at, m.answered_at)));
-    out.extend(screen.headline(&said, style, right.as_deref()));
-    // The opening counts: what was compared, and what was not, always.
+    }
+}
+
+/// The opening counts, from the totals: what was compared, and what was not, always.
+fn opening_counts(screen: &Screen, t: &v1::VulnerabilityTotals) -> Vec<String> {
     let warn = |n: u64| if n > 0 { YELLOW } else { PLAIN };
     let mut counts = vec![
         (
@@ -1175,51 +1237,14 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
             YELLOW,
         ));
     }
-    out.extend(pieces(screen, 2, &counts));
-    if let Some(line) = &scope {
-        out.extend(sentence(screen, 2, line, PLAIN));
-    }
-    // Only data the answer rests on: a feed no project uses is told in the status alone.
-    for f in crate::text::feeds_used(t) {
-        if let Some(why) = &f.not_current_why {
-            out.extend(sentence(
-                screen,
-                2,
-                &format!("The {} data is not current: {why}", f.ecosystem),
-                YELLOW,
-            ));
-        }
-    }
-    // What affects them: used in attacks first, then the others.
-    let (attacks, other): (Vec<&v1::AffectedPackage>, Vec<&v1::AffectedPackage>) =
-        items.iter().partition(|a| exploited(a));
-    let heads = [
-        ("Used in attacks", RED.bold()),
-        if attacks.is_empty() {
-            ("Affected", RED.bold())
-        } else {
-            ("Other", BOLD)
-        },
-    ];
-    let cells: Vec<Vec<Cell>> = attacks
-        .iter()
-        .chain(&other)
-        .map(|a| {
-            let r = a.record.clone().unwrap_or_default();
-            let versions: Vec<&str> = a.releases.iter().map(|x| x.version_text.as_str()).collect();
-            let own = record_fixes(&r, &versions);
-            vec![
-                Cell::new(r.label.clone(), label_style(&r.label)),
-                Cell::plain(Name::given(&r.id_text).bare()),
-                Cell::plain(package_said(&a.package_text, &versions)),
-                Cell::plain(Name::given(&a.project_text).bare()),
-                own_fix_cell(screen, &r.fixed_text, &own),
-            ]
-        })
-        .collect();
-    // One table, so the columns of both groups line up: a row a line where every row fits whole;
-    // else a row takes two lines, the level, the id and the package on the first, the project
-    // and the fix on the second under the package. The level and the id are never cut.
+    pieces(screen, 2, &counts)
+}
+
+/// The rows of what affects the projects, `cells` of five columns a row, as the lines of one
+/// table, so the columns of both groups line up: a row a line where every row fits whole; else a
+/// row takes two lines, the level, the id and the package on the first, the project and the fix
+/// on the second under the package. The level and the id are never cut.
+fn affected_table(screen: &Screen, cells: &[Vec<Cell>]) -> Vec<String> {
     let width_of = |i: usize| {
         cells
             .iter()
@@ -1228,7 +1253,7 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
             .unwrap_or(0)
     };
     let whole = 4 + (0..5).map(width_of).sum::<usize>() + 2 * 4;
-    let lines: Vec<String> = if screen.fits().is_none_or(|w| whole <= w) {
+    if screen.fits().is_none_or(|w| whole <= w) {
         screen.table(
             4,
             &[
@@ -1239,7 +1264,7 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
                 Column::new(Cut::End),
             ],
             None,
-            &cells,
+            cells,
         )
     } else {
         let firsts: Vec<Vec<Cell>> = cells.iter().map(|r| r[..3].to_vec()).collect();
@@ -1266,14 +1291,48 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
             .zip(seconds)
             .flat_map(|(a, b)| [a, b])
             .collect()
-    };
+    }
+}
+
+/// What affects the projects, under a heading each: `attacks`, those used in attacks, then the
+/// `other` ones.
+fn affected_groups(
+    screen: &Screen,
+    attacks: &[&v1::AffectedPackage],
+    other: &[&v1::AffectedPackage],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let heads = [
+        ("Used in attacks", RED.bold()),
+        if attacks.is_empty() {
+            ("Affected", RED.bold())
+        } else {
+            ("Other", BOLD)
+        },
+    ];
+    let cells: Vec<Vec<Cell>> = attacks
+        .iter()
+        .chain(other)
+        .map(|a| {
+            let r = a.record.clone().unwrap_or_default();
+            let versions: Vec<&str> = a.releases.iter().map(|x| x.version_text.as_str()).collect();
+            let own = record_fixes(&r, &versions);
+            vec![
+                Cell::new(r.label.clone(), label_style(&r.label)),
+                Cell::plain(Name::given(&r.id_text).bare()),
+                Cell::plain(package_said(&a.package_text, &versions)),
+                Cell::plain(Name::given(&a.project_text).bare()),
+                own_fix_cell(screen, &r.fixed_text, &own),
+            ]
+        })
+        .collect();
+    let lines = affected_table(screen, &cells);
     // A row's lines, one or two each.
     let per_row = if cells.is_empty() {
         1
     } else {
         lines.len() / cells.len()
     };
-    let lines = &lines[..];
     let (first, rest) = lines.split_at(attacks.len() * per_row);
     for ((head, style), rows) in heads.iter().zip([first, rest]) {
         if rows.is_empty() {
@@ -1283,6 +1342,154 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
         out.push(format!("  {}", screen.paint(*style, head)));
         out.extend(rows.iter().cloned());
     }
+    out
+}
+
+/// The packages for which it cannot be told, by name, and why: the first `rows_shown`, and the
+/// rest counted with the reasons of all of them, from the totals.
+fn untold_packages(
+    screen: &Screen,
+    u: &v1::UnknownPackages,
+    t: &v1::VulnerabilityTotals,
+    rows_shown: usize,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    out.push(String::new());
+    out.push(format!(
+        "  {}  {}",
+        screen.paint(YELLOW.bold(), "Cannot be told"),
+        count(u.total, "package", "packages")
+    ));
+    let rows: Vec<Vec<Cell>> = u
+        .items
+        .iter()
+        .take(rows_shown)
+        .map(|p| {
+            vec![
+                Cell::plain(Name::given(&p.project_text).bare()),
+                Cell::plain(Name::given(&p.package_text).bare()),
+                Cell::new(p.ecosystem.clone(), DIM),
+                Cell::new(reason_said(&p.reason), YELLOW),
+            ]
+        })
+        .collect();
+    out.extend(screen.table(
+        4,
+        &[
+            Column::new(Cut::Middle).giving(1),
+            Column::new(Cut::End),
+            Column::new(Cut::Never),
+            Column::new(Cut::End),
+        ],
+        None,
+        &rows,
+    ));
+    let left = u.total.saturating_sub(rows.len() as u64);
+    if left > 0 {
+        let reasons: Vec<String> = t
+            .unknown_packages_by_reason
+            .iter()
+            .map(|c| format!("{} {}", reason_said(&c.name), grouped(c.count)))
+            .collect();
+        out.extend(sentence(
+            screen,
+            4,
+            &format!(
+                "… {} more not listed here; all of them by reason: {}",
+                grouped(left),
+                reasons.join(", ")
+            ),
+            YELLOW,
+        ));
+    }
+    out
+}
+
+/// The projects whose lockfiles were not all read, and those with none this version reads: the
+/// first `rows_shown`, and the rest counted.
+fn unread_places(screen: &Screen, u: &v1::UnreadPlaces, rows_shown: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    out.push(String::new());
+    out.push(format!(
+        "  {}  {}",
+        screen.paint(YELLOW.bold(), "Not read"),
+        count(u.total, "place", "places")
+    ));
+    let rows: Vec<Vec<Cell>> = u
+        .items
+        .iter()
+        .take(rows_shown)
+        .map(|p| {
+            let ecosystem = if p.ecosystem == "any" {
+                String::new()
+            } else {
+                p.ecosystem.clone()
+            };
+            vec![
+                Cell::plain(Name::given(&p.project_text).bare()),
+                Cell::new(ecosystem, DIM),
+                Cell::new(unread_said(p), YELLOW),
+            ]
+        })
+        .collect();
+    out.extend(screen.table(
+        4,
+        &[
+            Column::new(Cut::Middle).giving(1),
+            Column::new(Cut::Never),
+            Column::new(Cut::End),
+        ],
+        None,
+        &rows,
+    ));
+    let left = u.total.saturating_sub(rows.len() as u64);
+    if left > 0 {
+        out.extend(sentence(
+            screen,
+            4,
+            &format!("… {} more not listed here", grouped(left)),
+            YELLOW,
+        ));
+    }
+    out
+}
+
+/// `immunity vulnerabilities` for a person.
+pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> String {
+    let Some(t) = &m.totals else {
+        return nothing_counted(m, screen);
+    };
+    // With `--all`, every row the message carries; without it, the first `ROWS_SHOWN`.
+    let rows_shown = if all { usize::MAX } else { ROWS_SHOWN };
+    let mut out: Vec<String> = Vec::new();
+    let items: &[v1::AffectedPackage] = m.affected.as_ref().map_or(&[], |a| &a.items);
+    let total = m.affected.as_ref().map_or(0, |a| a.total);
+    // What is said of the projects as a whole speaks only for those found while not all were.
+    let (found, scope) = Found::of(t.projects_found.as_ref());
+    let (said, style) = list_said(t, items, total, found);
+    // The oldest reading the answer rests on.
+    let read_at = crate::text::feeds_used(t).filter_map(|f| f.read_at).min();
+    let right = read_at.map(|at| format!("data read {}", screen.time(at, m.answered_at)));
+    out.extend(screen.headline(&said, style, right.as_deref()));
+    out.extend(opening_counts(screen, t));
+    if let Some(line) = &scope {
+        out.extend(sentence(screen, 2, line, PLAIN));
+    }
+    // Only data the answer rests on: a feed no project uses is told in the status alone.
+    for f in crate::text::feeds_used(t) {
+        if let Some(why) = &f.not_current_why {
+            out.extend(sentence(
+                screen,
+                2,
+                &format!("The {} data is not current: {why}", f.ecosystem),
+                YELLOW,
+            ));
+        }
+    }
+    // What affects them: used in attacks first, then the others.
+    let (attacks, other): (Vec<&v1::AffectedPackage>, Vec<&v1::AffectedPackage>) =
+        items.iter().partition(|a| exploited(a));
+    out.extend(affected_groups(screen, &attacks, &other));
     if (items.len() as u64) < total {
         out.extend(sentence(
             screen,
@@ -1294,101 +1501,11 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
             PLAIN,
         ));
     }
-    // The packages for which it cannot be told, by name, and why.
     if let Some(u) = m.unknown.as_ref().filter(|u| u.total > 0) {
-        out.push(String::new());
-        out.push(format!(
-            "  {}  {}",
-            screen.paint(YELLOW.bold(), "Cannot be told"),
-            count(u.total, "package", "packages")
-        ));
-        let rows: Vec<Vec<Cell>> = u
-            .items
-            .iter()
-            .take(rows_shown)
-            .map(|p| {
-                vec![
-                    Cell::plain(Name::given(&p.project_text).bare()),
-                    Cell::plain(Name::given(&p.package_text).bare()),
-                    Cell::new(p.ecosystem.clone(), DIM),
-                    Cell::new(reason_said(&p.reason), YELLOW),
-                ]
-            })
-            .collect();
-        out.extend(screen.table(
-            4,
-            &[
-                Column::new(Cut::Middle).giving(1),
-                Column::new(Cut::End),
-                Column::new(Cut::Never),
-                Column::new(Cut::End),
-            ],
-            None,
-            &rows,
-        ));
-        let left = u.total.saturating_sub(rows.len() as u64);
-        if left > 0 {
-            let reasons: Vec<String> = t
-                .unknown_packages_by_reason
-                .iter()
-                .map(|c| format!("{} {}", reason_said(&c.name), grouped(c.count)))
-                .collect();
-            out.extend(sentence(
-                screen,
-                4,
-                &format!(
-                    "… {} more not listed here; all of them by reason: {}",
-                    grouped(left),
-                    reasons.join(", ")
-                ),
-                YELLOW,
-            ));
-        }
+        out.extend(untold_packages(screen, u, t, rows_shown));
     }
-    // The projects whose lockfiles were not all read, and those with none this version reads.
     if let Some(u) = m.unread.as_ref().filter(|u| u.total > 0) {
-        out.push(String::new());
-        out.push(format!(
-            "  {}  {}",
-            screen.paint(YELLOW.bold(), "Not read"),
-            count(u.total, "place", "places")
-        ));
-        let rows: Vec<Vec<Cell>> = u
-            .items
-            .iter()
-            .take(rows_shown)
-            .map(|p| {
-                let ecosystem = if p.ecosystem == "any" {
-                    String::new()
-                } else {
-                    p.ecosystem.clone()
-                };
-                vec![
-                    Cell::plain(Name::given(&p.project_text).bare()),
-                    Cell::new(ecosystem, DIM),
-                    Cell::new(unread_said(p), YELLOW),
-                ]
-            })
-            .collect();
-        out.extend(screen.table(
-            4,
-            &[
-                Column::new(Cut::Middle).giving(1),
-                Column::new(Cut::Never),
-                Column::new(Cut::End),
-            ],
-            None,
-            &rows,
-        ));
-        let left = u.total.saturating_sub(rows.len() as u64);
-        if left > 0 {
-            out.extend(sentence(
-                screen,
-                4,
-                &format!("… {} more not listed here", grouped(left)),
-                YELLOW,
-            ));
-        }
+        out.extend(unread_places(screen, u, rows_shown));
     }
     out.push(String::new());
     out.extend(screen.labelled(2, 10, "Speaks for", &m.declared_note, PLAIN, None, 0));
@@ -1568,9 +1685,10 @@ fn answer_rows(screen: &Screen, rows: &[Row]) -> Vec<String> {
     out
 }
 
-/// `immunity vulnerability <id>` for a person.
-pub fn vulnerability(m: &v1::Vulnerability, screen: &Screen) -> String {
-    let mut out: Vec<String> = Vec::new();
+/// The first line of an answer about one id: the id as asked, and whether it is used in attacks,
+/// on a line of its own where both do not fit.
+fn id_lines(screen: &Screen, m: &v1::Vulnerability) -> Vec<String> {
+    let mut out = Vec::new();
     let (attacks, attacks_style) = match m.in_catalogue {
         Some(true) => ("used in attacks", RED.bold()),
         Some(false) => ("not on the list of those used in attacks", PLAIN),
@@ -1601,29 +1719,20 @@ pub fn vulnerability(m: &v1::Vulnerability, screen: &Screen) -> String {
         }
         None => out.push(format!("Vulnerability {id}   {attacks}")),
     }
-    // Every answer, those from the place for an id no record names and those of each record
-    // that is answered.
-    let top = rows_of(&m.answers);
-    let records: Vec<(&v1::RecordAnswers, Vec<Row>)> = m
-        .records
-        .iter()
-        .map(|r| {
-            let rows = if r.answered {
-                rows_of(&r.answers)
-            } else {
-                Vec::new()
-            };
-            (r, rows)
-        })
-        .collect();
-    // A project is as bad as its worst answer: affected, then cannot be told.
-    let mut worst: BTreeMap<&str, Said> = BTreeMap::new();
-    for r in top.iter().chain(records.iter().flat_map(|(_, rows)| rows)) {
-        let e = worst.entry(&r.project).or_insert(r.said);
-        *e = (*e).min(r.said);
-    }
+    out
+}
+
+/// The answer about one id, from the worst answer of each project: how many it affects, cannot be
+/// told for or does not affect, calm only when every project compared is told; for an id no
+/// record names, the core's sentence; without a store, that there is none.
+fn affects_lines(
+    screen: &Screen,
+    m: &v1::Vulnerability,
+    worst: &BTreeMap<&str, Said>,
+    found: Found,
+) -> Vec<String> {
+    let mut out = Vec::new();
     let of = |s: Said| worst.values().filter(|w| **w == s).count() as u64;
-    let (found, scope) = Found::of(m.projects_found.as_ref());
     let (affected, untold, not_affected) =
         (of(Said::Affected), of(Said::Untold), of(Said::NotAffected));
     match m.data.map(v1::RecordData::try_from) {
@@ -1693,6 +1802,77 @@ pub fn vulnerability(m: &v1::Vulnerability, screen: &Screen) -> String {
             ));
         }
     }
+    out
+}
+
+/// One record of an id: what it is and where it comes from, then its `rows`, or why it is not
+/// answered.
+fn record_lines(screen: &Screen, r: &v1::RecordAnswers, rows: &[Row]) -> Vec<String> {
+    let mut out = Vec::new();
+    let head = match r.summary_text.as_deref() {
+        Some(summary) => format!(
+            "{}  {}",
+            Name::given(&r.record_text).quoted(),
+            secrets::Said::given(summary).quoted()
+        ),
+        None => Name::given(&r.record_text).bare(),
+    };
+    let head = match screen.fits() {
+        Some(width) => screen::cut_end(&head, width.saturating_sub(2)),
+        None => head,
+    };
+    out.push(format!("  {}", screen.paint(BOLD, &head)));
+    out.extend(sentence(
+        screen,
+        2,
+        &format!(
+            "{}, {} data, modified {}",
+            r.record_source,
+            r.ecosystem,
+            Name::given(&r.modified_text).quoted()
+        ),
+        DIM,
+    ));
+    if !r.answered {
+        out.extend(sentence(
+            screen,
+            4,
+            r.said.as_deref().unwrap_or("It is not answered"),
+            YELLOW,
+        ));
+    } else {
+        out.extend(answer_rows(screen, rows));
+    }
+    out
+}
+
+/// `immunity vulnerability <id>` for a person.
+pub fn vulnerability(m: &v1::Vulnerability, screen: &Screen) -> String {
+    let mut out: Vec<String> = Vec::new();
+    out.extend(id_lines(screen, m));
+    // Every answer, those from the place for an id no record names and those of each record
+    // that is answered.
+    let top = rows_of(&m.answers);
+    let records: Vec<(&v1::RecordAnswers, Vec<Row>)> = m
+        .records
+        .iter()
+        .map(|r| {
+            let rows = if r.answered {
+                rows_of(&r.answers)
+            } else {
+                Vec::new()
+            };
+            (r, rows)
+        })
+        .collect();
+    // A project is as bad as its worst answer: affected, then cannot be told.
+    let mut worst: BTreeMap<&str, Said> = BTreeMap::new();
+    for r in top.iter().chain(records.iter().flat_map(|(_, rows)| rows)) {
+        let e = worst.entry(&r.project).or_insert(r.said);
+        *e = (*e).min(r.said);
+    }
+    let (found, scope) = Found::of(m.projects_found.as_ref());
+    out.extend(affects_lines(screen, m, &worst, found));
     // Under an answer about the projects, the scope it speaks for when not all were found.
     let about_projects = matches!(
         m.data.map(v1::RecordData::try_from),
@@ -1707,40 +1887,7 @@ pub fn vulnerability(m: &v1::Vulnerability, screen: &Screen) -> String {
     }
     for (r, rows) in &records {
         out.push(String::new());
-        let head = match r.summary_text.as_deref() {
-            Some(summary) => format!(
-                "{}  {}",
-                Name::given(&r.record_text).quoted(),
-                secrets::Said::given(summary).quoted()
-            ),
-            None => Name::given(&r.record_text).bare(),
-        };
-        let head = match screen.fits() {
-            Some(width) => screen::cut_end(&head, width.saturating_sub(2)),
-            None => head,
-        };
-        out.push(format!("  {}", screen.paint(BOLD, &head)));
-        out.extend(sentence(
-            screen,
-            2,
-            &format!(
-                "{}, {} data, modified {}",
-                r.record_source,
-                r.ecosystem,
-                Name::given(&r.modified_text).quoted()
-            ),
-            DIM,
-        ));
-        if !r.answered {
-            out.extend(sentence(
-                screen,
-                4,
-                r.said.as_deref().unwrap_or("It is not answered"),
-                YELLOW,
-            ));
-            continue;
-        }
-        out.extend(answer_rows(screen, rows));
+        out.extend(record_lines(screen, r, rows));
     }
     out.push(String::new());
     out.extend(screen.labelled(2, 10, "Speaks for", &m.declared_note, PLAIN, None, 0));
