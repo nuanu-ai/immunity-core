@@ -279,7 +279,6 @@ pub(super) fn table(out: &mut String, a: &Answers, now: i64) -> Result<(), Box<d
     // The open rows drawn, the urgent first, and the answered, each cut at `ITEMS_SHOWN`.
     let open_cut = now_rows.len().min(ITEMS_SHOWN);
     let look_cut = look.len().min(ITEMS_SHOWN - open_cut);
-    let weight = |rows: &[&FindingRow]| rows.iter().map(|r| r.weight()).sum::<usize>();
     for (group, class, tier, cut) in [
         // The one place on the page in the colour of what needs the person now.
         ("Needs you now", "open now", &now_rows, open_cut),
@@ -304,9 +303,32 @@ pub(super) fn table(out: &mut String, a: &Answers, now: i64) -> Result<(), Box<d
             finding_row(out, a, &mut fetched, row, now)?;
         }
     }
-    // What is not drawn, in findings as the tabs count them.
-    let urgent = weight(&now_rows[open_cut..]);
-    let hidden = urgent + weight(&look[look_cut..]);
+    let done_cut = done.len().min(ITEMS_SHOWN);
+    not_drawn(
+        out,
+        &now_rows[open_cut..],
+        &look[look_cut..],
+        &done[done_cut..],
+    )?;
+    out.push_str("</section>\n");
+    Ok(())
+}
+
+/// How many findings some rows hold.
+fn weight(rows: &[&FindingRow]) -> usize {
+    rows.iter().map(|r| r.weight()).sum()
+}
+
+/// What the table leaves out past its cut, in findings as the tabs count them, with the command
+/// that lists them: the open rows not drawn, the `urgent` and those to `look` at, then the answered.
+fn not_drawn(
+    out: &mut String,
+    urgent: &[&FindingRow],
+    look: &[&FindingRow],
+    done: &[&FindingRow],
+) -> std::fmt::Result {
+    let urgent = weight(urgent);
+    let hidden = urgent + weight(look);
     if hidden > 0 {
         // Urgent ones come first, so the rest are the mildest unless urgent ones overflow.
         let which = match urgent {
@@ -319,7 +341,7 @@ pub(super) fn table(out: &mut String, a: &Answers, now: i64) -> Result<(), Box<d
             counted(hidden as i64, "", "").trim_end()
         )?;
     }
-    let answered_hidden = weight(&done[done.len().min(ITEMS_SHOWN)..]);
+    let answered_hidden = weight(done);
     if answered_hidden > 0 {
         writeln!(
             out,
@@ -327,7 +349,6 @@ pub(super) fn table(out: &mut String, a: &Answers, now: i64) -> Result<(), Box<d
             counted(answered_hidden as i64, "", "").trim_end()
         )?;
     }
-    out.push_str("</section>\n");
     Ok(())
 }
 
@@ -458,11 +479,6 @@ fn finding_row(
         Some(folder) => Name::given(folder).html_path(),
         None => thing_of(i.l, wholes[0].as_ref()),
     };
-    let same_check = if i.l.group.is_some() && n > 1 {
-        "<span>Seen changed in the same check</span>"
-    } else {
-        ""
-    };
     let gone = members
         .iter()
         .all(|m| crate::finding_text::project_gone(m.l.no_longer_found));
@@ -472,49 +488,7 @@ fn finding_row(
         ),
         false => String::new(),
     };
-    let verdict = verdict_word(i.l).map_or(String::new(), |w| {
-        // The verdict that says the word, as a record: when it was given. The responder's own
-        // finding that stands says it by its own verdicts.
-        let stands =
-            i.l.verdicts
-                .as_ref()
-                .and_then(|v| v.verdict_finding.as_ref());
-        let by = match stands {
-            Some(s) => (row.under.iter().zip(&own))
-                .find(|(c, _)| c.r.id == s.id)
-                .and_then(|(_, f)| f.as_ref()),
-            None => wholes[0].as_ref(),
-        };
-        let given = by
-            .and_then(|f| f.verdicts.as_ref())
-            .and_then(|v| {
-                v.listed.iter().rev().find(|r| {
-                    let suspicious = |v: &v1::Verdict| v.kind() == v1::VerdictKind::Suspicious;
-                    r.verdict.as_ref().is_some_and(suspicious) == (w == "Suspicious")
-                })
-            })
-            .map_or(String::new(), |r| {
-                format!(", {}", view::when(r.recorded_at, now))
-            });
-        format!("<span class=\"fv\"><span class=\"src\">Responder: </span>{w}{given}</span>")
-    });
-    // The answer is the row's only while no finding in it is open, the responder's own
-    // included: a row with an open finding is not answered, whatever its first one says.
-    let answer = i.l.answer.as_ref().filter(|_| !row.open()).map(|a| {
-        let said = match a.until_at {
-            Some(u) => format!("expected until {}", view::when(u, now)),
-            None => "seen".to_string(),
-        };
-        format!(
-            "<span class=\"ans\">Answered: {said} {}</span>",
-            esc(crate::finding_text::given_by(a.via))
-        )
-    });
-    let under = format!("{same_check}{verdict}{}", answer.unwrap_or_default());
-    let under = match under.is_empty() {
-        true => under,
-        false => format!("<span class=\"fl\">{under}</span>"),
-    };
+    let under = under_line(row, n, wholes[0].as_ref(), &own, now);
     let last = (members.iter().map(|m| m.l.last_seen_at).max()).unwrap_or(i.l.last_seen_at);
     writeln!(
         out,
@@ -548,6 +522,68 @@ fn finding_row(
     }
     out.push_str("</div>\n</details>\n");
     Ok(())
+}
+
+/// What stands under a row's first line, empty where nothing does: that its `n` findings were seen
+/// changed in one check, the responder's word with when it was given, and the answer. `whole` is
+/// the row's first finding and `own` the responder's own findings under it, as `immunity finding`
+/// gives them.
+fn under_line(
+    row: &FindingRow,
+    n: i64,
+    whole: Option<&v1::Finding>,
+    own: &[Option<v1::Finding>],
+    now: i64,
+) -> String {
+    let i = row.item;
+    let same_check = if i.l.group.is_some() && n > 1 {
+        "<span>Seen changed in the same check</span>"
+    } else {
+        ""
+    };
+    let verdict = verdict_word(i.l).map_or(String::new(), |w| {
+        // The verdict that says the word, as a record: when it was given. The responder's own
+        // finding that stands says it by its own verdicts.
+        let stands =
+            i.l.verdicts
+                .as_ref()
+                .and_then(|v| v.verdict_finding.as_ref());
+        let by = match stands {
+            Some(s) => (row.under.iter().zip(own))
+                .find(|(c, _)| c.r.id == s.id)
+                .and_then(|(_, f)| f.as_ref()),
+            None => whole,
+        };
+        let given = by
+            .and_then(|f| f.verdicts.as_ref())
+            .and_then(|v| {
+                v.listed.iter().rev().find(|r| {
+                    let suspicious = |v: &v1::Verdict| v.kind() == v1::VerdictKind::Suspicious;
+                    r.verdict.as_ref().is_some_and(suspicious) == (w == "Suspicious")
+                })
+            })
+            .map_or(String::new(), |r| {
+                format!(", {}", view::when(r.recorded_at, now))
+            });
+        format!("<span class=\"fv\"><span class=\"src\">Responder: </span>{w}{given}</span>")
+    });
+    // The answer is the row's only while no finding in it is open, the responder's own
+    // included: a row with an open finding is not answered, whatever its first one says.
+    let answer = i.l.answer.as_ref().filter(|_| !row.open()).map(|a| {
+        let said = match a.until_at {
+            Some(u) => format!("expected until {}", view::when(u, now)),
+            None => "seen".to_string(),
+        };
+        format!(
+            "<span class=\"ans\">Answered: {said} {}</span>",
+            esc(crate::finding_text::given_by(a.via))
+        )
+    });
+    let under = format!("{same_check}{verdict}{}", answer.unwrap_or_default());
+    match under.is_empty() {
+        true => under,
+        false => format!("<span class=\"fl\">{under}</span>"),
+    }
 }
 
 /// A fact of an opened row: its term and its values, already safe.
