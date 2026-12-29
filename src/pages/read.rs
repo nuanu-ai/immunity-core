@@ -355,12 +355,9 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
     // Whether a thing not covered is a fault or a limit is the status's word.
     let faults: Vec<&v1::Uncovered> = r.not_covered.iter().filter(|u| u.fault).collect();
     let m = r.this_mac.clone().unwrap_or_default();
-    let kinds = r.watched.as_ref().map_or(&[][..], |w| &w.kinds[..]);
-    let full = v1::Completeness::Full as i32;
-    let t = r.vulnerabilities.clone();
     // Whether projects were looked for everywhere, or everywhere but in the folders this version
     // does not enter, when what is said of projects is said of the projects found.
-    let found = t.as_ref().and_then(|t| t.projects_found.as_ref());
+    let found = (r.vulnerabilities.as_ref()).and_then(|t| t.projects_found.as_ref());
     let not_entered =
         |f: &v1::ProjectsFound| v1::Cause::try_from(f.cause) == Ok(v1::Cause::NotGiven);
     let walked = found.is_some_and(|f| f.all || not_entered(f));
@@ -369,21 +366,6 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
     let check = (r.last_finished_run.as_ref())
         .and_then(|f| f.check.as_ref())
         .map(|c| c.started_at);
-    // A fault is told in full under "Could not be read", its label naming that place before
-    // what the row says.
-    let told = |said: String| {
-        let said = esc(&said);
-        Standing::not(format!(
-            "<a href=\"{}#{NOT_READ}\" aria-label=\"{NOT_READ_TITLE}: {said}\">{said}</a>",
-            from.summary
-        ))
-    };
-    // The faults of some causes, as one state of a row.
-    let by = |ids: &[&str], said: &str| {
-        (faults.iter())
-            .any(|u| ids.contains(&u.id.as_str()))
-            .then(|| told(said.to_string()))
-    };
     let mut out = Vec::new();
     for (count, what, _) in covered::watched() {
         let thing = m.watched.iter().find(|w| w.what == what);
@@ -405,111 +387,24 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
             .iter()
             .any(|u| u.watched_kinds.iter().any(|k| k == key))
         {
-            faulted.push(told("not all can be read now".to_string()));
+            faulted.push(told(from, "not all can be read now"));
         }
         let things = match (count, n) {
             (Count::Trust, Some(n)) => counted(n, "list", "lists"),
             _ => n.map_or("—".to_string(), grouped),
         };
-        // The packages' own state, and beside it what the comparison found.
-        let (mut read, mut beside, mut last) = (None, Vec::new(), None);
-        if let Count::Dependencies = count {
-            let data = [
-                covered::VULNERABILITY_DATA_OLD.id,
-                covered::VULNERABILITY_DATA_FIXABLE.id,
-            ];
-            let t = t.clone().unwrap_or_default();
-            // The data's fault is the packages' own only where a project uses it: of an ecosystem
-            // none uses it is told in the status alone.
-            let current = crate::text::feeds_used(&t).all(|f| f.current);
-            if !current {
-                faulted.extend(by(&data, "vulnerability data not current"));
+        let (read, beside, last) = match count {
+            Count::Dependencies => {
+                let (faults, read, beside) = packages(r, &faults, from, walked, now);
+                faulted.extend(faults);
+                let matched = (r.vulnerabilities.as_ref()).is_some_and(|t| t.matched_this_store);
+                (read, beside, check.filter(|_| matched))
             }
-            // At every check only where every project was compared in full, against data
-            // current now, and projects were looked for everywhere; why one was not is a fault
-            // above or a limit at the end.
-            let all = calm(&Grounds {
-                fresh: current && t.unknown_packages == 0,
-                whole: crate::text::Matched::of(&t).all_compared() && walked,
-            });
-            read = Some(match (t.matched_this_store, t.projects_compared, all) {
-                (false, ..) => Standing::never("not compared yet"),
-                (true, 0, _) => Standing::never("no project compared"),
-                (true, _, Some(leave)) => Standing::whole(leave, "compared at every check"),
-                (true, _, None) => Standing::read("compared"),
-            });
-            last = check.filter(|_| t.matched_this_store);
-            let known: u64 = (t.affected_records_by_label.iter())
-                .filter(|c| c.name != "malicious")
-                .map(|c| c.count)
-                .sum();
-            if t.matched_this_store && known > 0 {
-                beside.push(Standing::beside(format!(
-                    "<a href=\"{}{VULNERABILITIES}.html\">{}</a>",
-                    from.details,
-                    esc(&counted(
-                        known as i64,
-                        "known vulnerability",
-                        "known vulnerabilities"
-                    ))
-                )));
-                // "None used in attacks" rests on none being on the catalogue's list and the
-                // catalogue being current, by the one rule the answers rest on; one that is used
-                // is a finding, in the table of findings. Its fault is the list's download.
-                if t.affected_exploited == 0 {
-                    let read_at = r.threats.as_ref().and_then(|c| c.read_at);
-                    let list = [covered::THREATS_UNREAD.id, covered::THREATS_FIXABLE.id];
-                    let unknown = "whether any is used in attacks is not known";
-                    let listed = calm(&Grounds {
-                        fresh: crate::vulnerabilities::catalogue_current_at(read_at, now),
-                        whole: true,
-                    });
-                    beside.push(match listed {
-                        None => by(&list, unknown).unwrap_or_else(|| Standing::part(esc(unknown))),
-                        Some(leave) => {
-                            Standing::whole(leave, "none of these is known to be used in attacks")
-                        }
-                    });
-                }
+            _ => {
+                let (read, last) = how_read(r, count, n, check, (walked, in_found));
+                (read, Vec::new(), last)
             }
-        }
-        let read = read.unwrap_or_else(|| {
-            // Whole only by the status's word for its kind; a kind kept in projects also needs
-            // the projects looked for.
-            let (fresh, whole, at) = match count {
-                Count::Files(as_) => match kinds.iter().find(|k| k.kind == as_) {
-                    Some(k) => (k.fresh, k.coverage == Some(full), k.read_at),
-                    None => (false, false, None),
-                },
-                Count::Installed(kind) => match installed_whole(r, kind) {
-                    Some(whole) => (check_fresh(r), whole, check),
-                    None => (false, false, None),
-                },
-                // Counted only from a whole reading of the latest check.
-                Count::Accounts | Count::Trust => {
-                    (check_fresh(r), true, check.filter(|_| n.is_some()))
-                }
-                Count::Dependencies => (false, false, None),
-            };
-            last = at;
-            // With no reading of it, a count proves nothing read.
-            if at.is_none() {
-                return Standing::never("not checked yet");
-            }
-            let in_projects = covered::in_projects(count);
-            let leave = calm(&Grounds {
-                fresh,
-                whole: whole && (!in_projects || walked),
-            });
-            let found = in_projects && in_found;
-            match (n.unwrap_or(0) == 0, found, leave) {
-                (true, true, Some(_)) => Standing::part("none in the projects found".to_string()),
-                (true, false, Some(leave)) => Standing::none_here(leave),
-                (_, true, _) => Standing::read("read in the projects found"),
-                (false, false, Some(leave)) => Standing::whole(leave, "read in full"),
-                (_, false, None) => Standing::read("read"),
-            }
-        });
+        };
         let mut states = match faulted.is_empty() {
             true => vec![read],
             false => faulted,
@@ -533,12 +428,152 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
             oldest: None,
         });
     }
-    // Servers, checked only when the person runs the server check. A person with no servers is
-    // not told about servers at all. Its faults are the status's: servers that could not be
-    // opened, and those whose latest visit did not finish. Else "checked" rests on the status's
-    // count of servers whose latest visit left a complete file, of any age, and the state says
-    // the oldest of those visits once it is a day old: every run reads each server's file again,
-    // so neither the count nor the latest time says that a server was read recently.
+    out.extend(servers_row(r, &faults, from));
+    out
+}
+
+/// A fault of a row, told in full under "Could not be read": its label names that place before
+/// what the row says. `said` is plain text, escaped here.
+fn told(from: &Links, said: &str) -> Standing {
+    let said = esc(said);
+    Standing::not(format!(
+        "<a href=\"{}#{NOT_READ}\" aria-label=\"{NOT_READ_TITLE}: {said}\">{said}</a>",
+        from.summary
+    ))
+}
+
+/// The packages the projects use, from the totals of the comparison (`VulnerabilityTotals`) and
+/// the catalogue's reading: the faults of the data, how the packages were compared, and beside it
+/// how many vulnerabilities are known and whether any is known to be used in attacks.
+fn packages(
+    r: &v1::Status,
+    faults: &[&v1::Uncovered],
+    from: &Links,
+    walked: bool,
+    now: i64,
+) -> (Vec<Standing>, Standing, Vec<Standing>) {
+    // The faults of some causes, as one state of a row.
+    let by = |ids: &[&str], said: &str| {
+        (faults.iter())
+            .any(|u| ids.contains(&u.id.as_str()))
+            .then(|| told(from, said))
+    };
+    let data = [
+        covered::VULNERABILITY_DATA_OLD.id,
+        covered::VULNERABILITY_DATA_FIXABLE.id,
+    ];
+    let t = r.vulnerabilities.clone().unwrap_or_default();
+    let (mut faulted, mut beside) = (Vec::new(), Vec::new());
+    // The data's fault is the packages' own only where a project uses it: of an ecosystem
+    // none uses it is told in the status alone.
+    let current = crate::text::feeds_used(&t).all(|f| f.current);
+    if !current {
+        faulted.extend(by(&data, "vulnerability data not current"));
+    }
+    // At every check only where every project was compared in full, against data
+    // current now, and projects were looked for everywhere; why one was not is a fault
+    // above or a limit at the end.
+    let all = calm(&Grounds {
+        fresh: current && t.unknown_packages == 0,
+        whole: crate::text::Matched::of(&t).all_compared() && walked,
+    });
+    let read = match (t.matched_this_store, t.projects_compared, all) {
+        (false, ..) => Standing::never("not compared yet"),
+        (true, 0, _) => Standing::never("no project compared"),
+        (true, _, Some(leave)) => Standing::whole(leave, "compared at every check"),
+        (true, _, None) => Standing::read("compared"),
+    };
+    let known: u64 = (t.affected_records_by_label.iter())
+        .filter(|c| c.name != "malicious")
+        .map(|c| c.count)
+        .sum();
+    if t.matched_this_store && known > 0 {
+        beside.push(Standing::beside(format!(
+            "<a href=\"{}{VULNERABILITIES}.html\">{}</a>",
+            from.details,
+            esc(&counted(
+                known as i64,
+                "known vulnerability",
+                "known vulnerabilities"
+            ))
+        )));
+        // "None used in attacks" rests on none being on the catalogue's list and the
+        // catalogue being current, by the one rule the answers rest on; one that is used
+        // is a finding, in the table of findings. Its fault is the list's download.
+        if t.affected_exploited == 0 {
+            let read_at = r.threats.as_ref().and_then(|c| c.read_at);
+            let list = [covered::THREATS_UNREAD.id, covered::THREATS_FIXABLE.id];
+            let unknown = "whether any is used in attacks is not known";
+            let listed = calm(&Grounds {
+                fresh: crate::vulnerabilities::catalogue_current_at(read_at, now),
+                whole: true,
+            });
+            beside.push(match listed {
+                None => by(&list, unknown).unwrap_or_else(|| Standing::part(esc(unknown))),
+                Some(leave) => {
+                    Standing::whole(leave, "none of these is known to be used in attacks")
+                }
+            });
+        }
+    }
+    (faulted, read, beside)
+}
+
+/// How a kind of place other than the packages was read, and when last: files by the status's
+/// word for their kind (`WatchedKind`), installed software, accounts and trust by the latest full
+/// `check`. `n` is how many things the status counts; `walked` and `in_found` say whether projects
+/// were looked for, and whether only of the projects found anything is said.
+fn how_read(
+    r: &v1::Status,
+    count: Count,
+    n: Option<i64>,
+    check: Option<i64>,
+    (walked, in_found): (bool, bool),
+) -> (Standing, Option<i64>) {
+    let kinds = r.watched.as_ref().map_or(&[][..], |w| &w.kinds[..]);
+    let full = v1::Completeness::Full as i32;
+    // Whole only by the status's word for its kind; a kind kept in projects also needs
+    // the projects looked for.
+    let (fresh, whole, at) = match count {
+        Count::Files(as_) => match kinds.iter().find(|k| k.kind == as_) {
+            Some(k) => (k.fresh, k.coverage == Some(full), k.read_at),
+            None => (false, false, None),
+        },
+        Count::Installed(kind) => match installed_whole(r, kind) {
+            Some(whole) => (check_fresh(r), whole, check),
+            None => (false, false, None),
+        },
+        // Counted only from a whole reading of the latest check.
+        Count::Accounts | Count::Trust => (check_fresh(r), true, check.filter(|_| n.is_some())),
+        Count::Dependencies => (false, false, None),
+    };
+    // With no reading of it, a count proves nothing read.
+    if at.is_none() {
+        return (Standing::never("not checked yet"), None);
+    }
+    let in_projects = covered::in_projects(count);
+    let leave = calm(&Grounds {
+        fresh,
+        whole: whole && (!in_projects || walked),
+    });
+    let found = in_projects && in_found;
+    let read = match (n.unwrap_or(0) == 0, found, leave) {
+        (true, true, Some(_)) => Standing::part("none in the projects found".to_string()),
+        (true, false, Some(leave)) => Standing::none_here(leave),
+        (_, true, _) => Standing::read("read in the projects found"),
+        (false, false, Some(leave)) => Standing::whole(leave, "read in full"),
+        (_, false, None) => Standing::read("read"),
+    };
+    (read, at)
+}
+
+/// The row of servers, checked only when the person runs the server check. A person with no
+/// servers is not told about servers at all. Its faults are the status's: servers that could not
+/// be opened, and those whose latest visit did not finish. Else "checked" rests on the status's
+/// count of servers whose latest visit left a complete file, of any age, and the state says the
+/// oldest of those visits once it is a day old: every run reads each server's file again, so
+/// neither the count nor the latest time says that a server was read recently.
+fn servers_row(r: &v1::Status, faults: &[&v1::Uncovered], from: &Links) -> Option<Row> {
     let e = r.estate.clone().unwrap_or_default();
     let server_faults = [
         (&covered::SERVERS_NOT_OPENED, "could not be opened"),
@@ -550,32 +585,32 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
             .map(|u| u.count)
             .sum();
         if n > 0 {
-            states.push(told(format!("{} {words}", grouped(n as i64))));
+            states.push(told(from, &format!("{} {words}", grouped(n as i64))));
         }
     }
-    if e.servers > 0 || !states.is_empty() {
-        if states.is_empty() {
-            states.push(match e.servers_checked_in_last_check {
-                0 => Standing::never("not checked yet"),
-                n if n == e.servers => Standing::checked(),
-                n => Standing::part(esc(&format!("{} checked", grouped(n as i64)))),
-            });
-        }
-        let listed = format!("{}{BEYOND}.html#servers", from.details);
-        out.push(Row {
-            group: BEYOND_THIS_MAC,
-            id: None,
-            kind: "Servers you log in to over SSH".to_string(),
-            how: "when you run the server check",
-            count: Some(e.servers),
-            things: grouped(e.servers as i64),
-            href: Some(listed),
-            states,
-            last: e.server_check_at,
-            oldest: e.server_check_oldest_at,
+    if e.servers == 0 && states.is_empty() {
+        return None;
+    }
+    if states.is_empty() {
+        states.push(match e.servers_checked_in_last_check {
+            0 => Standing::never("not checked yet"),
+            n if n == e.servers => Standing::checked(),
+            n => Standing::part(esc(&format!("{} checked", grouped(n as i64)))),
         });
     }
-    out
+    let listed = format!("{}{BEYOND}.html#servers", from.details);
+    Some(Row {
+        group: BEYOND_THIS_MAC,
+        id: None,
+        kind: "Servers you log in to over SSH".to_string(),
+        how: "when you run the server check",
+        count: Some(e.servers),
+        things: grouped(e.servers as i64),
+        href: Some(listed),
+        states,
+        last: e.server_check_at,
+        oldest: e.server_check_oldest_at,
+    })
 }
 
 /// What is read on this Mac and in its projects, as an index of the page of this Mac: the rows of

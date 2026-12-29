@@ -394,7 +394,12 @@ fn kinds(out: &mut String, s: &Mac, r: &v1::Status, now: i64) -> Out {
         }
         out.push_str("</section>\n");
     }
-    // Running programs: how many the latest sample saw, while a watcher samples them.
+    programs(out, mac, now)
+}
+
+/// The running programs: how many the latest sample saw (`ThisMac.latest_sample`), and whether a
+/// watcher samples them now.
+fn programs(out: &mut String, mac: &v1::ThisMac, now: i64) -> Out {
     writeln!(
         out,
         "<section id=\"{}\">\n<h2>{}</h2>\n<p class=\"muted\">While a watcher runs, it looks at the programs running under your user and where they connect, every {} seconds. Only a program or connection that needs a look is kept; no list of them is.</p>",
