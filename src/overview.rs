@@ -745,11 +745,6 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
     let command = |step| crate::step::command(step, &facts);
     let mut faults = faults(s, screen, true);
     let look = s.needs_a_look.as_ref();
-    let checking = |at: Option<String>| match (at, s.running) {
-        (Some(at), true) => Some(format!("{at} · checking now")),
-        (None, true) => Some("checking now".to_string()),
-        (at, false) => at,
-    };
     let headline = H::try_from(s.headline);
     let m = s.this_mac.as_ref();
     let fresh = m.is_some_and(|m| m.fresh);
@@ -778,67 +773,138 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
                 })),
         );
     }
-    // The state under the headline: its words and command, or a fault taken to say it.
-    let mut state: Option<(String, Option<&'static str>)> = None;
-    let take_not_live = |faults: &mut Vec<Fault>| {
-        faults.iter().position(|f| f.not_live).map(|i| {
-            let f = faults.remove(i);
-            (f.words, f.command)
-        })
-    };
-    // Its words are the step itself, so they go with it.
-    let check_now = || command(Step::CheckNow).map(|c| ("Check this Mac now".to_string(), Some(c)));
-    // One order of precedence, each form claiming only what the message shows: a finding; off;
-    // the first check running; no run of this build that looked; no finished check; not fresh;
-    // nothing to look at, by the headline; and what is not known.
-    let (said, style, own_right) = if findings {
+    let mut told = if findings {
         let n = look.cloned().unwrap_or_default();
-        // Never fewer than the message lists, by item or by rule.
-        let total = n
-            .total
-            .max(n.items.len() as u64)
-            .max(n.by_rule.iter().map(|g| g.count).sum());
-        let shown_total = n.grouped_total.unwrap_or(total);
-        let shown_urgent = n.urgent_grouped_total.unwrap_or(n.urgent_total);
-        let beside = if shown_total != total {
-            format!(" ({})", count(total, "finding", "findings"))
-        } else {
-            String::new()
-        };
-        let urgent = match shown_urgent {
-            0 => String::new(),
-            u if u != n.urgent_total => format!(
-                " · {} urgent ({})",
-                grouped(u),
-                count(n.urgent_total, "finding", "findings")
-            ),
-            u => format!(" · {} urgent", grouped(u)),
-        };
-        let harmless = match n.judged_harmless_total {
-            0 => String::new(),
-            h => format!(" · {} judged harmless by the responder", grouped(h)),
-        };
-        let style = if n.urgent_total > 0 { RED } else { YELLOW };
-        (
-            format!(
-                "● {}{beside}{urgent}{harmless}",
-                count(shown_total, "thing needs a look", "things need a look")
-            ),
-            style.bold(),
-            checking(checked(screen, s)),
-        )
+        let (said, style) = needing_headline(&n);
+        Told {
+            said,
+            style,
+            right: checking(s, checked(screen, s)),
+            findings,
+            state: None,
+            faults,
+        }
     } else if let Some(at) = off {
         take_not_live(&mut faults);
-        state = Some((
-            "Nothing is watched or checked until it is turned on".to_string(),
-            command(Step::TurnOn),
-        ));
-        (
-            "○ Immunity Core is off".to_string(),
-            BOLD,
-            Some(format!("turned off {}", screen.time(at, now))),
-        )
-    } else if s.running && !finished {
+        Told {
+            said: "○ Immunity Core is off".to_string(),
+            style: BOLD,
+            right: Some(format!("turned off {}", screen.time(at, now))),
+            findings,
+            state: Some((
+                "Nothing is watched or checked until it is turned on".to_string(),
+                command(Step::TurnOn),
+            )),
+            faults,
+        }
+    } else {
+        nothing_found(s, screen, faults)
+    };
+    // Whether the headline was reached: nothing above it was said first.
+    let reached = !findings && off.is_none() && look.is_some() && finished && fresh;
+    // In part never shows a bare mark: a fault line says what was not read in full, or this one
+    // does where none says it. A limit never holds it in part (`fault.rs`).
+    if reached && headline == Ok(H::InPart) && told.faults.is_empty() {
+        told.faults.push(
+            Fault::new("Something was not read in full").run(Some("immunity status --coverage")),
+        );
+    }
+    // A watcher watching live says so under a headline that says what was found.
+    let live = matches!(
+        crate::watcher::case(s),
+        crate::watcher::Case::Live | crate::watcher::Case::LiveFailed
+    );
+    let nothing_open = matches!(headline, Ok(H::CatchingUp))
+        || reached && matches!(headline, Ok(H::Calm | H::InPart));
+    if told.state.is_none() && live && (findings || nothing_open) {
+        let projects = s.estate.as_ref().map_or(0, |e| e.checkouts);
+        let what = match projects {
+            0 => "this Mac".to_string(),
+            n => format!("this Mac and {}", count(n, "project", "projects")),
+        };
+        told.state = Some((format!("Watching live · {what}"), None));
+    }
+    told
+}
+
+/// The time at the right of a headline, with that a check is running now, from `running`.
+fn checking(s: &v1::Status, at: Option<String>) -> Option<String> {
+    match (at, s.running) {
+        (Some(at), true) => Some(format!("{at} · checking now")),
+        (None, true) => Some("checking now".to_string()),
+        (at, false) => at,
+    }
+}
+
+/// The headline when something needs a look, from `needs_a_look`: how many things, how many of
+/// them are urgent and how many the responder judged harmless; red when one is urgent.
+fn needing_headline(n: &v1::NeedsALook) -> (String, Style) {
+    // Never fewer than the message lists, by item or by rule.
+    let total = n
+        .total
+        .max(n.items.len() as u64)
+        .max(n.by_rule.iter().map(|g| g.count).sum());
+    let shown_total = n.grouped_total.unwrap_or(total);
+    let shown_urgent = n.urgent_grouped_total.unwrap_or(n.urgent_total);
+    let beside = if shown_total != total {
+        format!(" ({})", count(total, "finding", "findings"))
+    } else {
+        String::new()
+    };
+    let urgent = match shown_urgent {
+        0 => String::new(),
+        u if u != n.urgent_total => format!(
+            " · {} urgent ({})",
+            grouped(u),
+            count(n.urgent_total, "finding", "findings")
+        ),
+        u => format!(" · {} urgent", grouped(u)),
+    };
+    let harmless = match n.judged_harmless_total {
+        0 => String::new(),
+        h => format!(" · {} judged harmless by the responder", grouped(h)),
+    };
+    let style = if n.urgent_total > 0 { RED } else { YELLOW };
+    (
+        format!(
+            "● {}{beside}{urgent}{harmless}",
+            count(shown_total, "thing needs a look", "things need a look")
+        ),
+        style.bold(),
+    )
+}
+
+/// Takes out of `faults` the one that the watcher does not watch live, as a state: its words and
+/// its command.
+fn take_not_live(faults: &mut Vec<Fault>) -> Option<(String, Option<&'static str>)> {
+    faults.iter().position(|f| f.not_live).map(|i| {
+        let f = faults.remove(i);
+        (f.words, f.command)
+    })
+}
+
+/// The headline and the state under it when no finding is open and Immunity Core is not off: the
+/// first check running, nothing looked or finished yet, not fresh, or what `headline` says. A
+/// fault the state says is taken out of `faults`.
+fn nothing_found(s: &v1::Status, screen: &Screen, mut faults: Vec<Fault>) -> Told {
+    use crate::step::Step;
+    use v1::Headline as H;
+    let now = s.answered_at;
+    let facts = crate::headline::facts(s);
+    let command = |step| crate::step::command(step, &facts);
+    let look = s.needs_a_look.as_ref();
+    let headline = H::try_from(s.headline);
+    let m = s.this_mac.as_ref();
+    let fresh = m.is_some_and(|m| m.fresh);
+    let finished = m.and_then(|m| m.checked_at).is_some();
+    // The state under the headline: its words and command, or a fault taken to say it.
+    let mut state: Option<(String, Option<&'static str>)> = None;
+    // Its words are the step itself, so they go with it.
+    let check_now = || command(Step::CheckNow).map(|c| ("Check this Mac now".to_string(), Some(c)));
+    // One order of precedence, each form claiming only what the message shows: a finding and
+    // off, which `told` says; the first check running; no run of this build that looked; no
+    // finished check; not fresh; nothing to look at, by the headline; and what is not known.
+    let (said, style, right) = if s.running && !finished {
         state = stage(s, screen).map(|said| (crate::headline::sentence(&said), None));
         (
             "… The first check is running".to_string(),
@@ -852,7 +918,7 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
         (
             "? No run of this build has looked for findings yet".to_string(),
             YELLOW.bold(),
-            checking(None),
+            checking(s, None),
         )
     } else if !finished {
         state = check_now();
@@ -877,25 +943,25 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
         (
             format!("? Not checked{since}"),
             YELLOW.bold(),
-            checking(None),
+            checking(s, None),
         )
     } else if let Some(leave) = calm(&Grounds {
         fresh,
         whole: headline == Ok(H::Calm),
     }) {
         let (said, style) = screen::calm(leave, "Nothing needs a look");
-        (said, style, checking(checked(screen, s)))
+        (said, style, checking(s, checked(screen, s)))
     } else if headline == Ok(H::CatchingUp) {
         (
             "… Nothing needed a look at the latest check, and Immunity Core is catching up"
                 .to_string(),
             BOLD,
-            checking(checked(screen, s)),
+            checking(s, checked(screen, s)),
         )
     } else if headline == Ok(H::InPart) {
         // Not calm: the claim is only of what was read, and never in calm's colour.
         let (said, style) = screen::in_part(IN_PART);
-        (said, style, checking(checked(screen, s)))
+        (said, style, checking(s, checked(screen, s)))
     } else {
         (
             "? Whether this Mac is watched is not known".to_string(),
@@ -903,35 +969,11 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
             None,
         )
     };
-    // Whether the headline was reached: nothing above it was said first.
-    let reached = !findings && off.is_none() && look.is_some() && finished && fresh;
-    // In part never shows a bare mark: a fault line says what was not read in full, or this one
-    // does where none says it. A limit never holds it in part (`fault.rs`).
-    if reached && headline == Ok(H::InPart) && faults.is_empty() {
-        faults.push(
-            Fault::new("Something was not read in full").run(Some("immunity status --coverage")),
-        );
-    }
-    // A watcher watching live says so under a headline that says what was found.
-    let live = matches!(
-        crate::watcher::case(s),
-        crate::watcher::Case::Live | crate::watcher::Case::LiveFailed
-    );
-    let nothing_open = matches!(headline, Ok(H::CatchingUp))
-        || reached && matches!(headline, Ok(H::Calm | H::InPart));
-    if state.is_none() && live && (findings || nothing_open) {
-        let projects = s.estate.as_ref().map_or(0, |e| e.checkouts);
-        let what = match projects {
-            0 => "this Mac".to_string(),
-            n => format!("this Mac and {}", count(n, "project", "projects")),
-        };
-        state = Some((format!("Watching live · {what}"), None));
-    }
     Told {
         said,
         style,
-        right: own_right,
-        findings,
+        right,
+        findings: false,
         state,
         faults,
     }
@@ -1162,62 +1204,9 @@ fn stage(s: &v1::Status, screen: &Screen) -> Option<String> {
 /// What the latest check that finished counted, one labelled part each, in the words today's
 /// status said them in one paragraph.
 fn counted(screen: &Screen, s: &v1::Status, f: &v1::FinishedCheck) -> Vec<(&'static str, String)> {
-    let now = s.answered_at;
-    let when = |at: Option<i64>, none: &str| {
-        at.map_or_else(|| none.to_string(), |at| screen.time(at, now))
-    };
     let mut parts: Vec<(&'static str, String)> = Vec::new();
     if let Some(e) = &s.estate {
-        let mut line = format!(
-            "{}, {}.",
-            count(e.checkouts, "checkout", "checkouts"),
-            count(e.components, "component", "components")
-        );
-        if e.servers == 0 {
-            line.push_str(" No servers known");
-        } else {
-            line.push_str(&format!(
-                " {} known, {} offered for the sweep, {} read",
-                count(e.servers, "server", "servers"),
-                grouped(e.servers_offered),
-                grouped(e.servers_read)
-            ));
-        }
-        if e.own_devices > 0 {
-            line.push_str(&format!(
-                "; {} of your other devices seen in the private network, not read",
-                grouped(e.own_devices)
-            ));
-        }
-        if e.other_devices > 0 {
-            line.push_str(&format!(
-                "; {} seen in the private network, not read",
-                count(
-                    e.other_devices,
-                    "other person's device",
-                    "other people's devices"
-                )
-            ));
-        }
-        if e.machines_set_aside > 0 {
-            line.push_str(&format!(
-                "; {} retired or disowned by the owner",
-                grouped(e.machines_set_aside)
-            ));
-        }
-        line.push('.');
-        if !e.machines_seen_after_owner_word_text.is_empty() {
-            let seen: Vec<String> = e
-                .machines_seen_after_owner_word_text
-                .iter()
-                .map(|m| Name::given(m).quoted())
-                .collect();
-            line.push_str(&format!(
-                " Seen alive after the owner's word: {}.",
-                seen.join(", ")
-            ));
-        }
-        parts.push(("Estate", line));
+        parts.push(("Estate", estate_line(e)));
     }
     if let Some(r) = &f.readings {
         let mut gaps = Vec::new();
@@ -1280,109 +1269,181 @@ fn counted(screen: &Screen, s: &v1::Status, f: &v1::FinishedCheck) -> Vec<(&'sta
         "Watched places",
         match &s.watched {
             None => "never read".to_string(),
-            Some(w) => {
-                let files = count(w.files, "file", "files");
-                let mut said = match (w.first_reading, &w.since_last_reading) {
-                    (false, Some(c)) => format!(
-                        "{files}, {} new, {} changed, {} gone since the last reading",
-                        c.new, c.changed, c.gone
-                    ),
-                    _ => format!("{files}, first reading, kept as the baseline"),
-                };
-                let full = v1::Completeness::Full as i32;
-                let not_full: Vec<String> = w
-                    .kinds
-                    .iter()
-                    .filter(|k| k.coverage.is_some_and(|c| c != full))
-                    .map(|k| {
-                        format!(
-                            "{} ({})",
-                            k.kind,
-                            if k.coverage == Some(v1::Completeness::Partial as i32) {
-                                "partial"
-                            } else {
-                                "nothing read"
-                            }
-                        )
-                    })
-                    .chain((w.content_not_read > 0).then(|| {
-                        format!(
-                            "the content of {}",
-                            count(w.content_not_read, "file", "files")
-                        )
-                    }))
-                    .collect();
-                if !not_full.is_empty() {
-                    said.push_str(&format!("; not read in full: {}", not_full.join(", ")));
-                }
-                let presence: u64 = w.kinds.iter().map(|k| k.presence_only).sum();
-                if let Some(note) = w.kinds.iter().find_map(|k| k.presence_only_note.as_ref()) {
-                    said.push_str(&format!(
-                        "; {} watched only for presence: {note}",
-                        count(presence, "entry", "entries")
-                    ));
-                }
-                said
-            }
+            Some(w) => watched_places_line(w),
         },
     ));
     parts.push((
         "Installed software",
         match &s.integrity {
             None => "never read".to_string(),
-            Some(i) => {
-                let counted = format!(
-                    "{}, {}, {}",
-                    count(i.bundles, "application bundle", "application bundles"),
-                    count(i.homebrew_kegs, "Homebrew keg", "Homebrew kegs"),
-                    count(
-                        i.global_npm_packages,
-                        "global npm package",
-                        "global npm packages"
-                    )
-                );
-                let mut said = if i.first_reading {
-                    format!("{counted}, first reading, kept as the baseline")
-                } else {
-                    format!(
-                        "{counted}, {} changed while the version stayed, since the last reading",
-                        i.changed_while_version_stayed
-                    )
-                };
-                if let Some(apps) = not_verifying(i) {
-                    said.push_str(&format!(
-                        "; {apps}, which kept them as the baseline: a change of their seal or signer while the version stays is a finding, and {LISTS_SEALS} lists each with its seal"
-                    ));
-                }
-                let not_full: Vec<String> = i
-                    .readings
-                    .iter()
-                    .filter(|r| r.completeness != v1::Completeness::Full as i32)
-                    .map(|r| {
-                        format!(
-                            "{} ({})",
-                            r.kind,
-                            if r.completeness == v1::Completeness::Partial as i32 {
-                                "partial"
-                            } else {
-                                "nothing read"
-                            }
-                        )
-                    })
-                    .collect();
-                if !not_full.is_empty() {
-                    said.push_str(&format!("; not read in full: {}", not_full.join(", ")));
-                }
-                said
-            }
+            Some(i) => installed_software_line(i),
         },
     ));
     if let Some(t) = &s.threats {
-        let held = |n: u64| count(n, "exploited vulnerability", "exploited vulnerabilities");
-        let judged = "matched against nothing in this estate but through the vulnerability records linked to them, so whether any of them affects this estate is not known from it";
-        parts.push((
-            "CISA catalogue",
-            match (v1::FeedOutcome::try_from(t.outcome), t.entries) {
+        parts.push(("CISA catalogue", catalogue_line(t, screen, s.answered_at)));
+    }
+    if let Some(d) = &s.vulnerability_data {
+        parts.push(("OSV data", osv_data_line(s, d, screen)));
+    }
+    parts
+}
+
+/// What this estate holds, from `estate`: checkouts, components, servers, other devices, and the
+/// machines set aside or seen alive after the owner's word.
+fn estate_line(e: &v1::Estate) -> String {
+    let mut line = format!(
+        "{}, {}.",
+        count(e.checkouts, "checkout", "checkouts"),
+        count(e.components, "component", "components")
+    );
+    if e.servers == 0 {
+        line.push_str(" No servers known");
+    } else {
+        line.push_str(&format!(
+            " {} known, {} offered for the sweep, {} read",
+            count(e.servers, "server", "servers"),
+            grouped(e.servers_offered),
+            grouped(e.servers_read)
+        ));
+    }
+    if e.own_devices > 0 {
+        line.push_str(&format!(
+            "; {} of your other devices seen in the private network, not read",
+            grouped(e.own_devices)
+        ));
+    }
+    if e.other_devices > 0 {
+        line.push_str(&format!(
+            "; {} seen in the private network, not read",
+            count(
+                e.other_devices,
+                "other person's device",
+                "other people's devices"
+            )
+        ));
+    }
+    if e.machines_set_aside > 0 {
+        line.push_str(&format!(
+            "; {} retired or disowned by the owner",
+            grouped(e.machines_set_aside)
+        ));
+    }
+    line.push('.');
+    if !e.machines_seen_after_owner_word_text.is_empty() {
+        let seen: Vec<String> = e
+            .machines_seen_after_owner_word_text
+            .iter()
+            .map(|m| Name::given(m).quoted())
+            .collect();
+        line.push_str(&format!(
+            " Seen alive after the owner's word: {}.",
+            seen.join(", ")
+        ));
+    }
+    line
+}
+
+/// The places watched for changes, from `watched`: how many files and what changed since the last
+/// reading, what was not read in full, and what is watched only for presence.
+fn watched_places_line(w: &v1::WatchedPlaces) -> String {
+    let files = count(w.files, "file", "files");
+    let mut said = match (w.first_reading, &w.since_last_reading) {
+        (false, Some(c)) => format!(
+            "{files}, {} new, {} changed, {} gone since the last reading",
+            c.new, c.changed, c.gone
+        ),
+        _ => format!("{files}, first reading, kept as the baseline"),
+    };
+    let full = v1::Completeness::Full as i32;
+    let not_full: Vec<String> = w
+        .kinds
+        .iter()
+        .filter(|k| k.coverage.is_some_and(|c| c != full))
+        .map(|k| {
+            format!(
+                "{} ({})",
+                k.kind,
+                if k.coverage == Some(v1::Completeness::Partial as i32) {
+                    "partial"
+                } else {
+                    "nothing read"
+                }
+            )
+        })
+        .chain((w.content_not_read > 0).then(|| {
+            format!(
+                "the content of {}",
+                count(w.content_not_read, "file", "files")
+            )
+        }))
+        .collect();
+    if !not_full.is_empty() {
+        said.push_str(&format!("; not read in full: {}", not_full.join(", ")));
+    }
+    let presence: u64 = w.kinds.iter().map(|k| k.presence_only).sum();
+    if let Some(note) = w.kinds.iter().find_map(|k| k.presence_only_note.as_ref()) {
+        said.push_str(&format!(
+            "; {} watched only for presence: {note}",
+            count(presence, "entry", "entries")
+        ));
+    }
+    said
+}
+
+/// The installed software, from `integrity`: how much of each kind, what changed in place, the
+/// apps that do not verify, and what was not read in full.
+fn installed_software_line(i: &v1::Integrity) -> String {
+    let counted = format!(
+        "{}, {}, {}",
+        count(i.bundles, "application bundle", "application bundles"),
+        count(i.homebrew_kegs, "Homebrew keg", "Homebrew kegs"),
+        count(
+            i.global_npm_packages,
+            "global npm package",
+            "global npm packages"
+        )
+    );
+    let mut said = if i.first_reading {
+        format!("{counted}, first reading, kept as the baseline")
+    } else {
+        format!(
+            "{counted}, {} changed while the version stayed, since the last reading",
+            i.changed_while_version_stayed
+        )
+    };
+    if let Some(apps) = not_verifying(i) {
+        said.push_str(&format!(
+                        "; {apps}, which kept them as the baseline: a change of their seal or signer while the version stays is a finding, and {LISTS_SEALS} lists each with its seal"
+                    ));
+    }
+    let not_full: Vec<String> = i
+        .readings
+        .iter()
+        .filter(|r| r.completeness != v1::Completeness::Full as i32)
+        .map(|r| {
+            format!(
+                "{} ({})",
+                r.kind,
+                if r.completeness == v1::Completeness::Partial as i32 {
+                    "partial"
+                } else {
+                    "nothing read"
+                }
+            )
+        })
+        .collect();
+    if !not_full.is_empty() {
+        said.push_str(&format!("; not read in full: {}", not_full.join(", ")));
+    }
+    said
+}
+
+/// The CISA catalogue of exploited vulnerabilities, from `threats`: what it holds and what is new,
+/// or why it was not read.
+fn catalogue_line(t: &v1::Threats, screen: &Screen, now: i64) -> String {
+    let held = |n: u64| count(n, "exploited vulnerability", "exploited vulnerabilities");
+    let judged = "matched against nothing in this estate but through the vulnerability records linked to them, so whether any of them affects this estate is not known from it";
+    match (v1::FeedOutcome::try_from(t.outcome), t.entries) {
                 (Ok(v1::FeedOutcome::Read), Some(n)) if t.first_reading == Some(true) => {
                     format!("{}, first reading, kept as the baseline; {judged}", held(n))
                 }
@@ -1399,96 +1460,96 @@ fn counted(screen: &Screen, s: &v1::Status, f: &v1::FinishedCheck) -> Vec<(&'sta
                     "not read: {}; what is new is unknown, and the {} it held at its last reading, {}, are {judged}",
                     Said::given(t.reason_text.as_deref().unwrap_or_default()).quoted(),
                     held(n),
-                    when(t.read_at, "an unknown time")
+                    t.read_at.map_or_else(|| "an unknown time".to_string(), |at| screen.time(at, now))
                 ),
                 (Ok(v1::FeedOutcome::Failed), None) => format!(
                     "not read: {}; the program knows no exploited vulnerability yet, so whether any affects this estate is unknown",
                     Said::given(t.reason_text.as_deref().unwrap_or_default()).quoted()
                 ),
                 _ => "never read; the program knows no exploited vulnerability yet, so whether any affects this estate is unknown".to_string(),
-            },
-        ));
-    }
-    if let Some(d) = &s.vulnerability_data {
-        let clauses: Vec<String> = d
-            .feeds
-            .iter()
-            .map(|f| {
-                let held = format!(
-                    "{}, {} of them on malicious packages",
-                    count(f.records.unwrap_or_default(), "record", "records"),
-                    grouped(f.malicious_records.unwrap_or_default())
-                );
-                let since = f.changed_at.or(f.read_at).map_or_else(
-                    || "since an unknown time".to_string(),
-                    |at| screen.since(at, now),
-                );
-                match v1::FeedOutcome::try_from(f.outcome) {
-                    Ok(v1::FeedOutcome::NeverRead) => format!("{} never read", f.ecosystem),
-                    Ok(v1::FeedOutcome::Read) => match (&f.since_last_reading, f.first_reading) {
-                        (_, Some(true)) => {
-                            format!(
-                                "{}: {held}, first reading, kept as the baseline",
-                                f.ecosystem
-                            )
-                        }
-                        (Some(c), _) => format!(
-                            "{}: {held}, {} new and {} changed since the last reading{}{}",
-                            f.ecosystem,
-                            grouped(c.new),
-                            grouped(c.changed),
-                            if c.withdrawn > 0 {
-                                format!(", {} withdrawn", grouped(c.withdrawn))
-                            } else {
-                                String::new()
-                            },
-                            if c.gone > 0 {
-                                format!(", {} left it", grouped(c.gone))
-                            } else {
-                                String::new()
-                            }
-                        ),
-                        _ => format!("{}: {held}", f.ecosystem),
-                    },
-                    Ok(v1::FeedOutcome::Unchanged) => {
-                        format!("{}: {held}, unchanged {since}", f.ecosystem)
+            }
+}
+
+/// The vulnerability data of each ecosystem, from `vulnerability_data`, then what the match
+/// against it found, from `vulnerabilities`.
+fn osv_data_line(s: &v1::Status, d: &v1::VulnerabilityData, screen: &Screen) -> String {
+    let now = s.answered_at;
+    let clauses: Vec<String> = d
+        .feeds
+        .iter()
+        .map(|f| {
+            let held = format!(
+                "{}, {} of them on malicious packages",
+                count(f.records.unwrap_or_default(), "record", "records"),
+                grouped(f.malicious_records.unwrap_or_default())
+            );
+            let since = f.changed_at.or(f.read_at).map_or_else(
+                || "since an unknown time".to_string(),
+                |at| screen.since(at, now),
+            );
+            match v1::FeedOutcome::try_from(f.outcome) {
+                Ok(v1::FeedOutcome::NeverRead) => format!("{} never read", f.ecosystem),
+                Ok(v1::FeedOutcome::Read) => match (&f.since_last_reading, f.first_reading) {
+                    (_, Some(true)) => {
+                        format!(
+                            "{}: {held}, first reading, kept as the baseline",
+                            f.ecosystem
+                        )
                     }
-                    _ => {
-                        let reason =
-                            Said::given(f.reason_text.as_deref().unwrap_or_default()).quoted();
-                        match f.read_at {
-                            Some(at) => format!(
-                                "{} not read: {reason}; the {held}, read {}, are kept",
-                                f.ecosystem,
-                                screen.time(at, now)
-                            ),
-                            None => format!(
-                                "{} not read: {reason}; nothing of it is known yet",
-                                f.ecosystem
-                            ),
+                    (Some(c), _) => format!(
+                        "{}: {held}, {} new and {} changed since the last reading{}{}",
+                        f.ecosystem,
+                        grouped(c.new),
+                        grouped(c.changed),
+                        if c.withdrawn > 0 {
+                            format!(", {} withdrawn", grouped(c.withdrawn))
+                        } else {
+                            String::new()
+                        },
+                        if c.gone > 0 {
+                            format!(", {} left it", grouped(c.gone))
+                        } else {
+                            String::new()
                         }
+                    ),
+                    _ => format!("{}: {held}", f.ecosystem),
+                },
+                Ok(v1::FeedOutcome::Unchanged) => {
+                    format!("{}: {held}, unchanged {since}", f.ecosystem)
+                }
+                _ => {
+                    let reason = Said::given(f.reason_text.as_deref().unwrap_or_default()).quoted();
+                    match f.read_at {
+                        Some(at) => format!(
+                            "{} not read: {reason}; the {held}, read {}, are kept",
+                            f.ecosystem,
+                            screen.time(at, now)
+                        ),
+                        None => format!(
+                            "{} not read: {reason}; nothing of it is known yet",
+                            f.ecosystem
+                        ),
                     }
                 }
-            })
-            .zip(&d.feeds)
-            .map(|(said, f)| match v1::FeedOutcome::try_from(f.outcome) {
-                Ok(v1::FeedOutcome::NeverRead) => said,
-                _ => said + &crate::osv::not_compared(&f.ecosystem, f.matched),
-            })
-            .collect();
-        let mut matched = String::new();
-        if let Some(v) = &s.vulnerabilities {
-            let (found, scope) = crate::covered::Found::of(v.projects_found.as_ref());
-            let projects = s.estate.as_ref().map(|e| e.checkouts);
-            matched = format!("; {}", crate::text::Matched::of(v).said(found, projects));
-            // The one line of scope, after the count.
-            if let Some(line) = scope {
-                matched.push_str(&format!(". {}", line.trim_end_matches('.')));
             }
+        })
+        .zip(&d.feeds)
+        .map(|(said, f)| match v1::FeedOutcome::try_from(f.outcome) {
+            Ok(v1::FeedOutcome::NeverRead) => said,
+            _ => said + &crate::osv::not_compared(&f.ecosystem, f.matched),
+        })
+        .collect();
+    let mut matched = String::new();
+    if let Some(v) = &s.vulnerabilities {
+        let (found, scope) = crate::covered::Found::of(v.projects_found.as_ref());
+        let projects = s.estate.as_ref().map(|e| e.checkouts);
+        matched = format!("; {}", crate::text::Matched::of(v).said(found, projects));
+        // The one line of scope, after the count.
+        if let Some(line) = scope {
+            matched.push_str(&format!(". {}", line.trim_end_matches('.')));
         }
-        parts.push(("OSV data", format!("{}{matched}", clauses.join("; "))));
     }
-    parts
+    format!("{}{matched}", clauses.join("; "))
 }
 
 /// A table under a label of its own, as `--coverage` sets each.
@@ -1514,8 +1575,9 @@ fn titled_table(
     }
 }
 
+/// The text of `immunity status --coverage`: how much was read, the labelled lines about the
+/// store, the checks and this Mac, then each table and list under its own label.
 fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
-    let now = s.answered_at;
     let headline = match &s.coverage {
         Some(c) if c.failed > 0 => format!(
             "{} of {} full, {} failed",
@@ -1536,7 +1598,88 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
     };
     out.extend(screen.headline(&headline, style, checked(screen, s).as_deref()));
     out.push(String::new());
-    let mut lines: Vec<(&str, String, Style)> = Vec::new();
+    let mut lines = check_lines(s, screen);
+    lines.extend(this_mac_lines(s, screen));
+    lines.extend(event_level_lines(s));
+    match &s.needs_a_look {
+        None => lines.push((
+            "Needs a look",
+            "not known yet, no run of this build has looked for findings in this store yet"
+                .to_string(),
+            BOLD,
+        )),
+        Some(n) => lines.push((
+            "Needs a look",
+            needing(n),
+            if n.total > 0 { RED } else { PLAIN },
+        )),
+    }
+    let width = lines
+        .iter()
+        .map(|(l, ..)| screen::columns(l))
+        .max()
+        .unwrap_or(0);
+    for (label, value, style) in &lines {
+        out.extend(screen.labelled(2, width, label, value, *style, None, 0));
+    }
+    if let Some(m) = s.this_mac.as_ref().filter(|m| !m.watched.is_empty()) {
+        watched_table(m, screen, out);
+    }
+    // Every cause in two groups: what should work here and does not now, the faults the default
+    // status says, each cause of them whole; and the limits of this version here.
+    let (failed, limits): (Vec<&v1::Uncovered>, Vec<&v1::Uncovered>) =
+        s.not_covered.iter().partition(|u| u.fault);
+    let others = faults(s, screen, false);
+    if !others.is_empty() || !failed.is_empty() {
+        out.push(String::new());
+        out.push(format!("  {}", screen.paint(BOLD, "Faults")));
+        for f in &others {
+            out.extend(fault_lines(screen, 4, f));
+        }
+        cause_section(screen, out, "", &failed);
+    }
+    if !limits.is_empty() {
+        out.push(String::new());
+        cause_section(screen, out, "Limits of this version here", &limits);
+    }
+    readings_section(s, screen, out);
+    not_full_table(s, screen, out);
+    if let Some(list) = s.no_reader_for.as_ref().filter(|l| !l.items.is_empty()) {
+        let rows: Vec<Vec<Cell>> = list
+            .items
+            .iter()
+            .map(|r| {
+                vec![
+                    Cell::plain(r.what.clone()),
+                    Cell::plain(Name::given(r.what_text.as_deref().unwrap_or_default()).bare()),
+                    Cell::new(grouped(r.where_count), BOLD),
+                ]
+            })
+            .collect();
+        titled_table(
+            screen,
+            out,
+            "No reader in this build for",
+            &[
+                Column::new(Cut::End),
+                Column::new(Cut::End),
+                Column::right(Cut::Never),
+            ],
+            &["What", "Which", "Places"],
+            &rows,
+        );
+    }
+    changes_table(s, screen, out);
+    out.push(String::new());
+    out.push(screen.next("immunity status --json", "gives all of it, with every list"));
+}
+
+/// The lines about the store and its checks: where the store is, a reset, the latest run, and
+/// what the latest finished check counted, from `store`, `history`, `last_run` and
+/// `last_finished_run`.
+fn check_lines(s: &v1::Status, screen: &Screen) -> Vec<(&'static str, String, Style)> {
+    let now = s.answered_at;
+    let mut lines: Vec<(&'static str, String, Style)> = Vec::new();
     let store = s.store.clone().unwrap_or_default();
     lines.push(("Store", Name::given(&store.path_text).bare(), PLAIN));
     if let Some(so) = s.history.as_ref().and_then(|h| h.reset.as_ref()) {
@@ -1596,7 +1739,13 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
             }
         }
     }
-    let mut watched: Vec<Vec<Cell>> = Vec::new();
+    lines
+}
+
+/// Whether this Mac is watched, when it was last checked and why that is not fresh, from
+/// `this_mac`.
+fn this_mac_lines(s: &v1::Status, screen: &Screen) -> Vec<(&'static str, String, Style)> {
+    let mut lines = Vec::new();
     match &s.this_mac {
         None => lines.push((
             "This Mac",
@@ -1615,37 +1764,22 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
                 format!(
                     "{state}; last checked {}",
                     m.checked_at
-                        .map_or_else(|| "never".to_string(), |at| screen.time(at, now))
+                        .map_or_else(|| "never".to_string(), |at| screen.time(at, s.answered_at))
                 ),
                 style,
             ));
             if let Some(said) = not_fresh(s, screen) {
                 lines.push(("Not fresh", said, YELLOW));
             }
-            watched = m
-                .watched
-                .iter()
-                .map(|w| {
-                    let how = match w.how.as_str() {
-                        "events" => "as they happen",
-                        other => other,
-                    };
-                    vec![
-                        Cell::plain(w.what.clone()),
-                        Cell::new(
-                            if w.what == crate::watched::TRUST {
-                                format!("{} lists", w.count)
-                            } else {
-                                grouped(w.count)
-                            },
-                            BOLD,
-                        ),
-                        Cell::plain(how.to_string()),
-                    ]
-                })
-                .collect();
         }
     }
+    lines
+}
+
+/// The event level: its state with what it recorded and lost, and how far the log runs behind,
+/// from `event_level`.
+fn event_level_lines(s: &v1::Status) -> Vec<(&'static str, String, Style)> {
+    let mut lines = Vec::new();
     if let Some(l) = &s.event_level {
         // A collector installed that does not run red, one that runs with a note yellow; one not
         // installed or paused is a limit, not red.
@@ -1669,59 +1803,51 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
             lines.push(("Event delay", text, PLAIN));
         }
     }
-    match &s.needs_a_look {
-        None => lines.push((
-            "Needs a look",
-            "not known yet, no run of this build has looked for findings in this store yet"
-                .to_string(),
-            BOLD,
-        )),
-        Some(n) => lines.push((
-            "Needs a look",
-            needing(n),
-            if n.total > 0 { RED } else { PLAIN },
-        )),
-    }
-    let width = lines
+    lines
+}
+
+/// What is watched on this Mac, from `this_mac.watched`: each kind of place, how many and how often.
+fn watched_table(m: &v1::ThisMac, screen: &Screen, out: &mut Vec<String>) {
+    let watched: Vec<Vec<Cell>> = m
+        .watched
         .iter()
-        .map(|(l, ..)| screen::columns(l))
-        .max()
-        .unwrap_or(0);
-    for (label, value, style) in &lines {
-        out.extend(screen.labelled(2, width, label, value, *style, None, 0));
-    }
-    // What is watched on this Mac: each kind of place, how many and how often.
-    if !watched.is_empty() {
-        titled_table(
-            screen,
-            out,
-            "Watched",
-            &[
-                Column::new(Cut::End),
-                Column::right(Cut::Never),
-                Column::new(Cut::Never),
-            ],
-            &["Place", "How many", "How often"],
-            &watched,
-        );
-    }
-    // Every cause in two groups: what should work here and does not now, the faults the default
-    // status says, each cause of them whole; and the limits of this version here.
-    let (failed, limits): (Vec<&v1::Uncovered>, Vec<&v1::Uncovered>) =
-        s.not_covered.iter().partition(|u| u.fault);
-    let others = faults(s, screen, false);
-    if !others.is_empty() || !failed.is_empty() {
-        out.push(String::new());
-        out.push(format!("  {}", screen.paint(BOLD, "Faults")));
-        for f in &others {
-            out.extend(fault_lines(screen, 4, f));
-        }
-        cause_section(screen, out, "", &failed);
-    }
-    if !limits.is_empty() {
-        out.push(String::new());
-        cause_section(screen, out, "Limits of this version here", &limits);
-    }
+        .map(|w| {
+            let how = match w.how.as_str() {
+                "events" => "as they happen",
+                other => other,
+            };
+            vec![
+                Cell::plain(w.what.clone()),
+                Cell::new(
+                    if w.what == crate::watched::TRUST {
+                        format!("{} lists", w.count)
+                    } else {
+                        grouped(w.count)
+                    },
+                    BOLD,
+                ),
+                Cell::plain(how.to_string()),
+            ]
+        })
+        .collect();
+    titled_table(
+        screen,
+        out,
+        "Watched",
+        &[
+            Column::new(Cut::End),
+            Column::right(Cut::Never),
+            Column::new(Cut::Never),
+        ],
+        &["Place", "How many", "How often"],
+        &watched,
+    );
+}
+
+/// How many readings the latest check made and how they ended, then the machines it could not
+/// reach, from `coverage`.
+fn readings_section(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
+    let now = s.answered_at;
     if let Some(c) = &s.coverage {
         out.push(String::new());
         out.extend(screen.labelled(
@@ -1780,6 +1906,13 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
                 ));
             }
         }
+    }
+}
+
+/// The readings that were not full, by group, from the `problems` of `coverage`; nothing when
+/// each of them only read nothing.
+fn not_full_table(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
+    if let Some(c) = &s.coverage {
         let shown: Vec<&v1::ReadingGroup> = c
             .problems
             .iter()
@@ -1836,31 +1969,11 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
             }
         }
     }
-    if let Some(list) = s.no_reader_for.as_ref().filter(|l| !l.items.is_empty()) {
-        let rows: Vec<Vec<Cell>> = list
-            .items
-            .iter()
-            .map(|r| {
-                vec![
-                    Cell::plain(r.what.clone()),
-                    Cell::plain(Name::given(r.what_text.as_deref().unwrap_or_default()).bare()),
-                    Cell::new(grouped(r.where_count), BOLD),
-                ]
-            })
-            .collect();
-        titled_table(
-            screen,
-            out,
-            "No reader in this build for",
-            &[
-                Column::new(Cut::End),
-                Column::new(Cut::End),
-                Column::right(Cut::Never),
-            ],
-            &["What", "Which", "Places"],
-            &rows,
-        );
-    }
+}
+
+/// The latest changes in the watched places, newest first, from `watched`.
+fn changes_table(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
+    let now = s.answered_at;
     if let Some(w) = &s.watched {
         let rows: Vec<Vec<Cell>> = w
             .changes
@@ -1892,8 +2005,6 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
             &rows,
         );
     }
-    out.push(String::new());
-    out.push(screen.next("immunity status --json", "gives all of it, with every list"));
 }
 
 /// What tells a finding from its neighbours in a list, as a cell: the package and its releases
@@ -1936,23 +2047,89 @@ fn telling(l: &v1::ListedFinding) -> Cell {
 /// `all` or `named` is set).
 pub fn findings(f: &v1::Findings, all: bool, named: bool, screen: &Screen) -> String {
     let mut out: Vec<String> = Vec::new();
-    let open = v1::FindingState::Open as i32;
-    let state_of = |l: &v1::ListedFinding| l.finding.as_ref().map_or(open, |r| r.state);
-    let is_open = |l: &v1::ListedFinding| crate::pages::findings_table::is_open(state_of(l));
-    let urgent = |l: &v1::ListedFinding| l.finding.as_ref().is_some_and(|r| r.urgent);
     // Open findings first, each part in the answer's order, so a cut never hides an open
     // finding behind a closed one.
     let (mut shown, closed): (Vec<&v1::ListedFinding>, Vec<&v1::ListedFinding>) =
         f.findings.iter().partition(|l| is_open(l));
     let open_count = shown.len() as u64;
-    let urgent_count = shown.iter().filter(|l| urgent(l)).count() as u64;
     if all {
         shown.extend(closed);
     }
-    let severity = |l: &v1::ListedFinding| l.finding.as_ref().and_then(|r| r.severity);
+    out.extend(findings_headline(f, &shown, open_count, all, screen));
+    if !shown.is_empty() {
+        out.push(String::new());
+        let listed = &shown[..shown.len().min(FINDINGS_SHOWN)];
+        listed_groups(listed, f.journal_seq, screen, &mut out);
+    }
+    if shown.len() > FINDINGS_SHOWN {
+        let hidden = &shown[FINDINGS_SHOWN..];
+        let urgent = hidden.iter().filter(|l| is_urgent(l)).count();
+        out.push(String::new());
+        for l in screen::wrap(
+            &format!(
+                "Showing the first {FINDINGS_SHOWN}; {} more not shown, {} of them urgent. Use --json or --proto for the full list.",
+                grouped(hidden.len() as u64),
+                grouped(urgent as u64)
+            ),
+            screen.fits(),
+        ) {
+            out.push(screen.paint(if urgent > 0 { RED } else { PLAIN }, &l));
+        }
+    }
+    out.push(String::new());
+    if !shown.is_empty() {
+        out.push(screen.next("immunity finding <id>", "shows one and how to answer it"));
+    }
+    if open_count == 0 {
+        out.push(screen.next("immunity status", "whether this Mac is watched"));
+    }
+    let mut text = joined(&out);
+    let (mut whole, whole_closed): (Vec<&v1::Finding>, Vec<&v1::Finding>) = f
+        .whole
+        .iter()
+        .partition(|w| crate::finding_text::state_of(w) == v1::FindingState::Open);
+    if all || named {
+        whole.extend(whole_closed);
+    }
+    for w in whole {
+        text.push('\n');
+        text.push_str(&crate::finding_text::finding(w, screen));
+    }
+    text
+}
+
+/// The state of a listed finding; open when the message gives none.
+fn state_of(l: &v1::ListedFinding) -> i32 {
+    l.finding
+        .as_ref()
+        .map_or(v1::FindingState::Open as i32, |r| r.state)
+}
+
+fn is_open(l: &v1::ListedFinding) -> bool {
+    crate::pages::findings_table::is_open(state_of(l))
+}
+
+fn is_urgent(l: &v1::ListedFinding) -> bool {
+    l.finding.as_ref().is_some_and(|r| r.urgent)
+}
+
+fn severity(l: &v1::ListedFinding) -> Option<i32> {
+    l.finding.as_ref().and_then(|r| r.severity)
+}
+
+/// The first lines of the list: how many findings, how many of them urgent, judged harmless and
+/// of each level, with when the latest check ran or that none has finished.
+fn findings_headline(
+    f: &v1::Findings,
+    shown: &[&v1::ListedFinding],
+    open_count: u64,
+    all: bool,
+    screen: &Screen,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
     // Per level, the most severe first, over the findings listed.
     let mut levels: Vec<(u8, String, Style, u64)> = Vec::new();
-    for l in &shown {
+    for l in shown {
         let (word, style) = level(severity(l));
         let r = rank(severity(l));
         match levels.iter_mut().find(|(_, w, ..)| *w == word) {
@@ -1966,6 +2143,7 @@ pub fn findings(f: &v1::Findings, all: bool, named: bool, screen: &Screen) -> St
         .map(|(_, w, _, n)| format!("{} {w}", grouped(*n)))
         .collect();
     let harmless_count = shown.iter().filter(|l| l.judged_harmless).count() as u64;
+    let urgent_count = shown.iter().filter(|l| is_open(l) && is_urgent(l)).count() as u64;
     let urgent_said = match urgent_count {
         0 => "none urgent".to_string(),
         u => format!("{} urgent", grouped(u)),
@@ -2008,275 +2186,269 @@ pub fn findings(f: &v1::Findings, all: bool, named: bool, screen: &Screen) -> St
         out.extend(screen.headline(NO_CHECK, YELLOW.bold(), None));
         out.push(screen.paint(PLAIN, &answer));
     }
-    if !shown.is_empty() {
-        out.push(String::new());
-        let listed = &shown[..shown.len().min(FINDINGS_SHOWN)];
-        let with_state = listed.iter().any(|l| !is_open(l));
-        // Under each level, the most severe first, the findings of one rule under the rule's name,
-        // said once: groups with an urgent finding first, then the largest; within a group, the
-        // answer's order.
-        struct Group<'a> {
-            rank: u8,
-            level: (String, Style),
-            rule: String,
-            title: String,
-            rows: Vec<&'a v1::ListedFinding>,
-        }
-        let mut groups: Vec<Group> = Vec::new();
-        for l in listed {
-            let rule = l
-                .finding
-                .as_ref()
-                .and_then(|r| r.rule.clone())
-                .unwrap_or_default();
-            let title = short_title(
-                screen,
-                l.rule_title_text.as_deref(),
-                &l.short_title,
-                &l.title,
-            );
-            let level = level(severity(l));
-            match groups
-                .iter_mut()
-                .find(|g| g.rule == rule && g.title == title && g.level.0 == level.0)
-            {
-                Some(g) => g.rows.push(l),
-                None => groups.push(Group {
-                    rank: rank(severity(l)),
-                    level,
-                    rule,
-                    title,
-                    rows: vec![l],
-                }),
-            }
-        }
-        // Then by rule, as the status orders its rules.
-        groups.sort_by_key(|g| {
-            (
-                std::cmp::Reverse(g.rank),
-                !g.rows.iter().any(|l| urgent(l)),
-                std::cmp::Reverse(g.rows.len()),
-                g.rule.clone(),
-            )
-        });
-        // Under a rule's name, the findings of one group (`group`, equal and present) that share
-        // urgency and state are one line: drawing only, every finding still named by its id.
-        // A line of several says their folder, so one without it is never folded; one with a
-        // verdict of the responder stays a row of its own, as on the pages.
-        let key = |l: &v1::ListedFinding| {
-            let group = l
-                .group
-                .clone()
-                .filter(|_| l.folder_text.is_some() && l.verdicts.is_none())?;
-            Some((group, urgent(l), state_of(l)))
-        };
-        let lines_of: Vec<Vec<Vec<&v1::ListedFinding>>> = groups
-            .iter()
-            .map(|g| {
-                let mut lines: Vec<Vec<&v1::ListedFinding>> = Vec::new();
-                for l in &g.rows {
-                    match lines
-                        .iter_mut()
-                        .find(|line| key(l).is_some() && key(line[0]) == key(l))
-                    {
-                        Some(line) => line.push(l),
-                        None => lines.push(vec![l]),
-                    }
-                }
-                lines
-            })
-            .collect();
-        let with_change = listed.iter().any(|l| l.change.is_some());
-        let with_gone = listed
-            .iter()
-            .any(|l| crate::finding_text::project_gone(l.no_longer_found));
-        // One table for every line, so the columns line up down the page.
-        let mut rows: Vec<Vec<Cell>> = lines_of
-            .iter()
-            .flatten()
-            .map(|line| {
-                let (l, n) = (line[0], line.len() as u64);
-                let r = l.finding.clone().unwrap_or_default();
-                let mut row = vec![match n {
-                    1 => Cell::new(r.id.clone(), DIM),
-                    n => Cell::new(count(n, "file", "files"), BOLD),
-                }];
-                if with_state {
-                    row.push(Cell::plain(words::<v1::FindingState>(r.state)));
-                }
-                if with_change {
-                    let said = l.change.map_or("", crate::finding_text::change_said);
-                    row.push(Cell::plain(said));
-                }
-                row.push(match &l.folder_text {
-                    Some(folder) if n > 1 => Cell::plain(Name::given(folder).bare()),
-                    _ => telling(l),
-                });
-                if with_gone {
-                    let said = match crate::finding_text::project_gone(l.no_longer_found) {
-                        true => crate::finding_text::PROJECT_GONE,
-                        false => "",
-                    };
-                    row.push(Cell::new(said, DIM));
-                }
-                row.push(Cell::new(if r.urgent { "urgent" } else { "" }, RED));
-                row
-            })
-            .collect();
-        let mut columns_of = vec![Column::new(Cut::Never)];
-        if with_state {
-            columns_of.push(Column::new(Cut::Never));
-        }
-        if with_change {
-            columns_of.push(Column::new(Cut::Never));
-        }
-        let where_col = columns_of.len();
-        columns_of.push(Column::new(Cut::Middle).giving(1));
-        if with_gone {
-            columns_of.push(Column::new(Cut::Never));
-        }
-        columns_of.push(Column::new(Cut::Never));
-        // Show "project deleted" whole or not at all, never cut: drop its column when keeping it
-        // whole would leave the path fewer than `NARROWEST` columns.
-        if with_gone && let Some(width) = screen.fits() {
-            let max = |col: usize| {
-                rows.iter()
-                    .map(|r| screen::columns(&escaped::shown(&r[col].text)))
-                    .max()
-                    .unwrap_or(0)
-            };
-            let needed: usize = 4
-                + (0..columns_of.len())
-                    .map(|i| {
-                        let w = max(i);
-                        if i == where_col {
-                            w.min(screen::NARROWEST)
-                        } else {
-                            w
-                        }
-                    })
-                    .sum::<usize>()
-                + 2 * (columns_of.len() - 1);
-            if needed > width {
-                let gone_col = where_col + 1;
-                for row in &mut rows {
-                    row.remove(gone_col);
-                }
-                columns_of.remove(gone_col);
-            }
-        }
-        let mut lines = screen.table(4, &columns_of, None, &rows).into_iter();
-        let mut last_level: Option<String> = None;
-        for (g, folded) in groups.iter().zip(&lines_of) {
-            if last_level.as_deref() != Some(g.level.0.as_str()) {
-                if last_level.is_some() {
-                    out.push(String::new());
-                }
-                out.push(screen.paint(g.level.1.bold(), &g.level.0));
-                last_level = Some(g.level.0.clone());
-            }
-            // Findings, never lines; with folded lines under it, both.
-            let n = match folded.len() {
-                l if l == g.rows.len() => grouped(l as u64),
-                l => format!(
-                    "{} in {}",
-                    count(g.rows.len() as u64, "finding", "findings"),
-                    count(l as u64, "line", "lines")
-                ),
-            };
-            // A title from a core that gives no short one is a sentence, cut to fit on a terminal.
-            let title = match screen.fits() {
-                Some(w) => screen::cut_end(
-                    &escaped::shown(&g.title),
-                    w.saturating_sub(5 + screen::columns(&n)),
-                ),
-                None => g.title.clone(),
-            };
-            out.push(format!(
-                "  {}   {}",
-                screen.paint(PLAIN, &title),
-                screen.paint(BOLD, &n)
-            ));
-            for line in folded {
-                let drawn = lines.next().unwrap_or_default();
-                out.push(drawn);
-                if line.len() == 1 {
-                    continue;
-                }
-                // Every id whole, under the line, so the folder ends its own line as a path does
-                // and the ids' lines hold nothing from the Mac: one line in a pipe, wrapped on a
-                // terminal. Open folded rows are followed by the one `seen` command that answers
-                // every id of the row.
-                let ids: Vec<String> = line
-                    .iter()
-                    .map(|l| l.finding.as_ref().map_or(String::new(), |r| r.id.clone()))
-                    .collect();
-                let width = screen.fits().map(|w| w.saturating_sub(6));
-                for l in screen::wrap("seen changed in the same check", width) {
-                    out.push(format!("      {}", screen.paint(DIM, &l)));
-                }
-                for l in screen::wrap(&ids.join(", "), width) {
-                    out.push(format!("      {}", screen.paint(DIM, &l)));
-                }
-                if is_open(line[0]) {
-                    let mut cmd = format!(
-                        "immunity finding {} seen",
-                        crate::text::shell_word_or(&ids[0], "<id>")
-                    );
-                    for id in &ids[1..] {
-                        cmd.push_str(&format!(
-                            " --with {}",
-                            crate::text::shell_word_or(id, "<id>")
-                        ));
-                    }
-                    cmd.push_str(&format!(" --journal-seq {}", f.journal_seq));
-                    // A line that is not the last ends in the shell's continuation, so the
-                    // lines pasted into a shell are one command and never a shorter one.
-                    let parts = screen::wrap(&cmd, width.map(|w| w.saturating_sub(2)));
-                    let last = parts.len().saturating_sub(1);
-                    for (k, l) in parts.iter().enumerate() {
-                        let more = if k < last { " \\" } else { "" };
-                        out.push(format!("      {}{more}", screen.paint(CYAN, l)));
-                    }
-                }
-            }
+    out
+}
+
+/// Findings of one level and one rule, listed under the rule's name.
+struct Group<'a> {
+    rank: u8,
+    level: (String, Style),
+    rule: String,
+    title: String,
+    rows: Vec<&'a v1::ListedFinding>,
+}
+
+/// Under each level, the most severe first, the findings of one rule under the rule's name, said
+/// once: groups with an urgent finding first, then the largest; within a group, the answer's order.
+fn groups_of<'a>(listed: &[&'a v1::ListedFinding], screen: &Screen) -> Vec<Group<'a>> {
+    let mut groups: Vec<Group> = Vec::new();
+    for l in listed {
+        let rule = l
+            .finding
+            .as_ref()
+            .and_then(|r| r.rule.clone())
+            .unwrap_or_default();
+        let title = short_title(
+            screen,
+            l.rule_title_text.as_deref(),
+            &l.short_title,
+            &l.title,
+        );
+        let level = level(severity(l));
+        match groups
+            .iter_mut()
+            .find(|g| g.rule == rule && g.title == title && g.level.0 == level.0)
+        {
+            Some(g) => g.rows.push(l),
+            None => groups.push(Group {
+                rank: rank(severity(l)),
+                level,
+                rule,
+                title,
+                rows: vec![l],
+            }),
         }
     }
-    if shown.len() > FINDINGS_SHOWN {
-        let hidden = &shown[FINDINGS_SHOWN..];
-        let urgent = hidden.iter().filter(|l| urgent(l)).count();
-        out.push(String::new());
-        for l in screen::wrap(
-            &format!(
-                "Showing the first {FINDINGS_SHOWN}; {} more not shown, {} of them urgent. Use --json or --proto for the full list.",
-                grouped(hidden.len() as u64),
-                grouped(urgent as u64)
+    // Then by rule, as the status orders its rules.
+    groups.sort_by_key(|g| {
+        (
+            std::cmp::Reverse(g.rank),
+            !g.rows.iter().any(|l| is_urgent(l)),
+            std::cmp::Reverse(g.rows.len()),
+            g.rule.clone(),
+        )
+    });
+    groups
+}
+
+/// Under a rule's name, the findings of one group (`group`, equal and present) that share urgency
+/// and state are one line: drawing only, every finding still named by its id. A line of several
+/// says their folder, so one without it is never folded; one with a verdict of the responder stays
+/// a row of its own, as on the pages.
+fn folded<'a>(rows: &[&'a v1::ListedFinding]) -> Vec<Vec<&'a v1::ListedFinding>> {
+    let key = |l: &v1::ListedFinding| {
+        let group = l
+            .group
+            .clone()
+            .filter(|_| l.folder_text.is_some() && l.verdicts.is_none())?;
+        Some((group, is_urgent(l), state_of(l)))
+    };
+    let mut lines: Vec<Vec<&v1::ListedFinding>> = Vec::new();
+    for l in rows {
+        match lines
+            .iter_mut()
+            .find(|line| key(l).is_some() && key(line[0]) == key(l))
+        {
+            Some(line) => line.push(l),
+            None => lines.push(vec![l]),
+        }
+    }
+    lines
+}
+
+/// The listed findings, under each level and each rule's name with how many it has; under a line
+/// of several, their ids and the command that answers them.
+fn listed_groups(
+    listed: &[&v1::ListedFinding],
+    journal_seq: i64,
+    screen: &Screen,
+    out: &mut Vec<String>,
+) {
+    let groups = groups_of(listed, screen);
+    let lines_of: Vec<Vec<Vec<&v1::ListedFinding>>> =
+        groups.iter().map(|g| folded(&g.rows)).collect();
+    let mut lines = finding_lines(listed, &lines_of, screen).into_iter();
+    let mut last_level: Option<String> = None;
+    for (g, folded) in groups.iter().zip(&lines_of) {
+        if last_level.as_deref() != Some(g.level.0.as_str()) {
+            if last_level.is_some() {
+                out.push(String::new());
+            }
+            out.push(screen.paint(g.level.1.bold(), &g.level.0));
+            last_level = Some(g.level.0.clone());
+        }
+        // Findings, never lines; with folded lines under it, both.
+        let n = match folded.len() {
+            l if l == g.rows.len() => grouped(l as u64),
+            l => format!(
+                "{} in {}",
+                count(g.rows.len() as u64, "finding", "findings"),
+                count(l as u64, "line", "lines")
             ),
-            screen.fits(),
-        ) {
-            out.push(screen.paint(if urgent > 0 { RED } else { PLAIN }, &l));
+        };
+        // A title from a core that gives no short one is a sentence, cut to fit on a terminal.
+        let title = match screen.fits() {
+            Some(w) => screen::cut_end(
+                &escaped::shown(&g.title),
+                w.saturating_sub(5 + screen::columns(&n)),
+            ),
+            None => g.title.clone(),
+        };
+        out.push(format!(
+            "  {}   {}",
+            screen.paint(PLAIN, &title),
+            screen.paint(BOLD, &n)
+        ));
+        for line in folded {
+            let drawn = lines.next().unwrap_or_default();
+            out.push(drawn);
+            if line.len() > 1 {
+                ids_and_answer(line, journal_seq, screen, out);
+            }
         }
     }
-    out.push(String::new());
-    if !shown.is_empty() {
-        out.push(screen.next("immunity finding <id>", "shows one and how to answer it"));
-    }
-    if open_count == 0 {
-        out.push(screen.next("immunity status", "whether this Mac is watched"));
-    }
-    let mut text = joined(&out);
-    let (mut whole, whole_closed): (Vec<&v1::Finding>, Vec<&v1::Finding>) = f
-        .whole
+}
+
+/// One table for every line, so the columns line up down the page: the id or how many files, the
+/// state, change and deleted project where any has one, the place and urgency.
+fn finding_lines(
+    listed: &[&v1::ListedFinding],
+    lines_of: &[Vec<Vec<&v1::ListedFinding>>],
+    screen: &Screen,
+) -> Vec<String> {
+    let with_state = listed.iter().any(|l| !is_open(l));
+    let with_change = listed.iter().any(|l| l.change.is_some());
+    let with_gone = listed
         .iter()
-        .partition(|w| crate::finding_text::state_of(w) == v1::FindingState::Open);
-    if all || named {
-        whole.extend(whole_closed);
+        .any(|l| crate::finding_text::project_gone(l.no_longer_found));
+    let mut rows: Vec<Vec<Cell>> = lines_of
+        .iter()
+        .flatten()
+        .map(|line| {
+            let (l, n) = (line[0], line.len() as u64);
+            let r = l.finding.clone().unwrap_or_default();
+            let mut row = vec![match n {
+                1 => Cell::new(r.id.clone(), DIM),
+                n => Cell::new(count(n, "file", "files"), BOLD),
+            }];
+            if with_state {
+                row.push(Cell::plain(words::<v1::FindingState>(r.state)));
+            }
+            if with_change {
+                let said = l.change.map_or("", crate::finding_text::change_said);
+                row.push(Cell::plain(said));
+            }
+            row.push(match &l.folder_text {
+                Some(folder) if n > 1 => Cell::plain(Name::given(folder).bare()),
+                _ => telling(l),
+            });
+            if with_gone {
+                let said = match crate::finding_text::project_gone(l.no_longer_found) {
+                    true => crate::finding_text::PROJECT_GONE,
+                    false => "",
+                };
+                row.push(Cell::new(said, DIM));
+            }
+            row.push(Cell::new(if r.urgent { "urgent" } else { "" }, RED));
+            row
+        })
+        .collect();
+    let mut columns_of = vec![Column::new(Cut::Never)];
+    if with_state {
+        columns_of.push(Column::new(Cut::Never));
     }
-    for w in whole {
-        text.push('\n');
-        text.push_str(&crate::finding_text::finding(w, screen));
+    if with_change {
+        columns_of.push(Column::new(Cut::Never));
     }
-    text
+    let where_col = columns_of.len();
+    columns_of.push(Column::new(Cut::Middle).giving(1));
+    if with_gone {
+        columns_of.push(Column::new(Cut::Never));
+    }
+    columns_of.push(Column::new(Cut::Never));
+    // Show "project deleted" whole or not at all, never cut: drop its column when keeping it
+    // whole would leave the path fewer than `NARROWEST` columns.
+    if with_gone && let Some(width) = screen.fits() {
+        let max = |col: usize| {
+            rows.iter()
+                .map(|r| screen::columns(&escaped::shown(&r[col].text)))
+                .max()
+                .unwrap_or(0)
+        };
+        let needed: usize = 4
+            + (0..columns_of.len())
+                .map(|i| {
+                    let w = max(i);
+                    if i == where_col {
+                        w.min(screen::NARROWEST)
+                    } else {
+                        w
+                    }
+                })
+                .sum::<usize>()
+            + 2 * (columns_of.len() - 1);
+        if needed > width {
+            let gone_col = where_col + 1;
+            for row in &mut rows {
+                row.remove(gone_col);
+            }
+            columns_of.remove(gone_col);
+        }
+    }
+    screen.table(4, &columns_of, None, &rows)
+}
+
+/// Every id whole, under the line, so the folder ends its own line as a path does and the ids'
+/// lines hold nothing from the Mac: one line in a pipe, wrapped on a terminal. Open folded rows
+/// are followed by the one `seen` command that answers every id of the row.
+fn ids_and_answer(
+    line: &[&v1::ListedFinding],
+    journal_seq: i64,
+    screen: &Screen,
+    out: &mut Vec<String>,
+) {
+    let ids: Vec<String> = line
+        .iter()
+        .map(|l| l.finding.as_ref().map_or(String::new(), |r| r.id.clone()))
+        .collect();
+    let width = screen.fits().map(|w| w.saturating_sub(6));
+    for l in screen::wrap("seen changed in the same check", width) {
+        out.push(format!("      {}", screen.paint(DIM, &l)));
+    }
+    for l in screen::wrap(&ids.join(", "), width) {
+        out.push(format!("      {}", screen.paint(DIM, &l)));
+    }
+    if is_open(line[0]) {
+        let mut cmd = format!(
+            "immunity finding {} seen",
+            crate::text::shell_word_or(&ids[0], "<id>")
+        );
+        for id in &ids[1..] {
+            cmd.push_str(&format!(
+                " --with {}",
+                crate::text::shell_word_or(id, "<id>")
+            ));
+        }
+        cmd.push_str(&format!(" --journal-seq {journal_seq}"));
+        // A line that is not the last ends in the shell's continuation, so the
+        // lines pasted into a shell are one command and never a shorter one.
+        let parts = screen::wrap(&cmd, width.map(|w| w.saturating_sub(2)));
+        let last = parts.len().saturating_sub(1);
+        for (k, l) in parts.iter().enumerate() {
+            let more = if k < last { " \\" } else { "" };
+            out.push(format!("      {}{more}", screen.paint(CYAN, l)));
+        }
+    }
 }
 
 #[cfg(test)]
