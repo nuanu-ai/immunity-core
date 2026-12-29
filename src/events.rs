@@ -132,6 +132,8 @@ pub use arrivals::{Arrival, Arrivals, Lacked, names};
 #[cfg(test)]
 pub use collector::Looked;
 pub use collector::{Source, TidyJob, collector_job, own_collector_daemon, source_now, tidy_job};
+#[cfg(test)]
+pub(crate) use counts::not_judged;
 pub use counts::{Counted, FileTally, TOTALS, Tally, basis, counted_between, totals};
 pub(crate) use evaluate::{Walk, scan};
 pub use fields::{
@@ -149,9 +151,8 @@ pub(crate) use reader::replay_rows;
 pub use reader::{Outcome, Reader, Replay, read, replay};
 pub(crate) use records::line_hash;
 pub use records::{
-    AtLine, CONNECTION_NOT_KNOWN, EFFECTIVE_PARENT_NOT_KNOWN, Evidence, Generation, LineAt,
-    PARENT_NOT_KNOWN, SIGNER_NOT_KNOWN, Thing, at_line, evaluated_at, evaluator, generation, group,
-    in_home, keep, marks, not_judged_after, raised_first, recorded, recorded_after, steps_of,
+    AtLine, Evidence, Generation, LineAt, Thing, at_line, evaluated_at, evaluator, generation,
+    group, in_home, keep, marks, raised_first, recorded, recorded_after, steps_of,
 };
 
 /// The reader's name in coverage.

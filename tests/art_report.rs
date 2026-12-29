@@ -101,6 +101,7 @@ fn helper_urgency_and_an_unknown_parent_do_not_promote_a_file_match() {
     assert_eq!(counts["with_helper_finding"], 1);
     assert_eq!(counts["with_unjudged_action"], 1);
     assert_eq!(counts["with_high_or_critical_unjudged_action"], 1);
+    assert_eq!(answer["stages"]["one"]["evaluated"]["not_judged"], 1);
     assert_eq!(counts["action_matches_without_action_finding"], 1);
     assert_eq!(counts["urgent_action_findings"], 0);
     assert_eq!(counts["action_findings"], 0);
@@ -191,6 +192,7 @@ fn partial_queues_missing_markers_and_wrong_offsets_fail_the_report() {
         ("store_id", json!("elsewhere")),
         ("evaluated", json!({"state":"behind","not_judged":1})),
         ("not_judged", json!([])),
+        ("not_judged", Value::Null),
     ] {
         let mut bad = queue.clone();
         bad[key] = value;
@@ -206,6 +208,61 @@ fn partial_queues_missing_markers_and_wrong_offsets_fail_the_report() {
     let log = fs::read_to_string(&file).unwrap();
     fs::write(file, log.replace("END=a", "END=b")).unwrap();
     rejected();
+}
+
+#[test]
+fn a_stage_is_read_only_when_its_list_and_counts_of_events_not_judged_agree() {
+    let root = lab("art-counts");
+    let path = root.join("stages/one/matches.json");
+    let queue: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // The list, the count beside it and the counts by reason, each left out when `None`: how many
+    // events not judged the report offers, or `None` when it refuses the stage.
+    let read = |list: Option<Value>, count: Option<Value>, by_reason: Option<Value>| {
+        let mut queue = queue.clone();
+        queue.as_object_mut().unwrap().remove("not_judged");
+        queue["evaluated"] = json!({"state":"current"});
+        if let Some(list) = list {
+            queue["not_judged"] = list;
+        }
+        let said = [("not_judged", count), ("not_judged_by_reason", by_reason)];
+        for (name, value) in said {
+            if let Some(value) = value {
+                queue["evaluated"][name] = value;
+            }
+        }
+        save(&path, &queue);
+        let review = report::run(&root, &root.join("plan"), None).ok()?;
+        let offered = review[0]["candidates"].as_array().unwrap().iter();
+        Some(
+            offered
+                .filter(|c| c["facts"]["kind"] == "not_judged")
+                .count(),
+        )
+    };
+    let (none, one) = (json!([]), queue["not_judged"].clone());
+    let by = |n: u64| Some(json!([{"reason":"parent_not_known","count":n}]));
+    // An older build's stage.
+    assert_eq!(read(Some(one.clone()), Some(json!(1)), None), Some(1));
+    assert_eq!(read(Some(none.clone()), None, None), Some(0));
+    // A newer build's that counts none.
+    assert_eq!(read(None, None, Some(none.clone())), Some(0));
+    for (list, count, by_reason) in [
+        (None, None, None),
+        (None, Some(json!(0)), None),
+        (None, None, by(1)),
+        (None, None, Some(json!([{"reason":"parent_not_known"}]))),
+        (None, None, Some(json!(0))),
+        (None, Some(json!(1)), Some(none.clone())),
+        (Some(none.clone()), Some(json!("1")), None),
+        (Some(none.clone()), Some(Value::Null), None),
+        (Some(none.clone()), Some(json!(1)), None),
+        (Some(one.clone()), None, None),
+        (Some(none), None, by(1)),
+        (Some(one), Some(json!(1)), by(2)),
+    ] {
+        let said = format!("{list:?} {count:?} {by_reason:?}");
+        assert_eq!(read(list, count, by_reason), None, "{said}");
+    }
 }
 
 #[test]

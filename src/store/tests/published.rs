@@ -20,6 +20,9 @@ type Snapshot = BTreeMap<String, Table>;
 pub(super) enum Difference {
     /// A column added to `table`, with the value each existing row takes from its old row.
     AddColumn(&'static str, &'static str, fn(&Row) -> Value),
+    /// The rows of `rule_line` with a word in `not_judged` gone and counted by it in columns added
+    /// to `event_total`, and the column gone.
+    CountNotJudged,
     /// A column removed from `table`.
     DropColumn(&'static str, &'static str),
     /// Values of `column` in `table` replaced by the function of each old row.
@@ -127,6 +130,10 @@ const TO_17: &[Difference] = &[
     Difference::AddColumn("event_marks", "passed", |_| Value::Integer(0)),
 ];
 
+/// Each difference the step from format 17 to format 18 is allowed to make, of a store of any older
+/// format too.
+pub(super) const TO_18: &[Difference] = &[Difference::CountNotJudged];
+
 fn sort_rows(rows: &mut [Row]) {
     rows.sort_by_cached_key(|row| format!("{row:?}"));
 }
@@ -172,6 +179,28 @@ fn apply(snap: &mut Snapshot, allowed: &[Difference]) {
                 for row in rows {
                     let v = value(row);
                     row.insert((*col).to_string(), v);
+                }
+            }
+            Difference::CountNotJudged => {
+                let (cols, rows) = snap.get_mut("rule_line").unwrap();
+                assert!(cols.remove("not_judged"));
+                let mut words = Vec::new();
+                rows.retain_mut(|row| match row.remove("not_judged") {
+                    Some(Value::Text(word)) => {
+                        words.push(word);
+                        false
+                    }
+                    _ => true,
+                });
+                let (cols, rows) = snap.get_mut("event_total").unwrap();
+                for why in ["parent", "effective_parent", "signer", "connection"] {
+                    let n = words.iter().filter(|w| **w == format!("{why}_not_known"));
+                    let n = Value::Integer(n.count() as i64);
+                    let col = format!("not_judged_{why}");
+                    for row in rows.iter_mut() {
+                        row.insert(col.clone(), n.clone());
+                    }
+                    assert!(cols.insert(col));
                 }
             }
             Difference::DropColumn(table, col) => {
@@ -355,6 +384,9 @@ pub(super) const FORMAT_16: &str = include_str!("../../../tests/stores/format-16
 /// What `immunity findings --json` printed on it at `FORMAT_11_LISTED_AT`.
 const FORMAT_16_FINDINGS: &str = include_str!("../../../tests/stores/format-16.findings.json");
 
+/// The fixture of format 17.
+pub(super) const FORMAT_17: &str = include_str!("../../../tests/stores/format-17.sql");
+
 /// The draft of format 12 that packages carried before `143f2b5` added `journal_entry_seq`: the
 /// fixture of format 12 without that index. The draft and the release differ in nothing else,
 /// and the test of the registered shapes holds this store to the hash the draft's builds made.
@@ -446,12 +478,12 @@ fn the_fixture_of_format_11_keeps_every_row_of_every_table_under_this_build_s_pl
         &path,
         11,
         &migrate::this(),
-        &[FORMAT_11_ALLOWED, TO_17].concat(),
+        &[FORMAT_11_ALLOWED, TO_17, TO_18].concat(),
     );
 }
 
 #[test]
-fn the_fixture_of_format_12_migrates_to_format_17_keeps_every_row_and_lists_its_findings() {
+fn the_fixture_of_format_12_migrates_to_format_18_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-12");
     let path = dir.join("store.db");
     loaded(FORMAT_12, &path);
@@ -467,7 +499,7 @@ fn the_fixture_of_format_12_migrates_to_format_17_keeps_every_row_and_lists_its_
         &path,
         12,
         &migrate::this(),
-        &[FORMAT_12_ALLOWED, TO_17].concat(),
+        &[FORMAT_12_ALLOWED, TO_17, TO_18].concat(),
     );
     let conn = open(&path).unwrap();
     let listed = listed_before_tool(&conn);
@@ -603,7 +635,7 @@ fn a_format_12_store_migrated_to_format_13_carries_its_file_state_and_never_clai
 }
 
 #[test]
-fn the_fixture_of_format_12_draft_migrates_to_format_17_keeps_every_row_and_lists_its_findings() {
+fn the_fixture_of_format_12_draft_migrates_to_format_18_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-12-draft");
     let path = dir.join("store.db");
     loaded(&format_12_draft(), &path);
@@ -611,7 +643,7 @@ fn the_fixture_of_format_12_draft_migrates_to_format_17_keeps_every_row_and_list
         &path,
         12,
         &migrate::this(),
-        &[FORMAT_12_ALLOWED, TO_17].concat(),
+        &[FORMAT_12_ALLOWED, TO_17, TO_18].concat(),
     );
 
     let conn = open(&path).unwrap();
@@ -624,7 +656,7 @@ fn the_fixture_of_format_12_draft_migrates_to_format_17_keeps_every_row_and_list
 }
 
 #[test]
-fn the_fixture_of_format_13_migrates_to_format_17_keeps_every_row_held_numbers_and_unknown_run() {
+fn the_fixture_of_format_13_migrates_to_format_18_keeps_every_row_held_numbers_and_unknown_run() {
     let dir = crate::common::Scratch::new("format-13");
     let path = dir.join("store.db");
     loaded(FORMAT_13, &path);
@@ -640,7 +672,7 @@ fn the_fixture_of_format_13_migrates_to_format_17_keeps_every_row_held_numbers_a
         &path,
         13,
         &migrate::this(),
-        &[FORMAT_13_ALLOWED, TO_17].concat(),
+        &[FORMAT_13_ALLOWED, TO_17, TO_18].concat(),
     );
     let conn = open(&path).unwrap();
     let (last_seq, last_run): (Option<i64>, Option<i64>) = conn
@@ -676,11 +708,11 @@ fn the_fixture_of_format_13_migrates_to_format_17_keeps_every_row_held_numbers_a
 }
 
 #[test]
-fn the_fixture_of_format_14_migrates_to_format_17_keeps_every_row_and_lists_its_findings() {
+fn the_fixture_of_format_14_migrates_to_format_18_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-14");
     let path = dir.join("store.db");
     loaded(FORMAT_14, &path);
-    assert_carried(&path, 14, &migrate::this(), TO_17);
+    assert_carried(&path, 14, &migrate::this(), &[TO_17, TO_18].concat());
     let conn = open(&path).unwrap();
     let last_run: Option<i64> = conn
         .query_row("SELECT last_run FROM event_level WHERE id = 1", [], |r| {
@@ -696,11 +728,11 @@ fn the_fixture_of_format_14_migrates_to_format_17_keeps_every_row_and_lists_its_
 }
 
 #[test]
-fn the_fixture_of_format_15_migrates_to_format_17_keeps_every_row_and_lists_its_findings() {
+fn the_fixture_of_format_15_migrates_to_format_18_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-15");
     let path = dir.join("store.db");
     loaded(FORMAT_15, &path);
-    assert_carried(&path, 15, &migrate::this(), TO_17);
+    assert_carried(&path, 15, &migrate::this(), &[TO_17, TO_18].concat());
     let conn = open(&path).unwrap();
     let listed = listed_before_tool(&conn);
     let mut beside: crate::contract::v1::Findings =
@@ -710,11 +742,11 @@ fn the_fixture_of_format_15_migrates_to_format_17_keeps_every_row_and_lists_its_
 }
 
 #[test]
-fn the_fixture_of_format_16_migrates_to_format_17_keeps_every_row_and_lists_its_findings() {
+fn the_fixture_of_format_16_migrates_to_format_18_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-16");
     let path = dir.join("store.db");
     loaded(FORMAT_16, &path);
-    assert_carried(&path, 16, &migrate::this(), TO_17);
+    assert_carried(&path, 16, &migrate::this(), &[TO_17, TO_18].concat());
     let conn = open(&path).unwrap();
     let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
     let mut beside: crate::contract::v1::Findings =
@@ -724,18 +756,86 @@ fn the_fixture_of_format_16_migrates_to_format_17_keeps_every_row_and_lists_its_
 }
 
 #[test]
-fn the_fixture_of_format_17_opens_with_no_change_and_lists_its_findings() {
+fn the_fixture_of_format_17_migrates_to_format_18_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-17");
     let path = dir.join("store.db");
-    loaded(include_str!("../../../tests/stores/format-17.sql"), &path);
-    assert_carried(&path, 17, &migrate::this(), &[]);
+    loaded(FORMAT_17, &path);
+    assert_carried(&path, 17, &migrate::this(), TO_18);
     let conn = open(&path).unwrap();
     let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
-    let beside: crate::contract::v1::Findings = serde_json::from_str(include_str!(
+    let mut beside: crate::contract::v1::Findings = serde_json::from_str(include_str!(
         "../../../tests/stores/format-17.findings.json"
     ))
     .unwrap();
+    beside.journal_seq += 1;
     assert_eq!(listed, beside);
+}
+
+#[test]
+fn the_fixture_of_format_18_opens_with_no_change_and_lists_its_findings() {
+    let dir = crate::common::Scratch::new("format-18");
+    let path = dir.join("store.db");
+    loaded(include_str!("../../../tests/stores/format-18.sql"), &path);
+    assert_carried(&path, 18, &migrate::this(), &[]);
+    let conn = open(&path).unwrap();
+    let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
+    let beside: crate::contract::v1::Findings = serde_json::from_str(include_str!(
+        "../../../tests/stores/format-18.findings.json"
+    ))
+    .unwrap();
+    assert_eq!(listed, beside);
+}
+
+/// The numbers of the matches, the largest number given, the largest that went, and the totals of
+/// pairs not judged by why, `None` for a store that counted nothing.
+type Record = (Vec<i64>, i64, i64, Option<[i64; 4]>);
+
+fn record_of(conn: &Connection) -> Record {
+    let one = |sql: &str| conn.query_row(sql, [], |r| r.get(0)).unwrap();
+    let matches = (conn
+        .prepare("SELECT seq FROM rule_line ORDER BY seq")
+        .unwrap())
+    .query_map([], |r| r.get(0))
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap();
+    let totals = conn.query_row(
+        "SELECT not_judged_parent, not_judged_effective_parent, not_judged_signer,
+                not_judged_connection FROM event_total",
+        [],
+        |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]),
+    );
+    (
+        matches,
+        one("SELECT seq FROM sqlite_sequence WHERE name = 'rule_line'"),
+        one("SELECT removed_seq FROM event_level"),
+        totals.optional().unwrap(),
+    )
+}
+
+#[test]
+fn a_store_of_format_17_keeps_its_matches_numbers_and_counts_each_pair_not_judged_by_why() {
+    let migrated = |before: &str| {
+        let dir = crate::common::Scratch::new("format-17-not-judged");
+        let path = dir.join("store.db");
+        loaded(FORMAT_17, &path);
+        writer(&path).unwrap().execute_batch(before).unwrap();
+        record_of(&open(&path).unwrap())
+    };
+    assert_eq!(migrated(""), (vec![12, 18], 23, 5, Some([16, 0, 0, 0])));
+    // Each reason goes to its own total, whether or not this build ships the rule.
+    let of_each = migrated(
+        "UPDATE rule_line SET not_judged = 'effective_parent_not_known' WHERE seq IN (6, 7);
+         UPDATE rule_line SET not_judged = 'signer_not_known' WHERE seq IN (8, 9, 10);
+         UPDATE rule_line SET not_judged = 'connection_not_known', rule = 'elastic:not-shipped'
+             WHERE seq = 11",
+    );
+    assert_eq!(of_each, (vec![12, 18], 23, 5, Some([10, 2, 3, 1])));
+    // A store that counted nothing stays without a row, unless it holds pairs to count.
+    let none = migrated("DELETE FROM event_total; DELETE FROM rule_line WHERE not_judged NOT NULL");
+    assert_eq!(none, (vec![12, 18], 23, 5, None));
+    let rows_alone = migrated("DELETE FROM event_total");
+    assert_eq!(rows_alone, (vec![12, 18], 23, 5, Some([16, 0, 0, 0])));
 }
 
 /// Which numberings had passed an unreadable line waiting for a gap was not kept before format 17,

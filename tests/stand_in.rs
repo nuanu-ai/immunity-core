@@ -1,6 +1,6 @@
 //! End-to-end promises for keeping and telling the responsible process stand-in, splitting
 //! `effective_parent_not_known` from `parent_not_known`, reporting not-judged starts in
-//! `immunity rules --over-log`, and migrating a format 11 store to format 17 through commands.
+//! `immunity rules --over-log`, and migrating a format 11 store to format 18 through commands.
 
 mod common;
 
@@ -121,9 +121,11 @@ impl Env {
         );
     }
 
-    fn matches_json(&self) -> Value {
+    fn matches_json(&self, after: Option<&str>) -> Value {
+        let after = after.map(|place| ["--after", place]);
         let out = self
             .cmd(&["matches", "--json"])
+            .args(after.iter().flatten())
             .arg("--system-root")
             .arg(self.root())
             .output()
@@ -136,19 +138,41 @@ impl Env {
         serde_json::from_slice(&out.stdout).unwrap()
     }
 
-    fn matches_text(&self) -> String {
+    /// How many starts `rule` could not judge, and all rules together, as `immunity rules
+    /// --over-log` counts them.
+    fn not_judged(&self, rule: &str) -> (u64, u64) {
         let out = self
-            .cmd(&["matches"])
+            .cmd(&["rules", "--over-log", "--json"])
             .arg("--system-root")
             .arg(self.root())
             .output()
             .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let of_rule = (v["not_judged"].as_array().unwrap().iter())
+            .find(|n| n["rule"]["name"] == rule)
+            .map_or(0, |n| n["starts"].as_u64().unwrap());
+        (of_rule, v["not_judged_total"].as_u64().unwrap())
+    }
+
+    /// What `immunity verdict` answers of `verdict`, taken.
+    fn verdict(&self, verdict: &Value) -> Value {
+        let mut child = self
+            .cmd(&["verdict", "--json"])
+            .arg("--system-root")
+            .arg(self.root())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let text = verdict.to_string();
+        (child.stdin.take().unwrap().write_all(text.as_bytes())).unwrap();
+        let out = child.wait_with_output().unwrap();
         assert!(
             out.status.success(),
             "{}",
-            String::from_utf8_lossy(&out.stderr)
+            String::from_utf8_lossy(&out.stdout)
         );
-        String::from_utf8(out.stdout).unwrap()
+        serde_json::from_slice(&out.stdout).unwrap()
     }
 
     fn finding_id(&self, rule: &str) -> String {
@@ -244,18 +268,26 @@ fn filtered(events: &[Value]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-fn rule_line_row(store: &Path, rule: &str) -> (Option<String>, Option<String>) {
+/// The responsible program the record keeps with the match of `rule`; `None` without a match.
+fn matched_row(store: &Path, rule: &str) -> Option<Option<String>> {
     let conn = common::open_store(store);
-    conn.query_row(
-        "SELECT not_judged, responsible_program FROM rule_line WHERE rule = ?1",
-        [rule],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .unwrap()
+    let mut q = conn
+        .prepare("SELECT responsible_program FROM rule_line WHERE rule = ?1")
+        .unwrap();
+    let mut rows = q.query_map([rule], |r| r.get(0)).unwrap();
+    rows.next().map(Result::unwrap)
+}
+
+/// The reasons events were not judged for, each with its count, as `immunity matches` gives them.
+fn reasons(m: &Value) -> Vec<(&str, u64)> {
+    (m["evaluated"]["not_judged_by_reason"].as_array().unwrap())
+        .iter()
+        .map(|n| (n["reason"].as_str().unwrap(), n["count"].as_u64().unwrap()))
+        .collect()
 }
 
 #[test]
-fn a_start_excluded_by_its_responsible_program_is_not_judged_with_effective_parent_not_known_and_no_parent_cause()
+fn a_start_excluded_by_its_responsible_program_is_not_judged_with_effective_parent_not_known_and_not_for_its_parent()
  {
     let env = Env::new("eff-excluded");
     env.install();
@@ -281,51 +313,12 @@ fn a_start_excluded_by_its_responsible_program_is_not_judged_with_effective_pare
     env.append(&lines);
     env.run();
 
-    // Record holds `effective_parent_not_known` and the responsible program.
-    assert_eq!(
-        rule_line_row(&env.store(), SYSTEMKEY),
-        (
-            Some("effective_parent_not_known".into()),
-            Some(SYSTEMKEY_EXCLUDED.into()),
-        )
-    );
-
-    // `immunity matches --json` gives reason `effective_parent_not_known`, no parent `cause`,
-    // and the responsible program on the event.
-    let m = env.matches_json();
+    assert_eq!(matched_row(&env.store(), SYSTEMKEY), None);
+    let (of_rule, all) = env.not_judged(SYSTEMKEY);
+    assert_eq!(of_rule, 1);
+    let m = env.matches_json(None);
     assert!(m["matches"].as_array().unwrap().is_empty(), "{m:#}");
-    let nj = m["not_judged"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["rule"]["name"] == SYSTEMKEY)
-        .unwrap_or_else(|| panic!("{m:#}"));
-    assert_eq!(nj["reason"], "effective_parent_not_known");
-    assert_eq!(nj["cause"], Value::Null);
-    assert_eq!(
-        nj["event"]["program_start"]["responsible_program_text"],
-        SYSTEMKEY_EXCLUDED
-    );
-    let u = m["unevaluated"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|u| u["name"] == SYSTEMKEY && u["reason"] == "effective_parent_not_known")
-        .unwrap_or_else(|| panic!("{m:#}"));
-    assert_eq!(u["starts"], 1);
-
-    // `immunity matches` text names the effective parent cause and never uses parent-not-known words.
-    let text = env.matches_text();
-    assert!(
-        text.contains(
-            "the responsible process standing in for the effective parent did not settle it"
-        ),
-        "{text}"
-    );
-    assert!(
-        !text.contains("a field of the parent they read is not known"),
-        "{text}"
-    );
+    assert_eq!(reasons(&m), [("effective_parent_not_known", all)], "{m:#}");
 }
 
 #[test]
@@ -353,23 +346,11 @@ fn a_start_with_responsible_process_not_found_gets_effective_parent_not_known() 
     env.append(&lines);
     env.run();
 
-    assert_eq!(
-        rule_line_row(&env.store(), SYSTEMKEY),
-        (Some("effective_parent_not_known".into()), None)
-    );
-    let m = env.matches_json();
-    let nj = m["not_judged"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["rule"]["name"] == SYSTEMKEY)
-        .unwrap_or_else(|| panic!("{m:#}"));
-    assert_eq!(nj["reason"], "effective_parent_not_known");
-    assert_eq!(nj["cause"], Value::Null);
-    assert_eq!(
-        nj["event"]["program_start"]["responsible_program_text"],
-        Value::Null
-    );
+    assert_eq!(matched_row(&env.store(), SYSTEMKEY), None);
+    let (of_rule, all) = env.not_judged(SYSTEMKEY);
+    assert_eq!(of_rule, 1);
+    let m = env.matches_json(None);
+    assert_eq!(reasons(&m), [("effective_parent_not_known", all)], "{m:#}");
 }
 
 /// This test's own pid and pid version, as the kernel gives them in its audit token
@@ -414,11 +395,8 @@ fn an_app_open_since_before_the_recording_is_named_and_judged_by_unless_its_pid_
     let env = read("eff-running", (pid, version));
     let own = std::env::current_exe().unwrap().canonicalize().unwrap();
     let own = own.to_str().unwrap();
-    assert_eq!(
-        rule_line_row(&env.store(), SYSTEMKEY),
-        (None, Some(own.into()))
-    );
-    let m = env.matches_json();
+    assert_eq!(matched_row(&env.store(), SYSTEMKEY), Some(Some(own.into())));
+    let m = env.matches_json(None);
     let matched = m["matches"]
         .as_array()
         .unwrap()
@@ -431,14 +409,12 @@ fn an_app_open_since_before_the_recording_is_named_and_judged_by_unless_its_pid_
     );
 
     let env = read("eff-reused", (pid, version + 1));
-    assert_eq!(
-        rule_line_row(&env.store(), SYSTEMKEY),
-        (Some("effective_parent_not_known".into()), None)
-    );
+    assert_eq!(matched_row(&env.store(), SYSTEMKEY), None);
+    assert_eq!(env.not_judged(SYSTEMKEY).0, 1);
 }
 
 #[test]
-fn a_rule_reading_parent_args_only_gets_parent_not_known_with_the_parent_s_cause() {
+fn a_rule_reading_parent_args_only_gets_parent_not_known() {
     let env = Env::new("parent-only");
     env.install();
     let lines = filtered(&[spawned(
@@ -452,44 +428,36 @@ fn a_rule_reading_parent_args_only_gets_parent_not_known_with_the_parent_s_cause
     env.append(&lines);
     env.run();
 
-    assert_eq!(
-        rule_line_row(&env.store(), TOUCH),
-        (Some("parent_not_known".into()), None)
-    );
-    let m = env.matches_json();
-    let nj = m["not_judged"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["rule"]["name"] == TOUCH)
-        .unwrap_or_else(|| panic!("{m:#}"));
-    assert_eq!(nj["reason"], "parent_not_known");
-    assert_eq!(nj["cause"], "parent_start_not_in_log");
-    let text = env.matches_text();
-    assert!(
-        text.contains("a field of the parent they read is not known"),
-        "{text}"
-    );
-    assert!(!text.contains("effective parent"), "{text}");
+    assert_eq!(matched_row(&env.store(), TOUCH), None);
+    let (of_rule, all) = env.not_judged(TOUCH);
+    assert_eq!(of_rule, 1);
+    let m = env.matches_json(None);
+    assert_eq!(reasons(&m), [("parent_not_known", all)], "{m:#}");
 }
 
 #[test]
-fn a_rule_reading_both_gets_parent_not_known_when_neither_is_known_and_appears_for_both_reasons_in_unevaluated()
- {
+fn a_rule_reading_both_gets_parent_not_known_when_neither_is_known_and_is_counted_for_both_reasons()
+{
     let env = Env::new("both-causes");
     env.install();
     let args = ["osascript", "-e", "display dialog \"example\" password"];
-    let lines = filtered(&[
-        // Start 1: parent not in log and responsible not found -> `parent_not_known` with parent cause.
-        spawned(
-            1,
-            "/usr/bin/osascript",
-            (402, 9403),
-            &args,
-            (300, 9000),
-            None,
-        ),
-        // Parent's own start enters the log.
+    // Start 1: the parent is not in the log and the responsible process not found.
+    env.append(&filtered(&[spawned(
+        1,
+        "/usr/bin/osascript",
+        (402, 9403),
+        &args,
+        (300, 9000),
+        None,
+    )]));
+    env.run();
+    let (of_rule, for_parent) = env.not_judged(OSASCRIPT);
+    assert_eq!(of_rule, 1);
+    let first = env.matches_json(None);
+    assert_eq!(reasons(&first), [("parent_not_known", for_parent)]);
+    // Start 2: the parent is known, by its own start with its arguments, and the responsible
+    // process not found.
+    env.append(&filtered(&[
         spawned(
             2,
             "/Users/example/bin/launcher",
@@ -498,7 +466,6 @@ fn a_rule_reading_both_gets_parent_not_known_when_neither_is_known_and_appears_f
             (1, 1),
             None,
         ),
-        // Start 2: parent is known (own_start with args), responsible not found -> `effective_parent_not_known`.
         spawned(
             3,
             "/usr/bin/osascript",
@@ -507,51 +474,16 @@ fn a_rule_reading_both_gets_parent_not_known_when_neither_is_known_and_appears_f
             (405, 9405),
             Some((999_999, 9000)),
         ),
-    ]);
-    env.append(&lines);
+    ]));
     env.run();
-
-    let m = env.matches_json();
-    let rows: Vec<&Value> = m["not_judged"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|n| n["rule"]["name"] == OSASCRIPT)
-        .collect();
-    assert_eq!(rows.len(), 2, "{m:#}");
-    assert_eq!(rows[0]["reason"], "parent_not_known");
-    assert_eq!(rows[0]["cause"], "parent_start_not_in_log");
-    assert_eq!(rows[1]["reason"], "effective_parent_not_known");
-    assert_eq!(rows[1]["cause"], Value::Null);
-
-    // `unevaluated` names the rule twice for not-judged reasons, once for each with its own count.
-    let named: Vec<(&str, u64)> = m["unevaluated"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|u| {
-            u["name"] == OSASCRIPT
-                && matches!(
-                    u["reason"].as_str(),
-                    Some("parent_not_known" | "effective_parent_not_known")
-                )
-        })
-        .map(|u| (u["reason"].as_str().unwrap(), u["starts"].as_u64().unwrap()))
-        .collect();
+    let (of_rule, all) = env.not_judged(OSASCRIPT);
+    assert_eq!(of_rule, 2);
+    let next = env.matches_json(first["continue_after"].as_str());
     assert_eq!(
-        named,
-        [("parent_not_known", 1), ("effective_parent_not_known", 1)]
+        reasons(&next),
+        [("effective_parent_not_known", all - for_parent)]
     );
-
-    // Text names both causes apart.
-    let text = env.matches_text();
-    assert!(
-        text.contains("a field of the parent they read is not known")
-            && text.contains(
-                "the responsible process standing in for the effective parent did not settle it"
-            ),
-        "{text}"
-    );
+    assert_eq!(matched_row(&env.store(), OSASCRIPT), None);
 }
 
 #[test]
@@ -585,11 +517,8 @@ fn a_match_keeps_the_responsible_program_in_the_record_and_finding_evidence_and_
     env.run();
 
     // Check `rule_line` and `rule_evidence` in the store directly.
-    assert_eq!(
-        rule_line_row(&env.store(), SYSTEMKEY),
-        (None, Some(app.into()))
-    );
-    assert_eq!(rule_line_row(&env.store(), PADDING), (None, None));
+    assert_eq!(matched_row(&env.store(), SYSTEMKEY), Some(Some(app.into())));
+    assert_eq!(matched_row(&env.store(), PADDING), Some(None));
     let syskey_id = env.finding_id(SYSTEMKEY);
     let padding_id = env.finding_id(PADDING);
     {
@@ -607,7 +536,7 @@ fn a_match_keeps_the_responsible_program_in_the_record_and_finding_evidence_and_
     }
 
     // Check `immunity matches --json`.
-    let m = env.matches_json();
+    let m = env.matches_json(None);
     let find_match = |rule: &str| -> &Value {
         m["matches"]
             .as_array()
@@ -657,27 +586,7 @@ fn a_match_keeps_the_responsible_program_in_the_record_and_finding_evidence_and_
         "reason_text": "invented: unexpected reader",
         "case_text": "case-stand-in",
     });
-    let mut child = env
-        .cmd(&["verdict", "--json"])
-        .arg("--system-root")
-        .arg(env.root())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(verdict.to_string().as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    let recorded: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let recorded = env.verdict(&verdict);
     let verdict_finding_id = recorded["recorded"]["finding"]["id"].as_str().unwrap();
     let vf = env.finding_json(verdict_finding_id);
     assert_eq!(
@@ -746,19 +655,85 @@ fn replay_over_log_reports_not_judged_starts_and_names_their_rules_when_nothing_
     );
 }
 
+/// A store made at `path` from the dump of an older format's sample.
+fn loaded(path: &Path, dump: &str) -> rusqlite::Connection {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch(dump).unwrap();
+    let mode: String = conn
+        .pragma_update_and_check(None, "journal_mode", "wal", |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    conn
+}
+
 #[test]
-fn a_format_11_store_migrates_to_format_17_on_immunity_status_and_immunity_run_keeping_what_it_held()
+fn a_suspicious_verdict_given_about_a_start_not_judged_keeps_its_finding_when_the_start_s_row_goes()
+{
+    // The rows a build of format 17 wrote for such a verdict, about row 17 of its sample.
+    const RULE: &str = "elastic:0871a5d8-6b5f-4a12-a568-fd7bc05bd8db";
+    const POSITION: &str = "20261004T075000-20261004T085000-3-2547";
+    let env = Env::new("verdict-not-judged");
+    let conn = loaded(&env.store(), include_str!("stores/format-17.sql"));
+    conn.execute_batch(&format!(
+        "INSERT INTO journal (at, run_id, entry, kind, subject, new_value, text)
+             VALUES (1791105400, 'verdict-1791105400-000000000', 'verdict', '{RULE}',
+                     '{POSITION}', 'suspicious', '{{}}');
+         INSERT INTO finding SELECT 'f0123456789', 'verdict.suspicious:{RULE}', about, occurrence,
+                 state, change, first_seen_at, first_seen_run, last_seen_at, last_seen_run, NULL, 0, NULL,
+                 NULL, NULL
+             FROM finding WHERE id = 'f9e64f966a2';
+         INSERT INTO finding_basis
+             SELECT 'f0123456789', MAX(seq) FROM journal;
+         INSERT INTO rule_evidence SELECT 'f0123456789', read_at, timestamp, executable, args,
+                 parent_executable, working_directory, pid, parent_pid, user_id, signing_id,
+                 team_id, platform_binary, who, parent_found, parent_program, parent_cause,
+                 parent_args, NULL, NULL, responsible_program
+             FROM rule_evidence WHERE finding = 'f9e64f966a2' AND executable = '/usr/bin/sh';
+         INSERT INTO verdict (at, journal, kind, position, rule, finding, raised, severity,
+                              confidence, reason, case_ref, verdict_id, event_gone)
+             SELECT 1791105400, MAX(seq), 'suspicious', '{POSITION}', '{RULE}', 'f0123456789', 1,
+                    'low', 'low', 'invented: nobody ran it', 'case-7', 'invented-verdict-7', 0
+             FROM journal;"
+    ))
+    .unwrap();
+    let id: String = conn
+        .query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    drop(conn);
+    // The first command migrates the store.
+    let found = env.finding_json("f0123456789");
+    assert_eq!(found["finding"]["state"], "open", "{found:#}");
+    let given = &found["evidence"]["verdict_given"];
+    assert_eq!(given["rule"], RULE, "{found:#}");
+    assert_eq!(given["events"].as_array().unwrap().len(), 1, "{found:#}");
+    let conn = common::open_store(&env.store());
+    let left: (i64, i64) = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM rule_line WHERE rule = ?1),
+                    (SELECT COUNT(*) FROM finding_basis b JOIN journal j ON j.seq = b.journal
+                     WHERE b.finding = 'f0123456789' AND j.entry = 'verdict')",
+            [RULE],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(left, (0, 1));
+    let again = env.verdict(&json!({
+        "format": 1, "store_id": id, "verdict_id": "invented-verdict-7",
+        "match": {"position": POSITION, "rule": RULE},
+        "kind": "suspicious", "severity": "low", "confidence": "low",
+        "reason_text": "invented: nobody ran it", "case_text": "case-7",
+    }));
+    assert_eq!(again["already_recorded"], true, "{again:#}");
+    assert_eq!(again["recorded"]["finding"]["id"], "f0123456789");
+}
+
+#[test]
+fn a_format_11_store_migrates_to_format_18_on_immunity_status_and_immunity_run_keeping_what_it_held()
  {
-    const FORMAT_11: &str = include_str!("stores/format-11.sql");
-    let load_11 = |path: &Path| {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let conn = rusqlite::Connection::open(path).unwrap();
-        conn.execute_batch(FORMAT_11).unwrap();
-        let mode: String = conn
-            .pragma_update_and_check(None, "journal_mode", "wal", |r| r.get(0))
-            .unwrap();
-        assert_eq!(mode, "wal");
-    };
+    let load_11 = |path: &Path| drop(loaded(path, include_str!("stores/format-11.sql")));
     let format_of = |path: &Path| -> String {
         common::open_store(path)
             .query_row(
@@ -769,7 +744,7 @@ fn a_format_11_store_migrates_to_format_17_on_immunity_status_and_immunity_run_k
             .unwrap()
     };
 
-    // 1. Read-only command (`immunity status`) migrates format 11 -> 17 in place, keeps everything,
+    // 1. Read-only command (`immunity status`) migrates format 11 -> 18 in place, keeps everything,
     //    sets the new columns to NULL on carried rows, and a second open changes nothing.
     let status_env = Env::new("migrate-status");
     load_11(&status_env.store());
@@ -779,7 +754,7 @@ fn a_format_11_store_migrates_to_format_17_on_immunity_status_and_immunity_run_k
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    assert_eq!(format_of(&status_env.store()), "17");
+    assert_eq!(format_of(&status_env.store()), "18");
     {
         let conn = common::open_store(&status_env.store());
         let counts: (i64, i64, i64, i64) = conn
@@ -806,11 +781,11 @@ fn a_format_11_store_migrates_to_format_17_on_immunity_status_and_immunity_run_k
         .unwrap();
     assert_eq!(migrations, 1);
 
-    // 2. Write command (`immunity run`) migrates format 11 -> 17 and keeps what the store held.
+    // 2. Write command (`immunity run`) migrates format 11 -> 18 and keeps what the store held.
     let run_env = Env::new("migrate-run");
     load_11(&run_env.store());
     run_env.run();
-    assert_eq!(format_of(&run_env.store()), "17");
+    assert_eq!(format_of(&run_env.store()), "18");
     let conn = common::open_store(&run_env.store());
     let kept: (i64, i64, i64, i64) = conn
         .query_row(

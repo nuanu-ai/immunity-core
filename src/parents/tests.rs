@@ -716,8 +716,8 @@ fn evaluator_reads(r: &mut events::Reader, store: &std::path::Path) {
 }
 
 /// What the record keeps of the parent of each match, by its line's file and offset and its rule:
-/// how it was found, its program, the cause, the place of its own line, whether the rule could not
-/// judge the line, and the process the line at that place must be of.
+/// how it was found, its program, the cause, the place of its own line, and the process the line at
+/// that place must be of.
 type Kept = (
     Option<String>,
     Option<String>,
@@ -725,7 +725,6 @@ type Kept = (
     Option<String>,
     Option<i64>,
     Option<i64>,
-    Option<String>,
     (Option<i64>, Option<i64>),
 );
 
@@ -734,7 +733,7 @@ fn recorded(store: &std::path::Path) -> std::collections::BTreeMap<(String, i64,
     let mut q = conn
         .prepare(
             "SELECT f.name, r.offset, r.rule, r.parent_found, r.parent_program, r.parent_cause,
-                    r.parent_file, r.parent_inode, r.parent_offset, r.not_judged,
+                    r.parent_file, r.parent_inode, r.parent_offset,
                     r.parent_pid, r.parent_pid_version
              FROM rule_line r JOIN event_file f ON f.id = r.file",
         )
@@ -749,8 +748,7 @@ fn recorded(store: &std::path::Path) -> std::collections::BTreeMap<(String, i64,
                 r.get(6)?,
                 r.get(7)?,
                 r.get(8)?,
-                r.get(9)?,
-                (r.get(10)?, r.get(11)?),
+                (r.get(9)?, r.get(10)?),
             ),
         ))
     })
@@ -762,8 +760,8 @@ fn recorded(store: &std::path::Path) -> std::collections::BTreeMap<(String, i64,
 /// A line is given the same parent, and every rule the same answer of three, however the log was
 /// read: by the evaluator's reads in steps as the log grows, by one read of the whole log, by a
 /// full check's reader that starts at the frontier, by a reader that takes a frontier another
-/// reader moved, and after the oldest file was deleted, when the table is built again; and the
-/// record read back for `immunity matches` gives the starts not judged the readers wrote. A full
+/// reader moved, and after the oldest file was deleted, when the table is built again: each leaves
+/// the same matches and the same totals of starts not judged. A full
 /// check with no line to read builds none.
 #[test]
 fn a_line_is_given_the_same_parent_and_answer_however_the_log_was_read() {
@@ -793,20 +791,15 @@ fn a_line_is_given_the_same_parent_and_answer_however_the_log_was_read() {
     assert!(once != Table::default());
     let forked: std::collections::BTreeSet<_> = (recorded(&steps).into_values())
         .filter(|k| k.0.as_deref() == Some("forked"))
-        .map(|k| k.7)
+        .map(|k| k.6)
         .collect();
     let of = |pid, version| (Some(pid), Some(version));
     assert_eq!(forked, [(None, None), of(401, 9401), of(406, 9412)].into());
     assert_eq!(recorded(&steps), recorded(&store_of(&log, "once")));
-    let not_judged = |store: &std::path::Path| {
-        let all = recorded(store);
-        let rows = all.values().filter(|k| k.6.is_some()).count() as i64;
-        let conn = crate::store::open_read_only(store).unwrap();
-        let read_back = events::not_judged_after(&conn, 0).unwrap();
-        assert_eq!(read_back.values().sum::<i64>(), rows);
-        rows
-    };
-    assert!(not_judged(&steps) > 0);
+    let not_judged =
+        |store: &std::path::Path| events::not_judged(&crate::store::open_read_only(store).unwrap());
+    assert!(not_judged(&steps)[0] > 0);
+    assert_eq!(not_judged(&steps), not_judged(&store_of(&log, "once")));
     assert!(evaluator.parents() == &once);
     assert!(check_reads(&steps, &log.root) == Table::default());
     // A full check's reader, with lines past the frontier the evaluator left.
@@ -815,15 +808,20 @@ fn a_line_is_given_the_same_parent_and_answer_however_the_log_was_read() {
     let again = store_of(&log, "again");
     assert!(checked == check_reads(&again, &log.root));
     assert_eq!(recorded(&steps), recorded(&again));
+    assert_eq!(not_judged(&steps), not_judged(&again));
     // The evaluator, behind the frontier the check moved, takes it.
     log.add(RUN2, &lines(&[dd(5, 411, 9409).by(408, 9405)]));
     evaluator_reads(&mut evaluator, &steps);
     let fresh = store_of(&log, "fresh");
     assert!(evaluator.parents() == &check_reads(&fresh, &log.root));
     assert_eq!(recorded(&steps), recorded(&fresh));
+    assert_eq!(not_judged(&steps), not_judged(&fresh));
     // The oldest file deleted: from its next look, which lists the log without it, the evaluator
     // reads as a table built again.
     std::fs::remove_file(log.dir().join(F1)).unwrap();
+    let before = not_judged(&steps);
+    let without = store_of(&log, "without");
+    drop(check_reads(&without, &log.root));
     log.add(RUN2, &lines(&[dd(6, 412, 9411).by(401, 9401)]));
     evaluator.relist(NOW, BUDGET, |_, _| {});
     evaluator_reads(&mut evaluator, &steps);
@@ -839,6 +837,9 @@ fn a_line_is_given_the_same_parent_and_answer_however_the_log_was_read() {
     };
     assert!(!last(&steps).is_empty());
     assert_eq!(last(&steps), last(&after));
+    let added = |now: [i64; 4], before: [i64; 4]| std::array::from_fn(|i| now[i] - before[i]);
+    let of_the_line: [i64; 4] = added(not_judged(&after), not_judged(&without));
+    assert_eq!(added(not_judged(&steps), before), of_the_line);
 }
 
 /// A reader that takes a frontier another reader moved keeps its memory of processes, which its
@@ -1314,19 +1315,20 @@ fn the_reader_and_walk_pass_the_resolved_responsible_process_to_rules_and_sequen
         tx.commit().unwrap();
     };
     read_now(&store);
-    // Line 2 (curl from agent): single matched (not_judged is None); line 3 (curl from Terminal):
-    // single is not_judged.
+    // Line 2 (curl from agent): single matched; line 3 (curl from Terminal): single is not judged.
     let rows = recorded(&store);
     let single_name = "elastic:00000000-0000-4000-8000-000000000091".to_string();
-    assert_eq!(
-        rows[&(F1.into(), log.at(F1, 2).offset as i64, single_name.clone())].6,
-        None
-    );
-    assert!(
-        rows[&(F1.into(), log.at(F1, 3).offset as i64, single_name)]
-            .6
-            .is_some()
-    );
+    let at = |n| {
+        (
+            F1.to_string(),
+            log.at(F1, n).offset as i64,
+            single_name.clone(),
+        )
+    };
+    assert!(rows.contains_key(&at(2)) && !rows.contains_key(&at(3)));
+    let conn = crate::store::open_read_only(&store).unwrap();
+    assert_eq!(events::not_judged(&conn), [0, 1, 0, 0]);
+    drop(conn);
     // Now append step 2 ("b") and let a fresh reader walk lines 0..4 through `Walk::line` before
     // judging line 4: the sequence completes only if `Walk::line` resolved line 2's responsible.
     log.add(
@@ -1336,11 +1338,7 @@ fn the_reader_and_walk_pass_the_resolved_responsible_process_to_rules_and_sequen
     read_now(&store);
     let rows = recorded(&store);
     let seq_name = rules.rules[1].meta.as_ref().unwrap().name.clone();
-    assert_eq!(
-        rows.get(&(F1.into(), log.at(F1, 4).offset as i64, seq_name))
-            .map(|k| k.6.as_deref()),
-        Some(None)
-    );
+    assert!(rows.contains_key(&(F1.into(), log.at(F1, 4).offset as i64, seq_name)));
 }
 
 /// When oldest log files leave the front of the log while the remaining files the table read stay

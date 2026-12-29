@@ -22,6 +22,7 @@ use crate::event_log::files::{
 #[cfg(test)]
 pub(super) use crate::event_log::files::{OpenStep, with_open_hook};
 use crate::event_log::{FILE_KINDS, FORK};
+use crate::sigma::unknown::Why;
 use crate::sigma::{Meta, Rules};
 use rusqlite::{Connection, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,7 +234,7 @@ pub struct Reader {
 
 /// What a reader wrote, for the caller: the state, the reason when it failed, whether that was a
 /// line this version cannot read, how many program
-/// starts and matches (leaving out rows a rule could not judge) it took, how many findings the
+/// starts and matches it took, how many findings the
 /// rules opened, and whether it had read every whole line it listed.
 #[derive(Debug, Default)]
 pub struct Outcome {
@@ -342,9 +343,9 @@ impl Reader {
         matches!(self.found, Found::Failed(..))
     }
 
-    /// The matches read since the last write, leaving out rows a rule could not judge.
+    /// The matches read since the last write.
     pub fn matched(&self) -> usize {
-        self.batch.matched.matches
+        self.batch.matched.order.len()
     }
 
     /// Whole lines were left that the budget of the latest read did not take.
@@ -702,7 +703,14 @@ impl Reader {
             put_counts(
                 tx,
                 now,
-                (&d.tally, &d.file_tally, d.shadowed, &d.lacked, &d.parents),
+                (
+                    &d.tally,
+                    &d.file_tally,
+                    d.shadowed,
+                    &d.lacked,
+                    &d.parents,
+                    &d.not_judged,
+                ),
             )?;
             out.opened = finish(tx, &at, &d.told)?;
             out.starts = d.tally.starts;
@@ -894,12 +902,18 @@ impl Reader {
                 put_counts(
                     tx,
                     at.now,
-                    (&b.tally, &b.file_tally, b.shadowed, &b.lacked, &b.parents),
+                    (
+                        &b.tally,
+                        &b.file_tally,
+                        b.shadowed,
+                        &b.lacked,
+                        &b.parents,
+                        &b.matched.reasons,
+                    ),
                 )?;
                 out.opened = finish(tx, at, &told)?;
                 out.starts = b.tally.starts;
-                // Matches only, leaving out rows a rule could not judge.
-                out.matches = b.matched.matches;
+                out.matches = b.matched.order.len();
             }
             WriteMode::Piece(d) | WriteMode::Finish(d) => {
                 // The gone mark is below every row this write records.
@@ -992,14 +1006,10 @@ pub(super) fn replay_with_budget(
         for ((id, _), hits) in b.matched.rules {
             matched.entry(id).or_insert((hits.meta, 0)).1 += hits.count;
         }
-        for j in b.matched.order.iter().filter(|j| j.not_judged.is_some()) {
-            let row = not_judged
-                .entry(j.meta.name.as_str())
-                .or_insert((j.meta, NotJudged::default()));
-            match j.start {
-                true => row.1.starts += 1,
-                false => row.1.file_events += 1,
-            }
+        for (rule, (meta, n)) in b.matched.not_judged {
+            let (_, sum) = (not_judged.entry(rule)).or_insert((meta, NotJudged::default()));
+            sum.starts += n.starts;
+            sum.file_events += n.file_events;
         }
         r.base = r.left.clone();
         if !r.more() {
@@ -1059,6 +1069,7 @@ struct Drain {
     lacked: Lacked,
     parents: Parents,
     shadowed: i64,
+    not_judged: [i64; Why::ALL.len()],
     told: AllTold,
     matches: usize,
 }
@@ -1074,7 +1085,10 @@ impl Drain {
             *d += s;
         }
         self.shadowed += b.shadowed;
-        self.matches += b.matched.matches;
+        for (d, s) in self.not_judged.iter_mut().zip(b.matched.reasons) {
+            *d += s;
+        }
+        self.matches += b.matched.order.len();
     }
 }
 

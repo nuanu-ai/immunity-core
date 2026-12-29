@@ -194,8 +194,9 @@ impl Into<'_> {
             };
             taken = (self.seq).steps(w, self.rules, &judged.steps, subject, named, &mut place);
         }
-        let none = judged.matched.is_empty() && judged.not_judged.is_empty();
-        if none && taken == crate::sequences::Taken::default() {
+        (self.batch.matched).count_not_judged(&judged, &taken.not_judged, self.rules, subject);
+        // The line is hashed and the rest of a row made only for an event that gets one.
+        if judged.matched.is_empty() && taken.completed.is_empty() {
             return;
         }
         let at = LineAt {
@@ -204,7 +205,7 @@ impl Into<'_> {
             offset: begins,
         };
         let hash = line_hash(line);
-        (self.batch.matched).add(&judged, taken, self.rules, (subject, &at, &hash));
+        (self.batch.matched).add(&judged, taken.completed, self.rules, (subject, &at, &hash));
     }
 }
 

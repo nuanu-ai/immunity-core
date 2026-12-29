@@ -1378,10 +1378,11 @@ fn a_note_still_being_written_is_counted_once_it_is_whole_and_only_then() {
 }
 
 #[test]
-fn a_readers_match_count_excludes_rows_not_judged_tracks_dropped_files_and_resets_after_a_write() {
-    // `Reader::matched` and `Outcome::matches` count only rule matches (`not_judged` is `None`),
-    // never rows a rule could not judge; dropping a file adjusts the count for its matches alone,
-    // and committing a write resets it to zero.
+fn a_readers_match_count_tracks_dropped_files_and_a_pair_not_judged_stays_counted_when_its_file_leaves()
+ {
+    // `Reader::matched` and `Outcome::matches` count only rule matches, never a start a rule could
+    // not judge; dropping a file adjusts the count for its matches and takes nothing from what was
+    // not judged, and committing a write resets it to zero.
     let not_judged = |seq: u64| {
         format!(
             r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"2026-10-04T00:00:02.000002Z","process":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":402,"euid":501,"pidversion":9402}},"start_time":"2026-10-04T00:00:01.900000Z"}},"event":{{"exec":{{"args":["true"],"cwd":{{"path":"/Users/example"}},"target":{{"executable":{{"path":"/usr/bin/true"}},"audit_token":{{"pid":402,"euid":501,"pidversion":9403}},"start_time":"2026-10-04T00:00:01.900000Z","parent_audit_token":{{"pid":300,"euid":501,"pidversion":9000}},"ppid":300,"signing_id":"com.apple.true","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385}}}}}}}}"#
@@ -1393,45 +1394,58 @@ fn a_readers_match_count_excludes_rows_not_judged_tracks_dropped_files_and_reset
     reading(&mut conn, &root, NOW - 250);
     let mut r = Reader::load(&conn, &root).unwrap();
 
-    // A batch of only rows not judged leaves `matched()` and `Outcome::matches` at zero while
-    // still writing the rows to the store.
+    // A batch with no match leaves `matched()` and `Outcome::matches` at zero while the totals
+    // take what was not judged.
     write_at(&root, &named(0), &not_judged(2), NOW - 200);
     r.relist(NOW - 200, u64::MAX, |_, _| {});
-    assert!(!r.batch.matched.order.is_empty());
-    assert!(r.batch.matched.order.iter().all(|j| j.not_judged.is_some()));
+    assert!(r.batch.matched.order.is_empty());
+    let per_start = r.batch.matched.reasons;
+    assert!(per_start[0] > 0, "{per_start:?}");
+    let times = |n: i64| per_start.map(|c| c * n);
     assert_eq!(r.matched(), 0);
     assert!(r.owed());
     let out = write(&mut conn, &mut r, NOW - 200, false, true);
     assert_eq!(out.matches, 0);
     assert_eq!(r.matched(), 0);
-    assert!(!record(&conn).is_empty());
+    assert!(record(&conn).is_empty());
+    assert_eq!(crate::events::not_judged(&conn), times(1));
 
-    // Mixing rows not judged with a real match counts only the real match, and writing resets
+    // Mixing a start not judged with a real match counts only the real match, and writing resets
     // `matched()` back to zero.
     write_at(&root, &named(0), &(not_judged(3) + &high(4)), NOW - 150);
     r.relist(NOW - 150, u64::MAX, |_, _| {});
-    assert!(r.batch.matched.order.len() > 1);
     assert_eq!(r.matched(), 1);
     let out = write(&mut conn, &mut r, NOW - 150, false, true);
     assert_eq!(out.matches, 1);
     assert_eq!(r.matched(), 0);
+    assert_eq!(crate::events::not_judged(&conn), times(2));
 
-    // Dropping a file holding a real match and rows not judged subtracts only the dropped real
-    // match, keeping matches read from another file in the same unwritten batch.
+    // Dropping a file holding a real match and a start not judged subtracts only the dropped real
+    // match, and one holding a start not judged alone nothing, keeping matches read from another
+    // file in the same unwritten batch.
     let root2 = installed("steps-matched-drop-file");
     write_at(&root2, &named(0), &(not_judged(1) + &high(2)), NOW - 100);
     write_at(&root2, &named(1), &(not_judged(3) + &high(4)), NOW - 90);
+    write_at(&root2, &named(2), &not_judged(5), NOW - 85);
     let (_dir2, mut conn2) = fresh("steps-matched-drop-file-store");
     let mut r2 = Reader::load(&conn2, &root2).unwrap();
     r2.relist(NOW - 90, u64::MAX, |_, _| {});
     assert_eq!(r2.matched(), 2);
-    assert!(r2.batch.matched.order.len() > 2);
-    std::fs::remove_file(root2.join(LOG).join(named(0))).unwrap();
+    for left in [0, 2] {
+        std::fs::remove_file(root2.join(LOG).join(named(left))).unwrap();
+    }
     r2.relist(NOW - 80, u64::MAX, |_, _| {});
     assert_eq!(r2.matched(), 1);
     let out = write(&mut conn2, &mut r2, NOW - 80, true, true);
     assert_eq!(out.matches, 1);
     assert_eq!(r2.matched(), 0);
+    assert_eq!(crate::events::not_judged(&conn2), times(3));
+    // Nor does a file that leaves after the write.
+    std::fs::remove_file(root2.join(LOG).join(named(1))).unwrap();
+    r2.relist(NOW - 70, u64::MAX, |_, _| {});
+    write(&mut conn2, &mut r2, NOW - 70, true, true);
+    assert!(record(&conn2).is_empty());
+    assert_eq!(crate::events::not_judged(&conn2), times(3));
 }
 
 #[test]

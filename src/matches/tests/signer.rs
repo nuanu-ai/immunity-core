@@ -16,10 +16,10 @@ fn untrusted() -> &'static Rules {
 }
 
 #[test]
-fn a_file_event_whose_writer_s_trust_is_not_known_is_handed_over_as_not_judged_for_its_signer() {
+fn a_file_event_whose_writer_s_trust_is_not_known_is_counted_as_not_judged_for_its_signer() {
     // A team's signature, whose chain the log does not give: the rule that reads `trusted` could
-    // match it, so the row is not judged, named in the answer's JSON under its reason, with the
-    // rule in `unevaluated` and the event counted, never quiet.
+    // match it, so the event is not judged and counted in the answer's JSON under its reason, never
+    // quiet.
     let rules = untrusted();
     let (dir, root) = installed_root("signer-not-known");
     let signed = r#""signing_id":"com.example.tool""#;
@@ -39,28 +39,11 @@ fn a_file_event_whose_writer_s_trust_is_not_known_is_handed_over_as_not_judged_f
     tx.commit().unwrap();
     drop(conn);
     let a = serde_json::to_value(ask(rules, &store, &root, None)).unwrap();
-    let rule = "elastic:00000000-0000-4000-8000-000000000002";
     assert_eq!(a["matches"], serde_json::json!([]), "{a:#}");
-    let nj = &a["not_judged"][0];
     assert_eq!(
-        (&nj["rule"]["name"], &nj["reason"]),
-        (
-            &serde_json::json!(rule),
-            &serde_json::json!("signer_not_known")
-        ),
-        "{a:#}"
+        a["evaluated"]["not_judged_by_reason"],
+        serde_json::json!([{"reason": "signer_not_known", "count": 1}])
     );
-    assert_eq!(
-        nj["event"]["file_event"]["instigator"]["team_id_text"], "EXAMPLE123",
-        "{a:#}"
-    );
-    let listed = (a["unevaluated"].as_array().unwrap().iter())
-        .find(|u| u["name"] == rule && u["reason"] == "signer_not_known")
-        .unwrap_or_else(|| panic!("{a:#}"));
-    assert_eq!(
-        (&listed["events"], &listed["starts"]),
-        (&1.into(), &serde_json::Value::Null)
-    );
-    assert_eq!(a["evaluated"]["not_judged"], 1);
+    assert_ne!(a["collector"]["state"], "running");
     let _ = std::fs::remove_dir_all(&dir);
 }

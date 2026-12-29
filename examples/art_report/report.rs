@@ -206,6 +206,42 @@ fn snapshot(path: &Path, store: &str) -> Result<Findings> {
     Ok(snap)
 }
 
+/// The events of a saved answer a rule could not judge. Until contract 1.89.0 an answer listed them
+/// beside their count, none when it was left out; a later one counts them by reason and names none.
+/// Whatever the answer says of them has to agree with its list: a count with no event to attribute
+/// it to, or an answer that has neither the list nor the counts by reason, refuses the stage.
+fn not_judged(raw: &Value) -> Result<Vec<v1::NotJudged>> {
+    let (list, eval) = (raw.get("not_judged"), &raw["evaluated"]);
+    let by_reason = eval.get("not_judged_by_reason");
+    if list.is_none() && by_reason.is_none() {
+        return Err("the answer does not say which events were not judged".into());
+    }
+    let number = |v: &Value| {
+        v.as_u64()
+            .ok_or("a count of events not judged is no number")
+    };
+    let listed: Vec<v1::NotJudged> = match list {
+        Some(list) => serde_json::from_value(list.clone())?,
+        None => Vec::new(),
+    };
+    let mut counts = vec![eval.get("not_judged").map_or(Ok(0), number)?];
+    if let Some(by_reason) = by_reason {
+        let entries = by_reason
+            .as_array()
+            .ok_or("the counts by reason are no list")?;
+        // Added up without wrapping: counts that wrap to the length of the list would pass.
+        let mut sum = 0u64;
+        for n in entries {
+            sum = sum.saturating_add(number(&n["count"])?);
+        }
+        counts.push(sum);
+    }
+    if counts.iter().any(|n| *n != listed.len() as u64) {
+        return Err("events a rule could not judge are counted and not named, so they cannot be attributed to a trial".into());
+    }
+    Ok(listed)
+}
+
 struct Attempt {
     facts: Value,
     candidates: Vec<Candidate>,
@@ -220,13 +256,13 @@ fn stage(dir: &Path, used: &mut BTreeSet<(String, u64)>) -> Result<Stage> {
     // The contract accepts omitted protobuf defaults. For this lab an absent page
     // flag or list must never turn a partial export into an empty reading.
     let raw: Value = read(&dir.join("matches.json"))?;
-    if raw["more"] != false
-        || raw.get("after") != Some(&Value::Null)
-        || !raw["matches"].is_array()
-        || !raw["not_judged"].is_array()
+    if raw["more"] != false || raw.get("after") != Some(&Value::Null) || !raw["matches"].is_array()
     {
         return Err("need the complete first and only page of matches".into());
     }
+    let not_judged = not_judged(&raw)?;
+    // As saved: an older answer's own count of events not judged is no field of today's type.
+    let evaluated = raw["evaluated"].clone();
     let q: Matches = serde_json::from_value(raw)?;
     let store = q
         .store_id
@@ -235,11 +271,7 @@ fn stage(dir: &Path, used: &mut BTreeSet<(String, u64)>) -> Result<Stage> {
         .ok_or("missing store id")?;
     let eval = q.evaluated.as_ref().ok_or("missing evaluation")?;
     let collector = q.collector.as_ref().ok_or("missing collector")?;
-    if q.format != 1
-        || eval.state() != EvaluatorState::Current
-        || eval.gone
-        || eval.not_judged != q.not_judged.len() as u64
-    {
+    if q.format != 1 || eval.state() != EvaluatorState::Current || eval.gone {
         return Err(
             "need a complete, current matches answer from the beginning of the stage store".into(),
         );
@@ -289,7 +321,7 @@ fn stage(dir: &Path, used: &mut BTreeSet<(String, u64)>) -> Result<Stage> {
             "steps":m.steps.iter().map(|s|&s.position).collect::<Vec<_>>()
         }));
     }
-    for n in &q.not_judged {
+    for n in &not_judged {
         let at = register(&n.position)?;
         positions.insert(
             at.clone(),
@@ -364,7 +396,7 @@ fn stage(dir: &Path, used: &mut BTreeSet<(String, u64)>) -> Result<Stage> {
         }
     }
     Ok(Stage {
-        coverage: json!({"store_id":store,"evaluated":eval,"collector_state":collector.state(),
+        coverage: json!({"store_id":store,"evaluated":evaluated,"collector_state":collector.state(),
         "file_events_collected":collector.file_events_collected,"unevaluated_rules":q.unevaluated.len()}),
         attempts,
     })

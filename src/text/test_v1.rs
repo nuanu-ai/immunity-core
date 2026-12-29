@@ -171,10 +171,9 @@ pub fn rule_match(r: &v1::Rule, at: i64, exe: &str, args: Vec<String>) -> v1::Ru
     }
 }
 
-pub fn unevaluated(reason: i32, starts: Option<u64>) -> v1::Unevaluated {
+pub fn unevaluated(reason: i32) -> v1::Unevaluated {
     v1::Unevaluated {
         reason,
-        starts,
         ..Default::default()
     }
 }

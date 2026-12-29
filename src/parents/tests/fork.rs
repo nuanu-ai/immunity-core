@@ -298,20 +298,24 @@ fn a_rule_that_reads_a_parent_s_arguments_judges_a_start_whose_parent_only_forke
         let log = Log::proven(name);
         log.add(F1, &lines(&[earlier(1), zsh(2)]));
         log.add(F1, forks);
+        let store = store_of(&log, "store");
+        check_reads(&store, &log.root);
+        let not_judged = || -> i64 {
+            let conn = crate::store::open_read_only(&store).unwrap();
+            crate::events::not_judged(&conn).iter().sum()
+        };
+        let before = not_judged();
         let touch = exec(3, 450, 9451, "/usr/bin/touch").by(402, 9402);
         let touch = touch.args(&["touch", "-t", "202601010000", "notes.txt"]);
         log.add(F1, &lines(&[touch]));
-        let store = store_of(&log, "store");
         check_reads(&store, &log.root);
         let begins = log.at(F1, 2 + forks.len()).offset as i64;
-        let rows: Vec<Kept> = (recorded(&store).into_iter())
-            .filter(|(line, _)| line.0 == F1 && line.1 == begins)
-            .map(|(_, kept)| kept)
-            .collect();
-        assert!(!rows.is_empty(), "{name}");
-        rows.iter().filter(|k| k.6.is_some()).count()
+        let matches = (recorded(&store).into_keys())
+            .filter(|line| line.0 == F1 && line.1 == begins)
+            .count();
+        (matches > 0, not_judged() - before)
     };
-    assert!(judged("parents-fork-without", &[]) > 0);
+    assert!(judged("parents-fork-without", &[]).1 > 0);
     let line = fork(1, (402, 9402), (401, 9401), "/bin/zsh");
-    assert_eq!(judged("parents-fork-with", &[line]), 0);
+    assert_eq!(judged("parents-fork-with", &[line]), (true, 0));
 }

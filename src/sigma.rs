@@ -4150,7 +4150,7 @@ mod tests {
         std::fs::write(log.join("exec-20260115T090000-20260115T090000.jsonl"), text).unwrap();
         let rows = crate::events::replay_rows(&root, 1_791_090_000, Rules::shipped());
         (rows.iter())
-            .filter(|j| j.meta.name == rule && j.not_judged.is_none())
+            .filter(|j| j.meta.name == rule)
             .map(|j| {
                 let mut places: Vec<usize> = j.steps.iter().map(|p| at[&p.offset]).collect();
                 places.push(at[&j.at.offset]);

@@ -773,7 +773,7 @@ fn event_storm() {
 fn recorded_offsets(store: &Path) -> HashSet<u64> {
     let conn = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let mut stmt = conn
-        .prepare("SELECT offset FROM rule_line WHERE rule = ?1 AND not_judged IS NULL")
+        .prepare("SELECT offset FROM rule_line WHERE rule = ?1")
         .unwrap();
     stmt.query_map(["sigma:95361ce5-c891-4b0a-87ca-e24607884a96"], |r| {
         r.get::<_, i64>(0)

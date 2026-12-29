@@ -76,10 +76,7 @@ fn paging_tells_what_arrives_as_the_core_s_latest_reading_stored_it() {
     // with the clock ahead. What `collector` and `unevaluated` say arrives is the core's
     // latest reading, on every page.
     let rules = crate::sigma::testing::process_kept();
-    // The pages: one for each match and each start a rule could not judge. The earlier
-    // collector's three starts carry no parent token, so a shipped sequence keyed by the parent
-    // judges none of them (`by_lines`).
-    for (tag, files, said, pages_of) in [
+    for (tag, files, said) in [
         (
             "downgrade",
             [
@@ -91,7 +88,6 @@ fn paging_tells_what_arrives_as_the_core_s_latest_reading_stored_it() {
                 vec![],
                 1,
             ),
-            9,
         ),
         (
             "clock",
@@ -100,7 +96,6 @@ fn paging_tells_what_arrives_as_the_core_s_latest_reading_stored_it() {
                 ("exec-20261004T000013-20261004T010000.jsonl", "null", 100),
             ],
             (vec![], vec!["identity"], 0),
-            6,
         ),
     ] {
         let (dir, root) = installed_root(&format!("page-{tag}"));
@@ -137,13 +132,14 @@ fn paging_tells_what_arrives_as_the_core_s_latest_reading_stored_it() {
                 "{tag} page {pages}: {:?}",
                 c.arriving
             );
-            assert_eq!(by_lines(&answer).len(), said.2, "{tag} page {pages}");
+            assert_eq!(answer.unevaluated.len(), said.2, "{tag} page {pages}");
             if !answer.more {
                 break;
             }
             after = answer.continue_after;
         }
-        assert_eq!(pages, pages_of, "{tag}");
+        // One for each match, and none for a start a rule could not judge.
+        assert_eq!(pages, 6, "{tag}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -223,6 +219,7 @@ fn quiet(a: &v1::Matches) -> bool {
         && s.unreadable_lines == 0
         && s.unreadable_file_events == 0
         && s.files_removed_unread == 0
+        && s.not_judged_by_reason.is_empty()
         && !s.gone
         && a.unevaluated.is_empty()
 }
@@ -230,18 +227,10 @@ fn quiet(a: &v1::Matches) -> bool {
 /// The rule of `process_kept`, which reads the script, as `unevaluated` names it: why, and
 /// in which words.
 fn named(a: &v1::Matches) -> Vec<(i32, Option<&str>)> {
-    by_lines(a)
+    a.unevaluated
         .iter()
         .map(|u| (u.reason, u.detail_text.as_deref()))
         .collect()
-}
-
-/// What `unevaluated` names by what the lines carry, without the rules named for starts they
-/// could not judge: a shipped sequence keyed by the parent judges no start an earlier collector
-/// wrote, which carries no parent token, and is named apart (`ParentNotKnown`).
-fn by_lines(a: &v1::Matches) -> Vec<&v1::Unevaluated> {
-    let apart = v1::UnevaluatedReason::ParentNotKnown as i32;
-    a.unevaluated.iter().filter(|u| u.reason != apart).collect()
 }
 
 /// The line, as written five minutes on: past the shadow the start of the log opens, as long as
@@ -502,9 +491,9 @@ fn the_queue_hands_over_a_rule_that_reads_what_its_lines_do_not_give_as_judging_
     let args = args(&dir.join("store.db"), &root, None, LIMIT);
     let rules = crate::sigma::testing::process_kept();
     let unevaluated_why = |answer: &v1::Matches| {
-        let u = by_lines(answer);
+        let u = &answer.unevaluated;
         assert_eq!(u.len(), 1, "{:?}", answer.unevaluated);
-        let u = u[0];
+        let u = &u[0];
         assert_eq!(
             (u.reason, u.fields_text.clone()),
             (
@@ -1272,68 +1261,11 @@ fn a_start_not_judged_keeps_the_collector_from_running_for_a_reader_that_reads_o
     };
     let state = |e: &v1::Evaluated| collector(None, e, &source).state;
     assert_eq!(state(&e), v1::CollectorState::Running as i32);
-    e.not_judged = 1;
+    e.not_judged_by_reason = vec![v1::NotJudgedCount {
+        reason: v1::NotJudgedReason::ConnectionNotKnown as i32,
+        count: 1,
+    }];
     assert_eq!(state(&e), v1::CollectorState::Behind as i32);
-}
-
-#[test]
-fn every_rule_that_could_not_judge_a_start_is_named_with_its_starts_shipped_or_not() {
-    // A rule the record names that this build no longer ships is named all the same, by the
-    // name the record keeps, so an answer with a start not judged is never quiet. A rule not
-    // judged for both reasons is named once for each with its own count.
-    let screensaver = "elastic:48d7f54d-c29e-4430-93a9-9db6b5892270";
-    let counts = BTreeMap::from([
-        (
-            (
-                screensaver.to_string(),
-                events::PARENT_NOT_KNOWN.to_string(),
-            ),
-            3,
-        ),
-        (
-            (
-                screensaver.to_string(),
-                events::EFFECTIVE_PARENT_NOT_KNOWN.to_string(),
-            ),
-            4,
-        ),
-        (
-            (
-                "elastic:gone".to_string(),
-                events::PARENT_NOT_KNOWN.to_string(),
-            ),
-            2,
-        ),
-    ]);
-    let parent = v1::UnevaluatedReason::ParentNotKnown as i32;
-    let effective = v1::UnevaluatedReason::EffectiveParentNotKnown as i32;
-    let shipped = v1::Unevaluated {
-        file: "macos/persistence_screensaver_engine_unexpected_child_process.yml".into(),
-        name: Some(screensaver.into()),
-        id_text: Some("48d7f54d-c29e-4430-93a9-9db6b5892270".into()),
-        title_text: Some("Unexpected Child Process of macOS Screensaver Engine".into()),
-        level: Some(v1::Level::Medium as i32),
-        reason: parent,
-        source: "elastic".into(),
-        set: "Elastic's detection rules".into(),
-        starts: Some(3),
-        ..Default::default()
-    };
-    let shipped_effective = v1::Unevaluated {
-        reason: effective,
-        starts: Some(4),
-        ..shipped.clone()
-    };
-    let gone = v1::Unevaluated {
-        name: Some("elastic:gone".into()),
-        reason: parent,
-        starts: Some(2),
-        ..Default::default()
-    };
-    assert_eq!(
-        not_judged_unevaluated(Rules::shipped(), &counts),
-        [shipped, shipped_effective, gone]
-    );
 }
 
 #[test]
@@ -1613,10 +1545,7 @@ fn answered_byte_budget_sums_match_lines_and_rehydrated_parent_lines() {
     let _watch = watching(&dir.0, &root);
     let args = args(&store, &root, None, 20);
     let answer = read_with(Rules::shipped(), &args, NOW).ok().unwrap();
-    assert_eq!(
-        (answer.matches.len(), answer.not_judged.len(), answer.more),
-        (6, 0, true)
-    );
+    assert_eq!((answer.matches.len(), answer.more), (6, true));
 }
 
 #[test]
@@ -1996,5 +1925,6 @@ fn a_rule_for_a_file_kind_dropped_from_the_collector_since_the_last_reading_is_n
     }
 }
 
+mod not_judged;
 mod signer;
 mod status;

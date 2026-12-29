@@ -7,7 +7,7 @@ use std::sync::mpsc;
 /// not judged, which would be a row of its own.
 const HIGH: &str = r#"{"schema_version":1,"version":7,"seq_num":1,"global_seq_num":1,"time":"2026-10-04T00:00:02.000002Z","process":{"executable":{"path":"/bin/zsh"}},"event":{"exec":{"args":["grep","-r","password","."],"cwd":{"path":"/Users/example"},"target":{"executable":{"path":"/usr/bin/grep"},"audit_token":{"pid":402,"euid":501},"parent_audit_token":{"pid":1,"pidversion":1},"ppid":1,"signing_id":"com.apple.grep","team_id":null,"is_platform_binary":true}}}}"#;
 /// A program start whose parent is not in the log: rules that read the parent cannot judge it,
-/// leaving rows with `not_judged` set and matching no rule.
+/// leaving starts not judged and matching no rule.
 const NOT_JUDGED: &str = r#"{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":1,"time":"2026-10-04T00:00:02.000002Z","process":{"executable":{"path":"/bin/zsh"},"audit_token":{"pid":402,"euid":501,"pidversion":9402},"start_time":"2026-10-04T00:00:01.900000Z"},"event":{"exec":{"args":["true"],"cwd":{"path":"/Users/example"},"target":{"executable":{"path":"/usr/bin/true"},"audit_token":{"pid":402,"euid":501,"pidversion":9403},"start_time":"2026-10-04T00:00:01.900000Z","parent_audit_token":{"pid":300,"euid":501,"pidversion":9000},"ppid":300,"signing_id":"com.apple.true","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385}}}}"#;
 const NAME: &str = "exec-20261004T000013-20261004T000000.jsonl";
 
@@ -44,24 +44,10 @@ fn rows(store: &Path) -> i64 {
         .unwrap()
 }
 
-fn match_rows(store: &Path) -> i64 {
+/// How many times a rule could not judge an event, as the totals hold it.
+fn not_judged(store: &Path) -> i64 {
     let conn = store::open_read_only(store).unwrap();
-    conn.query_row(
-        "SELECT COUNT(*) FROM rule_line WHERE not_judged IS NULL",
-        [],
-        |r| r.get(0),
-    )
-    .unwrap()
-}
-
-fn not_judged_rows(store: &Path) -> i64 {
-    let conn = store::open_read_only(store).unwrap();
-    conn.query_row(
-        "SELECT COUNT(*) FROM rule_line WHERE not_judged IS NOT NULL",
-        [],
-        |r| r.get(0),
-    )
-    .unwrap()
+    events::not_judged(&conn).iter().sum()
 }
 
 fn with_seq(line: &str, seq: u64) -> String {
@@ -889,31 +875,31 @@ fn stopping_while_waiting_to_open_a_refused_store_ends_the_wait_at_once() {
 
 #[test]
 fn a_start_a_rule_could_not_judge_is_written_without_a_write_of_its_own() {
-    // A row for a start a rule could not judge is not a match: it reaches the store with the
-    // idle write, and no write is taken for it as for a match. Counted by the path the write
-    // took: the clock only bounds how long the test waits for the row.
+    // A start a rule could not judge is not a match: its count reaches the store with the idle
+    // write, and no write is taken for it as for a match. Counted by the path the write took: the
+    // clock only bounds how long the test waits for the count.
     let (dir, root, store) = scene("evaluator-not-judged-idle");
     let (mut e, _rx) = started(&store, &root);
     let t = Instant::now();
     append(&root, NOT_JUDGED);
-    while not_judged_rows(&store) == 0 {
+    while not_judged(&store) == 0 {
         assert!(
             t.elapsed() < GIVE_UP,
-            "the row not judged was not written after {:?}",
+            "the start not judged was not counted after {:?}",
             t.elapsed()
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(match_rows(&store), 0);
+    assert_eq!(rows(&store), 0);
     assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 0);
     e.stop();
     drop(dir);
 }
 
 #[test]
-fn a_match_is_written_at_once_and_rows_not_judged_that_waited_are_in_the_store_with_it() {
-    // After a quiet spell a match is written at once, whether or not rows not judged wait in
-    // the batch, and once it is in the store so are they.
+fn a_match_is_written_at_once_and_starts_not_judged_that_waited_are_counted_with_it() {
+    // After a quiet spell a match is written at once, whether or not starts not judged wait
+    // in the batch, and once it is in the store they are counted.
     let (dir, root, store) = scene("evaluator-match-with-not-judged");
     let (mut e, _rx) = started(&store, &root);
     let base_turns = e.shared.turns.load(Ordering::SeqCst);
@@ -922,7 +908,7 @@ fn a_match_is_written_at_once_and_rows_not_judged_that_waited_are_in_the_store_w
     assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 0);
     let t = Instant::now();
     append(&root, &with_seq(HIGH, 2));
-    while match_rows(&store) == 0 {
+    while rows(&store) == 0 {
         assert!(
             t.elapsed() < TICK / 2,
             "match was not written at once: {:?}",
@@ -930,7 +916,7 @@ fn a_match_is_written_at_once_and_rows_not_judged_that_waited_are_in_the_store_w
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(not_judged_rows(&store) > 0);
+    assert!(not_judged(&store) > 0);
     assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 1);
     e.stop();
     drop(dir);
@@ -938,38 +924,38 @@ fn a_match_is_written_at_once_and_rows_not_judged_that_waited_are_in_the_store_w
 
 #[test]
 fn a_stream_of_starts_not_judged_does_not_put_off_a_match() {
-    // Writing a batch of rows not judged must not set `last_match`: a match arriving right
+    // Writing a batch of starts not judged must not set `last_match`: a match arriving right
     // after that write is written at once instead of waiting for `GROUP`.
     let (dir, root, store) = scene("evaluator-not-judged-no-delay");
     let (mut e, _rx) = started_with_group(&store, &root, IDLE * 2);
     for seq in 1..=5 {
         append(&root, &with_seq(NOT_JUDGED, seq));
     }
-    // The match is appended as soon as the rows are in the store: the evaluator reads it only
+    // The match is appended as soon as they are counted in the store: the evaluator reads it only
     // after that write, and well within the idle time, so only the group can hold it.
     let t_idle = Instant::now();
-    while not_judged_rows(&store) == 0 {
+    while not_judged(&store) == 0 {
         assert!(
             t_idle.elapsed() < GIVE_UP,
-            "not_judged batch was not written after {:?}",
+            "the starts not judged were not counted after {:?}",
             t_idle.elapsed()
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(match_rows(&store), 0);
+    assert_eq!(rows(&store), 0);
     assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 0);
-    // The idle write of rows not judged just finished; a match arriving now must write at once.
+    // The idle write of starts not judged just finished; a match arriving now must write at once.
     let t_match = Instant::now();
     append(&root, &with_seq(HIGH, 6));
-    while match_rows(&store) == 0 {
+    while rows(&store) == 0 {
         assert!(
             t_match.elapsed() < TICK / 2,
-            "match was put off after rows not judged were written: {:?}",
+            "match was put off after starts not judged were written: {:?}",
             t_match.elapsed()
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(match_rows(&store), 1);
+    assert_eq!(rows(&store), 1);
     e.stop();
     drop(dir);
 }
@@ -984,13 +970,13 @@ fn a_match_that_follows_another_inside_the_group_is_written_when_the_group_ends(
     let before_first = Instant::now();
     append(&root, &with_seq(HIGH, 1));
     let t = Instant::now();
-    while match_rows(&store) == 0 {
+    while rows(&store) == 0 {
         assert!(t.elapsed() < GIVE_UP, "the first match was not written");
         std::thread::sleep(Duration::from_millis(5));
     }
     let t = Instant::now();
     append(&root, &with_seq(HIGH, 2));
-    while match_rows(&store) < 2 {
+    while rows(&store) < 2 {
         assert!(
             t.elapsed() < Duration::from_millis(700),
             "the match inside the group waited for the idle write: {:?}",
@@ -1034,7 +1020,7 @@ fn matches_that_keep_coming_are_grouped_and_written_no_more_often_than_group() {
     // First match of a quiet spell writes at once and sets `last_match`.
     append(&root, &with_seq(HIGH, 1));
     let t_first = Instant::now();
-    while match_rows(&store) == 0 {
+    while rows(&store) == 0 {
         assert!(
             t_first.elapsed() < GIVE_UP,
             "first match was not written: {:?}",
@@ -1061,11 +1047,11 @@ fn matches_that_keep_coming_are_grouped_and_written_no_more_often_than_group() {
     );
     let sent = (seq - 1) as i64;
     let t_flush = Instant::now();
-    while match_rows(&store) < sent {
+    while rows(&store) < sent {
         assert!(
             t_flush.elapsed() < GIVE_UP,
             "only {}/{sent} matches written after {:?}",
-            match_rows(&store),
+            rows(&store),
             t_flush.elapsed()
         );
         std::thread::sleep(Duration::from_millis(10));
@@ -1075,7 +1061,7 @@ fn matches_that_keep_coming_are_grouped_and_written_no_more_often_than_group() {
         (total_writes as i64) < sent,
         "expected grouping across {sent} matches, got {total_writes} writes"
     );
-    assert_eq!(match_rows(&store), sent);
+    assert_eq!(rows(&store), sent);
     e.stop();
     drop(dir);
 }
@@ -1092,11 +1078,11 @@ fn a_start_a_rule_could_not_judge_that_was_read_is_written_when_the_evaluator_st
     let base_turns = e.shared.turns.load(Ordering::SeqCst);
     append(&root, NOT_JUDGED);
     wait_turn(&e, base_turns);
-    assert_eq!(not_judged_rows(&store), 0);
+    assert_eq!(not_judged(&store), 0);
     assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 0);
     e.stop();
-    assert!(not_judged_rows(&store) > 0);
-    assert_eq!(match_rows(&store), 0);
+    assert!(not_judged(&store) > 0);
+    assert_eq!(rows(&store), 0);
     assert_eq!(e.shared.waiting.load(Ordering::SeqCst), 0);
     assert_eq!(e.shared.held.load(Ordering::SeqCst), 0);
     assert!(
@@ -1116,7 +1102,7 @@ fn a_match_that_waited_in_its_group_is_written_when_the_evaluator_stops() {
     let t1 = e.shared.turns.load(Ordering::SeqCst);
     append(&root, &with_seq(HIGH, 1));
     wait_turn(&e, t1);
-    assert_eq!(match_rows(&store), 1);
+    assert_eq!(rows(&store), 1);
     let offset = || -> i64 {
         let conn = store::open_read_only(&store).unwrap();
         conn.query_row("SELECT COALESCE(MAX(offset), 0) FROM event_file", [], |r| {
@@ -1128,9 +1114,9 @@ fn a_match_that_waited_in_its_group_is_written_when_the_evaluator_stops() {
     let t2 = e.shared.turns.load(Ordering::SeqCst);
     append(&root, &with_seq(HIGH, 2));
     wait_turn(&e, t2);
-    assert_eq!(match_rows(&store), 1);
+    assert_eq!(rows(&store), 1);
     e.stop();
-    assert_eq!(match_rows(&store), 2);
+    assert_eq!(rows(&store), 2);
     assert!(offset() > offset_after_first);
     let conn = store::open_read_only(&store).unwrap();
     let finding_matches: i64 = conn
@@ -1170,9 +1156,7 @@ fn the_last_write_at_a_stop_is_stamped_as_the_turn_that_read_and_says_nothing_of
         }
     };
     // Waited for by its row: a turn that a wake before the line began ends without it.
-    until("the first match was not written", &|| {
-        match_rows(&store) == 1
-    });
+    until("the first match was not written", &|| rows(&store) == 1);
 
     let (locked_tx, locked_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel::<()>();
@@ -1200,7 +1184,7 @@ fn the_last_write_at_a_stop_is_stamped_as_the_turn_that_read_and_says_nothing_of
     holder.join().unwrap();
     e.stop();
 
-    assert_eq!(match_rows(&store), 2, "the last try wrote the match");
+    assert_eq!(rows(&store), 2, "the last try wrote the match");
     let conn = store::open_read_only(&store).unwrap();
     let evaluated_at: i64 = conn
         .query_row("SELECT evaluated_at FROM event_level", [], |r| r.get(0))
@@ -1228,15 +1212,15 @@ fn a_stop_while_the_run_lock_is_held_ends_within_one_lock_wait_and_the_next_eval
     let t1 = e.shared.turns.load(Ordering::SeqCst);
     append(&root, &with_seq(HIGH, 1));
     wait_turn(&e, t1);
-    assert_eq!(match_rows(&store), 1);
+    assert_eq!(rows(&store), 1);
     let t2 = e.shared.turns.load(Ordering::SeqCst);
     append(
         &root,
         &format!("{}\n{}", with_seq(HIGH, 2), with_seq(NOT_JUDGED, 3)),
     );
     wait_turn(&e, t2);
-    assert_eq!(match_rows(&store), 1);
-    assert_eq!(not_judged_rows(&store), 0);
+    assert_eq!(rows(&store), 1);
+    assert_eq!(not_judged(&store), 0);
 
     let (locked_tx, locked_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
@@ -1258,25 +1242,24 @@ fn a_stop_while_the_run_lock_is_held_ends_within_one_lock_wait_and_the_next_eval
         elapsed < store::LOCK_WAIT * 2 + Duration::from_millis(500),
         "stop waited longer than wake + one LOCK_WAIT: {elapsed:?}"
     );
-    assert_eq!(match_rows(&store), 1);
-    assert_eq!(not_judged_rows(&store), 0);
+    assert_eq!(rows(&store), 1);
+    assert_eq!(not_judged(&store), 0);
     assert_eq!(e.shared.waiting.load(Ordering::SeqCst), 0);
     assert_eq!(e.shared.held.load(Ordering::SeqCst), 0);
 
     let (mut e2, _rx2) = started(&store, &root);
     e2.stop();
-    assert_eq!(match_rows(&store), 2);
-    let nj = not_judged_rows(&store);
-    assert!(nj > 0);
-    let conn = store::open_read_only(&store).unwrap();
-    let distinct_rules: i64 = conn
-        .query_row(
-            "SELECT COUNT(DISTINCT rule) FROM rule_line WHERE not_judged IS NOT NULL",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(nj, distinct_rules);
+    assert_eq!(rows(&store), 2);
+    let events::Replay::Read {
+        not_judged: by_rule,
+        ..
+    } = events::replay(&root, crate::figures::now_secs())
+    else {
+        panic!("the log is read");
+    };
+    let once: u64 = by_rule.values().map(|(_, n)| n.rows()).sum();
+    assert!(once > 0);
+    assert_eq!(not_judged(&store), once as i64);
     drop(dir);
 }
 
@@ -1303,7 +1286,7 @@ fn a_stop_whose_last_write_meets_another_store_writes_nothing_into_it() {
     let base_turns = e.shared.turns.load(Ordering::SeqCst);
     append(&root, NOT_JUDGED);
     wait_turn(&e, base_turns);
-    assert_eq!(not_judged_rows(&store), 0);
+    assert_eq!(not_judged(&store), 0);
 
     let held = store::lock_run(&store).unwrap().unwrap();
     let replacement = dir.join("replacement.db");
@@ -1356,7 +1339,7 @@ fn a_first_pass_that_was_stopped_is_gone_on_with_and_no_line_is_judged_twice_or_
     e.stop();
     let conn = store::open_read_only(&store).unwrap();
     assert_eq!(events::totals(&conn).unwrap()[..3], [n, 0, 0]);
-    assert_eq!(match_rows(&store), 2);
+    assert_eq!(rows(&store), 2);
     drop(dir);
 }
 
@@ -1424,6 +1407,6 @@ fn a_failed_reading_stands_only_until_the_log_is_read_again_not_until_the_next_c
     }
     mode(0o700);
     marked(false);
-    assert_eq!((state().as_str(), match_rows(&store)), (events::RUNNING, 3));
+    assert_eq!((state().as_str(), rows(&store)), (events::RUNNING, 3));
     e.stop();
 }

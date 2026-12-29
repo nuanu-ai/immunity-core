@@ -260,7 +260,9 @@ CREATE TABLE event_count (
 -- in the transaction that reads: a caller's place holds the totals its answer reached
 -- (`immunity matches`). For each of `MARKS`, `lacked_<n>` counts the writes in which some judged
 -- line did not give it. `parents_<way>` count the program starts whose parent the reader found
--- each way (`parents::Found`), so that together they are `starts`.
+-- each way (`parents::Found`), so that together they are `starts`. `not_judged_<why>` count the
+-- pairs of an event and a rule that could not judge it, by why (`crate::sigma::unknown::Why`): such
+-- a pair is counted here and has no row. Nothing takes from them, a file that leaves neither.
 CREATE TABLE event_total (
     id           INTEGER PRIMARY KEY CHECK (id = 1),
     starts       INTEGER NOT NULL,
@@ -285,7 +287,11 @@ CREATE TABLE event_total (
     parents_image_at_fork INTEGER NOT NULL,
     parents_not_found     INTEGER NOT NULL,
     forks_lost            INTEGER NOT NULL DEFAULT 0,
-    parents_forked        INTEGER NOT NULL DEFAULT 0
+    parents_forked        INTEGER NOT NULL DEFAULT 0,
+    not_judged_parent           INTEGER NOT NULL DEFAULT 0,
+    not_judged_effective_parent INTEGER NOT NULL DEFAULT 0,
+    not_judged_signer           INTEGER NOT NULL DEFAULT 0,
+    not_judged_connection       INTEGER NOT NULL DEFAULT 0
 );
 -- How many program starts matched each published rule, by the hour of the reading that read
 -- them, kept a week. A rule's id and a number: nothing of the start.
@@ -347,9 +353,7 @@ CREATE TABLE event_files (
 -- set and its id, and the finding it went to, for a rule that raises one. No copy of the event:
 -- the line is read again at its place, and taken only when its hash is the one judged. For a
 -- program start, the parent the reader found (`parents`): how, its program when known, why its
--- arguments are not known, and for its own start the place of its line, never the line. A rule
--- that could not judge a program start, as where the parent's arguments it reads are not known
--- (`crate::sigma::unknown`), has a row too, marked with why and with no finding: never a match.
+-- arguments are not known, and for its own start the place of its line, never the line.
 -- A row goes with its file, and the largest number of a row that went is
 -- `event_level.removed_seq`.
 CREATE TABLE rule_line (
@@ -365,7 +369,6 @@ CREATE TABLE rule_line (
     parent_file    TEXT,     -- the line its arguments are read from: the log file's name,
     parent_inode   INTEGER,  -- its inode
     parent_offset  INTEGER,  -- and where the line begins
-    not_judged     TEXT,     -- NULL for a match; why the rule could not judge it: parent_not_known, effective_parent_not_known or connection_not_known
     responsible_program TEXT, -- the responsible process's program, when found; NULL for a file event
     parent_pid         INTEGER, -- for forked, the pid of the process whose start is at that line,
     parent_pid_version INTEGER, -- and its pid version

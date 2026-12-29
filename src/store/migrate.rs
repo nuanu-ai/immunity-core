@@ -64,6 +64,11 @@ pub const PUBLISHED: &[(u32, &str)] = &[
         17,
         "9a4ee3cf9ce60d358b4179d966ddeaa64663dce2758d48c2d24b9cb88f10ffa1",
     ),
+    // Format 18: events a rule could not judge as totals.
+    (
+        18,
+        "2bc3df3fdaf57e850314c9ffe5890c42e4f6b68ba962af66c733fc18793d729c",
+    ),
 ];
 
 /// From the pre-release draft of format 12 (commits `038a537` through `f8f5c2e`) to format 12 as
@@ -178,6 +183,33 @@ fn to_17(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
+/// From format 17 to format 18: a pair of an event and a rule that could not judge it is a number in
+/// the totals by why and no row. The rows of such pairs are counted there and deleted, those rows
+/// alone, and the column that marked them goes; a pair whose row went with its file before is not
+/// known and not counted. Every other row keeps its number, and the largest number given stays.
+fn to_18(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE event_total ADD COLUMN not_judged_parent INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE event_total ADD COLUMN not_judged_effective_parent INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE event_total ADD COLUMN not_judged_signer INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE event_total ADD COLUMN not_judged_connection INTEGER NOT NULL DEFAULT 0;
+         INSERT INTO event_total
+             SELECT 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0
+             WHERE EXISTS (SELECT 1 FROM rule_line WHERE not_judged IS NOT NULL)
+               AND NOT EXISTS (SELECT 1 FROM event_total);
+         UPDATE event_total SET (not_judged_parent, not_judged_effective_parent,
+                                 not_judged_signer, not_judged_connection) =
+             (SELECT COUNT(*) FILTER (WHERE not_judged = 'parent_not_known'),
+                     COUNT(*) FILTER (WHERE not_judged = 'effective_parent_not_known'),
+                     COUNT(*) FILTER (WHERE not_judged = 'signer_not_known'),
+                     COUNT(*) FILTER (WHERE not_judged = 'connection_not_known')
+              FROM rule_line);
+         DELETE FROM rule_line WHERE not_judged IS NOT NULL;
+         ALTER TABLE rule_line DROP COLUMN not_judged;",
+    )
+}
+
 /// The step from each format to the next, by the format it starts from: one for every format
 /// from the oldest on `PUBLISHED` to the one before this build's.
 pub(super) const STEPS: &[(u32, Step)] = &[
@@ -187,6 +219,7 @@ pub(super) const STEPS: &[(u32, Step)] = &[
     (14, to_15),
     (15, to_16),
     (16, to_17),
+    (17, to_18),
 ];
 
 /// The run id of the journal entry `migrated`.

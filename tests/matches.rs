@@ -232,6 +232,38 @@ impl Dir {
         serde_json::from_slice(&out.stdout).unwrap()
     }
 
+    /// A suspicious verdict about the event of `rule` at `position`: the exit code and the answer.
+    fn verdict(
+        &self,
+        store_id: &Value,
+        position: &str,
+        rule: &str,
+        id: &str,
+    ) -> (Option<i32>, Value) {
+        let verdict = json!({
+            "format": 1, "store_id": store_id, "verdict_id": id,
+            "match": {"position": position, "rule": rule},
+            "kind": "suspicious", "severity": "low", "confidence": "low",
+            "reason_text": "invented: a person ran it", "case_text": "case-1",
+        });
+        let mut child = self
+            .command(
+                &["verdict", "--json", "--system-root"],
+                &[self.root().as_os_str()],
+            )
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let text = verdict.to_string();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), text.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.code(),
+            serde_json::from_slice(&out.stdout).unwrap(),
+        )
+    }
+
     /// `immunity matches <args>` in binary, with no reading of the log before it, so that it
     /// answers from the store a `matches` before it read: its stdout.
     fn matches_binary(&self, args: &[&str]) -> Vec<u8> {
@@ -271,8 +303,7 @@ fn start(seq: u64, time: &str, parent: &str, image: &str, args: &[&str]) -> Stri
 }
 
 /// The lines with their parent token naming launchd. A start without a parent token leaves a
-/// shipped sequence keyed by the parent not judged, a row of the record of its own beside each
-/// match, which a test that counts matches or pages does not count.
+/// shipped sequence keyed by the parent not judged, so the answer is never quiet.
 fn to_launchd(lines: &str) -> String {
     lines.replace(
         r#""ppid":401,"#,
@@ -2249,9 +2280,8 @@ fn a_start_a_rule_could_not_judge_raises_nothing_is_never_a_match_and_keeps_the_
 {
     // No false calm, and no finding from a guess. pbpaste's parent is not found, so whether it is
     // node or osascript cannot be told: the high rule for it neither matches nor says no match.
-    // The start is given apart from the matches, with why, raises nothing and is counted as no
-    // match, and the rule is named with how many starts it could not judge, so the answer is
-    // never quiet. A verdict about it works as about a match.
+    // The start raises nothing, is counted as no match, and is counted by why, so the answer is
+    // never quiet. A verdict about its position names no match.
     let dir = Dir::new("not-judged");
     dir.install();
     let pbpaste = spawned(
@@ -2267,37 +2297,20 @@ fn a_start_a_rule_could_not_judge_raises_nothing_is_never_a_match_and_keeps_the_
     assert!(dir.findings_named(&rule).is_empty());
     let m = dir.matches(&[]);
     assert!(!rules_of(&m).contains(&PBPASTE.to_string()), "{m:#}");
-    let open: Vec<&Value> = (m["not_judged"].as_array().unwrap().iter())
-        .filter(|n| n["rule"]["name"] == rule.as_str())
-        .collect();
-    let [open] = open[..] else { panic!("{m:#}") };
-    assert_eq!(
-        (
-            &open["reason"],
-            &open["cause"],
-            &open["findings"],
-            &open["position"]
-        ),
-        (
-            &json!("parent_not_known"),
-            &json!("parent_start_not_in_log"),
-            &json!([]),
-            &json!(dir.position(H00, 0))
-        )
-    );
-    assert_eq!(
-        open["event"]["program_start"]["parent_seen"]["found"],
-        "not_found"
-    );
-    let named = (m["unevaluated"].as_array().unwrap().iter())
-        .find(|u| u["name"] == rule.as_str() && u["reason"] == "parent_not_known")
-        .unwrap_or_else(|| panic!("{m:#}"));
+    let replayed = dir.report(&["rules", "--over-log"]);
+    let named = (replayed["not_judged"].as_array().unwrap().iter())
+        .find(|n| n["rule"]["name"] == rule.as_str())
+        .unwrap_or_else(|| panic!("{replayed:#}"));
     assert_eq!(named["starts"], 1);
-    let not_judged = m["evaluated"]["not_judged"].as_u64().unwrap();
-    assert_eq!(
-        json!(not_judged),
-        json!(m["not_judged"].as_array().unwrap().len())
+    // The answer counts what the rules over the same log do.
+    let counts = m["evaluated"]["not_judged_by_reason"].as_array().unwrap();
+    let parent = (counts.iter()).find(|c| c["reason"] == "parent_not_known");
+    assert!(
+        parent.is_some_and(|c| c["count"].as_u64() > Some(0)),
+        "{m:#}"
     );
+    let all: u64 = counts.iter().map(|c| c["count"].as_u64().unwrap()).sum();
+    assert_eq!(json!(all), replayed["not_judged_total"]);
     assert_ne!(m["collector"]["state"], "running");
     // Counted as no match where rules are counted.
     let rules = dir.report(&["rules"]);
@@ -2306,50 +2319,35 @@ fn a_start_a_rule_could_not_judge_raises_nothing_is_never_a_match_and_keeps_the_
         .find(|r| r["name"] == rule.as_str())
         .unwrap();
     assert_eq!(listed["matches_last_day"], 0);
-    // A verdict about it: suspicious raises the responder's finding, as about a match.
-    let verdict = json!({
-        "format": 1, "store_id": m["store_id"],
-        "match": {"position": open["position"], "rule": rule},
-        "kind": "suspicious", "severity": "low", "confidence": "low",
-        "reason_text": "invented: a person ran it", "case_text": "case-1",
-    });
-    let mut child = dir
-        .command(
-            &["verdict", "--json", "--system-root"],
-            &[dir.root().as_os_str()],
-        )
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::io::Write::write_all(
-        &mut child.stdin.take().unwrap(),
-        verdict.to_string().as_bytes(),
-    )
-    .unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    // A verdict about it: the record holds no match there while its file is held.
+    let position = dir.position(H00, 0);
+    let (code, said) = dir.verdict(&m["store_id"], &position, &rule, "v-1");
     assert_eq!(
-        (
-            &said["recorded"]["raised"],
-            &said["recorded"]["finding"]["rule"]
-        ),
-        (&json!(true), &json!("verdict.suspicious"))
+        (code, &said["errors"][0]["code"]),
+        (Some(2), &json!("no_such_match"))
     );
-    assert!(dir.findings_named(&rule).is_empty());
-    // It then names that finding, as a match does.
-    let after = dir.matches(&[]);
-    let open = (after["not_judged"].as_array().unwrap().iter())
-        .find(|n| n["rule"]["name"] == rule.as_str())
+    // One an earlier build took about it, given again under its id, gets its first answer.
+    rusqlite::Connection::open(dir.store())
+        .unwrap()
+        .execute(
+            "INSERT INTO rule_line (file, offset, line, rule)
+             SELECT id, 0, 'the line judged', ?1 FROM event_file",
+            [&rule],
+        )
         .unwrap();
-    let named = open["findings"].as_array().unwrap();
-    assert_eq!(named.len(), 1);
-    assert_eq!(named[0]["id"], said["recorded"]["finding"]["id"]);
+    let (code, first) = dir.verdict(&m["store_id"], &position, &rule, "v-1");
+    assert_eq!(code, Some(0), "{first:#}");
+    rusqlite::Connection::open(dir.store())
+        .unwrap()
+        .execute("DELETE FROM rule_line WHERE rule = ?1", [&rule])
+        .unwrap();
+    let (code, again) = dir.verdict(&m["store_id"], &position, &rule, "v-1");
+    assert_eq!(code, Some(0), "{again:#}");
+    assert_eq!(again["already_recorded"], true);
+    assert_eq!(
+        again["recorded"]["finding"]["id"],
+        first["recorded"]["finding"]["id"]
+    );
 }
 
 #[test]
@@ -2439,8 +2437,7 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
     // Installed as today, the rules for file events judge, and only the rules in part, the
     // upstream rules a translated set did not take and, while the lines read are an earlier
     // collector's, the rules that read a parent or key a sequence by who a process is are named,
-    // each with its reason, and the sequence keyed by the parent that could not judge the
-    // earlier collector's starts, which carry no parent token.
+    // each with its reason.
     dir.install();
     let m = dir.matches(&[]);
     assert_eq!(m["collector"]["file_events_collected"], true);
@@ -2459,7 +2456,6 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
             ("never_true", 4),
             ("not_collected", 149),
             ("not_eql", 39),
-            ("parent_not_known", 1),
             ("regex", 2 + 4),
             ("sequence", 23 + 89),
             ("spans_kinds", 2 + 1),
@@ -2998,8 +2994,6 @@ fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_i
             "detail_text": "step 1 needs_events file: open; step 2 needs_events file: modification",
             "source": "elastic",
             "set": "Elastic's detection rules",
-            "starts": null,
-            "events": null,
         })
     );
     let fields = by_name("elastic-behaviour:c851df2d-2400-4d11-8bc1-55a26b41263f");
