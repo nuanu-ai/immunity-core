@@ -462,7 +462,7 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
                     into.parents.fork(bytes, seq, &f)
                 }
                 // Who forked whom is not known, as of one that never came.
-                _ => t.forks_lost += 1,
+                _ => t.forks_lost = t.forks_lost.saturating_add(1),
             }
         }
         Line::Started { seq } => {
@@ -597,7 +597,12 @@ pub(super) fn read_file(
     let head = head_of(file, meta.len()).map_err(|e| failed(name, &e))?;
     let goes_on = held.is_some_and(|h| h.goes_on(meta.ino(), &head, meta.len()));
     let from = held.filter(|_| goes_on).map_or(0, |h| h.offset);
-    let_go_of(f, held, goes_on, meta.len(), into.batch);
+    // Another file under the name: what was read of the one held and not written is not written
+    // against this one, and what it held past its place counts as deleted unread unless it was
+    // ended.
+    if let Some(h) = held.filter(|_| !goes_on) {
+        into.batch.lets_go(name, !h.ended, true);
+    }
     into.file = name.into();
     into.inode = meta.ino();
     let stop = match read_from(file, from, into) {
@@ -645,22 +650,6 @@ pub(super) fn read_file(
     Ok(read)
 }
 
-/// Lets go of what the log file `f`, now `len` bytes long, no longer holds (`Batch::lets_go`).
-/// Another file than the one `held` (`goes_on`): what was read of that one and not written is not
-/// written against this one, and what it held past its place counts as deleted unread unless it
-/// was ended. One no byte was read of yet that is shorter than the look listed it: what it held then
-/// counts as deleted unread. Both lengths are of the one handle the look opened, so a file replaced
-/// or deleted under its name is not shorter; only one cut in place is.
-fn let_go_of(f: &LogFile, held: Option<&FileAt>, goes_on: bool, len: u64, batch: &mut Batch) {
-    match held {
-        Some(h) if !goes_on => batch.lets_go(&f.name, !h.ended, true),
-        _ if len < f.len && held.is_none_or(|h| h.offset == 0) => {
-            batch.lets_go(&f.name, true, true)
-        }
-        _ => {}
-    }
-}
-
 /// Joins the line cut at the end of the over file `f`, open as `file` and read to `read.to`, with
 /// the start of the next file `g`, whose stored place is `held_next`. Reads the end of the one and
 /// the start of the other; writes into `read` how far both were read, or that the line still waits
@@ -684,7 +673,9 @@ fn join_next(
     if next_started {
         return Ok(false);
     }
-    let_go_of(g, held_next, next_goes_on, next_meta.len(), into.batch);
+    if let Some(h) = held_next.filter(|_| !next_goes_on) {
+        into.batch.lets_go(&g.name, !h.ended, true);
+    }
     let mut buf = Vec::new();
     let res = join_line(file, read.to, next_file, &mut buf).map_err(|e| {
         unwritten(into.parents, into.seq);

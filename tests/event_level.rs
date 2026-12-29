@@ -8615,7 +8615,12 @@ fn a_loss_of_connections_leaves_this_mac_watched_in_part_until_a_check() {
 
 #[test]
 fn a_replay_of_a_log_with_any_loss_never_answers_that_nothing_was_lost() {
-    // The losses of connections are in the cases of the test above.
+    // The other losses of connections are in the cases of the test above.
+    let writer = |attached: bool| {
+        format!(
+            "{{\"schema_version\":1,\"event\":{{\"connections\":{{\"at\":7,\"attached\":{attached}}}}}}}\n"
+        )
+    };
     let unmade = |body: &str| {
         format!(
             "{{\"schema_version\":1,\"seq_num\":1,\"time\":\"2026-10-04T00:00:03Z\",\"event\":{body}}}\n"
@@ -8630,6 +8635,11 @@ fn a_replay_of_a_log_with_any_loss_never_answers_that_nothing_was_lost() {
             "file-event",
             unmade("{\"create\":{}}"),
             "unreadable_file_events",
+        ),
+        (
+            "writer-went",
+            writer(true) + &writer(false),
+            "file_events_unknown_losses",
         ),
     ] {
         let dir = Dir::new(&format!("replay-{tag}"));

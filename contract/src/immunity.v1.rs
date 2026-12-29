@@ -7481,9 +7481,9 @@ pub struct Replay {
     /// `unknown_losses`. Absent unless `outcome` is `read`. Since 1.90.0.
     #[prost(uint64, optional, tag = "17")]
     pub file_events_unknown_losses: ::core::option::Option<u64>,
-    /// Log files cut short after the replay listed them and before it read them to their end: what
-    /// went was not evaluated. A file deleted before the replay began is not of the log it reads and
-    /// is not counted. Absent unless `outcome` is `read`. Since 1.90.0.
+    /// Log files emptied, and perhaps written again, after the replay had read a part of them: the
+    /// rest of that content was not evaluated. A file deleted before the replay began is not of the
+    /// log it reads and is not counted. Absent unless `outcome` is `read`. Since 1.90.0.
     #[prost(uint64, optional, tag = "18")]
     pub files_removed_unread: ::core::option::Option<u64>,
 }
