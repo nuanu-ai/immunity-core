@@ -233,7 +233,7 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     findings::detect(run.tx, run.run_id, run.at, &changed)?;
     accounts::read_accounts(&mut run, gathered.accounts)?;
     check.stage(CheckStage::Events, now_secs());
-    read_events(&mut run, args, gathered.tidy_job)?;
+    read_events(&mut run, args, gathered.tidy_job, gathered.events)?;
     read_traces(&mut run, args)?;
     settled(&mut run, &mut watched)?;
     check.stage(CheckStage::Saving, now_secs());

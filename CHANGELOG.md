@@ -14,6 +14,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 - Contract 1.88.0: `PARENT_FOUND_FORKED`, `ParentsSeen.forked`, `forks_lost` in `EventLevel`, `Evaluated` and `Replay`.
 - The store's format is 18. The first command that opens the store after the update adds its columns and turns the rows of events a rule could not judge into counts.
 - In the text of a finding a label as wide as its column no longer runs into its value: `immunity finding` printed `AdministratorsGroupMembers` for the administrators' group.
+- A full check reads and judges the event log before it takes the store, so an answer to a finding, a verdict or a rule match no longer waits for that reading. Two things are still read while it holds the store: what matched past 4 MiB, in a log where nearly every event matches a rule, and a log that could not be read before.
 
 ## 0.5.3 (2026-12-28)
 

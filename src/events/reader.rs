@@ -138,13 +138,20 @@ pub(super) struct Batch {
     went: bool,
     /// Bytes of whole lines read.
     pub(super) bytes: u64,
+    /// Read ahead of the store (`Reader::read_ahead`): charged for what it keeps alone.
+    ahead: bool,
 }
 
 impl Batch {
     /// Bytes charged against `BATCH_BUDGET` since the last write: the whole lines read plus what
-    /// each row in `matched.order` keeps.
+    /// each row in `matched.order` keeps. The lines bound the evidence kept beside the rows, which
+    /// comes from them, so a batch read ahead, not charged for its lines, is charged for that.
     pub(super) fn charge(&self) -> u64 {
-        self.bytes.saturating_add(self.matched.bytes)
+        let read = match self.ahead {
+            true => self.matched.evidence,
+            false => self.bytes,
+        };
+        read.saturating_add(self.matched.bytes)
     }
 
     /// Whether it holds anything the store does not: a line read, a file gone, a deletion noted.
@@ -173,7 +180,8 @@ impl Batch {
 /// reading stopped, parses each once, evaluates every rule of its kind on it (`Into::judge`), and
 /// writes what it read in one transaction (`write`): a row of the record for every match, the
 /// counts, how far each file was read, and for a rule that raises a finding, the finding with
-/// its evidence. A full check makes one and reads everything in its own transaction (`read`);
+/// its evidence. A full check makes one before its transaction, reads with it what is there
+/// (`read_ahead`), and records that and reads the rest in the transaction (`read`);
 /// the watcher keeps one in its evaluator (`evaluator.rs`), reads as the log grows and writes as
 /// matches come. Whoever reads, what it writes rests on the frontier it began from: a reader that
 /// finds the store's frontier moved since writes nothing, takes the store's and reads again, so a
@@ -423,7 +431,7 @@ impl Reader {
     /// Reads on from the listing held (`self.listed`) through the handles the look opened, in the
     /// order files are written, until the batch charge since the last write reaches `budget`. Once
     /// the store holds the level's row, a batch ends at the end of a file so earlier files are
-    /// written before a later file is read.
+    /// written before a later file is read; one read ahead goes on into the next file.
     fn read_listed(&mut self, now: i64, budget: u64) {
         if !matches!(self.found, Found::Read) {
             return;
@@ -438,7 +446,8 @@ impl Reader {
             }
             // End the batch at the allowance, or at the end of a file once the store holds the
             // level's row, so an earlier file's matches are written before a later file is tried.
-            if self.batch.charge() >= budget || (self.begun && self.batch.bytes > 0) {
+            let file_ends = self.begun && !self.batch.ahead && self.batch.bytes > 0;
+            if self.batch.charge() >= budget || file_ends {
                 self.next_file = k;
                 self.more = true;
                 return;
@@ -464,6 +473,19 @@ impl Reader {
         self.tidy = tidy_job(&self.root);
         self.look(watch);
         self.read_listed(now, budget);
+    }
+
+    /// This reader once it took one look and read what that listed, in one batch that ends where
+    /// what it keeps in memory reaches `budget`: what a full check reads before it takes the store,
+    /// for `read` to record. `None` when the log was not found or not read: the reading under the
+    /// store meets the same and records it. The files' handles are let go of, as that reading looks
+    /// anew.
+    pub fn read_ahead(mut self, now: i64, budget: u64) -> Option<Reader> {
+        self.batch.ahead = true;
+        self.look(|_, _| {});
+        self.read_listed(now, budget);
+        self.listed.clear();
+        matches!(self.found, Found::Read).then_some(self)
     }
 
     fn place(&self, f: &LogFile) -> Option<(u64, u64)> {
@@ -1095,7 +1117,11 @@ impl Drain {
 /// One reading of the event level under `root`, at `now`, recorded in `tx`, as a full check
 /// reads it: everything from the store's frontier to the end of the log, drained in batches of
 /// `BATCH_BUDGET` inside the open transaction, and the conclusion, with `tidy`, the cleanup job
-/// the check read before it took the store (`tidy_job`).
+/// the check read before it took the store (`tidy_job`). `ahead` is the reader that read the log
+/// before that (`Reader::read_ahead`): it goes on from there. When the store's frontier is another
+/// one since, what it read is dropped whole and it reads from the store's (`Reader::reload`). It
+/// keeps its memory of processes, which rests on the log's files alone and is built again when
+/// they or the place do not follow on from it (`Table::place`).
 pub fn read(
     tx: &Transaction,
     run_id: &str,
@@ -1103,8 +1129,17 @@ pub fn read(
     root: &Path,
     now: i64,
     tidy: TidyJob,
+    ahead: Option<Reader>,
 ) -> rusqlite::Result<Outcome> {
-    let mut r = Reader::load(tx, root)?;
+    let mut r = match ahead {
+        Some(mut r) => {
+            if left(tx)? != r.base {
+                r.reload(tx)?;
+            }
+            r
+        }
+        None => Reader::load(tx, root)?,
+    };
     r.tidy = tidy;
     read_whole(tx, run_id, machine, r, now, BATCH_BUDGET, |_| {})
 }
@@ -1137,7 +1172,8 @@ pub(super) fn read_with_budget(
 }
 
 /// Reads with `r` everything from the store's frontier to the end of the log and concludes, as
-/// `read` describes.
+/// `read` describes. What `r` read ahead is written first, as a piece of its own, so nothing that
+/// cannot be read here takes it along.
 fn read_whole(
     tx: &Transaction,
     run_id: &str,
@@ -1147,8 +1183,14 @@ fn read_whole(
     budget: u64,
     mut observe: impl FnMut(u64),
 ) -> rusqlite::Result<Outcome> {
-    r.look(|_, _| {});
     let mut drain: Option<Drain> = None;
+    if r.batch.ahead {
+        let d = drain.insert(Drain::default());
+        r.write_as(tx, run_id, machine, now, WriteMode::Piece(d))?
+            .ok_or_else(frontier_moved)?;
+        r.wrote();
+    }
+    r.look(|_, _| {});
     loop {
         r.read_listed(now, budget);
         observe(r.batch.charge());

@@ -4420,6 +4420,60 @@ fn since_check(l: &Value, names: &[&str]) -> Vec<i64> {
         .collect()
 }
 
+// The test gate is an argument of debug builds only.
+#[cfg(debug_assertions)]
+#[test]
+fn a_check_judges_the_log_before_it_takes_the_store_and_under_it_when_the_store_could_not_be_read()
+{
+    // Held once it gathered and before it takes the store. What it read of a log file that leaves
+    // meanwhile raises its finding. A store it could not open to read, unreadable from the gather's
+    // first tool on, leaves the log to the reading under the store.
+    use std::os::unix::fs::PermissionsExt;
+    let log = "exec-20261004T00.jsonl";
+    for store_unreadable in [false, true] {
+        let dir = Dir::new(&format!("read-ahead-{store_unreadable}"));
+        dir.install();
+        dir.append(log, &started(1, "/bin/sh", "/bin/dd", &DD));
+        let gate = std::fs::canonicalize(&dir.0).unwrap().join("gate");
+        std::fs::create_dir_all(&gate).unwrap();
+        std::fs::create_dir_all(dir.0.join("home")).unwrap();
+        let lock = match store_unreadable {
+            true => format!("chmod 000 '{}'\n", dir.store().display()),
+            false => String::new(),
+        };
+        let brew = format!("{lock}printf '{{\"formulae\":[],\"casks\":[]}}'");
+        let mut check = common::check_asking(env!("CARGO_BIN_EXE_immunity"), &dir.0)
+            .arg("--store")
+            .arg(dir.store())
+            .arg("--system-root")
+            .arg(dir.root())
+            .arg("--brew")
+            .arg(common::script(&dir.0.join("brew"), &brew))
+            .arg("--test-gate")
+            .arg(format!("after-gather={}", gate.display()))
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let begun = std::time::Instant::now();
+        while !gate.join("ready").exists() && begun.elapsed() < common::GIVE_UP {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if store_unreadable {
+            let open = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(dir.store(), open).unwrap();
+        } else {
+            std::fs::remove_file(dir.log().join(log)).unwrap();
+        }
+        std::fs::write(gate.join("go"), "").unwrap();
+        assert!(check.wait().unwrap().success(), "{store_unreadable}");
+        let found = dir.findings();
+        assert_eq!(found.len(), 1, "{store_unreadable}");
+        assert_eq!(found[0]["finding"]["rule"], format!("sigma:{PADDING}"));
+        let level = &dir.status()["event_level"];
+        assert_eq!(level["program_starts"]["last_day"], 1, "{level:#}");
+    }
+}
+
 #[test]
 fn not_installed_is_a_limit_the_owner_can_lift_and_never_a_failure_or_a_claim_of_seeing() {
     let dir = Dir::new("absent");

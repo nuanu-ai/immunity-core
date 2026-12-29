@@ -1850,6 +1850,7 @@ fn rare_file_kind_rules_are_unevaluated_with_their_kind_named_until_collected_an
             &root,
             NOW + 5,
             events::tidy_job(&root),
+            None,
         )
         .unwrap();
         tx.commit().unwrap();

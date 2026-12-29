@@ -109,7 +109,7 @@ fn a_backlog_past_the_budget_is_concluded_once_it_was_read_to_its_end_and_never_
     let tx = conn.transaction().unwrap();
     store::put_entity(&tx, "machine:mac").unwrap();
     let (now, tidy) = (crate::figures::now_secs(), events::tidy_job(&root));
-    events::read(&tx, "events-1", "machine:mac", &root, now, tidy).unwrap();
+    events::read(&tx, "events-1", "machine:mac", &root, now, tidy, None).unwrap();
     tx.commit().unwrap();
     let line = HIGH.replace("password", "nothing");
     let n = events::BATCH_BUDGET as usize / line.len() + 100;

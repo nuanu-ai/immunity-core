@@ -599,7 +599,16 @@ mod tests {
         let tx = conn.transaction().unwrap();
         crate::store::put_entity(&tx, "machine:mac").unwrap();
         // As a full check reads the cleanup job before it takes the store.
-        let out = read(&tx, "events-1", "machine:mac", root, now, tidy_job(root)).unwrap();
+        let out = read(
+            &tx,
+            "events-1",
+            "machine:mac",
+            root,
+            now,
+            tidy_job(root),
+            None,
+        )
+        .unwrap();
         if commit {
             tx.commit().unwrap();
         }

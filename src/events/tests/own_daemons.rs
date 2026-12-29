@@ -496,7 +496,7 @@ impl Mac {
                 )
                 .unwrap();
             }
-            read(&tx, "run-1", mac, &root, now - 5, tidy_job(&root)).unwrap();
+            read(&tx, "run-1", mac, &root, now - 5, tidy_job(&root), None).unwrap();
             // Mark the evaluator current so the live watcher's evaluator is not behind.
             tx.execute(
                 "UPDATE event_level SET evaluator = 1, evaluator_at_end = 1, evaluator_at = ?1",
@@ -549,6 +549,7 @@ impl Mac {
             &self.root,
             self.now,
             tidy_job(&self.root),
+            None,
         )
         .unwrap();
         tx.commit().unwrap();

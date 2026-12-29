@@ -1052,7 +1052,16 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
     let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
     let tx = conn.transaction().unwrap();
     crate::store::put_entity(&tx, "machine:mac").unwrap();
-    read(&tx, "run-1", "machine:mac", &root, now, tidy_job(&root)).unwrap();
+    read(
+        &tx,
+        "run-1",
+        "machine:mac",
+        &root,
+        now,
+        tidy_job(&root),
+        None,
+    )
+    .unwrap();
     tx.commit().unwrap();
 
     let lvl = level(&conn, now).unwrap().unwrap();
@@ -1346,7 +1355,16 @@ fn gatekeeper_override_line_raises_a_high_finding_in_the_store() {
     let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
     let tx = conn.transaction().unwrap();
     crate::store::put_entity(&tx, "machine:mac").unwrap();
-    read(&tx, "run-1", "machine:mac", &root, now, tidy_job(&root)).unwrap();
+    read(
+        &tx,
+        "run-1",
+        "machine:mac",
+        &root,
+        now,
+        tidy_job(&root),
+        None,
+    )
+    .unwrap();
     tx.commit().unwrap();
 
     let all = crate::findings::all(&conn, now).unwrap();
@@ -1465,7 +1483,7 @@ fn an_item_set_to_start_by_itself_raises_a_finding_that_tells_it_and_a_list_in_a
         std::fs::write(root.join(LOG).join(name), lines.join("\n") + "\n").unwrap();
         let tx = conn.transaction().unwrap();
         crate::store::put_entity(&tx, "machine:mac").unwrap();
-        read(&tx, name, "machine:mac", &root, now, tidy_job(&root)).unwrap();
+        read(&tx, name, "machine:mac", &root, now, tidy_job(&root), None).unwrap();
         tx.commit().unwrap();
         crate::status::needs_of(&crate::findings::all(&conn, now).unwrap())
     };
@@ -1711,7 +1729,16 @@ fn the_answer_of_matches_tells_what_each_item_is_and_the_team_that_signed_its_ap
     let mut conn = crate::store::open_or_make(&store).unwrap();
     let tx = conn.transaction().unwrap();
     crate::store::put_entity(&tx, "machine:mac").unwrap();
-    read(&tx, "events-1", "machine:mac", &root, now, tidy_job(&root)).unwrap();
+    read(
+        &tx,
+        "events-1",
+        "machine:mac",
+        &root,
+        now,
+        tidy_job(&root),
+        None,
+    )
+    .unwrap();
     tx.commit().unwrap();
     let args = crate::matches::MatchesArgs {
         store,
