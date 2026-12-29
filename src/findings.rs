@@ -21,6 +21,9 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+mod steps;
+use steps::*;
+
 // The tables are defined in `store/schema.rs` (`FINDINGS`).
 
 /// The levels of how bad, OCSF's `severity_id` names.
@@ -1014,7 +1017,7 @@ pub fn hold(
     at: i64,
 ) -> rusqlite::Result<usize> {
     let mut opened = 0;
-    for Held {
+    for held @ Held {
         about,
         found,
         release,
@@ -1085,72 +1088,12 @@ pub fn hold(
             }
             latest => {
                 let n = latest.map_or(1, |(_, n, _, _, _)| n + 1);
-                let id = short_id('f', &[&crate::store::id(tx)?, rule, about, &n.to_string()]);
-                tx.execute(
-                    "INSERT INTO finding (id, rule, about, occurrence, state, change, first_seen_at,
-                                          first_seen_run, last_seen_at, last_seen_run)
-                     VALUES (?1, ?2, ?3, ?4, 'open', 'new', ?5, ?6, ?5, ?6)",
-                    params![id, rule, about, n, at, run_id],
-                )?;
-                journal(
-                    tx,
-                    at,
-                    run_id,
-                    "finding_raised",
-                    &id,
-                    rule,
-                    about,
-                    json!({ "found": found }),
-                )?;
-                for seq in release.iter().chain(read) {
-                    tx.execute(
-                        "INSERT INTO finding_basis (finding, journal) VALUES (?1, ?2)",
-                        params![id, seq],
-                    )?;
-                }
+                open_held(tx, rule, held, n, run_id, at)?;
                 opened += 1;
             }
         }
     }
-    type Standing = (String, String, String, Option<String>, String);
-    let standing: Vec<Standing> = tx
-        .prepare(
-            "SELECT id, about, state, change, last_seen_run FROM finding
-             WHERE rule = ?1 AND state != 'cleared'",
-        )?
-        .query_map([rule], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    for (id, about, state, change, since) in standing {
-        if now.iter().any(|h| h.about == about) || !known(&about)? {
-            continue;
-        }
-        // Why it ended and what it was about, kept in the entry that says so, which it then
-        // rests on. The code of a malicious package may have run when it was installed, which
-        // stays true whatever the lockfiles or the data say later: the core never clears that
-        // finding, and only the person's answer ends it. One the person saw is closed already.
-        let (why, was) = crate::vulnerabilities::ended(tx, rule, &about, &since)?;
-        let stays = OPEN_WHEN_GONE.contains(&rule) && state != "seen";
-        let (entry, text) = if stays {
-            if change.as_deref() == Some("gone") {
-                continue;
-            }
-            tx.execute("UPDATE finding SET change = 'gone' WHERE id = ?1", [&id])?;
-            (
-                "finding_raised",
-                json!({"change": "gone", "why": why, "was": was}),
-            )
-        } else {
-            tx.execute("UPDATE finding SET state = 'cleared' WHERE id = ?1", [&id])?;
-            ("finding_cleared", json!({"why": why, "was": was}))
-        };
-        journal(tx, at, run_id, entry, &id, rule, &about, text)?;
-        tx.execute(
-            "INSERT INTO finding_basis (finding, journal) VALUES (?1, ?2)",
-            params![id, tx.last_insert_rowid()],
-        )?;
-    }
+    end_absent(tx, rule, now, known, run_id, at)?;
     Ok(opened)
 }
 
@@ -1607,176 +1550,89 @@ pub(crate) fn all_with(
     let mut kept: Option<std::collections::BTreeMap<String, crate::vulnerabilities::Kept>> = None;
     let mut by_component: Option<crate::vulnerabilities::ByComponent> = None;
     let mut untold: Option<HashSet<String>> = None;
-    let whens = BECAME.map(|(rule, predicate)| format!("WHEN '{rule}' THEN '{predicate}'"));
-    let became = format!("CASE f.rule {} END", whens.join(" "));
-    // What only some findings can have is asked of those alone: where a thing is installed, which
-    // `integrity` writes of components of a machine; what a fact became (`BECAME`) or why a place
-    // was not read; and whether a place is a Git hook (`tool_of`), of a file or a checkout.
-    conn.prepare(&format!(
-        "SELECT id, rule, about, state, change, first_seen_at, first_seen_run, last_seen_at,
-                last_seen_run, answered_at, reason, until_at,
-                CASE WHEN f.about >= 'component:machine:' AND f.about < 'component:machine;' THEN
-                (SELECT object FROM assertion a WHERE a.subject = f.about
-                   AND a.predicate = 'installed_at' ORDER BY a.id DESC LIMIT 1) END,
-                CASE WHEN f.change = 'not read' OR {became} IS NOT NULL THEN
-                (SELECT j.new_value FROM finding_basis b JOIN journal j ON j.seq = b.journal
-                 WHERE b.finding = f.id
-                   AND ((j.entry IN ('added', 'changed') AND j.predicate = {became})
-                        OR (f.change = 'not read' AND j.entry = 'not_read'))
-                 ORDER BY j.seq DESC LIMIT 1) END,
-                via,
-                EXISTS (SELECT 1 FROM finding g WHERE g.rule = f.rule AND g.about = f.about
-                          AND g.occurrence > f.occurrence),
-                CASE WHEN f.change = 'not read'
-                       AND NOT EXISTS (SELECT 1 FROM finding_basis b
-                                       JOIN journal j ON j.seq = b.journal
-                                       WHERE b.finding = f.id AND j.entry != 'not_read')
-                     THEN (SELECT j.at FROM finding_basis b
-                           JOIN journal j ON j.seq = b.journal
-                           WHERE b.finding = f.id AND j.entry = 'not_read'
-                           ORDER BY j.seq DESC LIMIT 1)
-                END,
-                {},
-                CASE WHEN f.about >= 'file:' AND f.about < 'file;'
-                       OR f.about >= 'checkout:' AND f.about < 'checkout;' THEN
-                EXISTS (SELECT 1 FROM assertion a WHERE a.subject = f.about
-                          AND a.predicate = 'watched_as' AND a.kind = ?1)
-                OR EXISTS (SELECT 1 FROM finding_basis b JOIN journal j ON j.seq = b.journal
-                           WHERE b.finding = f.id AND j.kind = ?1)
-                ELSE 0 END
-         FROM finding f ORDER BY last_seen_at DESC, rule, about, id",
-        again()
-    ))?
-    .query_map([crate::watched::HOOK_KIND], |r| {
-        let (state, answered_at, until, last): (String, Option<i64>, Option<i64>, i64) =
-            (r.get(3)?, r.get(9)?, r.get(11)?, r.get(7)?);
-        let again = r.get::<_, Option<bool>>(17)?.unwrap_or(false);
-        let about: String = r.get(2)?;
-        let checkout = match crate::events::group(&about) {
-            _ if about.starts_with("component:") => Some(Checkout::OfComponent),
-            Some((at, _)) => at
-                .filter(|at| at.starts_with("checkout:"))
-                .map(|at| Checkout::Id(at.to_string())),
-            _ => crate::unit::place_of(&about).and_then(|(machine, unit)| {
-                crate::baseline::deepest_checkout(&checkouts, machine, unit)
-                    .map(|rel| Checkout::Id(format!("checkout:{machine}/{rel}")))
-            }),
-        };
-        let hook: bool = r.get(18)?;
-        let tool = crate::unit::place_of(&about).and_then(|(machine, unit)| {
-            autorun::tool_of(unit, hook, |rel| {
-                checkouts.contains(&format!("{machine}/{rel}"))
-            })
-        });
-        // Where it is installed, as the reader wrote it: under the home folder when it does
-        // not start at the root.
-        let installed: Option<String> = r.get(12)?;
-        Ok(Found {
-            id: r.get(0)?,
-            rule: r.get(1)?,
-            place: match installed {
-                Some(path) if path.starts_with('/') => path,
-                Some(path) => format!("~/{path}"),
-                None => place(&about, this.as_ref()),
-            },
-            about,
-            state: state_at(state, until, again, now),
-            change: r.get(4)?,
-            first_seen: (r.get(5)?, r.get(6)?),
-            last_seen: (last, r.get(8)?),
-            answered_at,
-            reason: r
-                .get::<_, Option<String>>(10)?
-                .map(|s| crate::secrets::Kept::AnswerReason.read(&s)),
-            until,
-            became: r.get(13)?,
-            thing: None,
-            via: r.get(14)?,
-            superseded: r.get(15)?,
-            untold: false,
-            in_force: false,
-            sampled: None,
-            verdicts: None,
-            unread_at: r.get(16)?,
-            checkout,
-            tool,
-        })
-    })?
-    .map(|f| {
-        f.and_then(|mut f| {
-            f.in_force = in_force(&f, now);
-            // A proxy is named by its service, its kind and where it leads, never by its digest.
-            if f.rule == PROXY_RULE
-                && let Some(set) = f.became.take().and_then(|c| proxies::of_content(&c))
-            {
-                f.place = proxies::line(&set);
-            }
-            // The item of places read for the first time names them, from what it rests on, and
-            // is about them, counted: the machine is where they are.
-            if f.rule == FIRST_READ_RULE {
-                let read = first_read_basis(conn, &f.id)?;
-                f.became = Some(first_read_places(&read, this.as_ref()));
-                f.thing = Some(first_read_thing(&read));
-            }
-            // A finding about a dependency says where its lockfile lines are and what records
-            // it rests on, from the answers that stand now, or from what it kept when it was
-            // cleared or its package left. They are read once for all such findings, not once
-            // for each, and the answers that stand are told apart by component once too.
-            if f.rule.starts_with("lockfiles.") {
-                let kept = kept
-                    .get_or_insert_with(|| crate::vulnerabilities::kept(conn).unwrap_or_default());
-                // One that cannot be read fails the answer: it is never read as none.
-                let packages = match untold.take() {
-                    Some(read) => read,
-                    None => crate::vulnerabilities::untold(conn)?,
-                };
-                f.untold = packages.contains(crate::lockfiles::split_name(&f.about).0);
-                untold = Some(packages);
-                let detail = match kept.get(&f.id) {
-                    Some(k) => crate::vulnerabilities::finding_detail(&k.was, &f.about),
-                    None => {
-                        let list: &[crate::vulnerabilities::Affecting] = match preloaded_affecting {
-                            Some(pre) => pre,
-                            None => affecting.get_or_insert_with(|| {
-                                crate::vulnerabilities::affecting(conn).unwrap_or_default()
-                            }),
-                        };
-                        by_component
-                            .get_or_insert_with(|| crate::vulnerabilities::ByComponent::of(list))
-                            .detail(list, &f.about)
-                    }
-                };
-                if let Some((place, value)) = detail {
-                    f.place = place;
-                    f.became = Some(value);
+    conn.prepare(&every_finding())?
+        .query_map([crate::watched::HOOK_KIND], |r| {
+            found_row(r, &checkouts, this.as_ref(), now)
+        })?
+        .map(|f| {
+            f.and_then(|mut f| {
+                f.in_force = in_force(&f, now);
+                // A proxy is named by its service, its kind and where it leads, never by its digest.
+                if f.rule == PROXY_RULE
+                    && let Some(set) = f.became.take().and_then(|c| proxies::of_content(&c))
+                {
+                    f.place = proxies::line(&set);
                 }
-            }
-            // A finding a sample raised carries what the sample read of the process.
-            if let Some(r) = rule(&f.rule)
-                && [indicators::MATCHED, crate::processes::DETACHED_INLINE].contains(&r.kind)
-            {
-                f.sampled = crate::processes::sampled_note(conn, &f.id, r.kind)?;
-            }
-            // A connection's process is shown with the address it was sampled for, beside the
-            // indicator a file match of the same program found, if the finding holds one.
-            if let Some(r) = rule(&f.rule)
-                && r.kind == indicators::MATCHED
-                && let Some(address) = f.sampled.as_ref().and_then(|n| n["value"].as_str())
-            {
-                f.became = Some(match f.became.take() {
-                    Some(file) if file != address => format!("{file} OR {address}"),
-                    _ => address.to_string(),
-                });
-            }
-            Ok(f)
+                // The item of places read for the first time names them, from what it rests on, and
+                // is about them, counted: the machine is where they are.
+                if f.rule == FIRST_READ_RULE {
+                    let read = first_read_basis(conn, &f.id)?;
+                    f.became = Some(first_read_places(&read, this.as_ref()));
+                    f.thing = Some(first_read_thing(&read));
+                }
+                // A finding about a dependency says where its lockfile lines are and what records
+                // it rests on, from the answers that stand now, or from what it kept when it was
+                // cleared or its package left. They are read once for all such findings, not once
+                // for each, and the answers that stand are told apart by component once too.
+                if f.rule.starts_with("lockfiles.") {
+                    let kept = kept.get_or_insert_with(|| {
+                        crate::vulnerabilities::kept(conn).unwrap_or_default()
+                    });
+                    // One that cannot be read fails the answer: it is never read as none.
+                    let packages = match untold.take() {
+                        Some(read) => read,
+                        None => crate::vulnerabilities::untold(conn)?,
+                    };
+                    f.untold = packages.contains(crate::lockfiles::split_name(&f.about).0);
+                    untold = Some(packages);
+                    let detail = match kept.get(&f.id) {
+                        Some(k) => crate::vulnerabilities::finding_detail(&k.was, &f.about),
+                        None => {
+                            let list: &[crate::vulnerabilities::Affecting] =
+                                match preloaded_affecting {
+                                    Some(pre) => pre,
+                                    None => affecting.get_or_insert_with(|| {
+                                        crate::vulnerabilities::affecting(conn).unwrap_or_default()
+                                    }),
+                                };
+                            by_component
+                                .get_or_insert_with(|| {
+                                    crate::vulnerabilities::ByComponent::of(list)
+                                })
+                                .detail(list, &f.about)
+                        }
+                    };
+                    if let Some((place, value)) = detail {
+                        f.place = place;
+                        f.became = Some(value);
+                    }
+                }
+                // A finding a sample raised carries what the sample read of the process.
+                if let Some(r) = rule(&f.rule)
+                    && [indicators::MATCHED, crate::processes::DETACHED_INLINE].contains(&r.kind)
+                {
+                    f.sampled = crate::processes::sampled_note(conn, &f.id, r.kind)?;
+                }
+                // A connection's process is shown with the address it was sampled for, beside the
+                // indicator a file match of the same program found, if the finding holds one.
+                if let Some(r) = rule(&f.rule)
+                    && r.kind == indicators::MATCHED
+                    && let Some(address) = f.sampled.as_ref().and_then(|n| n["value"].as_str())
+                {
+                    f.became = Some(match f.became.take() {
+                        Some(file) if file != address => format!("{file} OR {address}"),
+                        _ => address.to_string(),
+                    });
+                }
+                Ok(f)
+            })
         })
-    })
-    .collect::<rusqlite::Result<Vec<Found>>>()
-    .and_then(|mut found| {
-        crate::verdict::attach(conn, &mut found)?;
-        judged_as_read(&mut found);
-        Ok(found)
-    })
+        .collect::<rusqlite::Result<Vec<Found>>>()
+        .and_then(|mut found| {
+            crate::verdict::attach(conn, &mut found)?;
+            judged_as_read(&mut found);
+            Ok(found)
+        })
 }
 
 /// Gives each `verdict.suspicious` finding `unread_at` when the finding its verdicts judged has it:
