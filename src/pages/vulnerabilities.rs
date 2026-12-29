@@ -236,6 +236,22 @@ fn record_row(out: &mut String, of: &[&v1::AffectedPackage]) -> Out {
             Name::given(f).html()
         )),
     )?;
+    opened(out, record, of, &own, fixed, &projects)?;
+    out.push_str("</div>\n</details>\n");
+    Ok(())
+}
+
+/// What a record's row opens to: the record's facts once, what its source said of it, and each
+/// package in each project on a line of its own, with its `own` fixes where the row does not say
+/// one (`fixed`). `projects` is how many projects it is in, in words.
+fn opened(
+    out: &mut String,
+    record: &v1::PackageRecord,
+    of: &[&v1::AffectedPackage],
+    own: &[OwnFixes],
+    fixed: Option<&String>,
+    projects: &str,
+) -> Out {
     out.push_str("<div><dl class=\"facts\">");
     let mut facts: Vec<(&str, String)> = vec![
         ("Record", Name::given(&record.id_text).html()),
@@ -264,7 +280,7 @@ fn record_row(out: &mut String, of: &[&v1::AffectedPackage]) -> Out {
         out,
         "</div>\n<div class=\"in\"><p class=\"wsh2\">In {projects}</p>\n<ul>"
     )?;
-    for (a, own) in of.iter().zip(&own) {
+    for (a, own) in of.iter().zip(own) {
         let versions: Vec<String> = a.releases.iter().map(|r| r.version_text.clone()).collect();
         // Its own first fixes; where none is known, every fix the record names, never as a fix.
         let named = (a.record.as_ref().map(|r| &r.fixed_text)).filter(|f| !f.is_empty());
@@ -281,7 +297,7 @@ fn record_row(out: &mut String, of: &[&v1::AffectedPackage]) -> Out {
             names(&versions),
         )?;
     }
-    out.push_str("</ul></div>\n</div>\n</details>\n");
+    out.push_str("</ul></div>\n");
     Ok(())
 }
 
@@ -314,7 +330,6 @@ fn threats(out: &mut String, r: &v1::Status, now: i64) -> Out {
     };
     let empty_threats = v1::Threats::default();
     let t = r.threats.as_ref().unwrap_or(&empty_threats);
-    let current = crate::vulnerabilities::catalogue_current_at(t.read_at, now);
     // The scale: only counts the program has, and none where a source was never read.
     let read: Vec<(&str, i64)> = (fresh.iter().filter(|f| f.read_at.is_some()))
         .map(|f| {
@@ -324,6 +339,18 @@ fn threats(out: &mut String, r: &v1::Status, now: i64) -> Out {
             )
         })
         .collect();
+    scale(out, t, &read);
+    catalogue(out, t, now)?;
+    for f in fresh {
+        feed(out, f, held(&f.source), t, now)?;
+    }
+    Ok(())
+}
+
+/// The scale of the two sources: how many vulnerabilities are on the list of those used in attacks
+/// (`Threats.entries`), beside how many records are held for the ecosystems `read`, each with its
+/// count.
+fn scale(out: &mut String, t: &v1::Threats, read: &[(&str, i64)]) {
     // A count, big, and what it counts beside it.
     let figure = |n: i64, one: &str, many: &str| {
         format!(
@@ -360,9 +387,12 @@ fn threats(out: &mut String, r: &v1::Status, now: i64) -> Out {
     if t.entries.is_some() && !read.is_empty() {
         out.push_str("<p class=\"muted\">The first is the short list of what attackers are known to use. The second is every record the program holds from OSV, the open database of published vulnerabilities, for the packages named; most of them are never used in an attack.</p>\n");
     }
+}
 
-    // The list of vulnerabilities used in attacks: how many, when it was last read whole, and
-    // whether that is current by the rule the answers rest on.
+/// The list of vulnerabilities used in attacks: how many, when it was last read whole, whether that
+/// is current by the rule the answers rest on, and what it is compared with here.
+fn catalogue(out: &mut String, t: &v1::Threats, now: i64) -> Out {
+    let current = crate::vulnerabilities::catalogue_current_at(t.read_at, now);
     writeln!(
         out,
         "<section id=\"threats\">\n<h2>Vulnerabilities used in real attacks</h2>\n<p>{}</p>",
@@ -407,59 +437,68 @@ fn threats(out: &mut String, r: &v1::Status, now: i64) -> Out {
         )?;
     }
     out.push_str("</section>\n");
+    Ok(())
+}
 
-    for f in fresh {
-        let source = f.source.as_str();
-        let eco = f.ecosystem.as_str();
-        let h = held(source);
-        let asked = (crate::osv::FEEDS.iter())
-            .find(|feed| feed.source == source)
-            .map_or("", |feed| feed.asked);
+/// One set of records of known vulnerabilities, of one ecosystem: what it is, how much of it is
+/// held (`h`), when it was read, whether it is current and whether the projects' packages were
+/// compared with it.
+fn feed(
+    out: &mut String,
+    f: &v1::FeedFreshness,
+    h: &v1::FeedState,
+    t: &v1::Threats,
+    now: i64,
+) -> Out {
+    let source = f.source.as_str();
+    let eco = f.ecosystem.as_str();
+    let asked = (crate::osv::FEEDS.iter())
+        .find(|feed| feed.source == source)
+        .map_or("", |feed| feed.asked);
+    writeln!(
+        out,
+        "<section id=\"{}\">\n<h2>Known vulnerabilities in {} packages</h2>\n<p>Records from OSV, the open database of published vulnerabilities, for {} packages, including packages known to be malicious. It is read {}.</p>",
+        anchor(source),
+        esc(eco),
+        esc(eco),
+        esc(asked)
+    )?;
+    // Counts exist only for a feed read whole.
+    if let (Some(at), Some(records)) = (f.read_at, h.records) {
         writeln!(
             out,
-            "<section id=\"{}\">\n<h2>Known vulnerabilities in {} packages</h2>\n<p>Records from OSV, the open database of published vulnerabilities, for {} packages, including packages known to be malicious. It is read {}.</p>",
-            anchor(source),
-            esc(eco),
-            esc(eco),
-            esc(asked)
+            "<p class=\"facts\"><strong>{}</strong> {}, {} among them · last read {}{}</p>",
+            grouped(records as i64),
+            if records == 1 { "record" } else { "records" },
+            counted(
+                h.malicious_records.unwrap_or_default() as i64,
+                "malicious package",
+                "malicious packages"
+            ),
+            when(at, now),
+            if f.current { " · current" } else { "" }
         )?;
-        // Counts exist only for a feed read whole.
-        if let (Some(at), Some(records)) = (f.read_at, h.records) {
-            writeln!(
-                out,
-                "<p class=\"facts\"><strong>{}</strong> {}, {} among them · last read {}{}</p>",
-                grouped(records as i64),
-                if records == 1 { "record" } else { "records" },
-                counted(
-                    h.malicious_records.unwrap_or_default() as i64,
-                    "malicious package",
-                    "malicious packages"
-                ),
-                when(at, now),
-                if f.current { " · current" } else { "" }
-            )?;
-        }
-        let said = match (f.read_at, f.current) {
-            (None, _) => format!(
-                "<p class=\"quiet\">Never read, so none of your {} packages is compared with it.</p>",
-                esc(eco)
-            ),
-            (Some(_), false) => format!(
-                "<p class=\"quiet\">Not current: {}. Until it is read again, a {} package it says nothing about is not known to be clear.</p>",
-                esc(f.not_current_why.as_deref().unwrap_or("no reason given")),
-                esc(eco)
-            ),
-            (Some(_), true) if t.compared_ecosystems.iter().any(|e| e == eco) => format!(
-                "<p>Compared at the last check with the {} packages in your projects' lockfiles.</p>",
-                esc(eco)
-            ),
-            (Some(_), true) => format!(
-                "<p class=\"quiet\">No {} packages from your projects' lockfiles were compared with it at the last check.</p>",
-                esc(eco)
-            ),
-        };
-        writeln!(out, "{said}\n</section>")?;
     }
+    let said = match (f.read_at, f.current) {
+        (None, _) => format!(
+            "<p class=\"quiet\">Never read, so none of your {} packages is compared with it.</p>",
+            esc(eco)
+        ),
+        (Some(_), false) => format!(
+            "<p class=\"quiet\">Not current: {}. Until it is read again, a {} package it says nothing about is not known to be clear.</p>",
+            esc(f.not_current_why.as_deref().unwrap_or("no reason given")),
+            esc(eco)
+        ),
+        (Some(_), true) if t.compared_ecosystems.iter().any(|e| e == eco) => format!(
+            "<p>Compared at the last check with the {} packages in your projects' lockfiles.</p>",
+            esc(eco)
+        ),
+        (Some(_), true) => format!(
+            "<p class=\"quiet\">No {} packages from your projects' lockfiles were compared with it at the last check.</p>",
+            esc(eco)
+        ),
+    };
+    writeln!(out, "{said}\n</section>")?;
     Ok(())
 }
 

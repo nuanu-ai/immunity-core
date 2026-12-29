@@ -308,10 +308,66 @@ fn block(
     let readings: Vec<&v1::Coverage> = (k.coverage.iter())
         .filter(|c| own.contains(&c.scope_text.as_str()))
         .collect();
-    let is_visit = |c: &v1::Coverage| c.reader == servers::READER && c.kind == servers::VISIT;
     let visit = (readings.iter().copied())
         .filter(|c| is_visit(c))
         .max_by_key(|c| c.observed_at);
+    summary_line(out, k, (&readings, visit), word, meta, now)?;
+
+    statement(out, word)?;
+    if !others.is_empty() {
+        writeln!(
+            out,
+            "<p class=\"muted\">Also known as {}.</p>",
+            names(others)
+        )?;
+    }
+    if !known_from.is_empty() {
+        writeln!(
+            out,
+            "<p class=\"muted\">Known from {}.</p>",
+            esc(&known_from.join(", "))
+        )?;
+    }
+    visit_alert(out, visit, word, now)?;
+    let mut facts_by: HashMap<&str, HashMap<&str, Vec<String>>> = HashMap::new();
+    for f in &k.facts {
+        facts_by
+            .entry(f.subject_text.as_str())
+            .or_default()
+            .entry(f.predicate.as_str())
+            .or_default()
+            .push(f.object_text.clone());
+    }
+    let facts = |subject: &str, predicate: &str| {
+        facts_by
+            .get(subject)
+            .and_then(|by_pred| by_pred.get(predicate))
+            .map_or(&[][..], Vec::as_slice)
+    };
+    system(out, &own, &facts)?;
+    readings_list(out, &readings, visit, now)?;
+    on_it(out, k, &facts)?;
+    out.push_str("</div>\n</details>\n");
+    Ok(())
+}
+
+/// Whether a reading is the server check's own visit of a machine, which reads nothing on it.
+fn is_visit(c: &v1::Coverage) -> bool {
+    c.reader == servers::READER && c.kind == servers::VISIT
+}
+
+/// The rest of a machine's summary line, after its name and its statement: how its latest visit
+/// ended, how many findings on it need a look, and when it was visited and read, from its
+/// readings and the latest visit among them. `meta` is what the line already says of the
+/// statement, as safe HTML.
+fn summary_line(
+    out: &mut String,
+    k: &v1::Known,
+    (readings, visit): (&[&v1::Coverage], Option<&v1::Coverage>),
+    word: Option<&v1::Statement>,
+    mut meta: Vec<String>,
+    now: i64,
+) -> Out {
     // Checked only when the latest visit is one that was made and read in full.
     let (class, state) = match visit.filter(|c| c.observed_at.is_some()) {
         None => ("bad", "never checked"),
@@ -356,22 +412,17 @@ fn block(
         " <span class=\"muted\">· {}</span></summary>\n<div class=\"inner\">",
         meta.join(" · ")
     )?;
+    Ok(())
+}
 
-    statement(out, word)?;
-    if !others.is_empty() {
-        writeln!(
-            out,
-            "<p class=\"muted\">Also known as {}.</p>",
-            names(others)
-        )?;
-    }
-    if !known_from.is_empty() {
-        writeln!(
-            out,
-            "<p class=\"muted\">Known from {}.</p>",
-            esc(&known_from.join(", "))
-        )?;
-    }
+/// That the latest visit of a machine failed, with why and, unless the person set the machine
+/// aside, what to do about it.
+fn visit_alert(
+    out: &mut String,
+    visit: Option<&v1::Coverage>,
+    word: Option<&v1::Statement>,
+    now: i64,
+) -> Out {
     if let Some(c) = visit.filter(|c| c.observed_at.is_some() && !full(c)) {
         let reason = unescape(c.reason_text.as_deref().unwrap_or_default());
         write!(
@@ -386,21 +437,11 @@ fn block(
         }
         out.push_str("</p>\n");
     }
-    let mut facts_by: HashMap<&str, HashMap<&str, Vec<String>>> = HashMap::new();
-    for f in &k.facts {
-        facts_by
-            .entry(f.subject_text.as_str())
-            .or_default()
-            .entry(f.predicate.as_str())
-            .or_default()
-            .push(f.object_text.clone());
-    }
-    let facts = |subject: &str, predicate: &str| {
-        facts_by
-            .get(subject)
-            .and_then(|by_pred| by_pred.get(predicate))
-            .map_or(&[][..], Vec::as_slice)
-    };
+    Ok(())
+}
+
+/// What a machine runs, in a line: the facts of `SYSTEM` about any of its `own` ids.
+fn system<'f>(out: &mut String, own: &[&str], facts: &dyn Fn(&str, &str) -> &'f [String]) -> Out {
     let system: Vec<String> = SYSTEM
         .iter()
         .filter_map(|(predicate, label)| {
@@ -414,7 +455,16 @@ fn block(
     if !system.is_empty() {
         writeln!(out, "<p class=\"muted\">{}</p>", system.join(" · "))?;
     }
+    Ok(())
+}
 
+/// Every reading of a machine but its visits, with how much each read, why not all and when.
+fn readings_list(
+    out: &mut String,
+    readings: &[&v1::Coverage],
+    visit: Option<&v1::Coverage>,
+    now: i64,
+) -> Out {
     let shown: Vec<&&v1::Coverage> = readings.iter().filter(|c| !is_visit(c)).collect();
     if shown.is_empty() {
         out.push_str("<p class=\"alert\">Nothing was ever read on this machine itself.</p>\n");
@@ -441,7 +491,12 @@ fn block(
         }
         out.push_str("</ul>\n");
     }
+    Ok(())
+}
 
+/// What is on a machine, from its parts and the `facts` about them: its packages as a table, then
+/// its containers and its projects as lists.
+fn on_it<'f>(out: &mut String, k: &v1::Known, facts: &dyn Fn(&str, &str) -> &'f [String]) -> Out {
     let parts = |ty: &str| -> Vec<&str> {
         (k.parts.iter())
             .filter(|p| p.r#type == ty)
@@ -492,7 +547,6 @@ fn block(
             )?;
         }
     }
-    out.push_str("</div>\n</details>\n");
     Ok(())
 }
 
