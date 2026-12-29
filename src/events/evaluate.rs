@@ -462,7 +462,7 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
                     into.parents.fork(bytes, seq, &f)
                 }
                 // Who forked whom is not known, as of one that never came.
-                _ => t.forks_lost += 1,
+                _ => t.forks_lost = t.forks_lost.saturating_add(1),
             }
         }
         Line::Started { seq } => {

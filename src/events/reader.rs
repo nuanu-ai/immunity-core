@@ -1020,6 +1020,9 @@ pub(super) fn replay_with_budget(
     r.rules = rules;
     r.begun = true;
     r.look(|_, _| {});
+    // The look counted the notes of files deleted before the replay, which are not of the log it
+    // reads. What is counted from here on is of files it lets go itself.
+    r.batch = Batch::default();
     let mut tally = Tally::default();
     let mut file_tally = FileTally::default();
     let mut matched: BTreeMap<&'static str, (&'static Meta, i64)> = BTreeMap::new();
@@ -1073,22 +1076,23 @@ pub(crate) fn replay_rows(root: &Path, now: i64, rules: &'static Rules) -> Vec<J
     rows
 }
 
+/// Adds what a batch counted. A count a damaged log makes too large stays the largest, never none.
 fn add_tally(dst: &mut Tally, src: &Tally) {
-    dst.starts += src.starts;
-    dst.lost += src.lost;
-    dst.unknown_gaps += src.unknown_gaps;
-    dst.unreadable += src.unreadable;
-    dst.other += src.other;
-    dst.removed_cap += src.removed_cap;
-    dst.removed_unread += src.removed_unread;
-    dst.forks_lost += src.forks_lost;
+    dst.starts = dst.starts.saturating_add(src.starts);
+    dst.lost = dst.lost.saturating_add(src.lost);
+    dst.unknown_gaps = dst.unknown_gaps.saturating_add(src.unknown_gaps);
+    dst.unreadable = dst.unreadable.saturating_add(src.unreadable);
+    dst.other = dst.other.saturating_add(src.other);
+    dst.removed_cap = dst.removed_cap.saturating_add(src.removed_cap);
+    dst.removed_unread = dst.removed_unread.saturating_add(src.removed_unread);
+    dst.forks_lost = dst.forks_lost.saturating_add(src.forks_lost);
 }
 
 fn add_file_tally(dst: &mut FileTally, src: &FileTally) {
-    dst.files += src.files;
-    dst.lost += src.lost;
-    dst.unknown_gaps += src.unknown_gaps;
-    dst.unreadable += src.unreadable;
+    dst.files = dst.files.saturating_add(src.files);
+    dst.lost = dst.lost.saturating_add(src.lost);
+    dst.unknown_gaps = dst.unknown_gaps.saturating_add(src.unknown_gaps);
+    dst.unreadable = dst.unreadable.saturating_add(src.unreadable);
 }
 
 /// Running summary of batches drained inside one full check (`read_with_budget`), kept small
