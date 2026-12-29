@@ -8588,6 +8588,65 @@ fn a_loss_of_connections_leaves_this_mac_watched_in_part_until_a_check() {
     assert_eq!(r["event_level"]["file_events"]["lost"]["last_day"], 2);
 }
 
+#[test]
+fn a_replay_of_a_log_with_any_loss_never_answers_that_nothing_was_lost() {
+    const LOSSES: [&str; 7] = [
+        "lost",
+        "unknown_losses",
+        "forks_lost",
+        "unreadable_lines",
+        "file_events_lost",
+        "file_events_unknown_losses",
+        "unreadable_file_events",
+    ];
+    let line = |body: Value| body.to_string() + "\n";
+    let writer = |attached: bool| {
+        line(
+            json!({"schema_version": 1, "event": {"connections": {"at": 7, "attached": attached}}}),
+        )
+    };
+    let begun = |seq: u64| {
+        line(
+            json!({"schema_version": 1, "seq_num": seq, "time": "2026-10-04T00:00:03.000003Z",
+            "event": {"started": {}}}),
+        )
+    };
+    let fork = line(json!({"schema_version": 1, "seq_num": 1, "event": {"fork": {}}}));
+    for (tag, text, lost) in [
+        ("whole", writer(true) + &begun(0) + &exec(2), None),
+        ("start-missing", exec(3), Some("lost")),
+        ("numbered-again", exec(2) + &exec(1), Some("unknown_losses")),
+        ("fork-not-made-out", fork, Some("forks_lost")),
+        ("line-not-read", "{\n".to_string(), Some("unreadable_lines")),
+        (
+            "writer-again",
+            begun(0) + &begun(0),
+            Some("file_events_unknown_losses"),
+        ),
+        (
+            "connections-lost",
+            line(json!({"schema_version": 1, "event": {"connections_lost": {}}})),
+            Some("file_events_unknown_losses"),
+        ),
+        (
+            "writer-went",
+            writer(true) + &writer(false),
+            Some("file_events_unknown_losses"),
+        ),
+    ] {
+        let dir = Dir::new(&format!("replay-{tag}"));
+        dir.install();
+        dir.append("exec-20261004T00.jsonl", &(exec(1) + &text));
+        let (ok, out) = dir.replay(&["--json"]);
+        assert!(ok, "{out}");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let told: Vec<&str> = (LOSSES.into_iter())
+            .filter(|f| v[*f].as_u64().is_some_and(|n| n > 0))
+            .collect();
+        assert_eq!(told, Vec::from_iter(lost), "{tag}: {v:#}");
+    }
+}
+
 /// The status after a full check read a file of the log to its end, the cap deleted that file
 /// with a note of its size `unread` bytes off what was read, and a later full check read the
 /// next.

@@ -126,7 +126,9 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
 }
 
 /// How many events the rules read in the last day, said once above them while rules watch: a day
-/// of no match by a collector that ran minutes is a day of few events.
+/// of no match by a collector that ran minutes is a day of few events. File events read before
+/// their collection ended are of the day, as in the status's count; a collector that records none
+/// and read none leaves them out.
 fn events_read(l: &v1::EventLevel) -> String {
     let day = |s: Option<&v1::Span>| s.map_or(0, |s| s.last_day) as i64;
     let starts = crate::figures::counted(
@@ -134,12 +136,16 @@ fn events_read(l: &v1::EventLevel) -> String {
         "program start",
         "program starts",
     );
-    let read = match l.file_events.as_ref().filter(|f| f.collected) {
-        Some(f) => format!(
+    let read = match l
+        .file_events
+        .as_ref()
+        .map(|f| (f.collected, day(f.events.as_ref())))
+    {
+        Some((collected, files)) if collected || files > 0 => format!(
             "{starts} and {}",
-            crate::figures::counted(day(f.events.as_ref()), "file event", "file events")
+            crate::figures::counted(files, "file event", "file events")
         ),
-        None => starts,
+        _ => starts,
     };
     format!("<p class=\"meta\">In the last day the rules read {read}.</p>\n")
 }
@@ -461,12 +467,13 @@ mod tests {
             now.find(read) < now.find("No match in the last day."),
             "{now}"
         );
-        // Without file events collected, the program starts alone.
+        // File events of the day are counted also once they are no longer collected.
+        let counts = |page: &str| -> Vec<u64> {
+            let line = page.lines().find(|l| l.contains("the rules read")).unwrap();
+            line.split(' ').filter_map(|w| w.parse().ok()).collect()
+        };
         let no_files = page(&level_as(RUNNING, false, sig(on)));
-        assert!(
-            no_files.contains("In the last day the rules read 7 program starts.</p>"),
-            "{no_files}"
-        );
+        assert_eq!([counts(&now), counts(&no_files)], [[7, 2], [7, 2]]);
         // A kind of event the log does not hold, left out of a rule, is said in words.
         assert!(
             now.contains("left out in translation: <bdi class=\"src\">needs events this version does not collect: open</bdi>."),

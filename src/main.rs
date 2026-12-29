@@ -844,6 +844,7 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
             m.forks_lost = Some(n(tally.forks_lost));
             m.file_events = Some(n(file_tally.files));
             m.file_events_lost = Some(n(file_tally.lost));
+            m.file_events_unknown_losses = Some(n(file_tally.unknown_gaps));
             m.unreadable_file_events = Some(n(file_tally.unreadable));
             m.matches_total = Some(hits.iter().map(|(_, c)| *c).sum());
             m.matched = hits

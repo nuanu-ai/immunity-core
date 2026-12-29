@@ -18,7 +18,8 @@
 //! what they name without the event level, while a watcher runs. While the status does not say the
 //! rules watch, one line above the grid says so in its words for the level's state, as the
 //! masthead's chart does, and no technique only published rules name is drawn as watched; while no
-//! watcher runs either, the line says that nothing is watched, and no technique is drawn so.
+//! watcher runs either, the line says that no rule watches where the status counts events as watched,
+//! else that nothing is watched, and no technique is drawn so.
 //!
 //! A finding names the techniques of its rule (a published rule's `attack.t…` tags, a core rule's
 //! technique) and the one `immunity finding <id>` gives as its `technique_text`. Its tier is
@@ -213,7 +214,10 @@ pub(crate) struct Context<'a> {
 pub(crate) enum Off<'a> {
     /// No published rule: the event level's state, in the core's words.
     Events(&'a str),
-    /// Nothing at all: no watcher runs.
+    /// No rule at all, while the status counts events among what is watched: the collector records
+    /// them and no watcher runs. The event level's state, in the core's words.
+    Rules(&'a str),
+    /// Nothing at all: no watcher runs, and no event is recorded.
     All,
 }
 
@@ -323,6 +327,20 @@ fn open<'a>(a: &'a Answers) -> Vec<Open<'a>> {
     out
 }
 
+/// What does not watch now by the status: `live` that published rules watch, `runs` that a watcher
+/// runs. Whether events are watched is what the status counts (`ThisMac.watched`).
+fn off(r: &v1::Status, live: bool, runs: bool) -> Option<Off<'_>> {
+    let events = || off_words(r.event_level.as_ref()).0;
+    let counted =
+        (r.this_mac.iter().flat_map(|m| &m.watched)).any(|w| w.what == crate::covered::EVENTS);
+    match (runs, live) {
+        (false, _) if counted => Some(Off::Rules(events())),
+        (false, _) => Some(Off::All),
+        (true, false) => Some(Off::Events(events())),
+        (true, true) => None,
+    }
+}
+
 /// The section, from the status, the answer of `immunity rules` and the findings.
 pub(crate) fn section(out: &mut String, r: &v1::Status, a: &Answers) -> Result<(), Box<dyn Error>> {
     // No published rule watches while the status does not say the rules watch program starts.
@@ -348,11 +366,7 @@ pub(crate) fn section(out: &mut String, r: &v1::Status, a: &Answers) -> Result<(
         rules: &rules,
         core_count: core.len(),
         findings: &a.findings,
-        off: match (runs, live) {
-            (false, _) => Some(Off::All),
-            (true, false) => Some(Off::Events(off_words(r.event_level.as_ref()).0)),
-            (true, true) => None,
-        },
+        off: off(r, live, runs),
     };
     draw(out, &known, &ctx)?;
     Ok(())
@@ -425,6 +439,10 @@ pub(crate) fn draw(out: &mut String, known: &BTreeMap<&str, Known<'_>>, ctx: &Co
         let said = match off {
             Off::Events(state) => format!(
                 "<strong>Events: {}.</strong> No published rule is watching now.",
+                esc(state)
+            ),
+            Off::Rules(state) => format!(
+                "<strong>Events: {}.</strong> No rule is watching now.",
                 esc(state)
             ),
             Off::All => "<strong>Nothing is watched now.</strong>".to_string(),
