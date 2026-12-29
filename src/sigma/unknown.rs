@@ -317,16 +317,6 @@ impl Why {
     pub fn at(self) -> usize {
         self as usize
     }
-
-    /// The contract's word for it (`NotJudgedReason`).
-    pub fn word(self) -> &'static str {
-        match self {
-            Why::Parent => crate::events::PARENT_NOT_KNOWN,
-            Why::EffectiveParent => crate::events::EFFECTIVE_PARENT_NOT_KNOWN,
-            Why::Signer => crate::events::SIGNER_NOT_KNOWN,
-            Why::Connection => crate::events::CONNECTION_NOT_KNOWN,
-        }
-    }
 }
 
 /// Why a rule reading `reads` could not judge an event whose unknown bits on the sure side are

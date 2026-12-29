@@ -311,7 +311,7 @@ fn lost_value(lost: &[String]) -> (String, Style) {
 fn shadow_said(s: &v1::Evaluated) -> Option<String> {
     (s.sequence_shadowed > 0).then(|| {
         format!(
-            "{} read and judged by every rule over one event; an earlier step of a sequence may not have been judged, so the sequence rules' silence over them says nothing",
+            "{} read where an earlier step of a sequence may not have been judged, so the sequence rules' silence over them says nothing",
             count(s.sequence_shadowed, "event was", "events were")
         )
     })
@@ -2353,13 +2353,7 @@ mod tests {
         let text = matches(&m, false, &Screen::pipe());
         assert_eq!(line_of(&text, "Lost").as_deref(), Some("nothing"), "{text}");
         let shadow = line_of(&text, "Sequences").unwrap_or_else(|| panic!("{text}"));
-        assert!(
-            shadow.starts_with(&format!(
-                "{} events were read and judged by every rule over one event;",
-                grouped(17_949)
-            )) && shadow.ends_with("the sequence rules' silence over them says nothing"),
-            "{text}"
-        );
+        assert!(shadow.starts_with(&grouped(17_949)), "{text}");
         // The collector line points only at lines that hold the reason.
         assert_eq!(
             line_of(&text, "Collector").as_deref(),

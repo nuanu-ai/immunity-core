@@ -185,7 +185,7 @@ The filter also writes a line when a writer opens the pipe and when it goes, and
 
 A writer that went is an interruption: it counts as a loss of a size not known, and this Mac is watched in part until the next full check. After that check connections are simply not collected. A Mac that never had a writer counts nothing. `event_level.connections` says whether connections are collected: the event level is `running`, and the latest such line of this run of the collector says a writer is there. Until then no rule about connections counts as watching, and no answer rests on there having been none.
 
-Each connection is joined to the program start in the log with its `pid` and `pid_version`, which gives the process, its arguments, account, signer and parent. Of a connection that matched no rule only its count is kept, and one more in the total of `connection_not_known` for each rule that could not judge it. `immunity history` lists the connections of a process tree, matched or not.
+Each connection is joined to the program start in the log with its `pid` and `pid_version`, which gives the process, its arguments, account, signer and parent. Of a connection that matched no rule only its count is kept, and one more for each rule that could not judge it, in the total of its reason: `connection_not_known` where the rule reads something of the connection that is not known, `signer_not_known` where it reads whether the process is signed or trusted. `immunity history` lists the connections of a process tree, matched or not.
 
 ## The parent of a program start
 

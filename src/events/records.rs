@@ -253,24 +253,55 @@ fn item_id(machine: &str, path: &str) -> String {
 }
 
 impl Matched {
+    /// Counts the rules that could not judge one event, as `Into::judge` evaluated it, and the
+    /// sequence rules a step of which could not (`sequences::Taken::not_judged`): one more for each
+    /// in `not_judged` and in `reasons`, and no row.
+    pub(super) fn count_not_judged(
+        &mut self,
+        judged: &Judgement<'static>,
+        sequences: &[usize],
+        rules: &'static Rules,
+        subject: Subject,
+    ) {
+        if judged.not_judged.is_empty() && sequences.is_empty() {
+            return;
+        }
+        let sure = match subject {
+            Subject::Start(s) => crate::sigma::unknown::of(s).sure,
+            Subject::File(f) => crate::sigma::unknown::of_file(f).sure,
+        };
+        let alone = judged.not_judged.iter().map(|m| {
+            let rule = rules.by_name(&m.meta.name);
+            (m.meta, rule.expect("judged rule is in rules").reads())
+        });
+        let sequences = (sequences.iter().map(|r| &rules.rules[*r]))
+            .filter_map(|l| Some((l.meta.as_ref()?, l.reads())));
+        for (meta, reads) in alone.chain(sequences) {
+            let new = || (meta, NotJudged::default());
+            let (_, events) = (self.not_judged.entry(meta.name.as_str())).or_insert_with(new);
+            match subject {
+                Subject::Start(_) => events.starts += 1,
+                Subject::File(_) => events.file_events += 1,
+            }
+            self.reasons[crate::sigma::unknown::why(reads, sure).at()] += 1;
+        }
+    }
+
     /// Counts what one event, the line at `at` whose hash is `line`, matched, as `Into::judge`
-    /// evaluated it, and what the steps of the sequence rules made of it
-    /// (`sequences::State::steps`): a row for each rule it matched and each sequence it completed,
-    /// with its earlier events, counted as a match of its rule and kept as an occurrence of one
-    /// that raises. For each rule, or rule a step of which, could not judge it, one more in
-    /// `not_judged` and in `reasons`, and no row.
+    /// evaluated it, and the sequences it completed (`sequences::Taken::completed`): a row for each
+    /// rule it matched and each sequence, with its earlier events, counted as a match of its rule
+    /// and kept as an occurrence of one that raises.
     pub(super) fn add(
         &mut self,
         judged: &Judgement<'static>,
-        taken: crate::sequences::Taken,
+        completed: Vec<(usize, Vec<crate::sequences::Place>)>,
         rules: &'static Rules,
         (subject, at, line): (Subject, &LineAt, &str),
     ) {
-        let (parent, responsible, sure) = match subject {
+        let (parent, responsible) = match subject {
             Subject::Start(s) => (
                 s.parent_seen.as_deref().map(RecordedParent::from),
                 s.responsible_program.clone(),
-                crate::sigma::unknown::of(s).sure,
             ),
             // A connection's row says where the start it joined is, and that start's parent.
             Subject::File(f) => {
@@ -285,26 +316,11 @@ impl Matched {
                     at: Some(at),
                     origin: None,
                 });
-                (start, None, crate::sigma::unknown::of_file(f).sure)
+                (start, None)
             }
         };
-        let alone = judged.not_judged.iter().map(|m| {
-            let rule = rules.by_name(&m.meta.name);
-            (m.meta, rule.expect("judged rule is in rules").reads())
-        });
-        let sequences = (taken.not_judged.iter().map(|r| &rules.rules[*r]))
-            .filter_map(|l| Some((l.meta.as_ref()?, l.reads())));
-        for (meta, reads) in alone.chain(sequences) {
-            let new = || (meta, NotJudged::default());
-            let (_, events) = (self.not_judged.entry(meta.name.as_str())).or_insert_with(new);
-            match subject {
-                Subject::Start(_) => events.starts += 1,
-                Subject::File(_) => events.file_events += 1,
-            }
-            self.reasons[crate::sigma::unknown::why(reads, sure).at()] += 1;
-        }
         let single = judged.matched.iter().map(|m| (m.meta, Vec::new()));
-        let sequences = (taken.completed.into_iter())
+        let sequences = (completed.into_iter())
             .filter_map(|(r, steps)| Some((rules.rules[r].meta.as_ref()?, steps)));
         for (meta, steps) in single.chain(sequences) {
             let item = (meta.raises()).then(|| Thing::of(meta, subject)).flatten();
@@ -1035,21 +1051,6 @@ pub fn steps_of(conn: &Connection, seq: i64) -> rusqlite::Result<Vec<(LineAt, u6
     })?
     .collect()
 }
-
-/// Why a rule could not judge a program start: a field of its parent it reads is not known, and
-/// what it reads of the rest does not settle it (`crate::sigma::unknown`).
-pub const PARENT_NOT_KNOWN: &str = "parent_not_known";
-/// Why a rule could not judge a program start: it reads Elastic's effective parent, and macOS's
-/// responsible process standing in for it did not settle the rule (`crate::sigma::unknown`).
-pub const EFFECTIVE_PARENT_NOT_KNOWN: &str = "effective_parent_not_known";
-/// Why a rule could not judge a program start or a file event: it reads whether the process is
-/// signed or trusted, which its signer does not settle, and what it reads of the rest does not
-/// settle it either (`crate::sigma::unknown`).
-pub const SIGNER_NOT_KNOWN: &str = "signer_not_known";
-
-/// Why a rule could not judge a connection: what it reads of it, as its process or its name, is not
-/// known, and what it reads of the rest does not settle it (`crate::sigma::unknown`).
-pub const CONNECTION_NOT_KNOWN: &str = "connection_not_known";
 
 const RECORDED: &str = "SELECT r.seq, f.name, f.id, r.offset, f.inode, r.line, r.rule, r.finding,
          r.parent_found, r.parent_program, r.parent_cause, r.parent_file, r.parent_inode,

@@ -184,11 +184,15 @@ fn run(a: &Args) -> Result<(), Error> {
             .map(|n| n.count)
             .sum();
         println!(
-            "evaluator {}, collector {}, {} rules unevaluated or in part, {not_judged} times a rule could not judge an event",
+            "evaluator {}, collector {}, {} rules unevaluated or in part",
             name(evaluator, v1::EvaluatorState::as_str_name),
             name(state, v1::CollectorState::as_str_name),
             m.unevaluated.len()
         );
+        // An older core says this in fields this crate no longer has, so none is not said as 0.
+        if not_judged > 0 {
+            println!("{not_judged} times a rule could not judge an event");
+        }
         all.extend(m.matches);
         store_id = m.store_id.or(store_id);
         // Keep the place whole and pass it back; never parse it.

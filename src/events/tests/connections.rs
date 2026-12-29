@@ -396,6 +396,8 @@ fn a_line_gives_a_rule_each_field_from_the_side_that_opened_the_connection() {
     let by: BTreeMap<&str, u64> = (not_judged.iter()).map(|(r, n)| (r.as_str(), *n)).collect();
     assert!(!by.is_empty());
     assert_eq!(not_judged_by(&root, rules), by);
+    let all = by.values().sum::<u64>() as i64;
+    assert_eq!(crate::events::not_judged(&conn), [0, 0, 0, all]);
 }
 
 #[test]
@@ -422,6 +424,7 @@ fn what_a_line_leaves_out_is_not_known_so_no_rule_matches_or_is_calm_by_it() {
         not_judged_by(&root, rules),
         open.iter().map(|r| (r.as_str(), 1)).collect()
     );
+    assert_eq!(crate::events::not_judged(&conn), [0, 0, 0, 4]);
 }
 
 #[test]
@@ -492,6 +495,8 @@ fn each_part_of_the_account_and_the_signer_a_start_leaves_out_is_not_known_by_it
         whole(&mut conn, &root, rules);
         let open = not_judged_by(&root, rules);
         assert_eq!(recorded(&conn).len() + open.len(), 5);
+        let all = open.values().sum::<u64>() as i64;
+        assert_eq!(crate::events::not_judged(&conn), [0, 0, 0, all]);
         let not = |rule| open.contains_key(format!("elastic:{rule}").as_str());
         ["id", "name", "signing", "team", "program"]
             .map(not)
@@ -540,6 +545,7 @@ fn a_connection_is_not_joined_to_a_start_of_an_earlier_run_nor_to_one_whose_time
         [row(&file(0, 0), first[0], "elastic:process", "")]
     );
     assert_eq!(not_judged_by(&root, rules), [("elastic:process", 2)].into());
+    assert_eq!(crate::events::not_judged(&conn), [0, 0, 0, 2]);
 }
 
 #[test]

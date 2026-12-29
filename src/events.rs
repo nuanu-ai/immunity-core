@@ -151,9 +151,8 @@ pub(crate) use reader::replay_rows;
 pub use reader::{Outcome, Reader, Replay, read, replay};
 pub(crate) use records::line_hash;
 pub use records::{
-    AtLine, CONNECTION_NOT_KNOWN, EFFECTIVE_PARENT_NOT_KNOWN, Evidence, Generation, LineAt,
-    PARENT_NOT_KNOWN, SIGNER_NOT_KNOWN, Thing, at_line, evaluated_at, evaluator, generation, group,
-    in_home, keep, marks, raised_first, recorded, recorded_after, steps_of,
+    AtLine, Evidence, Generation, LineAt, Thing, at_line, evaluated_at, evaluator, generation,
+    group, in_home, keep, marks, raised_first, recorded, recorded_after, steps_of,
 };
 
 /// The reader's name in coverage.

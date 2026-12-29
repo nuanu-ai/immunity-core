@@ -1,12 +1,14 @@
 use super::*;
 use std::collections::BTreeMap;
 
-/// The counts of pairs not judged of an answer, by why.
+/// The counts of pairs not judged of an answer, by why, each reason given once.
 fn undecided(a: &v1::Matches) -> BTreeMap<v1::NotJudgedReason, u64> {
     let e = a.evaluated.as_ref().unwrap();
-    (e.not_judged_by_reason.iter())
+    let by: BTreeMap<_, _> = (e.not_judged_by_reason.iter())
         .map(|n| (n.reason(), n.count))
-        .collect()
+        .collect();
+    assert_eq!(by.len(), e.not_judged_by_reason.len());
+    by
 }
 
 #[test]

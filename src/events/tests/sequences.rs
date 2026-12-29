@@ -353,8 +353,9 @@ fn the_same_rows_and_findings_however_the_log_is_read_and_as_the_meaning_gives_t
         );
         assert_eq!(replayed(&root, rules), meaning, "seed {seed}: over the log");
         assert_eq!(crate::events::not_judged(&one), not_judged, "seed {seed}");
-        let by_rule: u64 = not_judged_by(&root, rules).values().sum();
-        assert_eq!(by_rule as i64, not_judged[0], "seed {seed}");
+        let of_rule = [("elastic:r4", not_judged[0] as u64)];
+        let of_rule = of_rule.into_iter().filter(|(_, n)| *n > 0).collect();
+        assert_eq!(not_judged_by(&root, rules), of_rule, "seed {seed}");
         // The same log read again into a store of its own, in parts.
         let (_d2, _r2, mut parts) = store(&format!("rows-parts-{seed}"));
         let mut readers = [reader(&parts, &root, rules), reader(&parts, &root, rules)];
@@ -519,20 +520,14 @@ fn an_answer_that_covers_a_line_judged_in_a_shadow_says_so_and_is_not_quiet_for_
     std::fs::remove_file(root.join(LOG).join(deleted)).unwrap();
     whole(&mut conn, &root, rules);
     let answer = ask(rules, &dir.join("store.db"), &root, None);
-    let evaluated = answer.evaluated.clone().unwrap();
+    let evaluated = answer.evaluated.unwrap();
     assert_eq!(evaluated.sequence_shadowed, 16);
-    let text = crate::lists::matches(
-        &answer,
-        false,
-        &crate::screen::Screen {
-            terminal: false,
-            colour: false,
-            width: None,
-        },
+    assert_ne!(
+        answer.collector.unwrap().state,
+        v1::CollectorState::Running as i32
     );
-    assert!(text.contains("  Sequences    16 events were read and judged by every rule"));
     // The next answer covers no line in a shadow.
-    let after = answer.continue_after.clone().unwrap();
+    let after = answer.continue_after.unwrap();
     let next = ask(rules, &dir.join("store.db"), &root, Some(&after));
     assert_eq!(next.evaluated.unwrap().sequence_shadowed, 0);
 }

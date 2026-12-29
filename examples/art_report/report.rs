@@ -206,35 +206,36 @@ fn snapshot(path: &Path, store: &str) -> Result<Findings> {
     Ok(snap)
 }
 
-/// An event a rule could not judge, as `immunity matches` listed it in `not_judged` until contract
-/// 1.89.0. The contract's types have it no more, and a saved stage keeps it.
-#[derive(Deserialize)]
-struct NotJudged {
-    position: String,
-    rule: Option<v1::Rule>,
-    event: Option<v1::Event>,
-    reason: v1::NotJudgedReason,
-}
-
-/// The events of a saved answer a rule could not judge. A later build counts them by reason and
-/// names none, so any it counts cannot be told from the tested actions and the stage is refused, as
-/// is an answer that says neither.
-fn not_judged(raw: &Value) -> Result<Vec<NotJudged>> {
-    let eval = &raw["evaluated"];
-    match (&raw["not_judged"], eval["not_judged_by_reason"].as_array()) {
-        (Value::Null, Some(counts)) if counts.is_empty() => Ok(Vec::new()),
-        (Value::Null, Some(_)) => Err(
-            "events a rule could not judge are counted and not named, so none can be attributed to a trial: replay the stage with a build of contract 1.88 or earlier".into(),
-        ),
-        (listed @ Value::Array(_), None) => {
-            let listed: Vec<NotJudged> = serde_json::from_value(listed.clone())?;
-            if eval["not_judged"].as_u64().unwrap_or(0) != listed.len() as u64 {
-                return Err("the count of events not judged is not that of their list".into());
-            }
-            Ok(listed)
-        }
-        _ => Err("the answer does not say which events were not judged".into()),
+/// The events of a saved answer a rule could not judge. Until contract 1.89.0 an answer listed them
+/// beside their count, none when it was left out; a later one counts them by reason and names none.
+/// Whatever the answer says of them has to agree with its list: a count with no event to attribute
+/// it to, or an answer that has neither the list nor the counts by reason, refuses the stage.
+fn not_judged(raw: &Value) -> Result<Vec<v1::NotJudged>> {
+    let (list, eval) = (raw.get("not_judged"), &raw["evaluated"]);
+    let by_reason = eval.get("not_judged_by_reason");
+    if list.is_none() && by_reason.is_none() {
+        return Err("the answer does not say which events were not judged".into());
     }
+    let number = |v: &Value| {
+        v.as_u64()
+            .ok_or("a count of events not judged is no number")
+    };
+    let listed: Vec<v1::NotJudged> = match list {
+        Some(list) => serde_json::from_value(list.clone())?,
+        None => Vec::new(),
+    };
+    let mut counts = vec![eval.get("not_judged").map_or(Ok(0), number)?];
+    if let Some(by_reason) = by_reason {
+        let entries = by_reason
+            .as_array()
+            .ok_or("the counts by reason are no list")?;
+        let each = entries.iter().map(|n| number(&n["count"]));
+        counts.push(each.sum::<std::result::Result<u64, _>>()?);
+    }
+    if counts.iter().any(|n| *n != listed.len() as u64) {
+        return Err("events a rule could not judge are counted and not named, so they cannot be attributed to a trial".into());
+    }
+    Ok(listed)
 }
 
 struct Attempt {
@@ -324,7 +325,7 @@ fn stage(dir: &Path, used: &mut BTreeSet<(String, u64)>) -> Result<Stage> {
         );
         let rule = n.rule.as_ref().ok_or("missing unjudged rule")?;
         signals.entry(at).or_default().push(json!({
-            "kind":"not_judged","position":n.position,"rule":rule.name,"level":rule.level(),"reason":n.reason
+            "kind":"not_judged","position":n.position,"rule":rule.name,"level":rule.level(),"reason":n.reason()
         }));
     }
     let trials = fs::read_to_string(dir.join("trials.tsv"))?;

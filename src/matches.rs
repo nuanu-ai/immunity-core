@@ -522,7 +522,12 @@ fn evaluated(
         not_judged_by_reason: (Why::ALL.iter().zip(not_judged))
             .filter(|(_, count)| **count > 0)
             .map(|(why, count)| v1::NotJudgedCount {
-                reason: value_of::<v1::NotJudgedReason>(why.word()),
+                reason: match why {
+                    Why::Parent => v1::NotJudgedReason::ParentNotKnown,
+                    Why::EffectiveParent => v1::NotJudgedReason::EffectiveParentNotKnown,
+                    Why::Signer => v1::NotJudgedReason::SignerNotKnown,
+                    Why::Connection => v1::NotJudgedReason::ConnectionNotKnown,
+                } as i32,
                 count: n(*count),
             })
             .collect(),

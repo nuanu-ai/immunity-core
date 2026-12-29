@@ -20,10 +20,9 @@ type Snapshot = BTreeMap<String, Table>;
 pub(super) enum Difference {
     /// A column added to `table`, with the value each existing row takes from its old row.
     AddColumn(&'static str, &'static str, fn(&Row) -> Value),
-    /// A column added to `table`, with how many rows of another table the function takes.
-    AddCount(&'static str, &'static str, &'static str, fn(&Row) -> bool),
-    /// The rows of a table the function takes, removed.
-    DropRows(&'static str, fn(&Row) -> bool),
+    /// The rows of `rule_line` with a word in `not_judged` gone and counted by it in columns added
+    /// to `event_total`, and the column gone.
+    CountNotJudged,
     /// A column removed from `table`.
     DropColumn(&'static str, &'static str),
     /// Values of `column` in `table` replaced by the function of each old row.
@@ -131,32 +130,9 @@ const TO_17: &[Difference] = &[
     Difference::AddColumn("event_marks", "passed", |_| Value::Integer(0)),
 ];
 
-/// Whether a row of the record is of a pair not judged for the reason `why`.
-fn not_judged_for(row: &Row, why: &str) -> bool {
-    row["not_judged"] == Value::Text(why.to_string())
-}
-
 /// Each difference the step from format 17 to format 18 is allowed to make, of a store of any older
 /// format too.
-pub(super) const TO_18: &[Difference] = &[
-    Difference::AddCount("event_total", "not_judged_parent", "rule_line", |r| {
-        not_judged_for(r, "parent_not_known")
-    }),
-    Difference::AddCount(
-        "event_total",
-        "not_judged_effective_parent",
-        "rule_line",
-        |r| not_judged_for(r, "effective_parent_not_known"),
-    ),
-    Difference::AddCount("event_total", "not_judged_signer", "rule_line", |r| {
-        not_judged_for(r, "signer_not_known")
-    }),
-    Difference::AddCount("event_total", "not_judged_connection", "rule_line", |r| {
-        not_judged_for(r, "connection_not_known")
-    }),
-    Difference::DropRows("rule_line", |r| r["not_judged"] != Value::Null),
-    Difference::DropColumn("rule_line", "not_judged"),
-];
+pub(super) const TO_18: &[Difference] = &[Difference::CountNotJudged];
 
 fn sort_rows(rows: &mut [Row]) {
     rows.sort_by_cached_key(|row| format!("{row:?}"));
@@ -205,16 +181,27 @@ fn apply(snap: &mut Snapshot, allowed: &[Difference]) {
                     row.insert((*col).to_string(), v);
                 }
             }
-            Difference::AddCount(table, col, of, counts) => {
-                let n = snap[*of].1.iter().filter(|r| counts(r)).count() as i64;
-                let (cols, rows) = snap.get_mut(*table).unwrap();
-                assert!(cols.insert((*col).to_string()), "{table}.{col} exists");
-                for row in rows {
-                    row.insert((*col).to_string(), Value::Integer(n));
+            Difference::CountNotJudged => {
+                let (cols, rows) = snap.get_mut("rule_line").unwrap();
+                assert!(cols.remove("not_judged"));
+                let mut words = Vec::new();
+                rows.retain_mut(|row| match row.remove("not_judged") {
+                    Some(Value::Text(word)) => {
+                        words.push(word);
+                        false
+                    }
+                    _ => true,
+                });
+                let (cols, rows) = snap.get_mut("event_total").unwrap();
+                for why in ["parent", "effective_parent", "signer", "connection"] {
+                    let n = words.iter().filter(|w| **w == format!("{why}_not_known"));
+                    let n = Value::Integer(n.count() as i64);
+                    let col = format!("not_judged_{why}");
+                    for row in rows.iter_mut() {
+                        row.insert(col.clone(), n.clone());
+                    }
+                    assert!(cols.insert(col));
                 }
-            }
-            Difference::DropRows(table, goes) => {
-                snap.get_mut(*table).unwrap().1.retain(|r| !goes(r));
             }
             Difference::DropColumn(table, col) => {
                 let (cols, rows) = snap
@@ -836,11 +823,12 @@ fn a_store_of_format_17_keeps_its_matches_numbers_and_counts_each_pair_not_judge
         record_of(&open(&path).unwrap())
     };
     assert_eq!(migrated(""), (vec![12, 18], 23, 5, Some([16, 0, 0, 0])));
-    // Each reason goes to its own total.
+    // Each reason goes to its own total, whether or not this build ships the rule.
     let of_each = migrated(
         "UPDATE rule_line SET not_judged = 'effective_parent_not_known' WHERE seq IN (6, 7);
          UPDATE rule_line SET not_judged = 'signer_not_known' WHERE seq IN (8, 9, 10);
-         UPDATE rule_line SET not_judged = 'connection_not_known' WHERE seq = 11",
+         UPDATE rule_line SET not_judged = 'connection_not_known', rule = 'elastic:not-shipped'
+             WHERE seq = 11",
     );
     assert_eq!(of_each, (vec![12, 18], 23, 5, Some([10, 2, 3, 1])));
     // A store that counted nothing stays without a row, unless it holds pairs to count.

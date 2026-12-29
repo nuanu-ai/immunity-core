@@ -1948,8 +1948,9 @@ fn each_match_about_an_item_names_that_item_s_finding_whether_the_log_is_read_at
 #[test]
 fn a_line_a_rule_could_not_judge_is_counted_once_and_given_no_finding_when_the_log_is_read_in_pieces()
  {
-    // The second step reads its parent's arguments. The first pair has a parent whose own start
-    // was read, and completes the sequence; the parent of the second was never seen.
+    // The second step reads its parent's arguments. The second pair has a parent whose own start
+    // was read, and completes the sequence; the parent of the first and the last was never seen,
+    // so a pair not judged is in an early piece and in a late one.
     use crate::sequences::tests::{invented, rule_file};
     let rules = invented(&[
         rule_file("rp", &["alpha", "beta"], &["host.id"], "30s").replace(
@@ -1962,10 +1963,11 @@ fn a_line_a_rule_could_not_judge_is_counted_once_and_given_no_finding_when_the_l
     let wrapper = "/Users/example/bin/wrapper";
     let mut text = kept_exec(1, 1_000, known, (1, 1), wrapper, &["wrapper", "want"]);
     for (seq, step, parent) in [
-        (2, "alpha", known),
-        (3, "beta", known),
-        (4, "alpha", unseen),
-        (5, "beta", unseen),
+        (2, "beta", unseen),
+        (3, "alpha", known),
+        (4, "beta", known),
+        (5, "alpha", unseen),
+        (6, "beta", unseen),
     ] {
         let own = (500 + seq, 9_500 + 2 * seq);
         let args = ["tool", step, "x"];
@@ -1990,5 +1992,5 @@ fn a_line_a_rule_could_not_judge_is_counted_once_and_given_no_finding_when_the_l
         .map(Result::unwrap)
         .collect();
     assert_eq!(findings, [true]);
-    assert_eq!(crate::events::not_judged(&conn), [1, 0, 0, 0]);
+    assert_eq!(crate::events::not_judged(&conn), [2, 0, 0, 0]);
 }

@@ -1924,6 +1924,44 @@ pub struct Matches {
     #[prost(message, optional, tag = "11")]
     pub evaluated: ::core::option::Option<Evaluated>,
 }
+/// An event a rule could not judge: the type `Matches.not_judged` carried from 1.43.0 until 1.89.0.
+/// No answer gives it now, and a reader of an answer saved before reads the list with it.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct NotJudged {
+    #[prost(string, tag = "1")]
+    pub position: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    pub rule: ::core::option::Option<Rule>,
+    /// The event on the line, read again from the log: a program start with the parent the evaluator
+    /// found in `parent_seen` and the responsible process's program in `responsible_program_text`,
+    /// or a file event. Absent when the line could not be read again; `Evaluated.gone` then says so.
+    #[prost(message, optional, tag = "3")]
+    pub event: ::core::option::Option<Event>,
+    /// Why it was not judged.
+    #[prost(enumeration = "NotJudgedReason", tag = "4")]
+    #[serde(
+        serialize_with = "crate::enum_name::<NotJudgedReason, _>",
+        deserialize_with = "crate::enum_from_name::<NotJudgedReason, _>"
+    )]
+    pub reason: i32,
+    /// For `parent_not_known`, why what the rule reads of the parent is not known, as the record kept
+    /// it: the parent's cause. Absent for `effective_parent_not_known` and `signer_not_known`, where
+    /// the parent is not why.
+    #[prost(enumeration = "ParentCause", optional, tag = "5")]
+    #[serde(
+        serialize_with = "crate::optional_enum_name::<ParentCause, _>",
+        deserialize_with = "crate::optional_enum_from_name::<ParentCause, _>"
+    )]
+    pub cause: ::core::option::Option<i32>,
+    /// The `verdict.suspicious` finding of the latest `suspicious` verdict about it, as for a match.
+    #[prost(message, repeated, tag = "6")]
+    pub findings: ::prost::alloc::vec::Vec<FindingRef>,
+    /// The responder's verdicts about it. Absent when there are none.
+    #[prost(message, optional, tag = "7")]
+    pub verdicts: ::core::option::Option<Verdicts>,
+}
 /// How far the evaluator has read the log, whether it is reading it now, and what the lines it
 /// counted after the caller's place held. Since 1.41.0.
 ///
@@ -2023,9 +2061,12 @@ pub struct Evaluated {
     /// How many times a rule could not judge an event counted here, by why: one for each event and
     /// rule, an entry for each reason whose count is above 0, so empty when every rule judged every
     /// event it was asked about. An entry means a match may be missing here, and nobody can say of
-    /// which event: the answer is not quiet. A log file that left takes nothing from a count. Which
-    /// rules read what may not be known is in `immunity rules`, and `immunity rules --over-log` counts
-    /// by rule over the log on disk. Since 1.89.0.
+    /// which event: the answer is not quiet. The counts run from the store's first reading of the
+    /// log, and a log file that left takes nothing from them; in a store an earlier build made they
+    /// run from the update that brought it to format 18, with the pairs of the files it still held
+    /// then, and what it had not judged in files gone before is not known. Which rules read what may
+    /// not be known is in `immunity rules`, and `immunity rules --over-log` counts by rule over the
+    /// log on disk. Since 1.89.0.
     #[prost(message, repeated, tag = "20")]
     pub not_judged_by_reason: ::prost::alloc::vec::Vec<NotJudgedCount>,
 }

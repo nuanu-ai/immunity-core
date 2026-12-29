@@ -25,8 +25,9 @@
 // start, as the parent's arguments where its own start is not in the log, or that reads Elastic's
 // effective parent, which the log does not give and macOS's responsible process stands in for,
 // answers with three values: a match only when it matches whatever the field holds, no match only
-// when it matches for no value, and otherwise not judged. An event a rule could not judge is never
-// in `matches`: it raised nothing and is counted as no match anywhere. It is counted by why in
+// when it matches for no value, and otherwise not judged. An event is never in `matches` for a rule
+// that could not judge it, though another rule may have matched it: for that rule it raised nothing
+// and is counted as no match anywhere. Each such pair of event and rule is counted by why in
 // `evaluated.not_judged_by_reason`, and neither the event nor the rule is given. The same holds
 // for a rule that reads whether the process of a program start or a file event is signed or
 // trusted, Elastic's `process.code_signature.exists` and `.trusted`, where its code-signing flags
@@ -122,6 +123,27 @@ message Matches {
   // until 1.89.0: `Evaluated.not_judged_by_reason` counts them.
   reserved 12;
   reserved "not_judged";
+}
+
+// An event a rule could not judge: the type `Matches.not_judged` carried from 1.43.0 until 1.89.0.
+// No answer gives it now, and a reader of an answer saved before reads the list with it.
+message NotJudged {
+  string position = 1;
+  Rule rule = 2;
+  // The event on the line, read again from the log: a program start with the parent the evaluator
+  // found in `parent_seen` and the responsible process's program in `responsible_program_text`,
+  // or a file event. Absent when the line could not be read again; `Evaluated.gone` then says so.
+  Event event = 3;
+  // Why it was not judged.
+  NotJudgedReason reason = 4;
+  // For `parent_not_known`, why what the rule reads of the parent is not known, as the record kept
+  // it: the parent's cause. Absent for `effective_parent_not_known` and `signer_not_known`, where
+  // the parent is not why.
+  optional ParentCause cause = 5;
+  // The `verdict.suspicious` finding of the latest `suspicious` verdict about it, as for a match.
+  repeated FindingRef findings = 6;
+  // The responder's verdicts about it. Absent when there are none.
+  Verdicts verdicts = 7;
 }
 
 // Why a rule could not judge an event. Values are added within version 1; one the reader does not
@@ -222,9 +244,12 @@ message Evaluated {
   // How many times a rule could not judge an event counted here, by why: one for each event and
   // rule, an entry for each reason whose count is above 0, so empty when every rule judged every
   // event it was asked about. An entry means a match may be missing here, and nobody can say of
-  // which event: the answer is not quiet. A log file that left takes nothing from a count. Which
-  // rules read what may not be known is in `immunity rules`, and `immunity rules --over-log` counts
-  // by rule over the log on disk. Since 1.89.0.
+  // which event: the answer is not quiet. The counts run from the store's first reading of the
+  // log, and a log file that left takes nothing from them; in a store an earlier build made they
+  // run from the update that brought it to format 18, with the pairs of the files it still held
+  // then, and what it had not judged in files gone before is not known. Which rules read what may
+  // not be known is in `immunity rules`, and `immunity rules --over-log` counts by rule over the
+  // log on disk. Since 1.89.0.
   repeated NotJudgedCount not_judged_by_reason = 20;
 }
 
