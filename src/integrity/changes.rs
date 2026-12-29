@@ -623,7 +623,7 @@ mod tests {
         let line = crate::finding_evidence::counts_said(&message);
         let said = format!(
             "3,000 added ({} not listed), 0 removed, 0 changed",
-            crate::overview::grouped(left)
+            crate::text::grouped(left)
         );
         assert!(line.ends_with(&said), "{line}");
     }

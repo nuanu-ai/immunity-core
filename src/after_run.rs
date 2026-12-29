@@ -18,6 +18,7 @@ use crate::escaped;
 use crate::overview;
 use crate::screen::{self, BOLD, DIM, PLAIN, RED, Screen, Style, YELLOW};
 use crate::secrets::Name;
+use crate::text;
 use std::io::{IsTerminal, Write};
 
 /// A span of seconds as a person reads it: "12 s", "3 min 5 s", "2 h 10 min".
@@ -78,7 +79,7 @@ pub fn run(s: &v1::Status, screen: &Screen) -> String {
     let tail = if first && !narrowed {
         " · the first check of this Mac".to_string()
     } else if new > 0 && listed_whole {
-        format!(" · {} new in this check", overview::grouped(new))
+        format!(" · {} new in this check", text::grouped(new))
     } else {
         String::new()
     };
@@ -559,7 +560,7 @@ pub fn sample(m: &v1::Sample, screen: &Screen) -> String {
         ),
     };
     let mut out: Vec<String> = Vec::new();
-    let took = format!("took {} ms", overview::grouped(m.took_ms));
+    let took = format!("took {} ms", text::grouped(m.took_ms));
     out.extend(screen.headline(&answer, style, Some(&took)));
     out.push(String::new());
     let lines = sample_counts(m);
@@ -595,35 +596,32 @@ fn sample_counts(m: &v1::Sample) -> Vec<(&'static str, Vec<(String, Style)>)> {
             parts.push((said, style));
         }
     };
-    let mut processes = vec![(format!("{} read", overview::grouped(p.read)), PLAIN)];
+    let mut processes = vec![(format!("{} read", text::grouped(p.read)), PLAIN)];
     with(
         &mut processes,
         p.unreadable,
-        format!("{} unreadable", overview::grouped(p.unreadable)),
+        format!("{} unreadable", text::grouped(p.unreadable)),
         YELLOW,
     );
     with(
         &mut processes,
         p.ended_while_read,
-        format!("{} ended while read", overview::grouped(p.ended_while_read)),
+        format!("{} ended while read", text::grouped(p.ended_while_read)),
         PLAIN,
     );
     with(
         &mut processes,
         p.other_users,
-        format!(
-            "{} of other users not read",
-            overview::grouped(p.other_users)
-        ),
+        format!("{} of other users not read", text::grouped(p.other_users)),
         PLAIN,
     );
     lines.push(("Processes", processes));
     let mut interpreters = vec![(
         format!(
             "{} seen, {} given code on the command line, {} of them detached",
-            overview::grouped(i.seen),
-            overview::grouped(i.inline_code),
-            overview::grouped(i.inline_code_detached)
+            text::grouped(i.seen),
+            text::grouped(i.inline_code),
+            text::grouped(i.inline_code_detached)
         ),
         PLAIN,
     )];
@@ -632,25 +630,22 @@ fn sample_counts(m: &v1::Sample) -> Vec<(&'static str, Vec<(String, Style)>)> {
         i.arguments_unreadable,
         format!(
             "{} whose arguments could not be read",
-            overview::grouped(i.arguments_unreadable)
+            text::grouped(i.arguments_unreadable)
         ),
         YELLOW,
     );
     lines.push(("Interpreters", interpreters));
-    let mut connections = vec![(format!("{} read", overview::grouped(c.read)), PLAIN)];
+    let mut connections = vec![(format!("{} read", text::grouped(c.read)), PLAIN)];
     with(
         &mut connections,
         c.matched_indicators,
-        format!(
-            "{} matched indicators",
-            overview::grouped(c.matched_indicators)
-        ),
+        format!("{} matched indicators", text::grouped(c.matched_indicators)),
         RED,
     );
     with(
         &mut connections,
         c.unreadable,
-        format!("{} unreadable", overview::grouped(c.unreadable)),
+        format!("{} unreadable", text::grouped(c.unreadable)),
         YELLOW,
     );
     lines.push(("Connections", connections));
@@ -660,7 +655,7 @@ fn sample_counts(m: &v1::Sample) -> Vec<(&'static str, Vec<(String, Style)>)> {
             format!(
                 "{}, {} of them for the first time",
                 count(m.tracked_new + m.tracked_again, "process", "processes"),
-                overview::grouped(m.tracked_new)
+                text::grouped(m.tracked_new)
             ),
             PLAIN,
         )],

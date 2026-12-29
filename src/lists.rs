@@ -23,12 +23,11 @@ use crate::contract::v1;
 use crate::escaped;
 use crate::figures::{self, count};
 use crate::findings::SHORT_MAX;
-use crate::overview::{grouped, words};
 use crate::screen::{
     self, BOLD, CYAN, Cell, Column, Cut, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW,
 };
 use crate::secrets::{Name, Said};
-use crate::text::{names, word};
+use crate::text::{grouped, names, word, words};
 use std::collections::BTreeMap;
 
 mod steps;
@@ -200,7 +199,7 @@ fn verdicts_cell(matches: &[&v1::RuleMatch]) -> Cell {
 
 /// When the event of a match happened, in seconds since the epoch, where the log says.
 fn happened(m: &v1::RuleMatch) -> Option<i64> {
-    crate::finding_evidence::happened_at(m.event.as_ref()?)
+    crate::text::happened_at(m.event.as_ref()?)
 }
 
 /// The program that acted: the one started, or the one that made or renamed the file.

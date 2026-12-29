@@ -25,7 +25,7 @@ use crate::figures::{count, unstopped, utc};
 use crate::findings::SHORT_MAX;
 use crate::screen::{self, BOLD, CYAN, Cell, Column, Cut, DIM, PLAIN, RED, Screen, Style, YELLOW};
 use crate::secrets::{Name, Said};
-use crate::text::word;
+use crate::text::{grouped, words};
 
 /// At most this many findings are listed in the text of `immunity findings`; the total is always
 /// given.
@@ -38,16 +38,6 @@ pub(crate) fn not_repeated(n: u64) -> String {
         "{} not repeated",
         count(n, "earlier reading was", "earlier readings were")
     )
-}
-
-/// `n` with thousands grouped.
-pub(crate) fn grouped(n: u64) -> String {
-    count(n, "", "").trim_end().to_string()
-}
-
-/// An enum's value in words: the JSON's name with spaces for underscores.
-pub(crate) fn words<E: TryFrom<i32> + serde::Serialize>(value: i32) -> String {
-    word::<E>(value).replace('_', " ")
 }
 
 /// The lines of a text, each ended.

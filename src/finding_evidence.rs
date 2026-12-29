@@ -11,6 +11,7 @@ use crate::figures::count;
 use crate::finding_text::{change_said, project_gone, state_of};
 use crate::findings;
 use crate::secrets::{Name, Said};
+use crate::text::happened_at;
 use std::borrow::Cow;
 
 /// Rows under a head, or with no head: what a finding rests on begins with a block of none, and
@@ -117,7 +118,7 @@ pub fn found_by(f: &v1::Finding) -> Vec<Row> {
     let body = f.evidence.as_ref().and_then(|e| e.body.as_ref());
     let published = matches!(body, Some(Body::PublishedRuleMatched(_)));
     let rule = r.rule.filter(|_| !published);
-    let sure = r.confidence.map(crate::overview::words::<v1::Level>);
+    let sure = r.confidence.map(crate::text::words::<v1::Level>);
     let technique = f.technique_text.as_deref();
     [
         rule.map(|rule| row("Rule", vec![Part::Name(Name::of(&rule))])),
@@ -341,7 +342,7 @@ fn changed_in_place(p: &v1::ChangedInPlace) -> Vec<Row> {
 /// out when they do. No row of its own says how many are left out: an entry stands at the same
 /// place and could be made to read like one.
 pub(crate) fn counts_said(p: &v1::FilesChanged) -> String {
-    let n = crate::overview::grouped;
+    let n = crate::text::grouped;
     let counts: Vec<String> = [
         ("added", p.added, &p.added_paths),
         ("removed", p.removed, &p.removed_paths),
@@ -394,7 +395,7 @@ fn written(w: Option<&v1::FilesWritten>) -> Vec<Row> {
         let said = own("who created or renamed them is not known");
         return vec![row("Written", vec![said])];
     };
-    let n = crate::overview::grouped;
+    let n = crate::text::grouped;
     let mut said = vec![own("by the event log since "), Part::At(w.since_at)];
     match w.log_from_at {
         None => said.push(own("; it held no file event")),
@@ -731,7 +732,7 @@ fn matches(p: &v1::PublishedRuleMatched) -> Vec<Block> {
     let more = p.matches.unwrap_or_default();
     let more = more.saturating_sub(p.events.len() as u64);
     if more > 0 {
-        let said = format!("… {} more, not kept", crate::overview::grouped(more));
+        let said = format!("… {} more, not kept", crate::text::grouped(more));
         out.push(headed(vec![own(said)], false));
     }
     out
@@ -842,17 +843,6 @@ fn grouped(events: &[v1::Event]) -> Vec<Vec<&v1::Event>> {
 /// The blocks of a finding's events, repeated events one block.
 pub(crate) fn events(events: &[v1::Event]) -> impl Iterator<Item = Block> {
     grouped(events).into_iter().map(|group| event(&group, ""))
-}
-
-/// When an event happened, in seconds since the epoch, where the log says.
-pub(crate) fn happened_at(e: &v1::Event) -> Option<i64> {
-    use v1::event::Body;
-    match e.body.as_ref()? {
-        Body::ProgramStart(p) => p.happened_at,
-        Body::FileEvent(f) => f.happened_at,
-        Body::SshSignIn(s) => s.happened_at,
-        Body::Connection(c) => c.happened_at,
-    }
 }
 
 /// A group of events equal but for their times and process ids, as one block: what they are and

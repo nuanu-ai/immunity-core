@@ -29,7 +29,7 @@
 use crate::answer;
 use crate::contract::{v1, value_of};
 use crate::escaped::whole;
-use crate::{checkouts, findings, guarded, status, store};
+use crate::{checkouts, findings, guarded, store};
 use rusqlite::{Connection, OptionalExtension};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, btree_map};
@@ -858,20 +858,40 @@ fn facts<'a>(
 }
 
 /// The latest reading of a reader, scope and kind, as the store keeps it.
-pub(crate) type Reading = crate::covered::Latest;
+pub(crate) type Reading = store::Latest;
 
 /// The latest reading of every reader, scope and kind.
 pub(crate) fn latest(conn: &Connection) -> rusqlite::Result<Vec<Reading>> {
-    crate::covered::latest_all(conn)
+    store::latest_all(conn)
+}
+
+/// The class of a reading, from the store's own data: an incomplete reading is classed by its
+/// cause, and one written without a cause, before causes were kept, is `failed`; a full
+/// reading with a note is `read_nothing`, whatever the note says. A full reading without a note is
+/// no problem.
+pub fn class(
+    completeness: &str,
+    reason: Option<&str>,
+    cause: Option<&str>,
+) -> Option<&'static str> {
+    match (completeness, reason, cause) {
+        // Read as far as this account may, by its attributes: what the file says is not given.
+        ("full", Some(why), _) if why == crate::watched::ATTRIBUTES_ONLY => Some("not_given"),
+        ("full", Some(_), _) => Some("read_nothing"),
+        ("full", None, _) => None,
+        (_, _, Some("no_reader")) => Some("no_reader"),
+        (_, _, Some("not_given")) => Some("not_given"),
+        _ => Some("failed"),
+    }
 }
 
 /// A reading as the contract gives it, with what it names as having no reader. A reading that
-/// is not full has the cause the status classes it by (`status::class`). Its reason is given
+/// is not full has the cause the status classes it by (`class`). Its reason is given
 /// whole: what was cut off could be what the reading did not cover.
 pub(crate) fn coverage(conn: &Connection, r: Reading) -> rusqlite::Result<v1::Coverage> {
     let cause = match r.completeness.as_str() {
         "full" => r.cause.as_deref(),
-        c => status::class(c, r.reason.as_deref(), r.cause.as_deref()),
+        c => class(c, r.reason.as_deref(), r.cause.as_deref()),
     };
     let lacks = conn
         .prepare("SELECT what, name FROM coverage_lack WHERE coverage = ?1 ORDER BY what, name")?

@@ -31,7 +31,7 @@ use crate::secrets::Args;
 use crate::sigma::unknown::Why;
 use crate::sigma::{self, Loaded, Meta, Placement, Reason, Rules};
 use crate::{answer, codesign, findings, known, store, verdict};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -675,7 +675,7 @@ pub(crate) fn evaluator(
     // watcher goes untouched before it is taken as gone (`watcher::UNTOUCHED`). Past the bound
     // this is a stall whoever holds the lock. A lock that cannot be looked at is not taken as
     // held.
-    if crate::status::check_holds_store(tx, home)? {
+    if check_holds_store(tx, home)? {
         return behind(Why::StoreHeld);
     }
     let bound = match lock.responsive() {
@@ -694,6 +694,22 @@ pub(crate) fn evaluator(
         true => behind(Why::CatchingUp),
         false => behind(Why::NotAdvancing),
     }
+}
+
+/// Whether the latest check that started holds the store now: its own lock is held
+/// (`osv::check_in_progress`) and its note says it holds the store (`osv::check_holds_store`),
+/// set when the run lock is taken and gone when its lock drops (so it stays true while it tidies
+/// after commit). Before the run lock is taken, or with no readable note, it does not hold the
+/// store; a note written by an older build without that mark is read by its rule.
+pub(crate) fn check_holds_store(conn: &Connection, home: &Path) -> rusqlite::Result<bool> {
+    let latest: Option<String> = conn
+        .query_row(
+            "SELECT run_id FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(latest.is_some_and(|id| crate::osv::check_holds_store(home, &id)))
 }
 
 /// Whether anyone reads the event log now, by what `evaluator` says: caught up, or behind and on its

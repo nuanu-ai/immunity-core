@@ -12,8 +12,8 @@ use crate::{autorun, findings, guarded, integrity, observed, servers, store, wat
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) use crate::store::lacks_of;
 pub use crate::store::{Latest, latest_coverage, this_machine};
-pub(crate) use crate::store::{lacks_of, latest_all};
 mod items;
 use items::{
     event_level_items, failed_items, not_understood_items, server_items, threat_data_items,
@@ -251,9 +251,9 @@ pub(crate) fn on_this_mac_or_in(scope: &str, this: &str) -> bool {
 }
 
 /// Whether a reading failed: one not full whose cause is `failed`, or that kept none, as the
-/// schema says of a class it does not know (`status::class`). Every one is a fault.
+/// schema says of a class it does not know (`known::class`). Every one is a fault.
 pub(crate) fn failed(r: &Latest) -> bool {
-    status::class(&r.completeness, r.reason.as_deref(), r.cause.as_deref()) == Some("failed")
+    crate::known::class(&r.completeness, r.reason.as_deref(), r.cause.as_deref()) == Some("failed")
 }
 
 /// A reading of a server file an earlier probe printed, which only the person can make again.
