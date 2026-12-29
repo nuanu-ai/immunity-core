@@ -18,21 +18,13 @@ use prost::Message;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// An invented estate: a home folder, a system root and a store beside them.
 struct Estate(PathBuf);
 
 impl Estate {
     fn new(tag: &str) -> Estate {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "immunity-findings-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(common::unique(&format!("findings-{tag}")));
         for dir in ["home", "system"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }

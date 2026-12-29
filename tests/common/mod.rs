@@ -114,7 +114,7 @@ pub fn script(path: &Path, body: &str) -> PathBuf {
     path.to_path_buf()
 }
 
-/// A new folder `immunity-<tag>-<pid>-<nanos>` under the temporary folder, removed when dropped.
+/// A new folder named by `unique` under the temporary folder, removed when dropped.
 pub struct Scratch(pub PathBuf);
 
 /// The temporary folder made real: macOS reaches it through the link `/var`, and the core opens
@@ -163,13 +163,17 @@ impl Drop for Scratch {
     }
 }
 
-/// `immunity-<tag>-<pid>-<nanos>`: no two tests, runs or test binaries share it.
+/// `immunity-<tag>-<pid>-<nanos>-<count>`: no two tests, runs or test binaries share it. The
+/// count is of the names this process made: the clock of macOS steps by a microsecond, and two
+/// tests of one binary that ask under one tag in the same step would get one folder.
 pub fn unique(tag: &str) -> String {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    format!("immunity-{tag}-{}-{nanos}", std::process::id())
+    let count = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("immunity-{tag}-{}-{nanos}-{count}", std::process::id())
 }
 
 /// Removes `path` and everything under it, opening again first any folder under it that its
