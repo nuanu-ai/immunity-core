@@ -754,6 +754,9 @@ struct Entry {
 /// The packages of the lockfiles: checkout, ecosystem and name, with their entries.
 type Packages = BTreeMap<(String, &'static str, String), Vec<Entry>>;
 
+/// How the lockfiles of each place were read (`lockfiles_for`), by checkout and ecosystem.
+type Places = HashMap<(String, &'static str), (&'static str, Option<String>)>;
+
 /// Every package the lockfiles hold now, grouped by checkout, ecosystem and name.
 fn held_packages(conn: &Connection) -> rusqlite::Result<Packages> {
     let mut packages: Packages = BTreeMap::new();
@@ -917,15 +920,40 @@ pub fn match_all_at(
 ) -> rusqlite::Result<Matched> {
     // A place for each checkout and each matched ecosystem alone (`matched_feeds`).
     let fresh = matched_freshness(tx, now)?;
-    let fresh_of = |eco: &str| fresh.iter().find(|f| f.feed.ecosystem == eco);
-    // The conditions of each place.
+    let (places, read) = write_places(tx, &fresh, run_id, at, now)?;
+    let packages = held_packages(tx)?;
+    let computed = compute_answers(tx, &packages, &places, &fresh)?;
+    write_answers(tx, &computed, run_id, at)?;
+    link_catalogue(tx)?;
+    let (affected, untold) = affected_and_untold(&packages, &computed, &fresh);
+    Ok(Matched {
+        affected,
+        read,
+        untold,
+    })
+}
+
+/// What is known of the feed of one ecosystem, from `matched_freshness`.
+fn fresh_of<'a>(fresh: &'a [Fresh], eco: &str) -> Option<&'a Fresh> {
+    fresh.iter().find(|f| f.feed.ecosystem == eco)
+}
+
+/// Writes the conditions of each place anew, from the latest readings of the lockfiles and the
+/// freshness of the feeds. Gives the places written, and the checkouts and ecosystems whose
+/// lockfiles this run read in full (`Matched::read`).
+fn write_places(
+    tx: &Transaction,
+    fresh: &[Fresh],
+    run_id: &str,
+    at: i64,
+    now: i64,
+) -> rusqlite::Result<(Places, HashSet<(String, &'static str)>)> {
     let readings = lockfile_readings(tx)?;
     tx.execute("DELETE FROM vulnerability_place", [])?;
-    let mut places: HashMap<(String, &'static str), (&'static str, Option<String>)> =
-        HashMap::new();
+    let mut places: Places = HashMap::new();
     let mut read = HashSet::new();
     for (scope, completeness, reason, reading_run, observed_at, lacks, found, rows) in &readings {
-        for f in &fresh {
+        for f in fresh {
             let eco = f.feed.ecosystem;
             let (lockfiles, why) = lockfiles_for(
                 completeness,
@@ -976,102 +1004,124 @@ pub fn match_all_at(
             places.insert((scope.clone(), eco), (lockfiles, why));
         }
     }
+    Ok((places, read))
+}
 
-    let packages = held_packages(tx)?;
-
-    // What the data says of each package, once per ecosystem and name.
+/// The answer for each package held and each record that names it, from the places and the
+/// feeds: what the data says is read once per ecosystem and name.
+fn compute_answers(
+    tx: &Transaction,
+    packages: &Packages,
+    places: &Places,
+    fresh: &[Fresh],
+) -> rusqlite::Result<Vec<Computed>> {
     let mut computed: Vec<Computed> = Vec::new();
-    {
-        let mut lookup = tx.prepare(
-            "SELECT f.source, f.advisory, f.ranges, f.versions, a.kind, a.modified
-             FROM advisory_affects f JOIN advisory a ON a.source = f.source AND a.id = f.advisory
-             WHERE f.ecosystem = ?1 AND f.normalized = ?2
-               AND a.withdrawn IS NULL AND a.gone_at IS NULL AND a.kind != 'informational'
-             ORDER BY f.source, f.advisory",
-        )?;
-        let mut cache: HashMap<(&'static str, String), Vec<Named>> = HashMap::new();
-        // Built here, under the store's lock, because the matching it serves is: its rows are those
-        // the feeds just wrote. It is one read of the answered records of Go's feed, about 10,000
-        // in 2026, with their aliases, and only when a project holds a Go module.
-        let grouped = FEEDS.iter().find(|f| f.ecosystem == groups::GROUPED);
-        let groups = grouped
-            .filter(|f| packages.keys().any(|(_, eco, _)| *eco == f.ecosystem))
-            .map(|f| groups::Groups::of(tx, f.source))
-            .transpose()?;
-        for ((checkout, eco, package), entries) in &packages {
-            let key = (*eco, crate::osv::normalized(eco, package));
-            if !cache.contains_key(&key) {
-                let mut named: Vec<Named> = Vec::new();
-                let rows = lookup.query_map(params![key.0, key.1], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, String>(5)?,
-                    ))
-                })?;
-                for row in rows {
-                    let (source, advisory, ranges, versions, kind, modified) = row?;
-                    let Some(source) = FEEDS.iter().map(|f| f.source).find(|s| *s == source) else {
-                        continue;
-                    };
-                    let ranges = serde_json::from_str(&ranges).unwrap_or(Value::Null);
-                    let versions = serde_json::from_str(&versions).unwrap_or(Value::Null);
-                    let affect = PreparedAffect::parse(eco, &ranges, &versions);
-                    let fixed = fixes(&ranges);
-                    match named.last_mut() {
-                        Some(n) if n.source == source && n.records[0].advisory == advisory => {
-                            n.affects.extend(affect);
-                            n.fixed.extend(fixed);
-                        }
-                        _ => named.push(Named {
-                            source,
-                            records: vec![Record {
-                                advisory,
-                                modified,
-                                kind,
-                            }],
-                            affects: affect.into_iter().collect(),
-                            fixed,
-                        }),
-                    }
-                }
-                if let Some(groups) = groups.as_ref().filter(|_| *eco == groups::GROUPED) {
-                    named = groups.share(named);
-                }
-                cache.insert(key.clone(), named);
+    let mut lookup = tx.prepare(
+        "SELECT f.source, f.advisory, f.ranges, f.versions, a.kind, a.modified
+         FROM advisory_affects f JOIN advisory a ON a.source = f.source AND a.id = f.advisory
+         WHERE f.ecosystem = ?1 AND f.normalized = ?2
+           AND a.withdrawn IS NULL AND a.gone_at IS NULL AND a.kind != 'informational'
+         ORDER BY f.source, f.advisory",
+    )?;
+    let mut cache: HashMap<(&'static str, String), Vec<Named>> = HashMap::new();
+    // Built here, under the store's lock, because the matching it serves is: its rows are those
+    // the feeds just wrote. It is one read of the answered records of Go's feed, about 10,000
+    // in 2026, with their aliases, and only when a project holds a Go module.
+    let grouped = FEEDS.iter().find(|f| f.ecosystem == groups::GROUPED);
+    let groups = grouped
+        .filter(|f| packages.keys().any(|(_, eco, _)| *eco == f.ecosystem))
+        .map(|f| groups::Groups::of(tx, f.source))
+        .transpose()?;
+    for ((checkout, eco, package), entries) in packages {
+        let key = (*eco, crate::osv::normalized(eco, package));
+        if !cache.contains_key(&key) {
+            let mut named = named_in(&mut lookup, eco, &key.1)?;
+            if let Some(groups) = groups.as_ref().filter(|_| *eco == groups::GROUPED) {
+                named = groups.share(named);
             }
-            let advisories = &cache[&key];
-            if advisories.is_empty() {
-                continue;
-            }
-            let parsed_entries = parse_entries(eco, entries);
-            let place = places.get(&(checkout.clone(), *eco));
-            let feed = fresh_of(eco);
-            for (n, record) in advisories
-                .iter()
-                .flat_map(|n| n.records.iter().map(move |r| (n, r)))
-            {
-                computed.push(answer_one(
-                    checkout,
-                    eco,
-                    package,
-                    entries,
-                    &parsed_entries,
-                    n,
-                    record,
-                    place,
-                    feed,
-                ));
-            }
+            cache.insert(key.clone(), named);
+        }
+        let advisories = &cache[&key];
+        if advisories.is_empty() {
+            continue;
+        }
+        let parsed_entries = parse_entries(eco, entries);
+        let place = places.get(&(checkout.clone(), *eco));
+        let feed = fresh_of(fresh, eco);
+        for (n, record) in advisories
+            .iter()
+            .flat_map(|n| n.records.iter().map(move |r| (n, r)))
+        {
+            computed.push(answer_one(
+                checkout,
+                eco,
+                package,
+                entries,
+                &parsed_entries,
+                n,
+                record,
+                place,
+                feed,
+            ));
         }
     }
+    Ok(computed)
+}
 
-    write_answers(tx, &computed, run_id, at)?;
-    link_catalogue(tx)?;
+/// What the data says of one package, by its normalized name: the rows `lookup` gives, those of
+/// one record together.
+fn named_in(
+    lookup: &mut rusqlite::Statement,
+    eco: &str,
+    normalized: &str,
+) -> rusqlite::Result<Vec<Named>> {
+    let mut named: Vec<Named> = Vec::new();
+    let rows = lookup.query_map(params![eco, normalized], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?,
+        ))
+    })?;
+    for row in rows {
+        let (source, advisory, ranges, versions, kind, modified) = row?;
+        let Some(source) = FEEDS.iter().map(|f| f.source).find(|s| *s == source) else {
+            continue;
+        };
+        let ranges = serde_json::from_str(&ranges).unwrap_or(Value::Null);
+        let versions = serde_json::from_str(&versions).unwrap_or(Value::Null);
+        let affect = PreparedAffect::parse(eco, &ranges, &versions);
+        let fixed = fixes(&ranges);
+        match named.last_mut() {
+            Some(n) if n.source == source && n.records[0].advisory == advisory => {
+                n.affects.extend(affect);
+                n.fixed.extend(fixed);
+            }
+            _ => named.push(Named {
+                source,
+                records: vec![Record {
+                    advisory,
+                    modified,
+                    kind,
+                }],
+                affects: affect.into_iter().collect(),
+                fixed,
+            }),
+        }
+    }
+    Ok(named)
+}
 
+/// What the findings rest on, from the answers: the components with an affected entry
+/// (`Matched::affected`) and those that cannot be told (`Matched::untold`).
+fn affected_and_untold(
+    packages: &Packages,
+    computed: &[Computed],
+    fresh: &[Fresh],
+) -> (BTreeMap<String, Affected>, HashSet<String>) {
     // A package that cannot be told is so under its plain name and under each component its
     // entries are read as, such as one whose index the lockfile does not record.
     let unknown: HashSet<(&str, &str, &str)> = (computed.iter())
@@ -1081,7 +1131,7 @@ pub fn match_all_at(
     let mut untold: HashSet<String> = packages
         .iter()
         .filter(|((checkout, eco, package), _)| {
-            fresh_of(eco).is_none_or(|f| f.not_current.is_some())
+            fresh_of(fresh, eco).is_none_or(|f| f.not_current.is_some())
                 || unknown.contains(&(checkout.as_str(), *eco, package.as_str()))
         })
         .flat_map(|((checkout, eco, package), entries)| {
@@ -1095,7 +1145,7 @@ pub fn match_all_at(
     // told it is untold, even when another is affected, so a finding of another rule about it
     // stands.
     let mut affected: BTreeMap<String, Affected> = BTreeMap::new();
-    for c in &computed {
+    for c in computed {
         let entries = &packages[&(c.checkout.clone(), c.ecosystem, c.package.clone())];
         // `answer_one` gives the entries in their order.
         let mut of: BTreeMap<&str, (Vec<&String>, bool)> = BTreeMap::new();
@@ -1123,11 +1173,7 @@ pub fn match_all_at(
             }
         }
     }
-    Ok(Matched {
-        affected,
-        read,
-        untold,
-    })
+    (affected, untold)
 }
 
 /// Parses each lockfile entry's release once for `eco`, before evaluating advisories against it.
@@ -1140,6 +1186,67 @@ fn parse_entries(eco: &str, entries: &[Entry]) -> Vec<Option<Result<Release, Str
                 .flatten()
         })
         .collect()
+}
+
+/// What the rows of a record (`affects`) say of one entry of `package`, by its parsed release
+/// (`parse_entries`) and where it comes from.
+fn entry_verdict(
+    package: &str,
+    e: &Entry,
+    parsed: &Option<Result<Release, String>>,
+    affects: &[PreparedAffect],
+) -> Verdict {
+    let compared = matches!(e.source, Source::Registry | Source::UnrecordedIndex);
+    match (compared, e.version.as_deref(), parsed) {
+        (false, _, _) => Verdict::Unknown(
+            NOT_FROM_REGISTRY,
+            format!("{package} comes from {} at {}", e.source.said(), e.at),
+        ),
+        (true, None, _) => Verdict::Unknown(
+            NOT_COMPARABLE,
+            format!("the lockfile gives no version at {}", e.at),
+        ),
+        (true, Some(v), Some(Err(why))) => {
+            Verdict::Unknown(NOT_COMPARABLE, format!("the release {v} at {} {why}", e.at))
+        }
+        (true, Some(v), Some(Ok(parsed))) => {
+            let mut affected = false;
+            let mut unknown: Option<(&'static str, String)> = None;
+            let mut all_entry_fixed = true;
+            for a in affects {
+                match a.eval(parsed) {
+                    Verdict::Affected => {
+                        affected = true;
+                        break;
+                    }
+                    Verdict::Unknown(r, d) => {
+                        unknown.get_or_insert((r, d));
+                    }
+                    Verdict::NotAffected { fixed } => all_entry_fixed &= fixed,
+                }
+            }
+            if affected {
+                Verdict::Affected
+            } else if let Some((r, d)) = unknown {
+                Verdict::Unknown(r, format!("{d}, for {v} at {}", e.at))
+            } else if e.source == Source::UnrecordedIndex {
+                // Outside the record, but it may not be the registry's release.
+                Verdict::Unknown(
+                    INDEX_NOT_RECORDED,
+                    format!(
+                        "the lockfile does not record which index {package} {v} comes \
+                         from, at {}",
+                        e.at
+                    ),
+                )
+            } else {
+                Verdict::NotAffected {
+                    fixed: all_entry_fixed,
+                }
+            }
+        }
+        (true, Some(_), None) => unreachable!("compared entry with version is parsed"),
+    }
 }
 
 /// The answer for one advisory and one package in one checkout.
@@ -1161,57 +1268,7 @@ fn answer_one(
     let mut any_affected = false;
     let mut all_fixed = true;
     for (e, parsed) in entries.iter().zip(parsed_entries) {
-        let compared = matches!(e.source, Source::Registry | Source::UnrecordedIndex);
-        let verdict = match (compared, e.version.as_deref(), parsed) {
-            (false, _, _) => Verdict::Unknown(
-                NOT_FROM_REGISTRY,
-                format!("{package} comes from {} at {}", e.source.said(), e.at),
-            ),
-            (true, None, _) => Verdict::Unknown(
-                NOT_COMPARABLE,
-                format!("the lockfile gives no version at {}", e.at),
-            ),
-            (true, Some(v), Some(Err(why))) => {
-                Verdict::Unknown(NOT_COMPARABLE, format!("the release {v} at {} {why}", e.at))
-            }
-            (true, Some(v), Some(Ok(parsed))) => {
-                let mut affected = false;
-                let mut unknown: Option<(&'static str, String)> = None;
-                let mut all_entry_fixed = true;
-                for a in &n.affects {
-                    match a.eval(parsed) {
-                        Verdict::Affected => {
-                            affected = true;
-                            break;
-                        }
-                        Verdict::Unknown(r, d) => {
-                            unknown.get_or_insert((r, d));
-                        }
-                        Verdict::NotAffected { fixed } => all_entry_fixed &= fixed,
-                    }
-                }
-                if affected {
-                    Verdict::Affected
-                } else if let Some((r, d)) = unknown {
-                    Verdict::Unknown(r, format!("{d}, for {v} at {}", e.at))
-                } else if e.source == Source::UnrecordedIndex {
-                    // Outside the record, but it may not be the registry's release.
-                    Verdict::Unknown(
-                        INDEX_NOT_RECORDED,
-                        format!(
-                            "the lockfile does not record which index {package} {v} comes \
-                             from, at {}",
-                            e.at
-                        ),
-                    )
-                } else {
-                    Verdict::NotAffected {
-                        fixed: all_entry_fixed,
-                    }
-                }
-            }
-            (true, Some(_), None) => unreachable!("compared entry with version is parsed"),
-        };
+        let verdict = entry_verdict(package, e, parsed, &n.affects);
         let affected = verdict == Verdict::Affected;
         any_affected |= affected;
         untold.push(matches!(verdict, Verdict::Unknown(..)));
@@ -1960,6 +2017,76 @@ pub(crate) fn totals_with(
         .filter(|p| p.1 != NO_ECOSYSTEM)
         .map(|p| p.0.clone())
         .collect();
+    let counts = counts_now(conn, &stale, &untold)?;
+    for (answer, _, n) in &counts {
+        let n = *n as usize;
+        match answer.as_str() {
+            "affected" => t.affected += n,
+            "unknown" => t.unknown += n,
+            _ => t.not_affected += n,
+        }
+    }
+    count_affecting(&mut t, affecting_list);
+    let mut first = first_reasons(conn, &stale, &untold)?;
+    let unanswered = add_unanswered(conn, &stale_eco, &mut first)?;
+    t.unknown += unanswered;
+    t.by_reason = REASONS
+        .iter()
+        .map(|code| {
+            let mut n: usize = counts
+                .iter()
+                .filter(|(a, r, _)| a == "unknown" && r == code)
+                .map(|(_, _, n)| *n as usize)
+                .sum();
+            if *code == FEED_NOT_READ {
+                n += unanswered;
+            }
+            (*code, n)
+        })
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    t.packages_unknown = first.len();
+    t.packages_by_reason = REASONS
+        .iter()
+        .enumerate()
+        .map(|(i, code)| (*code, first.values().filter(|r| **r == i).count()))
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    // Every reason an answer is written with is one of `REASONS`.
+    t.unknown_packages = first
+        .into_iter()
+        .map(|((c, e, p), r)| (c, e, p, REASONS.get(r).copied().unwrap_or_default()))
+        .collect();
+    t.projects_compared = projects_compared(conn, &stale_eco, &unread, &t.unknown_packages)?;
+    t.unread_places = unread;
+    t.informational = conn.query_row(
+        "SELECT COUNT(*) FROM advisory
+         WHERE kind = 'informational' AND withdrawn IS NULL AND gone_at IS NULL",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? as usize;
+    let read: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM feed_reading WHERE source = ?1 AND outcome != 'failed')",
+        [crate::threats::SOURCE],
+        |r| r.get(0),
+    )?;
+    let catalogue: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM threat t WHERE t.gone_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM vulnerability_linked l WHERE l.cve = t.id)",
+        [],
+        |r| r.get(0),
+    )?;
+    t.no_signs = read.then_some(catalogue as usize);
+    Ok(t)
+}
+
+/// How many answers the store holds of each answer and reason, as they stand when asked: with
+/// the feeds in `stale` not current and the projects in `untold` not wholly read.
+fn counts_now(
+    conn: &Connection,
+    stale: &HashMap<&'static str, String>,
+    untold: &HashSet<String>,
+) -> rusqlite::Result<Vec<(String, String, i64)>> {
     let mut counts: Vec<(String, String, i64)> = Vec::new();
     let rows: Vec<(String, String, String, String, i64)> = conn
         .prepare(
@@ -1981,14 +2108,12 @@ pub(crate) fn totals_with(
             None => counts.push((answer.to_string(), reason.to_string(), *n)),
         }
     }
-    for (answer, _, n) in &counts {
-        let n = *n as usize;
-        match answer.as_str() {
-            "affected" => t.affected += n,
-            "unknown" => t.unknown += n,
-            _ => t.not_affected += n,
-        }
-    }
+    Ok(counts)
+}
+
+/// Counts the answers that affect into the totals: by label, and the records, packages and
+/// projects they are of, each once.
+fn count_affecting(t: &mut Totals, affecting_list: &[Affecting]) {
     let mut labels: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut records: BTreeMap<(String, String), &'static str> = BTreeMap::new();
     let mut packages: BTreeSet<(String, String)> = BTreeSet::new();
@@ -2017,6 +2142,23 @@ pub(crate) fn totals_with(
     }
     t.records_by_label = in_order(&record_labels);
     (t.records, t.packages, t.projects) = (records.len(), packages.len(), projects.len());
+}
+
+/// The place of a reason of "don't know" in `REASONS`, after them all for any other.
+fn rank_of(reason: &str) -> usize {
+    REASONS
+        .iter()
+        .position(|r| *r == reason)
+        .unwrap_or(REASONS.len())
+}
+
+/// Each package with a "don't know" answer as it stands when asked (`counts_now`), as checkout,
+/// ecosystem and name, with the first of its reasons (`rank_of`).
+fn first_reasons(
+    conn: &Connection,
+    stale: &HashMap<&'static str, String>,
+    untold: &HashSet<String>,
+) -> rusqlite::Result<BTreeMap<(String, String, String), usize>> {
     // A package counts once, under the first reason of its "don't know" answers.
     let unknown: Vec<(String, String, String, String)> = conn
         .prepare(
@@ -2042,18 +2184,22 @@ pub(crate) fn totals_with(
             (answer == "unknown").then(|| (c, e, p, reason.to_string()))
         })
         .collect();
-    let rank_of = |reason: &str| {
-        REASONS
-            .iter()
-            .position(|r| *r == reason)
-            .unwrap_or(REASONS.len())
-    };
     let mut first: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     for (c, e, p, reason) in unknown {
         let rank = rank_of(&reason);
         let slot = first.entry((c, e, p)).or_insert(rank);
         *slot = (*slot).min(rank);
     }
+    Ok(first)
+}
+
+/// Adds to `first` each package the lockfiles hold in a place whose data is not current, unless
+/// it is there already, and gives how many it added.
+fn add_unanswered(
+    conn: &Connection,
+    stale_eco: &HashSet<&str>,
+    first: &mut BTreeMap<(String, String, String), usize>,
+) -> rusqlite::Result<usize> {
     // Data that is not current, or was never read, may lack the record that names a package,
     // so every package of such a place is "don't know" with the feed's reason. One that no
     // record held names has no answer of its own and is one more "don't know" answer here,
@@ -2086,39 +2232,22 @@ pub(crate) fn totals_with(
             }
         }
     }
-    t.unknown += unanswered;
-    t.by_reason = REASONS
-        .iter()
-        .map(|code| {
-            let mut n: usize = counts
-                .iter()
-                .filter(|(a, r, _)| a == "unknown" && r == code)
-                .map(|(_, _, n)| *n as usize)
-                .sum();
-            if *code == FEED_NOT_READ {
-                n += unanswered;
-            }
-            (*code, n)
-        })
-        .filter(|(_, n)| *n > 0)
-        .collect();
-    t.packages_unknown = first.len();
-    t.packages_by_reason = REASONS
-        .iter()
-        .enumerate()
-        .map(|(i, code)| (*code, first.values().filter(|r| **r == i).count()))
-        .filter(|(_, n)| *n > 0)
-        .collect();
-    // Every reason an answer is written with is one of `REASONS`.
-    t.unknown_packages = first
-        .into_iter()
-        .map(|((c, e, p), r)| (c, e, p, REASONS.get(r).copied().unwrap_or_default()))
-        .collect();
+    Ok(unanswered)
+}
+
+/// How many projects were compared in full (`Totals::projects_compared`), from their places,
+/// those not wholly read (`unread`) and the packages that are "don't know".
+fn projects_compared(
+    conn: &Connection,
+    stale_eco: &HashSet<&str>,
+    unread: &[UnreadPlace],
+    unknown_packages: &[(String, String, String, &'static str)],
+) -> rusqlite::Result<usize> {
     // A project counts as compared where a place of it was read in full against data current
     // at the check and now, it has no place not wholly read, of the ecosystem `none` too, and
     // none of its packages is "don't know", whatever the reason: one such package and it was
     // not compared in full.
-    let untold_package: HashSet<&str> = t.unknown_packages.iter().map(|u| u.0.as_str()).collect();
+    let untold_package: HashSet<&str> = unknown_packages.iter().map(|u| u.0.as_str()).collect();
     let mut compared: BTreeMap<String, bool> = BTreeMap::new();
     for (c, e, lockfiles, feed) in conn
         .prepare("SELECT checkout, ecosystem, lockfiles, feed FROM vulnerability_place")?
@@ -2135,32 +2264,12 @@ pub(crate) fn totals_with(
         let whole = lockfiles == "full" && feed == "current" && !stale_eco.contains(e.as_str());
         *compared.entry(c).or_insert(false) |= whole;
     }
-    t.projects_compared = compared
+    Ok(compared
         .into_iter()
         .filter(|(c, whole)| {
             *whole && !unread.iter().any(|p| &p.0 == c) && !untold_package.contains(c.as_str())
         })
-        .count();
-    t.unread_places = unread;
-    t.informational = conn.query_row(
-        "SELECT COUNT(*) FROM advisory
-         WHERE kind = 'informational' AND withdrawn IS NULL AND gone_at IS NULL",
-        [],
-        |r| r.get::<_, i64>(0),
-    )? as usize;
-    let read: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM feed_reading WHERE source = ?1 AND outcome != 'failed')",
-        [crate::threats::SOURCE],
-        |r| r.get(0),
-    )?;
-    let catalogue: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM threat t WHERE t.gone_at IS NULL
-           AND NOT EXISTS (SELECT 1 FROM vulnerability_linked l WHERE l.cve = t.id)",
-        [],
-        |r| r.get(0),
-    )?;
-    t.no_signs = read.then_some(catalogue as usize);
-    Ok(t)
+        .count())
 }
 
 /// What one reason of "don't know" says of packages, for one and for many.
@@ -2274,6 +2383,16 @@ pub fn unread_places(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Unread
             ));
         }
     }
+    out.extend(project_places(conn, now)?);
+    out.sort();
+    Ok(out)
+}
+
+/// The places that stand for every ecosystem of a project (`ANY_ECOSYSTEM`), from each project the
+/// store holds and its latest reading of lockfiles: none found, not opened in the latest check,
+/// or a reading not fresh at `now`.
+fn project_places(conn: &Connection, now: i64) -> rusqlite::Result<Vec<UnreadPlace>> {
+    let mut out: Vec<UnreadPlace> = Vec::new();
     // Each project the store holds, with its latest reading of lockfiles, if any: none found
     // only where that reading opened it in the latest check and found nothing; not read where
     // no reading opened it then, or where that reading is not fresh now.
@@ -2356,7 +2475,6 @@ pub fn unread_places(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Unread
             Some(why),
         ));
     }
-    out.sort();
     Ok(out)
 }
 
