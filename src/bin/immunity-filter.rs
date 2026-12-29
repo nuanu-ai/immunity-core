@@ -91,12 +91,13 @@
 //! program starts and the other file events are still written whole.
 //!
 //! A look whose footprint is over the bound ends the run: the filter writes the line it read at
-//! that look and ends in silence with status 0. Such an end is the bound at work and no failure
-//! of the scripts, and a line on the error stream would have the core call the level failing
-//! until the next run wrote. collect.sh then asks launchd to stop eslogger, and what eslogger
-//! held goes with it; launchd starts the filter again, which starts a new eslogger. The reader
-//! counts the new run as a loss of unknown size for program starts and for file events. One look
-//! is enough: a footprint is measured now, where a line's time may be an old line's.
+//! that look, then `{"schema_version":1,"event":{"ended_at_bound":{}}}`, by which the core counts
+//! such ends, and ends with status 0 and nothing said. Such an end is the bound at work and no
+//! failure of the scripts, and a line on the error stream would have the core call the level
+//! failing until the next run wrote. collect.sh then asks launchd to stop eslogger, and what
+//! eslogger held goes with it; launchd starts the filter again, which starts a new eslogger. The
+//! reader counts the new run as a loss of unknown size for program starts and for file events. One
+//! look is enough: a footprint is measured now, where a line's time may be an old line's.
 //!
 //! Connections. eslogger gives none. A writer outside this repository may write them into a named
 //! pipe, `--connections`, one line each in the form docs/event-level.md gives, and what is kept of
@@ -950,6 +951,8 @@ fn file_event<'b>(kind: Kind, body: &'b Val<'_, FileBody<'_>>) -> Option<FileEve
 }
 
 const MARKER: &[u8] = br#"{"unreadable":true}"#;
+/// The last line of a run that ended because eslogger held more than the bound.
+const ENDED_AT_BOUND: &[u8] = br#"{"schema_version":1,"event":{"ended_at_bound":{}}}"#;
 
 fn write_out<T: Serialize>(out: &mut Vec<u8>, value: &T) -> bool {
     serde_json::to_writer(out, value).is_ok()
@@ -1225,6 +1228,10 @@ fn lines<R: Read, W: Write>(
             }
         }
         out.push(b'\n');
+        if ends {
+            out.extend_from_slice(ENDED_AT_BOUND);
+            out.push(b'\n');
+        }
         connections.pass(&at, &mut before);
         output.write_all(&before).map_err(failure_of)?;
         output.write_all(&out).map_err(failure_of)?;
@@ -1605,28 +1612,30 @@ mod tests {
 
     #[test]
     fn a_look_that_finds_the_sensor_over_the_bound_writes_its_line_and_ends_the_run() {
-        // Over the bound at the first look, only line 1 is written. Under half at line 1 and over
-        // the bound at line 51, lines 1 to 51 are, the last whole. While letting go, the look's
-        // line 51 is still written whole before the end. A look whose line is the marker is a
-        // look all the same. With a bound of 0, anything held is over it, and nothing is not.
+        // Over the bound at the first look, only line 1 is written, and after it the line that says
+        // so. Under half at line 1 and over the bound at line 51, lines 1 to 51 are, the last
+        // whole. While letting go, the look's line 51 is still written whole before the end. A look
+        // whose line is the marker is a look all the same. With a bound of 0, anything held is over
+        // it, and nothing is not.
+        let ended = r#"{"schema_version":1,"event":{"ended_at_bound":{}}}"#.to_string();
         let input = lines(120, created);
         assert_eq!(
             filtered(&input, BOUND, &[Some(BOUND + 1)]),
-            [whole(&created(1))]
+            [whole(&created(1)), ended.clone()]
         );
         let got = filtered(&input, BOUND, &[Some(0), Some(BOUND + 1)]);
         let want: Vec<String> = (1..=51).map(|n| whole(&created(n))).collect();
-        assert_eq!(got, want);
+        assert_eq!(got, [want, vec![ended.clone()]].concat());
         let got = filtered(&input, BOUND, &[Some(HALF + 1), Some(BOUND + 1)]);
-        assert_eq!(got.len(), 51);
+        assert_eq!(got.len(), 52);
         assert_eq!(got[49], short("create", 50));
         assert_eq!(got[50], whole(&created(51)));
         let unreadable = [b"not json\n".as_slice(), &input].concat();
         assert_eq!(
             filtered(&unreadable, BOUND, &[Some(BOUND + 1)]),
-            [r#"{"unreadable":true}"#]
+            [r#"{"unreadable":true}"#.to_string(), ended]
         );
-        assert_eq!(filtered(&input, 0, &[Some(1)]).len(), 1);
+        assert_eq!(filtered(&input, 0, &[Some(1)]).len(), 2);
         assert_eq!(filtered(&input, 0, &[Some(0); 3]).len(), 120);
     }
 

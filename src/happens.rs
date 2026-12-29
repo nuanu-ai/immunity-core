@@ -273,6 +273,7 @@ fn last_day(l: &v1::EventLevel) -> (events::Tally, events::FileTally) {
         removed_cap: day(&l.files_removed_by_cap),
         removed_unread: day(&l.files_removed_unread),
         forks_lost: day(&l.forks_lost),
+        ended_at_bound: day(&l.ended_at_bound),
     };
     let files = l
         .file_events

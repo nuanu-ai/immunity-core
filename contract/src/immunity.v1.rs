@@ -5502,6 +5502,10 @@ pub struct EventLevel {
     /// 1.88.0.
     #[prost(message, optional, tag = "38")]
     pub forks_lost: ::core::option::Option<Span>,
+    /// Times the filter ended a run because eslogger held more than its bound; each is followed by a
+    /// restart counted in `unknown_losses`. Since 1.91.0.
+    #[prost(message, optional, tag = "39")]
+    pub ended_at_bound: ::core::option::Option<Span>,
 }
 /// A count since the latest finished full check, and over the last day. `last_day` is summed from
 /// rows that each hold what was read in ten seconds, so it may also hold what was read up to ten

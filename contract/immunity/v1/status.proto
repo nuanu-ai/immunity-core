@@ -577,6 +577,9 @@ message EventLevel {
   // `Evaluated.forks_lost`. The arguments of a parent that only forked are then not known. Since
   // 1.88.0.
   Span forks_lost = 38;
+  // Times the filter ended a run because eslogger held more than its bound; each is followed by a
+  // restart counted in `unknown_losses`. Since 1.91.0.
+  Span ended_at_bound = 39;
 }
 
 // A count since the latest finished full check, and over the last day. `last_day` is summed from

@@ -563,8 +563,8 @@ impl Pass2 {
                 self.gaps.insert(Gap::ConnectionsLost);
                 Continue(())
             }
-            // A fork is no part of the answer.
-            Ok(Line::Fork { .. } | Line::Other) => Continue(()),
+            // Neither a fork nor the filter's end at its bound is a part of the answer.
+            Ok(Line::Fork { .. } | Line::EndedAtBound | Line::Other) => Continue(()),
         }
     }
 

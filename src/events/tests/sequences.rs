@@ -399,7 +399,7 @@ fn the_same_rows_and_findings_however_the_log_is_read_and_as_the_meaning_gives_t
 
 /// The rule of the shadow's test: `a, b` for the one Mac, within 2 s, so the window and the shadow
 /// are 3 s.
-fn shadow_rules() -> &'static Rules {
+pub(super) fn shadow_rules() -> &'static Rules {
     invented(&[rule_file("sh", &["a", "b"], &["host.id"], "2s")])
 }
 

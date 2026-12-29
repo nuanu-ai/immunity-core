@@ -1,6 +1,6 @@
 //! End-to-end promises for keeping and telling the responsible process stand-in, splitting
 //! `effective_parent_not_known` from `parent_not_known`, reporting not-judged starts in
-//! `immunity rules --over-log`, and migrating a format 11 store to format 18 through commands.
+//! `immunity rules --over-log`, and migrating a format 11 store to format 19 through commands.
 
 mod common;
 
@@ -754,7 +754,7 @@ fn a_format_11_store_migrates_to_format_18_on_immunity_status_and_immunity_run_k
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    assert_eq!(format_of(&status_env.store()), "18");
+    assert_eq!(format_of(&status_env.store()), "19");
     {
         let conn = common::open_store(&status_env.store());
         let counts: (i64, i64, i64, i64) = conn
@@ -785,7 +785,7 @@ fn a_format_11_store_migrates_to_format_18_on_immunity_status_and_immunity_run_k
     let run_env = Env::new("migrate-run");
     load_11(&run_env.store());
     run_env.run();
-    assert_eq!(format_of(&run_env.store()), "18");
+    assert_eq!(format_of(&run_env.store()), "19");
     let conn = common::open_store(&run_env.store());
     let kept: (i64, i64, i64, i64) = conn
         .query_row(

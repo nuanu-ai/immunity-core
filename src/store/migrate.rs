@@ -69,6 +69,11 @@ pub const PUBLISHED: &[(u32, &str)] = &[
         18,
         "2bc3df3fdaf57e850314c9ffe5890c42e4f6b68ba962af66c733fc18793d729c",
     ),
+    // Format 19: the filter's ends at its bound.
+    (
+        19,
+        "613b65e48804945c81cd08bbe1ae6ea3cbbb6629c27dc3b4a9aaf06e5791881b",
+    ),
 ];
 
 /// From the pre-release draft of format 12 (commits `038a537` through `f8f5c2e`) to format 12 as
@@ -210,6 +215,15 @@ fn to_18(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
+/// From format 18 to format 19: the count of the filter's ends at its bound, 0 since none was told
+/// before.
+fn to_19(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE event_count ADD COLUMN ended_at_bound INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE event_total ADD COLUMN ended_at_bound INTEGER NOT NULL DEFAULT 0;",
+    )
+}
+
 /// The step from each format to the next, by the format it starts from: one for every format
 /// from the oldest on `PUBLISHED` to the one before this build's.
 pub(super) const STEPS: &[(u32, Step)] = &[
@@ -220,6 +234,7 @@ pub(super) const STEPS: &[(u32, Step)] = &[
     (15, to_16),
     (16, to_17),
     (17, to_18),
+    (18, to_19),
 ];
 
 /// The run id of the journal entry `migrated`.

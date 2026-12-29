@@ -1,5 +1,5 @@
 {
-  "answered_at": 1798458584,
+  "answered_at": 1798573916,
   "answered_outside_app": {
     "items": [],
     "total": 0
@@ -69,7 +69,7 @@
       "recovery": null,
       "said_text": "crates.io: cannot read /Users/example/absent: No such file or directory (os error 2); PyPI: cannot read /Users/example/absent: No such file or directory (os error 2); Go: cannot read /Users/example/absent: No such file or directory (os error 2)",
       "since_at": null,
-      "words": "The list of known vulnerabilities could not be updated since 2026-12-28 11:49 UTC"
+      "words": "The list of known vulnerabilities could not be updated since 2026-12-29 19:51 UTC"
     }
   ],
   "coverage": {
@@ -582,6 +582,10 @@
       "not_collected_reason": "no program on this Mac gives connections as events",
       "since_at": null
     },
+    "ended_at_bound": {
+      "last_day": 0,
+      "since_check": 0
+    },
     "evaluator_behind": "catching_up",
     "evaluator_reason_text": null,
     "evaluator_state": "behind",
@@ -612,7 +616,7 @@
         0,
         2
       ],
-      "ends_at": 1798458584,
+      "ends_at": 1798573916,
       "step_seconds": 3600
     },
     "events_by_minute": {
@@ -678,7 +682,7 @@
         0,
         2
       ],
-      "ends_at": 1798458584,
+      "ends_at": 1798573916,
       "step_seconds": 60
     },
     "file_events": {
@@ -786,7 +790,7 @@
         0,
         2
       ],
-      "ends_at": 1798458584,
+      "ends_at": 1798573916,
       "step_seconds": 3600
     },
     "program_starts_by_minute": {
@@ -852,15 +856,15 @@
         0,
         2
       ],
-      "ends_at": 1798458584,
+      "ends_at": 1798573916,
       "step_seconds": 60
     },
-    "read_at": 1798458584,
+    "read_at": 1798573916,
     "reason_text": null,
     "said_by": null,
     "said_text": null,
-    "sensor_delay_at": 1798458584,
-    "sensor_delay_seconds": 7386582,
+    "sensor_delay_at": 1798573916,
+    "sensor_delay_seconds": 7501914,
     "silent_after_seconds": 180,
     "state": "running",
     "unknown_losses": {
@@ -871,14 +875,14 @@
       "last_day": 0,
       "since_check": 0
     },
-    "written_at": 1798458584
+    "written_at": 1798573916
   },
   "format": 1,
   "headline": "needs_a_look",
   "headline_because": [],
   "history": {
     "reset": null,
-    "since": 1798458583
+    "since": 1798573915
   },
   "integrity": {
     "application_code_folders": 0,
@@ -923,9 +927,9 @@
   "journal_seq": 461,
   "last_finished_run": {
     "check": {
-      "finished_at": 1798458584,
-      "id": "1798458584-362881000",
-      "started_at": 1798458584,
+      "finished_at": 1798573916,
+      "id": "1798573916-693847000",
+      "started_at": 1798573916,
       "stopped_in": null,
       "stopped_in_since": null
     },
@@ -948,9 +952,9 @@
     ]
   },
   "last_run": {
-    "finished_at": 1798458584,
-    "id": "1798458584-362881000",
-    "started_at": 1798458584,
+    "finished_at": 1798573916,
+    "id": "1798573916-693847000",
+    "started_at": 1798573916,
     "stopped_in": null,
     "stopped_in_since": null
   },
@@ -978,19 +982,19 @@
           "finding": {
             "about_text": "file:machine:mac/.zshrc",
             "confidence": "low",
-            "id": "f8e2945c8b5",
+            "id": "f7742751e50",
             "rule": "watched.shell-profile",
             "severity": "medium",
             "state": "open",
             "urgent": false
           },
-          "first_seen_at": 1798458584,
+          "first_seen_at": 1798573916,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "shell profile",
           "kind_title": "Shell startup file",
-          "last_seen_at": 1798458584,
+          "last_seen_at": 1798573916,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -1026,21 +1030,21 @@
           "answer": null,
           "change": "first_read",
           "finding": {
-            "about_text": "check:machine:mac/1798458584-362881000",
+            "about_text": "check:machine:mac/1798573916-693847000",
             "confidence": "low",
-            "id": "f69cfb42c30",
+            "id": "fbf5a25380f",
             "rule": "watched.first-read",
             "severity": "informational",
             "state": "open",
             "urgent": false
           },
-          "first_seen_at": 1798458584,
+          "first_seen_at": 1798573916,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "places read for the first time",
           "kind_title": "Read for the first time",
-          "last_seen_at": 1798458584,
+          "last_seen_at": 1798573916,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -1098,7 +1102,7 @@
       "kind": "servers that could not be opened",
       "meaning": "A server that refuses or does not answer cannot be checked; the reason is listed with each one.",
       "scope": "servers",
-      "since_at": 1798458584,
+      "since_at": 1798573916,
       "title": "4 servers could not be opened at the last server check.",
       "value_text": null,
       "who": "you"
@@ -1132,7 +1136,7 @@
       "kind": "files their permissions keep closed",
       "meaning": "Their permissions do not let this program open them, so a change in them goes unseen. Where they are and the reason are listed with them.",
       "scope": "this_mac",
-      "since_at": 1798458584,
+      "since_at": 1798573916,
       "title": "4 files could not be opened because of their permissions.",
       "value_text": null,
       "watched_kinds": [
@@ -1161,7 +1165,7 @@
       "kind": "things that could not be read",
       "meaning": "Changes in them go unseen until they can be read again. Where they are and the reason are listed with them.",
       "scope": "this_mac",
-      "since_at": 1798458584,
+      "since_at": 1798573916,
       "title": "1 thing could not be read at the last check.",
       "value_text": null,
       "watched_kinds": [
@@ -1181,7 +1185,7 @@
       "kind": "ways a project runs code by itself that are not read",
       "meaning": "None of the others is present in the projects that were looked at. Not every project was looked at, so the projects not looked at may hold some. Why: only the given folder was walked.",
       "scope": "projects",
-      "since_at": 1798458584,
+      "since_at": 1798573916,
       "title": "This version reads 21 of the 60 known ways a project can make code run by itself.",
       "value_text": null,
       "watched_kinds": [],
@@ -1199,7 +1203,7 @@
       "kind": "places in the home folder where a tool's settings run code by itself that are not read",
       "meaning": "None of the others is present on this Mac now.",
       "scope": "this_mac",
-      "since_at": 1798458584,
+      "since_at": 1798573916,
       "title": "This version reads 10 of the 13 known places where a developer tool's own settings can make code run by itself.",
       "value_text": null,
       "watched_kinds": [],
@@ -1235,8 +1239,8 @@
       "kind": "list of known vulnerabilities not current",
       "meaning": "Why: crates.io: the download failed; what failed is listed with this; npm: its newest record changed 2025-09-12 01:13 UTC, more than 7 days before this check; PyPI: the download failed; what failed is listed with this; Go: the download failed; what failed is listed with this. It is downloaded again at every check. Until it is, a vulnerability published after that date is not known here. The download uses a proxy only when the environment names one; it does not read the macOS proxy settings.",
       "scope": "threats",
-      "since_at": 1798458584,
-      "title": "The list of known vulnerabilities could not be updated since 2026-12-28 11:49 UTC.",
+      "since_at": 1798573916,
+      "title": "The list of known vulnerabilities could not be updated since 2026-12-29 19:51 UTC.",
       "value_text": "crates.io: cannot read /Users/example/absent: No such file or directory (os error 2); PyPI: cannot read /Users/example/absent: No such file or directory (os error 2); Go: cannot read /Users/example/absent: No such file or directory (os error 2)",
       "watched_kinds": [],
       "who": "nothing"
@@ -4287,9 +4291,9 @@
       }
     ]
   },
-  "store_id": "d280c15128cf7ece156e44329e9dca25",
+  "store_id": "68d2a7c500763e9df04f1739c7f11446",
   "this_mac": {
-    "checked_at": 1798458584,
+    "checked_at": 1798573916,
     "fresh": true,
     "fresh_for_seconds": 7200,
     "id_text": "machine:mac",
@@ -4408,7 +4412,7 @@
     ]
   },
   "threats": {
-    "checked_at": 1798458584,
+    "checked_at": 1798573916,
     "compared_ecosystems": [],
     "entries": null,
     "first_reading": null,
@@ -4456,7 +4460,7 @@
         "ecosystem": "npm",
         "matched": true,
         "not_current_why": "its newest record changed 2025-09-12 01:13 UTC, more than 7 days before this check",
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "source": "osv-npm",
         "used_here": true
       },
@@ -4513,7 +4517,7 @@
       {
         "asked_this_run": true,
         "changed_at": null,
-        "checked_at": 1798458584,
+        "checked_at": 1798573916,
         "ecosystem": "crates.io",
         "first_reading": null,
         "malicious_records": null,
@@ -4528,14 +4532,14 @@
       },
       {
         "asked_this_run": true,
-        "changed_at": 1798458583,
-        "checked_at": 1798458584,
+        "changed_at": 1798573915,
+        "checked_at": 1798573916,
         "ecosystem": "npm",
         "first_reading": null,
         "malicious_records": 1,
         "matched": true,
         "outcome": "unchanged",
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "reason_text": null,
         "records": 1,
         "since_last_reading": null,
@@ -4545,7 +4549,7 @@
       {
         "asked_this_run": true,
         "changed_at": null,
-        "checked_at": 1798458584,
+        "checked_at": 1798573916,
         "ecosystem": "PyPI",
         "first_reading": null,
         "malicious_records": null,
@@ -4561,7 +4565,7 @@
       {
         "asked_this_run": true,
         "changed_at": null,
-        "checked_at": 1798458584,
+        "checked_at": 1798573916,
         "ecosystem": "Go",
         "first_reading": null,
         "malicious_records": null,
@@ -4580,11 +4584,11 @@
   "watched": {
     "changes": [
       {
-        "at": 1798458584,
+        "at": 1798573916,
         "change": "changed",
         "kind": "shell profile",
         "path_text": ".zshrc",
-        "run_id": "1798458584-362881000"
+        "run_id": "1798573916-693847000"
       }
     ],
     "changes_total": 1,
@@ -4601,7 +4605,7 @@
         "kind": "autostart item",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4618,7 +4622,7 @@
         "kind": "login or logout hook",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4635,7 +4639,7 @@
         "kind": "shell profile",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4652,7 +4656,7 @@
         "kind": "ssh access file",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4669,7 +4673,7 @@
         "kind": "authentication module",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4686,7 +4690,7 @@
         "kind": "sudo policy file",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4703,7 +4707,7 @@
         "kind": "remote access setting",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4720,7 +4724,7 @@
         "kind": "proxy setting",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4737,7 +4741,7 @@
         "kind": "cron table",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4754,7 +4758,7 @@
         "kind": "git hook",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4771,7 +4775,7 @@
         "kind": "program a startup item runs",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 0,
           "none": 0,
@@ -4788,7 +4792,7 @@
         "kind": "task run when the project folder is opened",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4805,7 +4809,7 @@
         "kind": "setting or command an editor runs in a project",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 3,
           "none": 0,
@@ -4822,7 +4826,7 @@
         "kind": "program or tool a project tells a coding agent to run",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 9,
           "none": 0,
@@ -4839,7 +4843,7 @@
         "kind": "tool a coding agent may use in a project without asking",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4856,7 +4860,7 @@
         "kind": "script run when a project's packages are installed",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 2,
           "none": 0,
@@ -4873,7 +4877,7 @@
         "kind": "file in a project that git runs code from",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 4,
           "none": 0,
@@ -4890,7 +4894,7 @@
         "kind": "program or tool a coding agent is set to run",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 8,
           "none": 0,
@@ -4907,7 +4911,7 @@
         "kind": "file in the home folder that git runs code from",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4924,7 +4928,7 @@
         "kind": "editor extension",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798458584,
+        "read_at": 1798573916,
         "readings": {
           "full": 1,
           "none": 0,

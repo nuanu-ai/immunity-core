@@ -484,6 +484,8 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
             }
         }
         Line::ConnectionsLost => into.batch.file_tally.unknown_gaps += 1,
+        // What was lost by it is counted at the new run that follows (`cross_run`).
+        Line::EndedAtBound => into.batch.tally.ended_at_bound += 1,
         Line::Other => into.batch.tally.other += 1,
         Line::Unreadable => {
             into.batch.tally.unreadable += 1;
