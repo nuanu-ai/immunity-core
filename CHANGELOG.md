@@ -23,6 +23,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 - In the text of a finding a label as wide as its column no longer runs into its value: `immunity finding` printed `AdministratorsGroupMembers` for the administrators' group.
 - A full check reads and judges the event log before it takes the store, so an answer to a finding, a verdict or a rule match no longer waits for that reading. Two things are still read while it holds the store: what matched past 4 MiB, in a log where nearly every event matches a rule, and a log that could not be read before.
 - A file of the event log emptied and written again in place, to the same length as was read of it, is read from its start. The watcher and the next full check passed it over, so a match in it was missed until the file grew.
+- The store of a Mac that is watched holds far fewer readings after the next full check: of the watcher's readings that found nothing changed, a day of which was kept whole, only the first and the last of each unchanged stretch stay. The file gets smaller when a quarter of it or more is free, and until then the space freed is used for what is written next. No answer changes.
 
 ## 0.5.3 (2026-12-28)
 

@@ -510,13 +510,16 @@ impl Kept {
     /// One run that writes these readings, `(reader, scope, kind, said)`: a full run with
     /// its start and end in the journal, or a watcher's reading with neither.
     fn run(&mut self, full: bool, readings: &[(&str, &str, &str, Said)]) -> String {
+        self.run_of(if full { "" } else { WATCH_RUN }, readings)
+    }
+
+    /// The same, of a run whose id begins with `prefix`: a full run where it is empty, and one
+    /// with no entry in the journal otherwise.
+    fn run_of(&mut self, prefix: &str, readings: &[(&str, &str, &str, Said)]) -> String {
         self.runs += 1;
         let at = 1_900_000_000 + self.runs * 60;
-        let run_id = if full {
-            format!("{at}-000000000")
-        } else {
-            format!("watch-{at}-000000000")
-        };
+        let full = prefix.is_empty();
+        let run_id = format!("{prefix}{at}-000000000");
         if full {
             journal_note(&self.conn, at, &run_id, "run_started", "").unwrap();
         }
@@ -616,8 +619,9 @@ fn unchanged_readings_beyond_the_runs_kept_whole_add_no_rows() {
         k.fold();
         after.push(k.rows());
     }
-    // The runs kept whole hold a watcher's reading every third run, so the count repeats
-    // every three runs and never grows.
+    // A watcher's reading comes every third run, and among the runs kept whole it is folded
+    // between two checks that say the same, so the count repeats every three runs and never
+    // grows.
     let late = &after[after.len() - 30..];
     assert!(late.windows(4).all(|w| w[0] == w[3]), "{after:?}");
     // Each reading of the runs kept whole, and the first and the last of what is older.
@@ -776,12 +780,35 @@ fn every_answer_the_store_gives_about_coverage_is_the_same_after_folding() {
             ],
         );
         first.get_or_insert(run);
+        // A watcher's passes among the runs kept whole: as the check read, then in full for a
+        // while, one of them with an entry in the journal.
+        if i >= 30 {
+            for n in 0..6 {
+                let said = if n < 3 { shell } else { FULL };
+                let pass = k.run(false, &[("watched-places", MAC, PROFILES, said)]);
+                if (i, n) == (40, 4) {
+                    journal_note(&k.conn, 1, &pass, "added", "").unwrap();
+                }
+            }
+        }
     }
     let answers = |k: &Kept| {
         let c = &k.conn;
         let readings = crate::store::latest_coverage(c).unwrap();
         let read = scopes_read(&readings, crate::servers::READER);
         let problems = crate::status::problems(c, &readings).unwrap();
+        // What each run listed read, and whether it was the first to.
+        let groups = machine_groups(c).unwrap();
+        let runs: Vec<_> = listed_runs(c)
+            .unwrap()
+            .into_iter()
+            .map(|run| {
+                let t = crate::status::totals(c, &run, &groups, &readings, &[]).unwrap();
+                let before = read_before_run(c, "watched-places", &run).unwrap();
+                let read = (t.partial, t.none, t.machines_unread, t.not_repeated);
+                (run, read, before)
+            })
+            .collect();
         let latest: Vec<_> = readings
             .into_iter()
             .map(|l| {
@@ -822,6 +849,7 @@ fn every_answer_the_store_gives_about_coverage_is_the_same_after_folding() {
                 |r| r.get::<_, String>(0),
             )
             .unwrap(),
+            runs,
         )
     };
     let before = answers(&k);
@@ -830,6 +858,104 @@ fn every_answer_the_store_gives_about_coverage_is_the_same_after_folding() {
     // Since when the server fails is the first failure after the last full visit.
     assert_eq!(before.1[0].1, 1_900_000_000 + 11 * 60);
     assert_eq!(before.7, first.unwrap());
+}
+
+/// The runs whose readings of the watched places the fold leaves, by their number, when each of
+/// `said` is one run: a full check, or a watcher's pass with no entry in the journal.
+fn left_of(tag: &str, said: &[(bool, Said)]) -> Vec<i64> {
+    let mut k = Kept::new(tag);
+    for (full, s) in said {
+        k.run(*full, &[("watched-places", MAC, PROFILES, *s)]);
+    }
+    k.fold();
+    let left = k.history(MAC, PROFILES);
+    left.iter().map(|h| (h.3 - 1_900_000_000) / 60).collect()
+}
+
+#[test]
+fn a_watchers_unchanged_passes_among_the_runs_kept_whole_leave_the_first_and_the_last_that_say_it()
+{
+    let (check, pass) = (true, false);
+    // The checks around them say the same: theirs are the first and the last.
+    let mut said = [(pass, FULL); 7];
+    (said[0].0, said[6].0) = (check, check);
+    assert_eq!(left_of("passes-same", &said), [1, 7]);
+    // The checks say otherwise: the passes keep since when and until when they said it.
+    (said[0].1, said[6].1) = (partial("one file"), partial("one file"));
+    assert_eq!(left_of("passes-other", &said), [1, 2, 6, 7]);
+    // The latest reading stays, a watcher's too.
+    assert_eq!(left_of("passes-latest", &said[..6]), [1, 2, 6]);
+}
+
+#[test]
+fn a_watchers_pass_that_reads_otherwise_among_the_runs_kept_whole_stays_with_those_beside_it() {
+    let other_cause = Said {
+        cause: Some(Cause::NotGiven),
+        ..failed("one")
+    };
+    for (n, other) in [partial("one"), failed("two"), other_cause, FULL]
+        .into_iter()
+        .enumerate()
+    {
+        let mut said = [(false, failed("one")); 9];
+        said[0].0 = true;
+        said[4].1 = other;
+        let left = left_of(&format!("passes-differ-{n}"), &said);
+        assert_eq!(left, [1, 4, 5, 6, 9], "{n}");
+    }
+}
+
+#[test]
+fn a_watchers_pass_dated_before_the_one_before_it_moves_no_time_among_the_runs_kept_whole() {
+    let mut k = Kept::new("passes-time");
+    let reading = [("watched-places", MAC, PROFILES, FULL)];
+    k.run(true, &reading);
+    for i in 0..8 {
+        // The clock is set back by an hour from the fifth pass on.
+        k.skew = if i < 4 { 0 } else { -3600 };
+        k.run(false, &reading);
+    }
+    k.fold();
+    let left: Vec<i64> = (k.history(MAC, PROFILES).iter())
+        .map(|h| (h.3 - 1_900_000_000) / 60)
+        .collect();
+    assert_eq!(left, [1, 5, 6 - 60, 9 - 60]);
+}
+
+#[test]
+fn a_watchers_pass_with_an_entry_in_the_journal_keeps_every_reading_among_the_runs_kept_whole() {
+    let mut k = Kept::new("passes-journaled");
+    let readings = [
+        ("watched-places", MAC, PROFILES, FULL),
+        ("watched-places", MAC, "cron tables", FULL),
+    ];
+    k.run(true, &readings);
+    let passes: Vec<String> = (0..5).map(|_| k.run(false, &readings)).collect();
+    journal_note(&k.conn, 1, &passes[2], "added", "").unwrap();
+    let last = k.run(true, &readings);
+    assert_eq!(k.fold(), 8);
+    for kind in [PROFILES, "cron tables"] {
+        let runs: Vec<String> = (k.history(MAC, kind).into_iter()).map(|h| h.2).collect();
+        assert_eq!(runs[1..], [passes[2].clone(), last.clone()]);
+    }
+}
+
+#[test]
+fn a_run_not_in_the_journal_that_is_no_watchers_keeps_every_reading_among_the_runs_kept_whole() {
+    let mut k = Kept::new("passes-of-another");
+    let reading = [("watched-places", MAC, PROFILES, FULL)];
+    let mut kept = vec![k.run(true, &reading)];
+    for _ in 0..3 {
+        k.run(false, &reading);
+        kept.push(k.run_of(SAMPLE_RUN, &reading));
+        k.run(false, &reading);
+    }
+    kept.push(k.run(true, &reading));
+    assert_eq!(k.fold(), 6);
+    let left: Vec<String> = (k.history(MAC, PROFILES).into_iter())
+        .map(|h| h.2)
+        .collect();
+    assert_eq!(left, kept);
 }
 
 #[test]

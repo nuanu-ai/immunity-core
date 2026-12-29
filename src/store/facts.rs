@@ -152,11 +152,12 @@ pub fn listed_runs(conn: &Connection) -> rusqlite::Result<Vec<String>> {
 
 /// Where the history of readings the fold thins ends: the first row of the runs any page or
 /// answer asks about by their id, the listed runs (`listed_runs`) and the latest finished run,
-/// which `immunity status` reports on. Every row from there on is kept. Rows are written with ids
-/// that grow, and runs never overlap, so a row with a smaller id was written before every one
-/// of those runs. A reader that keeps one row per reading, the event level and the samples,
-/// takes its row out and writes it again: a reading of one row, which no fold touches. `None`
-/// while no such run wrote a reading.
+/// which `immunity status` reports on. From there on only the rows of a watcher's pass the
+/// journal does not know are folded (`FOLDED`). Rows are written with ids that grow, and runs
+/// never overlap, so a row with a smaller id was written before every one of those runs. A
+/// reader that keeps one row per reading, the event level and the samples, takes its row out and
+/// writes it again: a reading of one row, which no fold touches. `None` while no such run wrote
+/// a reading.
 fn kept_from(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     let finished: Option<String> = conn
         .query_row(
@@ -174,9 +175,12 @@ fn kept_from(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     Ok(from)
 }
 
-/// The readings older than `kept_from` that lie between the first and the last of a run of
-/// unchanged readings of one reader, scope and kind: the same completeness, reason and cause,
-/// one after another, with times that do not go back. A reading that differs in any of them,
+/// The readings that lie between the first and the last of a run of unchanged readings of one
+/// reader, scope and kind, of two sorts: those older than `kept_from`, ?1, a run ending there,
+/// and from there on those of a watcher's pass, ?2, with no entry in the journal. Such a pass
+/// changed no fact and raised nothing, so nothing asks about it by its id. Its neighbours may be
+/// of any run, on either side of `kept_from`. Unchanged is the same completeness, reason and
+/// cause, one after another, with times that do not go back. A reading that differs in any of them,
 /// a failure or a loss of sight among them, ends the run, and so does one dated before the
 /// reading before it, as a server's reading dated by its sweep or one made after the clock
 /// went back: the next starts a run of its own. What is left of a run is its first reading,
@@ -190,12 +194,15 @@ SELECT id FROM (
            LAG(completeness) OVER w AS c0, LAG(reason) OVER w AS r0, LAG(cause) OVER w AS k0,
            LAG(observed_at) OVER w AS t0,
            LEAD(completeness) OVER w AS c1, LEAD(reason) OVER w AS r1, LEAD(cause) OVER w AS k1,
-           LEAD(observed_at) OVER w AS t1
-    FROM coverage WHERE id < ?1
+           LEAD(observed_at) OVER w AS t1, LEAD(id) OVER w AS next, run_id
+    FROM coverage
     WINDOW w AS (PARTITION BY reader, scope, kind ORDER BY id)
-)
+) r
 WHERE c0 IS completeness AND r0 IS reason AND k0 IS cause AND t0 <= t
   AND c1 IS completeness AND r1 IS reason AND k1 IS cause AND t <= t1
+  AND (next < ?1
+       OR id >= ?1 AND run_id LIKE ?2
+          AND NOT EXISTS (SELECT 1 FROM journal j WHERE j.run_id = r.run_id))
 ";
 
 /// Whether `free` pages of the file's `pages` are a quarter of it or more: then the space goes
@@ -217,12 +224,13 @@ pub(super) fn free_pages(conn: &Connection) -> rusqlite::Result<(i64, i64)> {
 /// transaction and not by the whole fold.
 const FOLD_AT_ONCE: i64 = 10_000;
 
-/// Folds the history of readings older than the runs kept whole (`FOLDED`), outside any
-/// transaction of the caller's, in transactions of `FOLD_AT_ONCE` readings, so that a reading
-/// unchanged for a year is two rows and not one per run. A fold cut short leaves only readings
-/// that lay between two of the same kept, and the next one goes on. Nothing a finding or an
-/// answer rests on is a coverage row, and the latest reading of each reader, scope and kind is
-/// never taken out. Returns how many readings were taken out.
+/// Folds the history of readings older than the runs kept whole, and a watcher's unchanged
+/// readings among them (`FOLDED`), outside any transaction of the caller's, in transactions of
+/// `FOLD_AT_ONCE` readings, so that a reading unchanged for a year is two rows and not one per
+/// run. A fold cut short leaves only readings that lay between two of the same kept, and the
+/// next one goes on. Nothing a finding or an answer rests on is a coverage row, and the latest
+/// reading of each reader, scope and kind is never taken out. Returns how many readings were
+/// taken out.
 pub fn fold(conn: &Connection) -> rusqlite::Result<usize> {
     let Some(kept_from) = kept_from(conn)? else {
         return Ok(0);
@@ -231,7 +239,7 @@ pub fn fold(conn: &Connection) -> rusqlite::Result<usize> {
         "DROP TABLE IF EXISTS temp.folded;
          CREATE TEMP TABLE folded (id INTEGER PRIMARY KEY);",
     )?;
-    conn.execute(FOLDED, [kept_from])?;
+    conn.execute(FOLDED, params![kept_from, format!("{WATCH_RUN}%")])?;
     let mut removed = 0;
     loop {
         let tx = conn.unchecked_transaction()?;
