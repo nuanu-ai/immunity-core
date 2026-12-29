@@ -229,8 +229,12 @@ fn not_judged(raw: &Value) -> Result<Vec<v1::NotJudged>> {
         let entries = by_reason
             .as_array()
             .ok_or("the counts by reason are no list")?;
-        let each = entries.iter().map(|n| number(&n["count"]));
-        counts.push(each.sum::<std::result::Result<u64, _>>()?);
+        // Added up without wrapping: counts that wrap to the length of the list would pass.
+        let mut sum = 0u64;
+        for n in entries {
+            sum = sum.saturating_add(number(&n["count"])?);
+        }
+        counts.push(sum);
     }
     if counts.iter().any(|n| *n != listed.len() as u64) {
         return Err("events a rule could not judge are counted and not named, so they cannot be attributed to a trial".into());
