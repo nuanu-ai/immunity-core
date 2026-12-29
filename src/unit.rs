@@ -1,6 +1,8 @@
 //! What a reading names a thing it read or did not read by: a path, or one selected part of it;
 //! it also reads the place out of an id.
 
+use std::path::Path;
+
 /// A physical path, or one selected part of it. Only the public name combines the two.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Unit {
@@ -63,6 +65,15 @@ pub fn under(path: &str, unit: &str) -> bool {
             .strip_prefix(unit)
             .is_some_and(|rest| rest.starts_with('/'))
         || (unit == "/" && path.starts_with('/'))
+}
+
+/// The path as ids name it: relative to the home folder when it is inside it.
+pub fn rel(home: &Path, path: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(p) if p.as_os_str().is_empty() => ".".to_string(),
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(_) => path.to_string_lossy().into_owned(),
+    }
 }
 
 /// The machine and the path an id of a checkout or a file names.

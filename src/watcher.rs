@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::secrets::Text;
-use crate::{status, store};
+use crate::{answer, store};
 
 /// How long a background check may go without progress in awake time. A watcher blocked on
 /// the run lock for this long reports `Waiting`, even while the check still makes progress.
@@ -229,7 +229,7 @@ pub fn read_lock(text: &str) -> Option<LockFile> {
 /// `\u{5c}`.
 pub fn place_said(place: &Path, why: &str) -> String {
     let (name, why) = (Text::ours(&place.display().to_string()), Text::source(why));
-    let room = status::TEXT_CAP - ": ".len();
+    let room = answer::TEXT_CAP - ": ".len();
     let length = |t: &Text| t.said().chars().count();
     let for_why = length(&why).min(room.saturating_sub(length(&name)).max(room / 2));
     format!(
@@ -647,6 +647,7 @@ mod tests {
     use std::os::unix::fs::FileExt;
 
     use super::*;
+    use crate::status;
 
     thread_local! {
         /// How many times this thread read a lock file (`Lock::read`).

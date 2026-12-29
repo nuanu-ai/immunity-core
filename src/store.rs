@@ -115,6 +115,7 @@ pub(crate) mod migrate;
 pub(crate) mod reset;
 mod runs;
 mod schema;
+pub use crate::resolver::SERVERS_READER;
 pub use facts::*;
 pub use latest::{Latest, latest_coverage, this_machine};
 pub(crate) use latest::{
@@ -122,8 +123,6 @@ pub(crate) use latest::{
 };
 pub use runs::{FULL_CHECKS, RunMark, latest_check, latest_finished, latest_run};
 
-/// The reader of what is installed on servers (`servers::READER`), named here for the store's layer.
-pub const SERVERS_READER: &str = "servers";
 /// The reader of whether a git hook is executable (`watched::HOOK_READER`), named here for the
 /// index of the journal's changes of watched places.
 pub(crate) const HOOK_READER: &str = "hook-executable";
@@ -836,7 +835,7 @@ fn schema() -> String {
         schema::PROCESSES,
         schema::BASELINE,
         schema::WATCH,
-        crate::unchanged::SCHEMA,
+        schema::UNCHANGED,
         INDEXES,
         JOURNAL_INDEXES,
         &partial_indexes(),

@@ -5,7 +5,7 @@ use crate::answer::{self, Options};
 use crate::store::{self, default_store, user_home};
 use crate::{
     Act, FindingArgs, FindingsArgs, OwnerArgs, ResetArgs, RulesArgs, SampleArgs, ServersArgs,
-    StatusArgs, ViewArgs, VulnerabilityArgs, check, findings, machine_name, owner, watched,
+    StatusArgs, ViewArgs, VulnerabilityArgs, check, findings, guarded, machine_name, owner,
 };
 use std::path::PathBuf;
 
@@ -87,7 +87,7 @@ pub fn run(
         osv_go_input,
         curl,
         // Made real, since every place is opened by a path with no link in it.
-        system_root: watched::real(system_root.unwrap_or_else(|| PathBuf::from("/"))),
+        system_root: guarded::real_root(system_root.unwrap_or_else(|| PathBuf::from("/"))),
         indicators,
         form: options.form(),
         #[cfg(debug_assertions)]

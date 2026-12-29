@@ -3,7 +3,7 @@
 //! Each file of git is read as a regular file, without waiting and up to a cap; one refused
 //! leaves the commit unknown, as one that cannot be read does.
 
-use crate::worktrees::pointer;
+use crate::checkouts::pointer;
 use std::path::{Component, Path, PathBuf};
 
 /// The commit the checkout is at, read from `.git` by hand, or `unknown`. `Err` names the

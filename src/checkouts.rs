@@ -1,6 +1,8 @@
 //! The `checkouts` reader: which local checkouts exist on this machine. It walks the home
 //! folder, or the one folder it is given, and only lists folders: it opens no file. A walk
 //! of a given folder is partial, since it did not look at the rest of the home folder.
+//! `pointer`, which reads one line of a pointer file of git, is here for the modules that read a
+//! checkout's `.git`; the walk does not use it.
 //!
 //! A checkout is a folder that holds `.git`. A checkout is not searched for further
 //! checkouts. Paths are relative to the home folder, so the same checkout has the same id
@@ -19,6 +21,7 @@
 use crate::agent_folders::still_there;
 use crate::guarded;
 use crate::look::Absent;
+pub use crate::unit::rel;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -93,9 +96,9 @@ pub struct Start {
 /// person gave it, so following it is asked for. One that cannot be made real stays as given,
 /// and the walk says it is not a folder.
 pub fn start(given: Option<&Path>, home: &Path) -> Start {
-    let real_home = crate::watched::real(home.to_path_buf());
+    let real_home = guarded::real_root(home.to_path_buf());
     // Made real either way, since every place is opened by a path with no link in it.
-    let root = crate::watched::real(given.unwrap_or(home).to_path_buf());
+    let root = guarded::real_root(given.unwrap_or(home).to_path_buf());
     let home = match root.starts_with(home) {
         true => home.to_path_buf(),
         false => real_home.clone(),
@@ -252,13 +255,15 @@ pub enum Again {
     Guarded(PathBuf),
 }
 
-/// The path as ids name it: relative to the home folder when it is inside it.
-pub fn rel(home: &Path, path: &Path) -> String {
-    match path.strip_prefix(home) {
-        Ok(p) if p.as_os_str().is_empty() => ".".to_string(),
-        Ok(p) => p.to_string_lossy().into_owned(),
-        Err(_) => path.to_string_lossy().into_owned(),
-    }
+/// The largest pointer file read: git writes one path and a newline.
+const POINTER_CAP: u64 = 4096;
+
+/// The one line a pointer file of git holds, trimmed. The file is reached without following a
+/// link into a guarded folder and is opened without waiting.
+pub fn pointer(path: &Path, homes: &[&Path]) -> Option<String> {
+    let path = guarded::followed(path, homes).ok()?;
+    let bytes = crate::open::read(&path, crate::open::Reach::Place, POINTER_CAP).ok()?;
+    Some(String::from_utf8(bytes).ok()?.trim().to_string())
 }
 
 /// What one folder holds: the folders to descend into, every folder in it, and what the system
