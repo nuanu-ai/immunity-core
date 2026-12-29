@@ -124,12 +124,12 @@ mod tests {
     }
 
     /// The commit read with `packed-refs` capped at `cap`, or `None` when the read has not
-    /// returned in ten seconds: a read that waits fails the test instead of holding the suite.
+    /// returned by `GIVE_UP`: a read that waits fails the test instead of holding the suite.
     fn within(shop: &Path, cap: u64) -> Option<Result<Option<String>, PathBuf>> {
         let (shop, (tx, rx)) = (shop.to_path_buf(), std::sync::mpsc::channel());
         let home = shop.parent().unwrap().parent().unwrap().to_path_buf();
         std::thread::spawn(move || tx.send(read_commit(&shop, &[&home], cap)));
-        rx.recv_timeout(std::time::Duration::from_secs(10)).ok()
+        rx.recv_timeout(crate::common::GIVE_UP).ok()
     }
 
     #[test]

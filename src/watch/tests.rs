@@ -339,7 +339,7 @@ fn after_check(tag: &str, error: crate::contract::v1::Error) -> Vec<(String, Str
         .arg(serde_json::to_string(&failure).unwrap());
     w.checks = Some(crate::background::Checks::new(check));
     // Wait for the result of reading the answer, even if the exit was observed first.
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + crate::common::GIVE_UP;
     loop {
         assert!(w.progress());
         let read = w.check_result.is_some() && !w.checks.as_ref().unwrap().awaiting_output();
@@ -375,8 +375,12 @@ fn a_watcher_waiting_for_the_run_lock_past_the_limit_is_not_live_until_it_has_it
         let began = Instant::now().checked_sub(waited).unwrap();
         let seen = std::thread::scope(|s| {
             let seen = s.spawn(|| {
-                // Long enough to see a wait past the limit said, short for one that is not.
-                let end = Instant::now() + Duration::from_secs(2);
+                // A wait past the limit is said in the end; one that is not is watched for 2 s.
+                let end = Instant::now()
+                    + match waited < limit {
+                        true => Duration::from_secs(2),
+                        false => crate::common::GIVE_UP,
+                    };
                 let mut seen = None;
                 while seen.is_none() && Instant::now() < end {
                     if file().contains("\nwaiting ") {

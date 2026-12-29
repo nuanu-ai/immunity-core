@@ -940,7 +940,7 @@ mod tests {
             &dir,
             "git",
             &format!(
-                "exec 3>'{}'; printf 'R' >&3; exec /bin/sleep 30",
+                "exec 3>'{}'; printf 'R' >&3; exec /bin/sleep 600",
                 fifo.display()
             ),
         );
@@ -957,7 +957,7 @@ mod tests {
         assert_eq!(starts(&git), 1);
 
         // Verify the hanging git process exited via FIFO EOF without sending any signal.
-        let end = std::time::Instant::now() + Duration::from_secs(3);
+        let end = std::time::Instant::now() + crate::common::GIVE_UP;
         let mut b = [0u8; 1];
         loop {
             match reader.read(&mut b) {
@@ -1022,7 +1022,7 @@ mod tests {
         // Contrast: xcode-select answers non-zero (no developer folder) -> checkout with no
         // config files cleanly resolves to Default.
         let none_xs = make_tool("xs-none", "exit 2");
-        let dev_none = developer_dir_from(&none_xs, Duration::from_secs(2));
+        let dev_none = developer_dir_from(&none_xs, crate::common::GIVE_UP);
         assert_eq!(dev_none, Ok(None));
         let cfg = Config::new_with(
             &home,
@@ -1055,9 +1055,13 @@ mod tests {
         assert!(told_out[0].contains("exceeded the cap"), "{told_out:?}");
 
         // Exiting while a child still holds stdout open past the limit fails instead of
-        // returning a partial parse.
-        let holder = stand_in(&dir, "git-holder", "/bin/sleep 4 &");
-        let runner = Git::with_limit(Ok(holder), Parsed::default(), Duration::from_secs(1));
+        // returning a partial parse. The child ends with the test's folder.
+        let held = format!(
+            "(while [ -e '{}' ]; do /bin/sleep 0.1; done) &",
+            dir.display()
+        );
+        let holder = stand_in(&dir, "git-holder", &held);
+        let runner = Git::with_limit(Ok(holder), Parsed::default(), Duration::from_secs(5));
         let res = config(&file, &dir, &[&dir], &[], &runner);
         match res {
             Err(Unread::Failed(why)) => {

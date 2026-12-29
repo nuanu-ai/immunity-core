@@ -695,17 +695,15 @@ fn a_watcher_leaves_cleanly_when_the_store_id_changes_and_writes_nothing_to_the_
             }
         }
     });
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::GIVE_UP;
     let mut watching = false;
     let mut alive = false;
-    while Instant::now() < deadline {
-        if let Ok(line) = rx.recv_timeout(Duration::from_millis(100)) {
-            if line.contains("\"watching\"") {
-                watching = true;
-            } else if watching && line.contains("\"alive\"") {
-                alive = true;
-                break;
-            }
+    while let Ok(line) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        if line.contains("\"watching\"") {
+            watching = true;
+        } else if watching && line.contains("\"alive\"") {
+            alive = true;
+            break;
         }
     }
     assert!(watching, "watcher never reported watching");
@@ -746,7 +744,7 @@ fn a_watcher_leaves_cleanly_when_the_store_id_changes_and_writes_nothing_to_the_
     }
 
     // The watcher notices the changed store_id on its next alive tick and exits 0 cleanly.
-    let wait_until = Instant::now() + Duration::from_secs(15);
+    let wait_until = Instant::now() + common::GIVE_UP;
     let status = loop {
         if let Some(st) = child.try_wait().unwrap() {
             break st;
@@ -807,12 +805,10 @@ fn a_watcher_leaves_when_its_evaluator_sees_a_new_store_id_without_waiting_for_a
             }
         }
     });
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + common::GIVE_UP;
     let mut watching = false;
-    while Instant::now() < deadline {
-        if let Ok(line) = rx.recv_timeout(Duration::from_millis(100))
-            && line.contains("\"watching\"")
-        {
+    while let Ok(line) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        if line.contains("\"watching\"") {
             watching = true;
             break;
         }
@@ -846,7 +842,7 @@ fn a_watcher_leaves_when_its_evaluator_sees_a_new_store_id_without_waiting_for_a
 
     // With --alive-every 3600, only the evaluator noticing the new store_id causes the watcher
     // to leave within seconds.
-    let wait_until = Instant::now() + Duration::from_secs(15);
+    let wait_until = Instant::now() + common::GIVE_UP;
     let status = loop {
         if let Some(st) = child.try_wait().unwrap() {
             break st;

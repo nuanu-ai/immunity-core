@@ -60,13 +60,13 @@ while (-e 'again') {
     select undef, undef, undef, 0.01;
 }
 close STDOUT if -e 'eof';
-sleep 60;
+sleep 600;
 "#;
 
 fn until(mut ready: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ready() {
-        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(start.elapsed() < common::GIVE_UP);
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -153,9 +153,7 @@ impl Stand {
 
     fn switch(&self, request: &[u8]) -> String {
         let mut stream = UnixStream::connect(self.dir.join("switch/sock")).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        stream.set_read_timeout(Some(common::GIVE_UP)).unwrap();
         stream.write_all(request).unwrap();
         let mut word = String::new();
         stream.read_to_string(&mut word).unwrap();

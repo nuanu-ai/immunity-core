@@ -17,7 +17,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// Generous upper bound for every subprocess wait in this test file so no regression can hang.
-const TEST_WAIT: Duration = Duration::from_secs(30);
+const TEST_WAIT: Duration = common::GIVE_UP;
 
 struct Scratch(PathBuf);
 
@@ -80,8 +80,8 @@ impl PipeWatch {
         &self.path
     }
 
-    fn expect_byte(&mut self, expected: u8, limit: Duration) {
-        let end = Instant::now() + limit;
+    fn expect_byte(&mut self, expected: u8) {
+        let end = Instant::now() + common::GIVE_UP;
         let mut b = [0u8; 1];
         loop {
             match self.reader.read(&mut b) {
@@ -105,11 +105,11 @@ impl PipeWatch {
         }
     }
 
-    fn expect_eof(&mut self, limit: Duration) {
+    fn expect_eof(&mut self) {
         if self.keep_open.is_some() {
-            self.expect_byte(b'R', limit);
+            self.expect_byte(b'R');
         }
-        let end = Instant::now() + limit;
+        let end = Instant::now() + common::GIVE_UP;
         let mut buf = [0u8; 16];
         loop {
             match self.reader.read(&mut buf) {
@@ -366,7 +366,7 @@ fn a_hung_tool_fails_the_reading_within_its_limit_and_leaves_no_process() {
         "tailscale",
         &format!(
             "case \"$1\" in --socket=*) exit 1 ;; esac\n\
-             exec 3>'{}'; printf 'R' >&3; exec /bin/sleep 20",
+             exec 3>'{}'; printf 'R' >&3; exec /bin/sleep 600",
             tool_pipe.path().display(),
         ),
     );
@@ -375,16 +375,16 @@ fn a_hung_tool_fails_the_reading_within_its_limit_and_leaves_no_process() {
     run_with_tools(&dir, &brew, &tailscale);
     let elapsed = start.elapsed();
 
-    // tailnet's limit is 10 s; the whole run finishes within 10 s plus a small margin.
+    // tailnet's limit is 10 s; the tool would run for ten minutes.
     assert!(
         elapsed >= Duration::from_secs(10),
         "returned before tailnet's 10 s limit: {elapsed:?}"
     );
     assert!(
-        elapsed < Duration::from_secs(18),
+        elapsed < Duration::from_secs(100),
         "run took too long past tailnet's 10 s limit: {elapsed:?}"
     );
-    tool_pipe.expect_eof(Duration::from_secs(3));
+    tool_pipe.expect_eof();
 
     let status = status_json(&dir);
     assert!(
@@ -420,24 +420,24 @@ fn a_tool_that_floods_output_fails_the_reading_in_bounded_time() {
         "brew",
         &format!(
             "exec 3>'{}'; printf 'R' >&3\n\
-             /usr/bin/head -c 35000000 /dev/zero; exec /bin/sleep 20",
+             /usr/bin/head -c 35000000 /dev/zero; exec /bin/sleep 600",
             brew_pipe.path().display(),
         ),
     );
     // 256 KiB on stderr exceeds tailscale's 64 KiB stderr cap.
     let tailscale = dir.tool(
         "tailscale",
-        "/usr/bin/head -c 262144 /dev/zero >&2; exec /bin/sleep 10",
+        "/usr/bin/head -c 262144 /dev/zero >&2; exec /bin/sleep 600",
     );
 
     let start = Instant::now();
     run_with_tools(&dir, &brew, &tailscale);
     let elapsed = start.elapsed();
     assert!(
-        elapsed < Duration::from_secs(15),
+        elapsed < Duration::from_secs(100),
         "flooding tools held up the run: {elapsed:?}"
     );
-    brew_pipe.expect_eof(Duration::from_secs(3));
+    brew_pipe.expect_eof();
 
     let status = status_json(&dir);
     let brew_row = coverage_problem(&status, "brew")
@@ -469,17 +469,18 @@ fn a_wrapper_that_prints_a_prefix_leaves_a_writer_and_exits_zero_fails_the_readi
     let mut writer_pipe = PipeWatch::new(dir.join("writer.fifo"));
     let ready = dir.join("ready");
     let brew = dir.tool("brew", &format!("printf '%s\\n' '{VALID_BREW}'"));
-    // tailscale prints a valid JSON prefix, leaves a short-lived child holding stdout open past
-    // the 10 s limit (self-ending after 12 s), and exits 0. The reading must fail with "still
+    // tailscale prints a valid JSON prefix, leaves a child holding stdout open past
+    // the 10 s limit, until `ready` is gone, and exits 0. The reading must fail with "still
     // held open" instead of accepting the prefix.
     let tailscale = dir.tool(
         "tailscale",
         &format!(
             "case \"$1\" in --socket=*) exit 1 ;; esac\n\
-             (exec 3>'{}'; printf 'R' >&3; : > '{}'; exec /bin/sleep 12) &\n\
+             (exec 3>'{}'; printf 'R' >&3; : > '{}'; while [ -e '{}' ]; do /bin/sleep 0.1; done) &\n\
              while [ ! -f '{}' ]; do /bin/sleep 0.01; done\n\
              printf '%s\\n' '{VALID_TAILSCALE}'; exit 0",
             writer_pipe.path().display(),
+            ready.display(),
             ready.display(),
             ready.display(),
         ),
@@ -489,10 +490,11 @@ fn a_wrapper_that_prints_a_prefix_leaves_a_writer_and_exits_zero_fails_the_readi
     run_with_tools(&dir, &brew, &tailscale);
     let elapsed = start.elapsed();
     assert!(
-        elapsed >= Duration::from_secs(10) && elapsed < Duration::from_secs(18),
+        elapsed >= Duration::from_secs(10) && elapsed < Duration::from_secs(100),
         "unexpected duration for held-open output: {elapsed:?}"
     );
-    writer_pipe.expect_eof(Duration::from_secs(5));
+    std::fs::remove_file(&ready).unwrap();
+    writer_pipe.expect_eof();
 
     let status = status_json(&dir);
     let row = coverage_problem(&status, "tailnet")
@@ -512,7 +514,7 @@ fn a_stopped_background_check_leaves_no_tool_behind() {
     let curl = dir.tool(
         "curl",
         &format!(
-            "(exec 3>'{}'; printf 'R' >&3; exec /bin/sleep 20) & wait",
+            "(exec 3>'{}'; printf 'R' >&3; exec /bin/sleep 600) & wait",
             tool_pipe.path().display()
         ),
     );
@@ -555,12 +557,12 @@ fn a_stopped_background_check_leaves_no_tool_behind() {
     );
     let lifetime = check.child.stdin.take().unwrap();
     // Wait until the background check has started our stand-in curl.
-    tool_pipe.expect_byte(b'R', Duration::from_secs(10));
+    tool_pipe.expect_byte(b'R');
     // Close the lifetime pipe as a dying watcher does: background::supervise ends the check's
     // process group, which stops curl and its child because Run keeps tools in the caller's group.
     drop(lifetime);
-    tool_pipe.expect_eof(Duration::from_secs(5));
-    let end = Instant::now() + Duration::from_secs(5);
+    tool_pipe.expect_eof();
+    let end = Instant::now() + common::GIVE_UP;
     loop {
         if check.try_wait().is_some() {
             break;

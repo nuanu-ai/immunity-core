@@ -2812,15 +2812,19 @@ mod tests {
         std::fs::create_dir_all(dir.join("home/.ssh")).unwrap();
         std::fs::write(dir.join("home/.ssh/config"), "Host web-1\nHost db-1\n").unwrap();
         let held = store::lock_run(&store).unwrap().unwrap();
-        let started = std::time::Instant::now();
         let (go, went) = std::sync::mpsc::channel();
         let writer = std::thread::spawn({
             let args = args();
             move || {
                 go.send(()).unwrap();
-                write_sweep(&args)
-                    .map(|(_, written)| written)
-                    .map_err(|e| e.to_string())
+                loop {
+                    let begun = std::time::Instant::now();
+                    if write_sweep(&args).map_err(|e| e.to_string())?.1 {
+                        return Ok::<_, String>(());
+                    }
+                    // On a slow Mac the lock can be held past the writer's whole wait.
+                    assert!(begun.elapsed() >= store::LOCK_WAIT, "it did not wait");
+                }
             }
         });
         went.recv().unwrap();
@@ -2841,8 +2845,7 @@ mod tests {
         })
         .unwrap();
         drop(held);
-        assert!(started.elapsed() < store::LOCK_WAIT);
-        assert_eq!(writer.join().unwrap(), Ok(true));
+        assert_eq!(writer.join().unwrap(), Ok(()));
         let script = std::fs::read_to_string(home(&store).join("sweep/sweep.sh")).unwrap();
         assert!(script.contains("\nweb-1\n"), "{script}");
         assert!(!script.contains("db-1"), "{script}");

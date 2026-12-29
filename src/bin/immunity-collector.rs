@@ -745,7 +745,7 @@ mod tests {
         CONTROL.lock().unwrap().pid = Some(libc::pid_t::MAX);
         let since = Instant::now();
         while marks() < 2 {
-            assert!(since.elapsed() < Duration::from_secs(10));
+            assert!(since.elapsed() < common::GIVE_UP);
             thread::sleep(Duration::from_millis(5));
         }
         CONTROL.lock().unwrap().ending = true;

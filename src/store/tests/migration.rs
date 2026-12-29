@@ -802,13 +802,12 @@ fn a_store_of_this_format_takes_no_lock_writes_nothing_and_answers_read_commands
     let plan = migrate::this();
     let held = lock_run(&path).unwrap().unwrap();
     let before = as_left(&path);
-    let started = Instant::now();
+    // The lock is held past every wait for it: a reading that took it would be refused.
     let count = read_with(&path, &plan, |c| {
         Ok(c.query_row("SELECT COUNT(*) FROM finding", [], |r| r.get::<_, i64>(0))?)
     })
     .unwrap();
     assert_eq!(count, 9);
-    assert!(started.elapsed() < LOCK_WAIT);
     assert!(as_left(&path) == before);
     ready(&path, &plan).unwrap();
     assert!(as_left(&path) == before);

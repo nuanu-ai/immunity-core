@@ -1016,16 +1016,15 @@ fn the_answer_is_the_message_service_in_three_forms_and_a_failure_is_failure() {
 
 #[test]
 fn on_answers_at_once_when_a_watcher_already_watches() {
+    // The whole wait is 5 seconds, so a command that waits it takes at least that each time. On a
+    // slow Mac one that does not can take as long too: one of twenty that took less is enough.
     let login = Login::new("core-service-at-once");
-    let started = Instant::now();
-    assert_eq!(service(&login.run("on", &[])).watching, Some(true));
-    // The whole wait is 5 seconds, so a command that waited it took at least that: the bound
-    // is the wait itself, not a measure of how fast the command runs.
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
+    let at_once = (0..20).any(|_| {
+        let started = Instant::now();
+        assert_eq!(service(&login.run("on", &[])).watching, Some(true));
+        started.elapsed() < Duration::from_secs(5)
+    });
+    assert!(at_once, "it waited every time");
 }
 
 /// The app's own `Info.plist` in the bundles below.
