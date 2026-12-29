@@ -91,6 +91,15 @@ struct ConfiguredFolder {
     receive: Vec<Arc<Reading>>,
 }
 
+/// What every step of one pass over the watched places reads and adds to.
+struct Pass<'a> {
+    homes: &'a [&'a Path],
+    /// The time before which a change time is settled for a signature (`settled_before`).
+    settled: i64,
+    links: Vec<Link>,
+    builder: Builder,
+}
+
 /// Derives the watched roots and folder filter table in one pass over the watched places.
 /// When `skip_guarded` is true, checkouts whose path leads into a guarded folder are skipped
 /// during the pass instead of requiring a separate `guarded::real` pre-pass over all checkouts.
@@ -105,14 +114,18 @@ pub(super) fn derive(
     settled_before: i64,
     skip_guarded: bool,
 ) -> Derived {
-    let mut builder = Builder::default();
-    let mut links = Vec::new();
+    let mut pass = Pass {
+        homes,
+        settled: settled_before,
+        links: Vec::new(),
+        builder: Builder::default(),
+    };
 
     // Always include the home folder and each checkout folder as root candidates so checkouts
     // coming or going under the home folder never change the roots, and an external checkout
     // gets one root instead of one per subfolder.
     if let (guarded::Real::At(root), Some(_)) = guarded::real_checked(home, homes) {
-        builder.add_candidate(&root);
+        pass.builder.add_candidate(&root);
     }
 
     let mut machine_readings: HashMap<String, Arc<Reading>> = HashMap::new();
@@ -125,6 +138,40 @@ pub(super) fn derive(
         r
     };
 
+    for (parent, items) in machine_items(home, system, &mut for_machine) {
+        crate::progress::mark(crate::progress::Place::Folder);
+        resolve_folder_items(&parent, items, &mut pass);
+    }
+
+    resolve_checkouts(
+        home,
+        system,
+        machine,
+        found,
+        parsed,
+        skip_guarded,
+        &mut for_machine,
+        &mut pass,
+    );
+
+    let Pass {
+        mut links, builder, ..
+    } = pass;
+    let mut derived = builder.finish(settled_before);
+    links.sort_unstable();
+    links.dedup();
+    derived.table.links = links;
+    derived.table.homes = homes.iter().map(|h| h.to_path_buf()).collect();
+    derived
+}
+
+/// The watched places of the home folder and of the system, from the table of places and the
+/// home folder's own list, grouped by their parent folder.
+fn machine_items(
+    home: &Path,
+    system: &Path,
+    for_machine: &mut impl FnMut(&str) -> Arc<Reading>,
+) -> BTreeMap<PathBuf, Vec<FolderItem>> {
     let mut folder_groups: BTreeMap<PathBuf, Vec<FolderItem>> = BTreeMap::new();
     let mut push_grouped = |path: PathBuf, folder: bool, reading: Arc<Reading>| {
         let parent = path.parent().expect("watched place has a parent");
@@ -164,19 +211,23 @@ pub(super) fn derive(
         let reading = for_machine(&kind);
         push_grouped(home.join(place), folder, reading);
     }
+    folder_groups
+}
 
-    for (parent, items) in folder_groups {
-        crate::progress::mark(crate::progress::Place::Folder);
-        resolve_folder_items(
-            &parent,
-            items,
-            homes,
-            settled_before,
-            &mut links,
-            &mut builder,
-        );
-    }
-
+/// Resolves what is watched for the checkouts in `found`: the hooks, Git configuration and files
+/// of each, then once for all of them the Git configuration files they share and the hook folders
+/// their configuration names. Leaves in `parsed` what Git parsed, for the next look.
+#[allow(clippy::too_many_arguments)]
+fn resolve_checkouts(
+    home: &Path,
+    system: &Path,
+    machine: &str,
+    found: &[checkouts::Checkout],
+    parsed: &mut git_hooks::Parsed,
+    skip_guarded: bool,
+    for_machine: &mut impl FnMut(&str) -> Arc<Reading>,
+    pass: &mut Pass,
+) {
     let mut git: Option<git_hooks::Config> = None;
     let mut checkout_plan: Option<DirPlan> = None;
     let mut active_hooks: Vec<Arc<Reading>> = Vec::with_capacity(found.len());
@@ -184,14 +235,14 @@ pub(super) fn derive(
 
     for c in found {
         crate::progress::mark(crate::progress::Place::Checkout);
-        let (real_res, guard) = guarded::real_checked(&c.path, homes);
+        let (real_res, guard) = guarded::real_checked(&c.path, pass.homes);
         if skip_guarded && matches!(real_res, guarded::Real::Guarded(_)) {
             continue;
         }
         let git = git.get_or_insert_with(|| {
-            git_hooks::Config::new(home, system, homes, std::mem::take(parsed))
+            git_hooks::Config::new(home, system, pass.homes, std::mem::take(parsed))
         });
-        let plan = checkout_plan.get_or_insert_with(|| build_checkout_plan(&mut for_machine));
+        let plan = checkout_plan.get_or_insert_with(|| build_checkout_plan(for_machine));
         let hook = Arc::new((
             format!("checkout:{machine}/{}", c.rel),
             watched::HOOK_KIND.to_string(),
@@ -200,7 +251,7 @@ pub(super) fn derive(
 
         let fast_checkout = match (real_res, guard) {
             (guarded::Real::At(real), Some(guard)) => {
-                builder.add_candidate(&real);
+                pass.builder.add_candidate(&real);
                 // `fsevents::refuses` on an existing real directory is only reached by a
                 // non-UTF-8 path on a real second volume.
                 if !guard.is_volumes_parent() && fsevents::refuses(&real).is_none() {
@@ -213,40 +264,10 @@ pub(super) fn derive(
         };
 
         if let Some(real) = fast_checkout {
-            resolve_checkout_git(
-                c,
-                &real,
-                &hook,
-                git,
-                home,
-                homes,
-                settled_before,
-                &mut links,
-                &mut configured_groups,
-                &mut builder,
-            );
-            resolve_plan_dir(
-                &real,
-                &c.path,
-                plan,
-                homes,
-                settled_before,
-                &mut links,
-                &mut builder,
-            );
+            resolve_checkout_git(c, &real, &hook, git, home, &mut configured_groups, pass);
+            resolve_plan_dir(&real, &c.path, plan, pass);
         } else {
-            resolve_checkout_fallback(
-                c,
-                &hook,
-                plan,
-                git,
-                home,
-                homes,
-                settled_before,
-                &mut links,
-                &mut configured_groups,
-                &mut builder,
-            );
+            resolve_checkout_fallback(c, &hook, plan, git, home, &mut configured_groups, pass);
         }
     }
 
@@ -267,35 +288,15 @@ pub(super) fn derive(
                     });
             }
             for (parent, items) in source_groups {
-                resolve_folder_items(
-                    &parent,
-                    items,
-                    homes,
-                    settled_before,
-                    &mut links,
-                    &mut builder,
-                );
+                resolve_folder_items(&parent, items, pass);
             }
         }
-        resolve_configured_folders(
-            configured_groups,
-            homes,
-            settled_before,
-            &mut links,
-            &mut builder,
-        );
+        resolve_configured_folders(configured_groups, pass);
         // The look decides what is kept, and one with no checkout keeps nothing: a reading only adds.
         *parsed = git.parsed();
     } else {
         *parsed = Default::default();
     }
-
-    let mut derived = builder.finish(settled_before);
-    links.sort_unstable();
-    links.dedup();
-    derived.table.links = links;
-    derived.table.homes = homes.iter().map(|h| h.to_path_buf()).collect();
-    derived
 }
 
 fn record_configured(
@@ -322,18 +323,14 @@ fn record_configured(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn resolve_checkout_git(
     c: &checkouts::Checkout,
     real: &Path,
     hook: &Arc<Reading>,
     git: &git_hooks::Config,
     home: &Path,
-    homes: &[&Path],
-    settled: i64,
-    links: &mut Vec<Link>,
     configured_groups: &mut BTreeMap<PathBuf, ConfiguredFolder>,
-    builder: &mut Builder,
+    pass: &mut Pass,
 ) {
     let hook_readings = Readings::One(Arc::clone(hook));
     let real_git = real.join(".git");
@@ -349,10 +346,7 @@ fn resolve_checkout_git(
                 &orig_git,
                 OsStr::new(name),
                 &hook_readings,
-                homes,
-                settled,
-                links,
-                builder,
+                pass,
                 &mut git_entries,
             );
         }
@@ -360,131 +354,59 @@ fn resolve_checkout_git(
         let hooks_fallback = if let Ok(hm) = std::fs::symlink_metadata(&real_hooks)
             && hm.is_dir()
         {
-            let listing = Listing::of_dir(&real_hooks, Signature::from_meta(&hm, settled), settled);
-            add_dir_links_readings(
+            let listing = Listing::of_dir(
                 &real_hooks,
-                &listing,
-                &hook_readings,
-                homes,
-                settled,
-                links,
-                builder,
+                Signature::from_meta(&hm, pass.settled),
+                pass.settled,
             );
-            builder.add_subtree(real_hooks, hook_readings.clone(), listing);
+            add_dir_links_readings(&real_hooks, &listing, &hook_readings, pass);
+            pass.builder
+                .add_subtree(real_hooks, hook_readings.clone(), listing);
             false
         } else {
             true
         };
-        builder.insert_sorted_folder(real_git, git_entries);
+        pass.builder.insert_sorted_folder(real_git, git_entries);
         if hooks_fallback {
-            resolve_place_readings(
-                &orig_git.join("hooks"),
-                true,
-                &hook_readings,
-                homes,
-                settled,
-                links,
-                builder,
-            );
+            resolve_place_readings(&orig_git.join("hooks"), true, &hook_readings, pass);
         }
-        let folder = git.folder(&c.path, home, homes, &[]);
+        let folder = git.folder(&c.path, home, pass.homes, &[]);
         let _ = record_configured(folder, hook, configured_groups);
         return;
     }
 
-    resolve_place_readings(
-        &orig_git.join("hooks"),
-        true,
-        &hook_readings,
-        homes,
-        settled,
-        links,
-        builder,
-    );
+    resolve_place_readings(&orig_git.join("hooks"), true, &hook_readings, pass);
     for name in ["config", "config.worktree", "commondir"] {
-        resolve_place_readings(
-            &orig_git.join(name),
-            false,
-            &hook_readings,
-            homes,
-            settled,
-            links,
-            builder,
-        );
+        resolve_place_readings(&orig_git.join(name), false, &hook_readings, pass);
     }
-    let folder = git.folder(&c.path, home, homes, &[]);
+    let folder = git.folder(&c.path, home, pass.homes, &[]);
     if record_configured(folder, hook, configured_groups) {
-        resolve_place_readings(
-            &orig_git,
-            false,
-            &hook_readings,
-            homes,
-            settled,
-            links,
-            builder,
-        );
+        resolve_place_readings(&orig_git, false, &hook_readings, pass);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn resolve_checkout_fallback(
     c: &checkouts::Checkout,
     hook: &Arc<Reading>,
     plan: &DirPlan,
     git: &git_hooks::Config,
     home: &Path,
-    homes: &[&Path],
-    settled: i64,
-    links: &mut Vec<Link>,
     configured_groups: &mut BTreeMap<PathBuf, ConfiguredFolder>,
-    builder: &mut Builder,
+    pass: &mut Pass,
 ) {
     let hook_readings = Readings::One(Arc::clone(hook));
-    resolve_place_readings(
-        &c.path.join(".git/hooks"),
-        true,
-        &hook_readings,
-        homes,
-        settled,
-        links,
-        builder,
-    );
+    resolve_place_readings(&c.path.join(".git/hooks"), true, &hook_readings, pass);
     for rel in [".git/config", ".git/config.worktree", ".git/commondir"] {
-        resolve_place_readings(
-            &c.path.join(rel),
-            false,
-            &hook_readings,
-            homes,
-            settled,
-            links,
-            builder,
-        );
+        resolve_place_readings(&c.path.join(rel), false, &hook_readings, pass);
     }
-    let folder = git.folder(&c.path, home, homes, &[]);
+    let folder = git.folder(&c.path, home, pass.homes, &[]);
     if record_configured(folder, hook, configured_groups) {
-        resolve_place_readings(
-            &c.path.join(".git"),
-            false,
-            &hook_readings,
-            homes,
-            settled,
-            links,
-            builder,
-        );
+        resolve_place_readings(&c.path.join(".git"), false, &hook_readings, pass);
     }
-    resolve_plan_fallback(&c.path, plan, homes, settled, links, builder);
+    resolve_plan_fallback(&c.path, plan, pass);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_plan_dir(
-    real_dir: &Path,
-    orig_dir: &Path,
-    plan: &DirPlan,
-    homes: &[&Path],
-    settled: i64,
-    links: &mut Vec<Link>,
-    builder: &mut Builder,
-) {
+fn resolve_plan_dir(real_dir: &Path, orig_dir: &Path, plan: &DirPlan, pass: &mut Pass) {
     let mut entries: Vec<(PathBuf, Watched, bool)> = Vec::with_capacity(plan.entries.len());
     for (name, kind) in &plan.entries {
         match kind {
@@ -494,10 +416,7 @@ fn resolve_plan_dir(
                     orig_dir,
                     OsStr::new(name),
                     readings,
-                    homes,
-                    settled,
-                    links,
-                    builder,
+                    pass,
                     &mut entries,
                 );
             }
@@ -506,7 +425,7 @@ fn resolve_plan_dir(
                 let orig_sub = orig_dir.join(name);
                 match std::fs::symlink_metadata(&real_sub) {
                     Ok(m) if m.is_dir() => {
-                        resolve_plan_dir(&real_sub, &orig_sub, sub, homes, settled, links, builder);
+                        resolve_plan_dir(&real_sub, &orig_sub, sub, pass);
                     }
                     Err(e) if Absent::of(&e).is_some() => {
                         entries.push((
@@ -517,16 +436,17 @@ fn resolve_plan_dir(
                             },
                             false,
                         ));
-                        add_missing_plan(real_sub, sub, builder);
+                        add_missing_plan(real_sub, sub, &mut pass.builder);
                     }
                     _ => {
-                        resolve_plan_fallback(&orig_sub, sub, homes, settled, links, builder);
+                        resolve_plan_fallback(&orig_sub, sub, pass);
                     }
                 }
             }
         }
     }
-    builder.insert_sorted_folder(real_dir.to_path_buf(), entries);
+    pass.builder
+        .insert_sorted_folder(real_dir.to_path_buf(), entries);
 }
 
 fn add_missing_plan(parent: PathBuf, plan: &DirPlan, builder: &mut Builder) {
@@ -560,81 +480,56 @@ fn add_missing_plan(parent: PathBuf, plan: &DirPlan, builder: &mut Builder) {
     builder.insert_sorted_folder(parent, entries);
 }
 
-fn resolve_plan_fallback(
-    orig_dir: &Path,
-    plan: &DirPlan,
-    homes: &[&Path],
-    settled: i64,
-    links: &mut Vec<Link>,
-    builder: &mut Builder,
-) {
+fn resolve_plan_fallback(orig_dir: &Path, plan: &DirPlan, pass: &mut Pass) {
     for (name, kind) in &plan.entries {
         match kind {
             PlanKind::File(readings) => {
-                resolve_place_readings(
-                    &orig_dir.join(name),
-                    false,
-                    readings,
-                    homes,
-                    settled,
-                    links,
-                    builder,
-                );
+                resolve_place_readings(&orig_dir.join(name), false, readings, pass);
             }
             PlanKind::Subdir(sub) => {
-                resolve_plan_fallback(&orig_dir.join(name), sub, homes, settled, links, builder);
+                resolve_plan_fallback(&orig_dir.join(name), sub, pass);
             }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn resolve_child_into(
     real_parent: &Path,
     orig_parent: &Path,
     name: &OsStr,
     readings: &Readings,
-    homes: &[&Path],
-    settled: i64,
-    links: &mut Vec<Link>,
-    builder: &mut Builder,
+    pass: &mut Pass,
     out: &mut Vec<(PathBuf, Watched, bool)>,
 ) {
     let child = real_parent.join(name);
     match std::fs::symlink_metadata(&child) {
         Ok(m) if m.file_type().is_symlink() => {
-            let Ok(own) = symlink_target_known(&child, homes, links) else {
+            let Ok(own) = symlink_target_known(&child, pass.homes, &mut pass.links) else {
                 return;
             };
             out.push((
                 child,
                 Watched {
                     readings: readings.clone(),
-                    signature: Signature::from_meta(&m, settled),
+                    signature: Signature::from_meta(&m, pass.settled),
                 },
                 true,
             ));
             if let Some(target) = own {
-                emit_target_readings(
-                    target,
-                    false,
-                    readings.clone(),
-                    homes,
-                    settled,
-                    links,
-                    builder,
-                );
+                emit_target_readings(target, false, readings.clone(), pass);
             }
         }
         Err(e) if e.raw_os_error() == Some(libc::ENAMETOOLONG) => {
-            builder.left.insert(orig_parent.join(name), e.to_string());
+            pass.builder
+                .left
+                .insert(orig_parent.join(name), e.to_string());
         }
         other => {
             out.push((
                 child,
                 Watched {
                     readings: readings.clone(),
-                    signature: Signature::from_result(other, settled),
+                    signature: Signature::from_result(other, pass.settled),
                 },
                 true,
             ));
@@ -644,10 +539,7 @@ fn resolve_child_into(
 
 fn resolve_configured_folders(
     configured_groups: BTreeMap<PathBuf, ConfiguredFolder>,
-    homes: &[&Path],
-    settled: i64,
-    links: &mut Vec<Link>,
-    builder: &mut Builder,
+    pass: &mut Pass,
 ) {
     for (folder_path, group) in configured_groups {
         crate::progress::mark(crate::progress::Place::Folder);
@@ -705,25 +597,18 @@ fn resolve_configured_folders(
             }
             (None, None) => continue,
         }
-        resolve_folder_items(&folder_path, items, homes, settled, links, builder);
+        resolve_folder_items(&folder_path, items, pass);
     }
 }
 
 /// Resolves sibling watched places sharing `parent` with one resolution of `parent`.
-fn resolve_folder_items(
-    parent: &Path,
-    items: Vec<FolderItem>,
-    homes: &[&Path],
-    settled: i64,
-    links: &mut Vec<Link>,
-    builder: &mut Builder,
-) {
-    let (existing_folder, missing) = match resolve_parent(parent, homes) {
+fn resolve_folder_items(parent: &Path, items: Vec<FolderItem>, pass: &mut Pass) {
+    let (existing_folder, missing) = match resolve_parent(parent, pass.homes) {
         Ok(Some(resolved)) => resolved,
         Ok(None) => return,
         Err(why) => {
             for item in items {
-                builder.left.insert(item.orig_path, why.clone());
+                pass.builder.left.insert(item.orig_path, why.clone());
             }
             return;
         }
@@ -744,50 +629,21 @@ fn resolve_folder_items(
                 };
                 let steps = exact_steps(&res);
                 let kind = if item.folder {
-                    EntryKind::Both(steps, Listing::of(&path, settled))
+                    EntryKind::Both(steps, Listing::of(&path, pass.settled))
                 } else {
                     EntryKind::Exact(steps)
                 };
-                builder.add_readings(path, item.readings, kind, existing_folder.clone(), settled);
-            }
-            return;
-        }
-        let mut all = Vec::new();
-        for item in &items {
-            all.extend(item.readings.as_slice().iter().cloned());
-        }
-        let Some(all_readings) = Readings::from_vec(all) else {
-            return;
-        };
-        builder.add_candidate(&existing_folder);
-        let mut cur = existing_folder;
-        for part in &missing {
-            let next = cur.join(part);
-            builder.insert_exact(
-                &cur,
-                next.clone(),
-                all_readings.clone(),
-                Signature::Absent,
-                false,
-            );
-            cur = next;
-        }
-        for item in items {
-            let watched = cur.join(&item.name);
-            if item.folder {
-                let listing = Listing::of(&watched, settled);
-                builder.insert_exact(
-                    &cur,
-                    watched.clone(),
-                    item.readings.clone(),
-                    Signature::Absent,
-                    false,
+                pass.builder.add_readings(
+                    path,
+                    item.readings,
+                    kind,
+                    existing_folder.clone(),
+                    pass.settled,
                 );
-                builder.add_subtree(watched, item.readings, listing);
-            } else {
-                builder.insert_exact(&cur, watched, item.readings, Signature::Absent, true);
             }
+            return;
         }
+        add_missing_items(existing_folder, &missing, items, pass);
         return;
     }
 
@@ -798,131 +654,188 @@ fn resolve_folder_items(
         if let Err(e) = &meta
             && e.raw_os_error() == Some(libc::ENAMETOOLONG)
         {
-            builder.left.insert(item.orig_path, e.to_string());
+            pass.builder.left.insert(item.orig_path, e.to_string());
             continue;
         }
         if item.folder {
-            match meta {
-                Ok(m) if m.is_dir() => {
-                    let listing =
-                        Listing::of_dir(&child, Signature::from_meta(&m, settled), settled);
-                    add_dir_links_readings(
-                        &child,
-                        &listing,
-                        &item.readings,
-                        homes,
-                        settled,
-                        links,
-                        builder,
-                    );
-                    builder.add_readings(
-                        child.clone(),
-                        item.readings,
-                        EntryKind::Subtree(listing),
-                        child,
-                        settled,
-                    );
-                }
-                Ok(m) if m.file_type().is_symlink() => {
-                    let Ok(own) = symlink_target_known(&child, homes, links) else {
-                        continue;
-                    };
-                    let sig = Signature::from_meta(&m, settled);
-                    let listing = Listing::only(sig);
-                    emit_existing_entry(
-                        builder,
-                        &existing_folder,
-                        child,
-                        item.readings.clone(),
-                        sig,
-                        Some(listing),
-                        root_refused,
-                        settled,
-                    );
-                    if let Some(target) = own {
-                        emit_target_readings(
-                            target,
-                            true,
-                            item.readings,
-                            homes,
-                            settled,
-                            links,
-                            builder,
-                        );
-                    }
-                }
-                other => {
-                    let sig = Signature::from_result(other, settled);
-                    let listing = Listing::only(sig);
-                    emit_existing_entry(
-                        builder,
-                        &existing_folder,
-                        child,
-                        item.readings,
-                        sig,
-                        Some(listing),
-                        root_refused,
-                        settled,
-                    );
-                }
-            }
+            resolve_folder_child(
+                &existing_folder,
+                child,
+                meta,
+                item.readings,
+                root_refused,
+                pass,
+            );
         } else {
-            match meta {
-                Ok(m) if m.file_type().is_symlink() => {
-                    let Ok(own) = symlink_target_known(&child, homes, links) else {
-                        continue;
-                    };
-                    let sig = Signature::from_meta(&m, settled);
-                    emit_existing_entry(
-                        builder,
-                        &existing_folder,
-                        child,
-                        item.readings.clone(),
-                        sig,
-                        None,
-                        root_refused,
-                        settled,
-                    );
-                    if let Some(target) = own {
-                        emit_target_readings(
-                            target,
-                            false,
-                            item.readings,
-                            homes,
-                            settled,
-                            links,
-                            builder,
-                        );
-                    }
-                }
-                other => {
-                    let sig = Signature::from_result(other, settled);
-                    emit_existing_entry(
-                        builder,
-                        &existing_folder,
-                        child,
-                        item.readings,
-                        sig,
-                        None,
-                        root_refused,
-                        settled,
-                    );
-                }
-            }
+            resolve_file_child(
+                &existing_folder,
+                child,
+                meta,
+                item.readings,
+                root_refused,
+                pass,
+            );
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Watches places whose parent folder is not there: each `missing` name on the way to it from
+/// `existing_folder`, for the readings of all `items`, and each item in the folder still to come.
+fn add_missing_items(
+    existing_folder: PathBuf,
+    missing: &[OsString],
+    items: Vec<FolderItem>,
+    pass: &mut Pass,
+) {
+    let mut all = Vec::new();
+    for item in &items {
+        all.extend(item.readings.as_slice().iter().cloned());
+    }
+    let Some(all_readings) = Readings::from_vec(all) else {
+        return;
+    };
+    pass.builder.add_candidate(&existing_folder);
+    let mut cur = existing_folder;
+    for part in missing {
+        let next = cur.join(part);
+        pass.builder.insert_exact(
+            &cur,
+            next.clone(),
+            all_readings.clone(),
+            Signature::Absent,
+            false,
+        );
+        cur = next;
+    }
+    for item in items {
+        let watched = cur.join(&item.name);
+        if item.folder {
+            let listing = Listing::of(&watched, pass.settled);
+            pass.builder.insert_exact(
+                &cur,
+                watched.clone(),
+                item.readings.clone(),
+                Signature::Absent,
+                false,
+            );
+            pass.builder.add_subtree(watched, item.readings, listing);
+        } else {
+            pass.builder
+                .insert_exact(&cur, watched, item.readings, Signature::Absent, true);
+        }
+    }
+}
+
+/// Watches `child` of `existing_folder`, a place whose entries are watched, by what `lstat` said
+/// of it (`meta`): a folder with its entries, a link with where it leads, or anything else.
+fn resolve_folder_child(
+    existing_folder: &Path,
+    child: PathBuf,
+    meta: std::io::Result<std::fs::Metadata>,
+    readings: Readings,
+    root_refused: bool,
+    pass: &mut Pass,
+) {
+    match meta {
+        Ok(m) if m.is_dir() => {
+            let listing =
+                Listing::of_dir(&child, Signature::from_meta(&m, pass.settled), pass.settled);
+            add_dir_links_readings(&child, &listing, &readings, pass);
+            pass.builder.add_readings(
+                child.clone(),
+                readings,
+                EntryKind::Subtree(listing),
+                child,
+                pass.settled,
+            );
+        }
+        Ok(m) if m.file_type().is_symlink() => {
+            let Ok(own) = symlink_target_known(&child, pass.homes, &mut pass.links) else {
+                return;
+            };
+            let sig = Signature::from_meta(&m, pass.settled);
+            let listing = Listing::only(sig);
+            emit_existing_entry(
+                existing_folder,
+                child,
+                readings.clone(),
+                sig,
+                Some(listing),
+                root_refused,
+                pass,
+            );
+            if let Some(target) = own {
+                emit_target_readings(target, true, readings, pass);
+            }
+        }
+        other => {
+            let sig = Signature::from_result(other, pass.settled);
+            let listing = Listing::only(sig);
+            emit_existing_entry(
+                existing_folder,
+                child,
+                readings,
+                sig,
+                Some(listing),
+                root_refused,
+                pass,
+            );
+        }
+    }
+}
+
+/// Watches `child` of `existing_folder`, a place that is one file, by what `lstat` said of it
+/// (`meta`): a link with where it leads, or anything else.
+fn resolve_file_child(
+    existing_folder: &Path,
+    child: PathBuf,
+    meta: std::io::Result<std::fs::Metadata>,
+    readings: Readings,
+    root_refused: bool,
+    pass: &mut Pass,
+) {
+    match meta {
+        Ok(m) if m.file_type().is_symlink() => {
+            let Ok(own) = symlink_target_known(&child, pass.homes, &mut pass.links) else {
+                return;
+            };
+            let sig = Signature::from_meta(&m, pass.settled);
+            emit_existing_entry(
+                existing_folder,
+                child,
+                readings.clone(),
+                sig,
+                None,
+                root_refused,
+                pass,
+            );
+            if let Some(target) = own {
+                emit_target_readings(target, false, readings, pass);
+            }
+        }
+        other => {
+            let sig = Signature::from_result(other, pass.settled);
+            emit_existing_entry(
+                existing_folder,
+                child,
+                readings,
+                sig,
+                None,
+                root_refused,
+                pass,
+            );
+        }
+    }
+}
+
 fn emit_existing_entry(
-    builder: &mut Builder,
     existing_folder: &Path,
     child: PathBuf,
     readings: Readings,
     sig: Signature,
     listing: Option<Listing>,
     root_refused: bool,
-    settled: i64,
+    pass: &mut Pass,
 ) {
     if root_refused {
         let steps = vec![(existing_folder.to_path_buf(), child.clone(), true)];
@@ -930,46 +843,40 @@ fn emit_existing_entry(
             Some(listing) => EntryKind::Both(steps, listing),
             None => EntryKind::Exact(steps),
         };
-        builder.add_readings(
+        pass.builder.add_readings(
             child,
             readings,
             kind,
             existing_folder.to_path_buf(),
-            settled,
+            pass.settled,
         );
         return;
     }
-    builder.add_candidate(existing_folder);
+    pass.builder.add_candidate(existing_folder);
     match listing {
         Some(listing) => {
-            builder.insert_exact(existing_folder, child.clone(), readings.clone(), sig, false);
-            builder.add_subtree(child, readings, listing);
+            pass.builder
+                .insert_exact(existing_folder, child.clone(), readings.clone(), sig, false);
+            pass.builder.add_subtree(child, readings, listing);
         }
         None => {
-            builder.insert_exact(existing_folder, child, readings, sig, true);
+            pass.builder
+                .insert_exact(existing_folder, child, readings, sig, true);
         }
     }
 }
 
-fn resolve_place_readings(
-    path: &Path,
-    folder: bool,
-    readings: &Readings,
-    homes: &[&Path],
-    settled: i64,
-    links: &mut Vec<Link>,
-    builder: &mut Builder,
-) {
-    let res = match resolve(path, homes) {
+fn resolve_place_readings(path: &Path, folder: bool, readings: &Readings, pass: &mut Pass) {
+    let res = match resolve(path, pass.homes) {
         Ok(Some(res)) => res,
         Ok(None) => return,
         Err(why) => {
-            builder.left.insert(path.to_path_buf(), why);
+            pass.builder.left.insert(path.to_path_buf(), why);
             return;
         }
     };
     let own = if res.missing.is_empty() {
-        let Ok(own) = symlink_target(&res.path, homes, links) else {
+        let Ok(own) = symlink_target(&res.path, pass.homes, &mut pass.links) else {
             return;
         };
         own
@@ -982,114 +889,86 @@ fn resolve_place_readings(
         && let Ok(m) = std::fs::symlink_metadata(&res.path)
         && m.is_dir()
     {
-        let listing = Listing::of_dir(&res.path, Signature::from_meta(&m, settled), settled);
-        add_dir_links_readings(
-            &res.path, &listing, readings, homes, settled, links, builder,
+        let listing = Listing::of_dir(
+            &res.path,
+            Signature::from_meta(&m, pass.settled),
+            pass.settled,
         );
-        builder.add_readings(
+        add_dir_links_readings(&res.path, &listing, readings, pass);
+        pass.builder.add_readings(
             res.path.clone(),
             readings.clone(),
             EntryKind::Subtree(listing),
             res.path,
-            settled,
+            pass.settled,
         );
         return;
     }
     let exact = exact_steps(&res);
     let kind = if folder {
-        EntryKind::Both(exact, Listing::of(&res.path, settled))
+        EntryKind::Both(exact, Listing::of(&res.path, pass.settled))
     } else {
         EntryKind::Exact(exact)
     };
-    builder.add_readings(
+    pass.builder.add_readings(
         res.path,
         readings.clone(),
         kind,
         res.existing_folder,
-        settled,
+        pass.settled,
     );
     if let Some(target) = own {
-        emit_target_readings(
-            target,
-            folder,
-            readings.clone(),
-            homes,
-            settled,
-            links,
-            builder,
-        );
+        emit_target_readings(target, folder, readings.clone(), pass);
     }
 }
 
-fn add_dir_links_readings(
-    dir: &Path,
-    listing: &Listing,
-    readings: &Readings,
-    homes: &[&Path],
-    settled: i64,
-    links: &mut Vec<Link>,
-    builder: &mut Builder,
-) {
+fn add_dir_links_readings(dir: &Path, listing: &Listing, readings: &Readings, pass: &mut Pass) {
     for (name, signature) in &listing.entries {
         crate::progress::mark(crate::progress::Place::Entry);
         if signature.is(libc::S_IFLNK)
-            && let Ok(Some(target)) = symlink_target_known(&dir.join(name), homes, links)
+            && let Ok(Some(target)) =
+                symlink_target_known(&dir.join(name), pass.homes, &mut pass.links)
         {
-            emit_target_readings(
-                target,
-                false,
-                readings.clone(),
-                homes,
-                settled,
-                links,
-                builder,
-            );
+            emit_target_readings(target, false, readings.clone(), pass);
         }
     }
 }
 
-fn emit_target_readings(
-    target: PathBuf,
-    place_folder: bool,
-    readings: Readings,
-    homes: &[&Path],
-    settled: i64,
-    links: &mut Vec<Link>,
-    builder: &mut Builder,
-) {
+fn emit_target_readings(target: PathBuf, place_folder: bool, readings: Readings, pass: &mut Pass) {
     let meta = std::fs::symlink_metadata(&target);
     if let Ok(m) = &meta
         && m.is_dir()
     {
-        let listing = Listing::of_dir(&target, Signature::from_meta(m, settled), settled);
+        let listing = Listing::of_dir(&target, Signature::from_meta(m, pass.settled), pass.settled);
         if place_folder {
-            add_dir_links_readings(&target, &listing, &readings, homes, settled, links, builder);
+            add_dir_links_readings(&target, &listing, &readings, pass);
         }
-        builder.add_readings(
+        pass.builder.add_readings(
             target.clone(),
             readings,
             EntryKind::Subtree(listing),
             target,
-            settled,
+            pass.settled,
         );
         return;
     }
     let Some(parent) = target.parent().map(Path::to_path_buf) else {
         return;
     };
-    let sig = Signature::from_result(meta, settled);
+    let sig = Signature::from_result(meta, pass.settled);
     // `fsevents::refuses` on an existing real parent is only reached by a non-UTF-8 path on a
     // real second volume.
     if fsevents::refuses(&parent).is_none() {
-        builder.add_candidate(&parent);
-        builder.insert_exact(&parent, target, readings, sig, true);
+        pass.builder.add_candidate(&parent);
+        pass.builder
+            .insert_exact(&parent, target, readings, sig, true);
     } else {
-        builder.add_readings(
+        pass.builder.add_readings(
             target.clone(),
             readings,
             EntryKind::Exact(vec![(parent.clone(), target, true)]),
             parent,
-            settled,
+            pass.settled,
         );
     }
 }
