@@ -726,6 +726,8 @@ mod tests {
             ids.contains(&(crate::covered::OTHER_ACCOUNTS.id, 1)),
             "{ids:?}"
         );
+        let guarded = crate::covered::PLACES_GUARDED.id;
+        assert!(ids.iter().all(|(id, _)| *id != guarded), "{ids:?}");
     }
 
     #[test]

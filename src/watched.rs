@@ -695,7 +695,10 @@ fn take(
         Examined::Unknown(why, errno) | Examined::Unread(why, errno) => {
             look.unread(shown, errno, why)
         }
-        Examined::Unreached(guarded) => look.there_not_into(shown, guarded, at.home),
+        Examined::Unreached(guarded, link) => {
+            look.links.push((shown.clone(), link));
+            look.there_not_into(shown, guarded, at.home);
+        }
         Examined::Present(content, link, bytes) => {
             look.read(shown.clone());
             // Asked only of a regular file just reached, read or over the cap, so a link was
@@ -745,8 +748,8 @@ enum Examined {
     /// number.
     Unread(String, Option<i32>),
     /// A link into this folder macOS asks permission for, of a file whose parts count: what
-    /// it holds is not known.
-    Unreached(PathBuf),
+    /// it holds is not known; and where the link leads.
+    Unreached(PathBuf, String),
     Present(Content, Option<String>, Option<Vec<u8>>),
     /// A file whose parts count: each part there and read, by its key; each part there and
     /// not read, with why; the link it was reached by; and the bytes read.
@@ -782,7 +785,9 @@ fn examine(path: &Path, look: &mut Look, at: &Where, keys: Option<Keyed>) -> Exa
     // The link is made real once, and a refusal on the way is told by that same walk.
     let (target, stopped) = match guarded::real_to(path, &at.homes) {
         (Real::At(target), _) => (Ok(target), None),
-        (Real::Guarded(guarded), _) if keys.is_some() => return Examined::Unreached(guarded),
+        (Real::Guarded(guarded), _) if keys.is_some() => {
+            return Examined::Unreached(guarded, link);
+        }
         (Real::Guarded(guarded), _) => {
             let why = format!(
                 "{}{}",

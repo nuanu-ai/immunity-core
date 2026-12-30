@@ -674,7 +674,14 @@ impl<'a> Compared<'a> {
         // is gone, whatever failed elsewhere. A part of a file that could not be read, its
         // neighbours read, keeps only its own. Hooks kept elsewhere keep all of theirs.
         let held = baseline::units_of(tx, &self.reading)?;
-        let may_go = |f: &lifecycle::Fact| p.look.covers(held.get(f.subject));
+        // Where a link into a guarded folder leads was read, though the file was not.
+        let links: BTreeSet<String> = (p.look.links.iter())
+            .map(|(unit, _)| pass.file_id(unit))
+            .collect();
+        let may_go = |f: &lifecycle::Fact| {
+            p.look.covers(held.get(f.subject))
+                || (f.predicate == "links_to" && links.contains(f.subject))
+        };
         baseline::remember_units(tx, &self.reading, &units)?;
         let (completeness, reason, gap) = self.coverage();
         let with_basis: Vec<(&str, &Statement)> =
@@ -724,8 +731,8 @@ impl<'a> Compared<'a> {
         Ok((judged, new))
     }
 
-    /// What the entries the reading holds are watched as and where, as statements, and the unit of
-    /// each by the id of its file.
+    /// What the entries the reading holds are watched as and where, and where each link into a
+    /// guarded folder leads, as statements, and the unit of each by the id of its file.
     fn entry_statements(&self) -> (Vec<Statement>, HashMap<String, &'a Unit>) {
         let (p, pass) = (self.p, self.pass);
         let raw_file = &pass.raw_file;
@@ -750,6 +757,16 @@ impl<'a> Compared<'a> {
                 predicate: "located_on",
                 object: p.scope.clone(),
                 source_ref,
+            });
+        }
+        for (unit, to) in &p.look.links {
+            let subject = pass.file_id(unit);
+            units.insert(subject.clone(), unit);
+            statements.push(Statement {
+                subject,
+                predicate: "links_to",
+                object: to.clone(),
+                source_ref: raw_file.clone(),
             });
         }
         (statements, units)
@@ -785,7 +802,8 @@ impl<'a> Compared<'a> {
         (completeness, reason, gap)
     }
 
-    /// Tells the entries that arrived, and returns those that are new.
+    /// Tells the entries that arrived and the links into a guarded folder that turned, and
+    /// returns the entries that are new.
     fn tell_arrivals(
         &self,
         run: &Run,
@@ -848,6 +866,10 @@ impl<'a> Compared<'a> {
                     if !unread {
                         *told.first_reads.entry(self.group(unit)).or_default() += 1;
                     }
+                }
+                (_, "changed", "links_to") => {
+                    told.observe("changed", p.watched_as, &e.subject);
+                    told.rows.push(["changed"]);
                 }
                 _ => {}
             }
@@ -970,11 +992,14 @@ impl<'a> Compared<'a> {
         // The content of a file judged in this reading is judged with it; content read for
         // the first time in a file read before was read for the first time.
         let entry = judged.get(&id).copied();
+        // Of a link whose target is not given, where it leads was read in full: only that may go,
+        // so a turn back to a target held before is told like any other.
+        let link_alone = completeness == "partial";
         let applied = Applied {
             completeness,
             reason,
             gap: &gap,
-            compared: completeness,
+            compared: if link_alone { "full" } else { completeness },
             places: false,
         };
         let own_daemon = self.own_collector.contains(&id);
@@ -985,7 +1010,7 @@ impl<'a> Compared<'a> {
                 .iter()
                 .map(|s| (watched::BASIS, s))
                 .collect::<Vec<_>>(),
-            &|_| true,
+            &|fact| !link_alone || fact.predicate == "links_to",
             &mut |ev| {
                 Ok(match (ev.kind, entry) {
                     ("added", Some(v)) => v,

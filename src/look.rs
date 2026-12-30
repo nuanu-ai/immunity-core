@@ -249,6 +249,8 @@ pub struct Look {
     /// Every folder macOS asks permission for that was met, a link's target among them, for
     /// the reader's coverage.
     pub guarded: Vec<PathBuf>,
+    /// The units not read that are links into a guarded folder, each with where it leads.
+    pub links: Vec<(Unit, String)>,
     /// The units not read, in the order they were met.
     unread: Vec<Unread>,
     /// What the reading did not read that is no unit of `unread`, each with its cause, the word
@@ -356,6 +358,7 @@ impl Look {
     /// once by both is said once.
     pub fn add(&mut self, other: Look) {
         self.entries.extend(other.entries);
+        self.links.extend(other.links);
         self.present += other.present;
         for folder in other.guarded {
             self.met(folder);

@@ -4044,9 +4044,9 @@ fn a_watched_place_linked_into_documents_is_neither_entered_nor_subscribed_to_an
     symlink(docs.join("ssh"), mac.home().join(".ssh")).unwrap();
     mac.put("Documents/claude/settings.json", "{}\n");
     symlink(docs.join("claude"), mac.home().join(".claude")).unwrap();
-    // The table's places but the shell file and the three ssh files, the home folder's but
-    // the agent's settings, and none of the project's.
-    let places = TABLE_PLACES - 4 + HOME_PLACES - 1;
+    // The table's places but the three ssh files, the home folder's but the agent's settings,
+    // and none of the project's. Of the shell file the link alone is watched.
+    let places = TABLE_PLACES - 3 + HOME_PLACES - 1;
     let open = Mode(docs.clone(), 0o755);
     std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o000)).unwrap();
     let mut w = mac.watch();
@@ -5022,6 +5022,25 @@ fn a_profile_whose_link_on_the_way_turns_to_another_profile_is_read_at_the_next_
     w.until("read", |v| count(v, "changed") == 1);
     assert_ne!(read_by(&mac, PROFILES), before);
     assert_eq!(mac.journaled(".zshrc", "changed"), ["has_content"]);
+    assert!(w.stop().success());
+}
+
+#[test]
+fn a_watched_link_turned_inside_a_folder_macos_protects_is_told_while_the_watcher_runs() {
+    // Only the link says it: nothing in Documents is watched, and both targets are there.
+    use std::os::unix::fs::symlink;
+    let mac = Mac::new("turned-guarded");
+    let one = mac.put("Documents/one", "echo one\n");
+    let two = mac.put("Documents/two", "echo two\n");
+    let profile = mac.home().join(".zshrc");
+    symlink(&one, &profile).unwrap();
+    mac.run();
+    let mut w = looking(&mac);
+    let next = mac.home().join("next");
+    symlink(&two, &next).unwrap();
+    std::fs::rename(next, &profile).unwrap();
+    w.until("read", |v| count(v, "changed") == 1);
+    assert_eq!(mac.journaled(".zshrc", "changed"), ["links_to"]);
     assert!(w.stop().success());
 }
 
