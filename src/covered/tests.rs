@@ -1,4 +1,3 @@
-use super::watched_kinds::watched_readings;
 use super::*;
 use crate::store::Gap;
 use std::path::{Path, PathBuf};
@@ -154,7 +153,7 @@ fn a_reading_that_failed_both_for_want_of_permission_and_otherwise_is_told_twice
         (completeness, reason.as_deref(), named.gap()),
     );
     let told = |latest: &[Latest]| {
-        let p = status::problems(&conn, latest).unwrap();
+        let p = problems(&conn, latest).unwrap();
         let items = not_covered(&conn, latest, &p, None, None).unwrap();
         let ids = [NOT_PERMITTED.id, READING_FAILED.id];
         (items.iter())
@@ -183,7 +182,7 @@ fn a_file_of_another_account_closed_here_is_never_the_persons_to_fix_and_once_re
         stored(&conn, &scope, read, (completeness, reason, gap))
     };
     let said = |latest: &[Latest]| {
-        let p = status::problems(&conn, latest).unwrap();
+        let p = problems(&conn, latest).unwrap();
         let items = not_covered(&conn, latest, &p, None, None).unwrap();
         let ids = [NOT_PERMITTED.id, READING_FAILED.id, OTHER_ACCOUNTS.id];
         let items: Vec<(&str, usize)> = (items.iter())
@@ -265,7 +264,7 @@ fn every_sentence_this_version_cannot_judge_and_only_those_is_told_to_a_person_a
     // A gap an agent reads in `cannot_judge` and the owner never sees would be calm the
     // program has not earned; a limit told after its gap was closed would be a false one.
     let told: Vec<&str> = LIMITS.iter().map(|(s, _)| *s).collect();
-    assert_eq!(told, status::CANNOT_JUDGE);
+    assert_eq!(told, limits::CANNOT_JUDGE);
     assert!(LIMITS.iter().all(|(_, c)| c.who == NOTHING));
     // An agent learns from the catalogue every item it can meet, a limit's among them.
     assert!(
@@ -279,7 +278,7 @@ fn every_sentence_this_version_cannot_judge_and_only_those_is_told_to_a_person_a
 fn the_places_not_checked_on_this_macos_are_told_to_an_agent_and_to_a_person_with_one_count() {
     // The status names the sentence of the Mac it runs on, with or without a store.
     let path = std::path::Path::new("/nonexistent/store.db");
-    let m = status::message(None, None, false, path, 0).unwrap();
+    let m = crate::status::message(None, None, false, path, 0).unwrap();
     let expected = |macos| match macos {
         autorun::MacOs::Major(major) => autorun::POINTS
             .iter()
@@ -354,7 +353,7 @@ fn every_place_a_tool_read_before_was_looked_for_is_told_whole_and_only_such_a_t
     let gap = Gap::of(store::Cause::Failed);
     let other = stored(&conn, MAC, failed, ("none", Some("invented"), gap));
     let latest = [r, other];
-    let p = status::problems(&conn, &latest).unwrap();
+    let p = problems(&conn, &latest).unwrap();
     let items = not_covered(&conn, &latest, &p, None, None).unwrap();
     let lost = items.iter().find(|u| u.cause.id == TOOL_LOST.id).unwrap();
     let named: Vec<&str> = lost.examples().iter().map(|e| e.name.as_str()).collect();
@@ -696,7 +695,7 @@ fn stale_and_failed_vulnerability_feeds_are_reported_once_with_reasons_and_failu
     tx.commit().unwrap();
 
     let latest = latest_coverage(&conn).unwrap();
-    let p = crate::status::problems(&conn, &latest).unwrap();
+    let p = problems(&conn, &latest).unwrap();
     let items = not_covered_at(&conn, &latest, &p, None, None, now).unwrap();
     let item = items
         .iter()
@@ -723,7 +722,7 @@ fn missing_optional_file_event_kinds_while_recording_are_a_non_fault_limit_with_
     };
     let (_dir, conn) = store_of("covered-file-kinds-limit");
     let latest = latest_coverage(&conn).unwrap();
-    let p = crate::status::problems(&conn, &latest).unwrap();
+    let p = problems(&conn, &latest).unwrap();
 
     let level_with = |state: &str, kinds: [(bool, Option<&str>); 6]| Level {
         forks: crate::events::KindCollected {
@@ -915,7 +914,7 @@ fn components_are_counted_once_and_a_project_s_packages_only_on_this_mac_whateve
     held("live", read.0, other, "npm/example", other);
     held("live", crate::brew::READER, mac, "brew/example", mac);
 
-    let totals = status::totals(&tx, "run-1", &[], &latest, &[]).unwrap();
+    let totals = crate::status::totals(&tx, "run-1", &[], &latest, &[]).unwrap();
     assert_eq!(totals.components, 4);
     let this = this_mac(&tx, &latest, false).unwrap();
     let packages = (this.watched.iter()).find(|(what, ..)| *what == DEPENDENCIES);

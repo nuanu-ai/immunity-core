@@ -280,7 +280,7 @@ mod tests {
     /// fault; the state of this Mac; and the headline.
     fn sorted(conn: &Connection) -> (Vec<(&'static str, usize, bool)>, &'static str, &'static str) {
         let latest = crate::covered::latest_coverage(conn).unwrap();
-        let p = crate::status::problems(conn, &latest).unwrap();
+        let p = covered::problems(conn, &latest).unwrap();
         let ids = [
             NO_LONGER_READ.id,
             NOT_PERMITTED.id,
@@ -373,7 +373,7 @@ mod tests {
         assert!(lost(&conn, &latest).unwrap().contains(&hook));
         // Told among the projects once nothing of this Mac's own places stands beside them.
         let scope = |conn: &Connection| {
-            let p = crate::status::problems(conn, &latest).unwrap();
+            let p = covered::problems(conn, &latest).unwrap();
             let items = covered::not_covered(conn, &latest, &p, None, None).unwrap();
             let item = items.iter().find(|u| u.cause.id == NO_LONGER_READ.id);
             item.unwrap().scope

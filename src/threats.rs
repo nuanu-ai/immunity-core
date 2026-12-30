@@ -484,7 +484,7 @@ pub fn held(conn: &Connection) -> rusqlite::Result<usize> {
 /// Brings the threat list in line with a reading of the whole catalogue. A threat is new
 /// when its id is in the reading and not in the list, which includes one that left and came
 /// back. A threat that is no longer in the catalogue is kept with the time it left. What it
-/// changed is in the journal, where `status::catalogue` counts it.
+/// changed is in the journal, where `catalogue` counts it.
 pub fn record(tx: &Transaction, run_id: &str, at: i64, entries: &[Entry]) -> rusqlite::Result<()> {
     let first = !tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM threat WHERE source = ?1)",
@@ -530,6 +530,87 @@ pub fn record(tx: &Transaction, run_id: &str, at: i64, entries: &[Entry]) -> rus
         store::journal_threat(tx, at, run_id, "threats_first_read", SOURCE, None, &count)?;
     }
     Ok(())
+}
+
+/// What the latest reading of the threat catalogue found.
+pub enum Catalogue {
+    /// Read whole: how many entries it holds, how many are new and how many left it.
+    Read {
+        total: usize,
+        new: usize,
+        gone: usize,
+        first: bool,
+        at: i64,
+    },
+    /// Not changed since the last reading.
+    Unchanged { total: usize, at: i64 },
+    /// Not read, and when it was last read, with how many entries it held then.
+    Failed {
+        reason: String,
+        last: Option<(i64, usize)>,
+        at: i64,
+    },
+}
+
+/// The latest reading of the threat catalogue, with what it changed in the threat list.
+pub fn catalogue(conn: &Connection) -> rusqlite::Result<Option<Catalogue>> {
+    type Row = (i64, String, i64, String, Option<String>, Option<i64>);
+    let latest: Option<Row> = conn
+        .query_row(
+            "SELECT id, run_id, at, outcome, reason, entries FROM feed_reading
+             WHERE source = ?1 ORDER BY id DESC LIMIT 1",
+            [SOURCE],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((id, run_id, at, outcome, reason, entries)) = latest else {
+        return Ok(None);
+    };
+    let total = entries.unwrap_or_default() as usize;
+    let journaled = |entry: &str| -> rusqlite::Result<usize> {
+        conn.query_row(
+            "SELECT COUNT(*) FROM journal WHERE run_id = ?1 AND reader = ?2 AND entry = ?3",
+            params![run_id, SOURCE, entry],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n as usize)
+    };
+    Ok(Some(match outcome.as_str() {
+        "read" => Catalogue::Read {
+            total,
+            new: journaled("threat_added")?,
+            gone: journaled("threat_gone")?,
+            first: journaled("threats_first_read")? > 0,
+            at,
+        },
+        "unchanged" => Catalogue::Unchanged { total, at },
+        _ => {
+            let last: Option<i64> = conn
+                .query_row(
+                    "SELECT at FROM feed_reading
+                     WHERE source = ?1 AND outcome != 'failed' AND id < ?2
+                     ORDER BY id DESC LIMIT 1",
+                    params![SOURCE, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let held = held(conn)?;
+            Catalogue::Failed {
+                reason: reason.unwrap_or_default(),
+                last: last.map(|at| (at, held)),
+                at,
+            }
+        }
+    }))
 }
 
 #[cfg(test)]

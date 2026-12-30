@@ -693,7 +693,7 @@ fn a_level_is_served_failed_only_over_running_and_its_failure_is_named_once_with
     // With no row at all in a store that does not know its Mac yet, there is no scope to
     // name the failure under, so it is not filed under another machine: the level and the
     // headline say it. File events not collected are listed.
-    let p = crate::status::problems(&conn, &[]).unwrap();
+    let p = crate::covered::problems(&conn, &[]).unwrap();
     let items = crate::covered::not_covered(&conn, &[], &p, None, Some(&failed)).unwrap();
     let ids: Vec<&str> = items.iter().map(|u| u.cause.id).collect();
     assert!(!ids.contains(&crate::covered::READING_FAILED.id), "{ids:?}");

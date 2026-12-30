@@ -105,7 +105,7 @@ pub const FEEDS: [Feed; 4] = [
 /// The names under which Go's records speak of Go itself, its standard library and its command. As
 /// the runtimes of the other ecosystems, it is no package a project declares: what a record says
 /// of it is not taken from Go's archive, and that it is not judged is a limit
-/// (`status::GO_MOD_ONLY`).
+/// (`covered::limits::GO_MOD_ONLY`).
 const GO_ITSELF: [&str; 2] = ["stdlib", "toolchain"];
 
 /// Takes what a record says of Go itself out of it. Whether anything was taken out and nothing

@@ -10,9 +10,11 @@
 
 pub use crate::answer::TEXT_CAP;
 use crate::beyond::{self, ServerCounts};
-use crate::covered::Latest;
+use crate::covered::limits::CANNOT_JUDGE;
+use crate::covered::{Latest, Problems, problems};
 use crate::figures;
 use crate::store;
+use crate::threats::{Catalogue, catalogue};
 use crate::view_paths;
 use crate::{covered, findings, resolver, servers, threats, watched};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -48,49 +50,6 @@ pub const LABEL: &str = "ai.nuanu.immunity.core.watch";
 /// The run of every `turned_on` and `turned_off`: one id, so that the latest entry of each kind is
 /// one look-up of the journal's index by run (`status`).
 pub const JOURNAL_RUN: &str = "service";
-/// What this build cannot answer at all, in its own words. One sentence a line: the builder
-/// who closes a gap deletes its line, and nothing else changes.
-pub const CANNOT_JUDGE: &[&str] = &[
-    // Places of persistence left out of the watched places (`watched.rs`): readable by root
-    // only or without a permission dialog, rewritten at every logout, or not a file.
-    PERSISTENCE_UNREAD,
-    // The sudo policy is closed to every account but root: watched by its attributes alone
-    // (`watched::Content::Attributes`).
-    CLOSED_FILES_UNREAD,
-    // A watched file that starts by itself is read; what it runs in turn is not (`autorun.rs`).
-    RUN_IN_TURN_UNREAD,
-    // Lockfiles of crates.io, npm, PyPI and Go are matched (`vulnerabilities`); the rest is planned in
-    // docs/threats.md.
-    "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm, PyPI and Go yet",
-    // What `go.mod` does not say of a Go project (`lockfiles::gomod`, `osv`).
-    GO_MOD_ONLY,
-    // Homebrew and npm are read; other package managers are named only when looked for, and
-    // every tool is looked for at its installers' default places only (`managers`, `tools`).
-    OTHER_MANAGERS,
-    // The local accounts are read (`accounts`); what is not is said here.
-    ACCOUNTS_UNREAD,
-    CERTIFICATES_UNREAD,
-    SHARING_UNREAD,
-    PROXIES_UNREAD,
-];
-/// What this version cannot judge of the proxies of this Mac.
-pub const PROXIES_UNREAD: &str = "a proxy a program sets for itself is not read, only those in the network settings; one set and turned off again between two checks is not seen; and whether this Mac uses the network service a proxy is set on is not judged";
-/// What this version cannot judge of remote access to this Mac.
-pub const SHARING_UNREAD: &str = "sharing settings other than Remote Login, Screen Sharing, Remote Management and Remote Apple Events, such as File Sharing, are not read; a switch turned on and off again between two checks is not seen; and what a profile that manages this Mac sets is not seen";
-pub const CERTIFICATES_UNREAD: &str = "Apple's own list of trusted certificates and the certificates themselves are not read: a certificate replaced by another of the same name and settings is not seen, a setting made and removed between two checks is not seen, and an update of macOS that changes how the settings are printed reads as a change";
-/// What this version cannot judge of a Go project.
-pub const GO_MOD_ONLY: &str = "a Go project is compared by what its go.mod lists: Go's own version is not read, so a vulnerability of Go itself, its standard library or its toolchain, is not judged; a project with no go line or one below 1.17, or with a go.work in it or in a folder above it, is read in part; its vendor folder is not checked against its go.mod; and a record that names a package in place of its module is matched only through another record of the same vulnerability that names the module";
-/// What this version cannot judge of the accounts of this Mac.
-pub const ACCOUNTS_UNREAD: &str = "an account whose name begins with an underscore, as the accounts macOS makes for its own services are named, is not told as new or gone; network and mobile accounts are not read; an account hidden by a number under 500 or by the login window's own list is not told as hidden; an account made and removed between two checks is not seen; and the guest account turned on by a profile that manages this Mac is not seen";
-/// What this version cannot judge of software installed on this Mac, whatever the table of
-/// package managers holds.
-pub const OTHER_MANAGERS: &str = "software installed by a package manager other than Homebrew and npm is not checked, and Homebrew or Tailscale installed outside the places their installers use by default is not found";
-/// What this version cannot read of a watched file only root can open, as the sudo policy is.
-pub const CLOSED_FILES_UNREAD: &str = "what a watched file that only root can open says is not read: it is watched by its size, mode, owner, group and modification time, which a program running as root can put back; on every Mac that is /etc/sudoers, and files the sudo policy includes from beyond /etc/sudoers.d cannot be known";
-/// What a watched file that starts by itself runs in turn, which this version does not read.
-pub const RUN_IN_TURN_UNREAD: &str = "what a file that starts by itself runs in turn is not read: a script that a Git hook, a file the terminal runs at start or a startup item calls or sources can change with no finding, except the scripts Husky keeps, which are read";
-/// The places of persistence this version does not read, by name.
-pub const PERSISTENCE_UNREAD: &str = "these places of persistence are not read: login and logout hooks in root's preferences, in ByHost preferences and in Managed Preferences, a PAM policy a device management profile installs, the authorization database, login items and background items, root's crontab, other accounts' crontabs, jobs scheduled with the at command, launchd jobs with no file on disk, and the applications reopened at login";
 /// The sections of a result that hold numbers, in the order of the result.
 const SECTIONS: [&str; 15] = [
     "needs_a_look",
@@ -138,26 +97,6 @@ pub struct Watched {
     pub new: usize,
     pub changed: usize,
     pub gone: usize,
-}
-
-/// What the latest reading of the threat catalogue found.
-pub enum Catalogue {
-    /// Read whole: how many entries it holds, how many are new and how many left it.
-    Read {
-        total: usize,
-        new: usize,
-        gone: usize,
-        first: bool,
-        at: i64,
-    },
-    /// Not changed since the last reading.
-    Unchanged { total: usize, at: i64 },
-    /// Not read, and when it was last read, with how many entries it held then.
-    Failed {
-        reason: String,
-        last: Option<(i64, usize)>,
-        at: i64,
-    },
 }
 
 /// Everything the status counts, for one finished run, from the store.
@@ -548,67 +487,6 @@ fn watched_summary(
         new: count("new"),
         changed: count("changed"),
         gone: count("gone"),
-    }))
-}
-
-/// The latest reading of the threat catalogue, with what it changed in the threat list.
-pub fn catalogue(conn: &Connection) -> rusqlite::Result<Option<Catalogue>> {
-    type Row = (i64, String, i64, String, Option<String>, Option<i64>);
-    let latest: Option<Row> = conn
-        .query_row(
-            "SELECT id, run_id, at, outcome, reason, entries FROM feed_reading
-             WHERE source = ?1 ORDER BY id DESC LIMIT 1",
-            [threats::SOURCE],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((id, run_id, at, outcome, reason, entries)) = latest else {
-        return Ok(None);
-    };
-    let total = entries.unwrap_or_default() as usize;
-    let journaled = |entry: &str| -> rusqlite::Result<usize> {
-        conn.query_row(
-            "SELECT COUNT(*) FROM journal WHERE run_id = ?1 AND reader = ?2 AND entry = ?3",
-            params![run_id, threats::SOURCE, entry],
-            |r| r.get::<_, i64>(0),
-        )
-        .map(|n| n as usize)
-    };
-    Ok(Some(match outcome.as_str() {
-        "read" => Catalogue::Read {
-            total,
-            new: journaled("threat_added")?,
-            gone: journaled("threat_gone")?,
-            first: journaled("threats_first_read")? > 0,
-            at,
-        },
-        "unchanged" => Catalogue::Unchanged { total, at },
-        _ => {
-            let last: Option<i64> = conn
-                .query_row(
-                    "SELECT at FROM feed_reading
-                     WHERE source = ?1 AND outcome != 'failed' AND id < ?2
-                     ORDER BY id DESC LIMIT 1",
-                    params![threats::SOURCE, id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let held = threats::held(conn)?;
-            Catalogue::Failed {
-                reason: reason.unwrap_or_default(),
-                last: last.map(|at| (at, held)),
-                at,
-            }
-        }
     }))
 }
 
@@ -1265,6 +1143,89 @@ pub(crate) fn uncovered_message(u: &crate::covered::Uncovered) -> crate::contrac
     }
 }
 
+/// The watched places as the status gives them: each kind of watched files with how its latest
+/// readings here went, when it was last read and whether that is fresh
+/// (`covered::watched_readings`).
+pub fn watched_message(
+    st: &State,
+    s: &Summary,
+    w: &Watched,
+    now: i64,
+) -> crate::contract::v1::WatchedPlaces {
+    use crate::contract::{v1, value_of};
+    use crate::escaped::whole;
+    let mine: Vec<&Latest> = st
+        .coverage
+        .iter()
+        .filter(|r| r.reader == watched::READER)
+        .collect();
+    let this = st.this_mac.machine.as_deref();
+    let kinds = covered::watched_readings(&st.coverage, this, Some(s.run.started_at), now)
+        .into_iter()
+        .map(|k| {
+            let watched_as = k.watched_as;
+            let presence = st
+                .presence_only
+                .get(watched_as)
+                .copied()
+                .unwrap_or_default();
+            let attributes = (st.attributes_only.get(watched_as).copied()).unwrap_or_default();
+            v1::WatchedKind {
+                kind: watched_as.to_string(),
+                files: n(st.files.get(watched_as).copied().unwrap_or_default()),
+                presence_only: n(presence),
+                presence_only_note: (presence > 0).then(|| watched::PRESENCE_ONLY.to_string()),
+                attributes_only: n(attributes),
+                attributes_only_note: (attributes > 0)
+                    .then(|| watched::ATTRIBUTES_ONLY.to_string()),
+                coverage: k.coverage.map(value_of::<v1::Completeness>),
+                readings: Some(v1::CompletenessCounts {
+                    full: n(k.full),
+                    partial: n(k.partial),
+                    none: n(k.none),
+                }),
+                // The readers' reasons, prose from their sources: cut, as every such text.
+                reason_text: k.reason.as_deref().map(crate::secrets::said),
+                read_at: k.read_at,
+                fresh: k.fresh,
+            }
+        })
+        .collect();
+    v1::WatchedPlaces {
+        files: n(w.files),
+        first_reading: w.first,
+        since_last_reading: (!w.first).then(|| v1::PlaceCounts {
+            new: n(w.new),
+            changed: n(w.changed),
+            gone: n(w.gone),
+        }),
+        kinds,
+        // A file read by its attributes alone is one whose content was not read, though its
+        // reading is full: counted here too, from the same latest reading as `attributes_only`.
+        content_not_read: n(mine
+            .iter()
+            .filter(|r| r.kind == watched::CONTENT)
+            .filter(|r| {
+                r.completeness != "full" || r.reason.as_deref() == Some(watched::ATTRIBUTES_ONLY)
+            })
+            .count()),
+        changes: s
+            .changes
+            .iter()
+            .rev()
+            .take(CHANGES_SHOWN)
+            .map(|c| v1::PlaceChange {
+                at: c.at,
+                run_id: c.run_id.clone(),
+                change: crate::finding_answer::change_of(c.change),
+                kind: c.kind.clone(),
+                path_text: whole(&c.path),
+            })
+            .collect(),
+        changes_total: n(s.changes.len()),
+    }
+}
+
 /// The latest reading of the catalogue as the status says it, and the ecosystems its
 /// entries were compared with (`vulnerabilities::catalogue_compared`).
 fn threats_message(c: Option<&Catalogue>, compared: &[&str]) -> crate::contract::v1::Threats {
@@ -1501,127 +1462,6 @@ pub(crate) fn rules_now_of(
 
 /// How many rules that matched in the last day the status lists; the rest are counted.
 const MATCHED_SHOWN: usize = 10;
-
-/// The classes in the order the problems are listed: worst first.
-pub const CLASSES: [&str; 4] = ["failed", "no_reader", "not_given", "read_nothing"];
-
-/// Readings of one class, reader, kind and reason.
-pub struct Group {
-    pub class: &'static str,
-    pub reader: String,
-    pub kind: String,
-    pub reason: Option<String>,
-    pub scopes: Vec<String>,
-}
-
-/// A machine whose latest sweep visit failed or did not complete.
-pub struct Unreached {
-    pub scope: String,
-    /// When its visits began to fail: the first of the failed ones since the last that
-    /// completed.
-    pub since: i64,
-    pub reason: Option<String>,
-}
-
-/// The incomplete readings of the latest readings, grouped, and the machines that could not
-/// be reached. What failed on a machine that could not be reached is implied by it and left
-/// out of the groups.
-pub struct Problems {
-    pub groups: Vec<Group>,
-    pub unreached: Vec<Unreached>,
-    /// Readings by class, over the readings in the groups.
-    pub classes: BTreeMap<&'static str, usize>,
-    /// Readings full without a note.
-    pub full: usize,
-    /// Readings that failed on a machine that could not be reached.
-    pub implied: usize,
-    /// Readings by completeness, all of them.
-    pub partial: usize,
-    pub none: usize,
-    pub readings: usize,
-}
-
-pub fn problems(conn: &Connection, latest: &[Latest]) -> rusqlite::Result<Problems> {
-    let mut unreached = Vec::new();
-    for r in latest
-        .iter()
-        .filter(|r| r.reader == servers::READER && r.kind == servers::VISIT)
-        .filter(|r| r.completeness != "full")
-    {
-        let since: i64 = conn.query_row(
-            "SELECT MIN(observed_at) FROM coverage
-             WHERE reader = ?1 AND kind = ?2 AND scope = ?3 AND completeness != 'full'
-               AND id > COALESCE((SELECT MAX(id) FROM coverage
-                                  WHERE reader = ?1 AND kind = ?2 AND scope = ?3
-                                    AND completeness = 'full'), 0)",
-            params![servers::READER, servers::VISIT, r.scope],
-            |row| row.get(0),
-        )?;
-        unreached.push(Unreached {
-            scope: r.scope.clone(),
-            since,
-            reason: r.reason.clone(),
-        });
-    }
-    unreached.sort_by(|a, b| (a.since, &a.scope).cmp(&(b.since, &b.scope)));
-    let away: HashSet<&str> = unreached.iter().map(|u| u.scope.as_str()).collect();
-    let mut p = Problems {
-        groups: Vec::new(),
-        classes: CLASSES.iter().map(|c| (*c, 0)).collect(),
-        full: 0,
-        implied: 0,
-        partial: latest
-            .iter()
-            .filter(|r| r.completeness == "partial")
-            .count(),
-        none: latest.iter().filter(|r| r.completeness == "none").count(),
-        readings: latest.len(),
-        unreached: Vec::new(),
-    };
-    let mut index: HashMap<(&str, &str, &str, Option<&str>), usize> = HashMap::new();
-    for r in latest {
-        let Some(class) =
-            crate::known::class(&r.completeness, r.reason.as_deref(), r.cause.as_deref())
-        else {
-            p.full += 1;
-            continue;
-        };
-        if class == "failed" && r.reader == servers::READER && away.contains(r.scope.as_str()) {
-            p.implied += 1;
-            continue;
-        }
-        *p.classes.entry(class).or_default() += 1;
-        let key = (
-            class,
-            r.reader.as_str(),
-            r.kind.as_str(),
-            r.reason.as_deref(),
-        );
-        let i = *index.entry(key).or_insert_with(|| {
-            p.groups.push(Group {
-                class,
-                reader: r.reader.clone(),
-                kind: r.kind.clone(),
-                reason: r.reason.clone(),
-                scopes: Vec::new(),
-            });
-            p.groups.len() - 1
-        });
-        p.groups[i].scopes.push(r.scope.clone());
-    }
-    let rank = |c: &str| CLASSES.iter().position(|x| *x == c);
-    p.groups.sort_by(|a, b| {
-        (rank(a.class), b.scopes.len(), &a.reader, &a.kind, &a.reason).cmp(&(
-            rank(b.class),
-            a.scopes.len(),
-            &b.reader,
-            &b.kind,
-            &b.reason,
-        ))
-    });
-    p.unreached = unreached;
-    Ok(p)
-}
 
 #[cfg(test)]
 mod tests;
