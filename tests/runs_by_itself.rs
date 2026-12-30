@@ -9684,6 +9684,27 @@ fn a_watched_place_that_leads_into_a_folder_macos_protects_is_a_limit_by_its_nam
         }
         places.into_iter().map(|(name, _)| name).collect()
     };
+    // The kinds of its places, which the page's rows follow, and the latest of its readings.
+    let about = |e: &Estate| {
+        let s = e.status();
+        let mut items = s["not_covered"].as_array().unwrap().iter();
+        let u = items.find(|u| u["id"] == "watched-places-in-protected-folders");
+        (
+            u.unwrap()["watched_kinds"].clone(),
+            u.unwrap()["since_at"].to_string(),
+        )
+    };
+    let earlier = "UPDATE coverage SET observed_at = observed_at - 60 WHERE scope LIKE '%/.zshrc'";
+    let store = Connection::open(e.store()).unwrap();
+    assert_eq!(store.execute(earlier, []).unwrap(), 1);
+    let latest =
+        "SELECT CAST(MAX(observed_at) AS TEXT) FROM coverage WHERE reader = 'watched-places'";
+    let kinds = serde_json::json!([
+        "ssh access file",
+        "program or tool a coding agent is set to run",
+        "shell profile",
+    ]);
+    assert_eq!(about(&e), (kinds, e.rows(latest).concat()));
     assert_eq!(
         named(&e),
         [
@@ -9715,6 +9736,8 @@ fn a_watched_place_that_leads_into_a_folder_macos_protects_is_a_limit_by_its_nam
             "~/Library/LaunchAgents/org.example.linked.plist",
         ]
     );
+    let kinds = serde_json::json!(["program a startup item runs", "autostart item"]);
+    assert_eq!(about(&e).0, kinds);
 }
 
 #[test]
