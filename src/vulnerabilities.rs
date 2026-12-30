@@ -2205,9 +2205,10 @@ fn add_unanswered(
     first: &mut BTreeMap<(String, String, String), usize>,
 ) -> rusqlite::Result<usize> {
     // Data that is not current, or was never read, may lack the record that names a package,
-    // so every package of such a place is "don't know" with the feed's reason. One that no
-    // record held names has no answer of its own and is one more "don't know" answer here,
-    // standing for the records the data lacks.
+    // so every package of such a place is "don't know" with the feed's reason, whether or not a
+    // record held names it: one that is affected by a record held may be affected by one the data
+    // lacks. A package with no "don't know" answer of its own, for it is in no record held or
+    // only affected, is one more such answer here, standing for the records the data lacks.
     let stale_places: HashSet<(String, String)> = conn
         .prepare("SELECT checkout, ecosystem, feed FROM vulnerability_place")?
         .query_map([], |r| {

@@ -149,7 +149,7 @@ fn name_of(id: &str) -> String {
         return rest.to_string();
     }
     if id.starts_with("component:") {
-        return crate::unit::component_name(id).1.to_string();
+        return crate::unit::component_name(id, None).1.to_string();
     }
     if let Some((_, rel)) = crate::unit::place_of(id) {
         return path_shown(rel);
@@ -397,6 +397,11 @@ fn part_lines(screen: &Screen, k: &v1::Known, folder: Option<&str>) -> Vec<(Stri
             ("file", Some((_, rel)), Some(f)) if rel.starts_with(&format!("{f}/")) => {
                 rel[f.len() + 1..].to_string()
             }
+            // A package's or a program's name, told by the thing it is part of.
+            ("component", _, _) => {
+                let place = k.thing.as_ref().map(|t| t.id_text.as_str());
+                crate::unit::component_name(&p.id_text, place).1.to_string()
+            }
             _ => name_of(&p.id_text),
         };
         item = Name::given(&item).quoted();
@@ -423,33 +428,28 @@ fn part_lines(screen: &Screen, k: &v1::Known, folder: Option<&str>) -> Vec<(Stri
         .collect()
 }
 
-/// The files under `folder` that the things inside a project were declared in, such as its
-/// lockfiles, each once by its path in the folder, from the sources of the message's facts.
-fn declared_files(k: &v1::Known, folder: &str) -> Vec<String> {
-    let mut files: Vec<String> = Vec::new();
+/// The lockfiles of the project `id` at `folder` that the things inside it were declared in, each
+/// once by its path in the folder: those of its `has_lockfile` facts that a source of such a
+/// thing's facts names, with the place inside the file after a `:` or a `#`.
+fn declared_files(k: &v1::Known, id: &str, folder: &str) -> Vec<String> {
+    let folder = format!("{folder}/");
     let parts: Vec<&str> = k.parts.iter().map(|p| p.id_text.as_str()).collect();
-    for fact in k
-        .facts
-        .iter()
+    let places: Vec<&str> = (k.facts.iter())
         .filter(|x| parts.contains(&x.subject_text.as_str()))
-    {
-        for a in fact
-            .assertions
-            .iter()
-            .filter(|a| a.basis == v1::Basis::Declared as i32)
-        {
-            let file = a
-                .source_ref_text
-                .split_once('#')
-                .map_or(a.source_ref_text.as_str(), |(file, _)| file);
-            if let Some(rel) = file.strip_prefix(&format!("{folder}/"))
-                && !files.iter().any(|x| x == rel)
-            {
-                files.push(rel.to_string());
-            }
-        }
-    }
-    files
+        .flat_map(|x| &x.assertions)
+        .filter(|a| a.basis == v1::Basis::Declared as i32)
+        .filter_map(|a| a.source_ref_text.strip_prefix(&folder))
+        .collect();
+    let declares = |file: &&str| {
+        (places.iter())
+            .filter_map(|at| at.strip_prefix(file))
+            .any(|inside| inside.starts_with([':', '#']))
+    };
+    values(k, id, crate::lockfiles::HAS_LOCKFILE)
+        .into_iter()
+        .filter(declares)
+        .map(str::to_string)
+        .collect()
 }
 
 /// What the store holds of the thing, one labelled line a kind: where it is, its own facts, the
@@ -506,7 +506,7 @@ fn known_lines(screen: &Screen, k: &v1::Known, what: &str) -> Vec<(String, Strin
     let folder = crate::unit::place_of(&thing.id_text).map(|(_, rel)| rel);
     lines.extend(part_lines(screen, k, folder));
     if let (Some(f), true) = (folder, k.question == v1::Question::Project as i32) {
-        let files = declared_files(k, f);
+        let files = declared_files(k, &thing.id_text, f);
         if !files.is_empty() {
             lines.push(("Declared in".to_string(), beside(&files)));
         }
@@ -2298,6 +2298,48 @@ mod tests {
     }
 
     #[test]
+    fn a_lockfile_is_named_once_however_many_of_its_packages_are_declared_in_it() {
+        let shop = "checkout:machine:example-host/dev/shop";
+        let mut k = project("~/dev/shop", v1::Presence::Held, true);
+        // Each lockfile found, with the places in it its packages were read at, as the readers
+        // write them: a line after `:`, an entry after `#`.
+        let found: [(&str, &[&str]); 6] = [
+            ("Cargo.lock", &[":3", ":9", ":15"]),
+            ("api/go.mod", &[":5", ":6"]),
+            ("api/requirements.txt", &[":1", ":2"]),
+            (
+                "old: #2/pnpm-lock.yaml",
+                &["#left-pad@1.3.0", "#quill@1.2.0"],
+            ),
+            (
+                "web/package-lock.json",
+                &["#node_modules/a", "#node_modules/b"],
+            ),
+            // Found, and nothing declared in it.
+            ("yarn.lock", &[]),
+        ];
+        for (file, places) in found {
+            k.facts.push(fact(shop, "has_lockfile", file));
+            for at in places {
+                let part = format!("component:{shop}/npm/p{}", k.parts.len());
+                let source = format!("dev/shop/{file}{at}");
+                (k.facts).push(declared_fact(&part, "has_version", "1.0.0", &source));
+                k.parts.push(entity(part, "component"));
+            }
+        }
+        assert_eq!(
+            declared_files(&k, shop, "dev/shop"),
+            [
+                "Cargo.lock",
+                "api/go.mod",
+                "api/requirements.txt",
+                "old: #2/pnpm-lock.yaml",
+                "web/package-lock.json",
+            ]
+        );
+    }
+
+    #[test]
     fn what_the_store_holds_is_said_in_a_person_s_words() {
         fn field<'a>(text: &'a str, label: &str) -> Option<&'a str> {
             let mut values = text.lines().filter_map(|line| {
@@ -2332,6 +2374,7 @@ mod tests {
             fact(shop, "located_on", "machine:example-host"),
             fact(shop, "part_of", "machine:example-host"),
             fact(shop, "holds_autorun_point", ".vscode/tasks.json"),
+            fact(shop, "has_lockfile", "package-lock.json"),
             declared_fact(shop, "has_digest", "sha256:0", "dev/shop/README.md"),
         ];
         let text = known(&k, &Screen::pipe());

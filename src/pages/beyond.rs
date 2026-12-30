@@ -511,8 +511,9 @@ fn on_it<'f>(out: &mut String, k: &v1::Known, facts: &dyn Fn(&str, &str) -> &'f 
             crate::figures::counted(packages.len() as i64, "package", "packages")
         )?;
         thead(out, &["Name", "Ecosystem", "Version", "Built from"]);
+        let place = k.thing.as_ref().map(|t| t.id_text.as_str());
         for id in packages {
-            let (ecosystem, name) = crate::unit::component_name(id);
+            let (ecosystem, name) = crate::unit::component_name(id, place);
             writeln!(
                 out,
                 "<tr><td>{}</td><td class=\"nowrap\">{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td></tr>",

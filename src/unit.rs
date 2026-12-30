@@ -84,30 +84,19 @@ pub fn place_of(id: &str) -> Option<(&str, &str)> {
         .and_then(|rest| rest.split_once('/'))
 }
 
-/// Place, ecosystem and name from `component:<place>/<ecosystem>/<name>`. The place is
-/// an entity id and may hold slashes; a scoped npm name (`@scope/name`) holds one too, and
-/// a Homebrew name from a tap other than core, `<user>/<tap>/<name>`, holds two.
-fn split_component(id: &str) -> Option<(&str, &str, &str)> {
-    let rest = id.strip_prefix("component:")?;
-    let (head, name) = rest.rsplit_once('/')?;
-    let (place, ecosystem) = head.rsplit_once('/')?;
-    let whole = |place: &'_ str, ecosystem: &'_ str| &rest[place.len() + ecosystem.len() + 2..];
-    if ecosystem.starts_with('@') {
-        let (place, ecosystem) = place.rsplit_once('/')?;
-        return Some((place, ecosystem, whole(place, ecosystem)));
-    }
-    if let Some((tapped, _user)) = place.rsplit_once('/')
-        && let Some((place, ecosystem)) = tapped.rsplit_once('/')
-        && matches!(ecosystem, "brew" | "brew-cask")
-    {
-        return Some((place, ecosystem, whole(place, ecosystem)));
-    }
-    Some((place, ecosystem, name))
-}
-
-/// Ecosystem and name of a component, or no ecosystem and the whole id for anything else.
-pub fn component_name(id: &str) -> (&str, &str) {
-    split_component(id).map_or(("", id), |(_, ecosystem, name)| (ecosystem, name))
+/// Ecosystem and name of a component on or in `place`, from `component:<place>/<ecosystem>/<name>`;
+/// no ecosystem and the whole id for anything else. A project's place and a name (`@scope/name`, a
+/// Go module's path, a Homebrew tap's `<user>/<tap>/<name>`) both hold slashes, so an id does not
+/// say by itself where the place ends: the caller gives the place, an entity id. A machine's id
+/// holds no slash, so a component on a machine is told without it.
+pub fn component_name<'a>(id: &'a str, place: Option<&str>) -> (&'a str, &'a str) {
+    let inside = |rest: &'a str| {
+        (place.and_then(|p| rest.strip_prefix(p)?.strip_prefix('/')))
+            .or_else(|| Some(rest.strip_prefix("machine:")?.split_once('/')?.1))
+    };
+    (id.strip_prefix("component:").and_then(inside))
+        .and_then(|named| named.split_once('/'))
+        .unwrap_or(("", id))
 }
 
 #[cfg(test)]
@@ -127,5 +116,70 @@ mod tests {
         assert!(!file.hides(&same_name));
         assert!(Unit::whole("dev/demo#").hides(&part));
         assert!(Unit::whole("/").hides(&Unit::whole("/etc/pam.d/login#2")));
+    }
+    #[test]
+    fn a_package_is_named_whole_by_its_ecosystem_and_name() {
+        let shop = Some("checkout:machine:mac/dev/shop");
+        let under_brew = Some("checkout:machine:mac/dev/brew/shop");
+        let under_go = Some("checkout:machine:mac/Go/shop");
+        let mac = Some("machine:mac");
+        for (place, id, want) in [
+            (
+                shop,
+                "checkout:machine:mac/dev/shop/npm/quill",
+                ("npm", "quill"),
+            ),
+            (
+                shop,
+                "checkout:machine:mac/dev/shop/npm/@scope/quill",
+                ("npm", "@scope/quill"),
+            ),
+            (
+                shop,
+                "checkout:machine:mac/dev/shop/Go/github.com/invented/quill",
+                ("Go", "github.com/invented/quill"),
+            ),
+            // A folder of the place named as an ecosystem is no ecosystem.
+            (
+                under_brew,
+                "checkout:machine:mac/dev/brew/shop/npm/quill",
+                ("npm", "quill"),
+            ),
+            (
+                under_go,
+                "checkout:machine:mac/Go/shop/Go/invented.example/quill",
+                ("Go", "invented.example/quill"),
+            ),
+            (mac, "machine:mac/brew/quill", ("brew", "quill")),
+            (
+                mac,
+                "machine:mac/brew/example/tap/quill",
+                ("brew", "example/tap/quill"),
+            ),
+            // On a machine the place need not be given.
+            (
+                None,
+                "machine:mac/brew-cask/example/tap/editor",
+                ("brew-cask", "example/tap/editor"),
+            ),
+        ] {
+            assert_eq!(
+                component_name(&format!("component:{id}"), place),
+                want,
+                "{id}"
+            );
+        }
+        // Not a component, or one whose place is not told: the whole id, never a guess.
+        for (place, id) in [
+            (shop, "file:machine:mac/dev/shop/a"),
+            (None, "component:checkout:machine:mac/dev/shop/npm/quill"),
+            (
+                shop,
+                "component:checkout:machine:mac/dev/shop-old/npm/quill",
+            ),
+            (None, "component:machine:mac/quill"),
+        ] {
+            assert_eq!(component_name(id, place), ("", id), "{id}");
+        }
     }
 }

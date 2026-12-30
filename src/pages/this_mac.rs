@@ -651,7 +651,7 @@ fn installed(out: &mut String, s: &Mac, kind: &str, gap: Head) -> Out {
         t.name = if let Some(app) = last.strip_suffix(".app") {
             app.to_string()
         } else if subject.starts_with("component:") {
-            crate::unit::component_name(&subject).1.to_string()
+            crate::unit::component_name(&subject, None).1.to_string()
         } else if let Some((_, keg)) = path.split_once("/Cellar/") {
             // A Homebrew keg, `<name>/<version>`.
             let (name, version) = keg.split_once('/').unwrap_or((keg, ""));
