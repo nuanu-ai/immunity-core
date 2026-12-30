@@ -1839,4 +1839,48 @@ mod tests {
         assert_nothing_in_documents(&actual_unguarded, &homes);
         assert_derived_equal(&actual_unguarded, &expected_unguarded);
     }
+    #[test]
+    fn a_watched_place_that_is_a_link_into_a_guarded_folder_is_not_entered_or_watched() {
+        let dir = crate::common::Scratch::new("watch-roots-link-guarded");
+        let (home, sys) = (dir.join("invented-home"), dir.join("sys"));
+        let documents = home.join("Documents");
+        for d in [&documents.join("agents"), &home.join("Library"), &sys] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(documents.join("zshrc"), "# invented\n").unwrap();
+        // A link met by whoever lists the guarded folder, so a listing of it shows in the table.
+        let outside = dir.join("outside.plist");
+        std::fs::write(&outside, "invented\n").unwrap();
+        symlink(&outside, documents.join("agents/invented.plist")).unwrap();
+        // A place watched by its entries and one that is a file, beside one that is no link.
+        let agents = home.join("Library/LaunchAgents");
+        let zshrc = home.join(".zshrc");
+        symlink(documents.join("agents"), &agents).unwrap();
+        symlink(documents.join("zshrc"), &zshrc).unwrap();
+        std::fs::write(home.join(".zprofile"), "# invented\n").unwrap();
+
+        let homes = watched::homes(&home);
+        let homes = [homes[0].as_path(), homes[1].as_path()];
+        let derived = super::super::derive_unguarded(
+            &home,
+            &sys,
+            "machine:mac",
+            &[],
+            &homes,
+            &mut Default::default(),
+            LATER,
+        );
+
+        assert_nothing_in_documents(&derived, &homes);
+        let real = |p: &Path| homes[1].join(p.strip_prefix(&home).unwrap());
+        let outside = std::fs::canonicalize(&outside).unwrap();
+        let watched: Vec<&PathBuf> = (derived.table.exact.values().flatten())
+            .map(|(place, _)| place)
+            .chain(derived.table.subtrees.keys())
+            .collect();
+        assert!(watched.contains(&&real(&home.join(".zprofile"))));
+        for place in [&real(&agents), &real(&zshrc), &outside] {
+            assert!(!watched.contains(&place), "watched: {}", place.display());
+        }
+    }
 }

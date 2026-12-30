@@ -194,7 +194,7 @@ fn package(id: &str, project: &str) -> v1::ListedFinding {
         finding: Some(v1::FindingRef {
             id: id.to_string(),
             rule: Some("osv.malicious".to_string()),
-            about_text: format!("component:machine:mac/{project}/npm/left-pad"),
+            about_text: format!("component:checkout:machine:mac/{project}/npm/left-pad"),
             state: v1::FindingState::Open as i32,
             severity: Some(v1::Level::Critical as i32),
             confidence: Some(v1::Level::High as i32),
@@ -204,6 +204,7 @@ fn package(id: &str, project: &str) -> v1::ListedFinding {
         package_text: Some("left-pad".to_string()),
         releases_text: vec!["1.0.0".to_string()],
         where_text: format!("~/{project}/package-lock.json"),
+        project_text: Some(format!("checkout:machine:mac/{project}")),
         first_seen_at: 1,
         last_seen_at: 1,
         ..Default::default()
@@ -297,6 +298,26 @@ fn the_lines_of_a_row_of_several_are_in_the_order_of_where_each_finding_is() {
 }
 
 #[test]
+fn two_go_modules_that_end_alike_are_never_drawn_in_one_row() {
+    let go = |id: &str, project: &str, module: &str| {
+        let mut f = package(id, project);
+        let about = format!("component:checkout:machine:mac/{project}/Go/{module}");
+        f.finding.as_mut().unwrap().about_text = about;
+        f.package_text = Some(module.to_string());
+        f
+    };
+    let page = drawn_with(
+        vec![
+            go("a", "dev/one", "one.example/invented/quill"),
+            go("b", "dev/one", "two.example/invented/quill"),
+            go("c", "dev/two", "one.example/invented/quill"),
+        ],
+        Vec::new(),
+    );
+    assert_eq!(rows(&page), [vec!["a", "c"], vec!["b"]], "{page}");
+}
+
+#[test]
 fn findings_of_another_rule_thing_release_level_state_or_answer_are_never_drawn_in_one_row() {
     // Beside two findings that share every part of the key, each of the others differs from
     // them in one part alone, and so is a row of its own; one with the responder's word
@@ -309,7 +330,8 @@ fn findings_of_another_rule_thing_release_level_state_or_answer_are_never_drawn_
         let mut f = base();
         let r = f.finding.as_mut().unwrap();
         r.id = id.to_string();
-        r.about_text = format!("component:machine:mac/dev/{id}/npm/left-pad");
+        r.about_text = format!("component:checkout:machine:mac/dev/{id}/npm/left-pad");
+        f.project_text = Some(format!("checkout:machine:mac/dev/{id}"));
         change(&mut f);
         variants.push(f);
     };
@@ -318,10 +340,10 @@ fn findings_of_another_rule_thing_release_level_state_or_answer_are_never_drawn_
     }
     vary("rule", &|f| r(f).rule = Some("osv.exploited".to_string()));
     vary("name", &|f| {
-        r(f).about_text = "component:machine:mac/dev/name/npm/left-pads".to_string()
+        r(f).about_text = "component:checkout:machine:mac/dev/name/npm/left-pads".to_string()
     });
     vary("ecosystem", &|f| {
-        r(f).about_text = "component:machine:mac/dev/ecosystem/PyPI/left-pad".to_string()
+        r(f).about_text = "component:checkout:machine:mac/dev/ecosystem/PyPI/left-pad".to_string()
     });
     vary("release", &|f| f.releases_text = vec!["1.0.1".to_string()]);
     vary("severity", &|f| {
@@ -604,7 +626,7 @@ fn no_row_begins_with_a_separator_whatever_words_a_finding_lacks() {
             "Changed ~/a",
             "Git hook · added ~/b",
             "~/c",
-            "Short words component:machine:mac/dev/x/npm/left-pad",
+            "Short words component:checkout:machine:mac/dev/x/npm/left-pad",
             "Startup item ~/e"
         ],
         "{page}"
@@ -721,12 +743,12 @@ fn a_row_of_a_gone_project_shows_a_deleted_tag_with_its_label_and_keeps_counts_u
 
     let mut both_a = package("p-both-a", "dev/old-1");
     both_a.finding.as_mut().unwrap().about_text =
-        "component:machine:mac/dev/old-1/npm/other-pkg".to_string();
+        "component:checkout:machine:mac/dev/old-1/npm/other-pkg".to_string();
     both_a.package_text = Some("other-pkg".to_string());
     both_a.no_longer_found = Some(v1::NoLongerFound::ProjectGone as i32);
     let mut both_b = package("p-both-b", "dev/old-2");
     both_b.finding.as_mut().unwrap().about_text =
-        "component:machine:mac/dev/old-2/npm/other-pkg".to_string();
+        "component:checkout:machine:mac/dev/old-2/npm/other-pkg".to_string();
     both_b.package_text = Some("other-pkg".to_string());
     both_b.no_longer_found = Some(v1::NoLongerFound::ProjectGone as i32);
 

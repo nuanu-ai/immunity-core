@@ -104,7 +104,8 @@ impl<'a> FindingRow<'a> {
         let thing = match (&l.group, &l.package_text) {
             (Some(group), _) => Thing::Folder(group),
             (None, Some(_)) => {
-                let (ecosystem, name) = crate::unit::component_name(&r.about_text);
+                let (ecosystem, name) =
+                    crate::unit::component_name(&r.about_text, l.project_text.as_deref());
                 Thing::Package(ecosystem, name, &l.releases_text)
             }
             (None, None) => return None,
