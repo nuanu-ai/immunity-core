@@ -1,7 +1,7 @@
 use super::super::{Settle, settled};
 use super::*;
 use crate::contract::v1::evidence::Body;
-use crate::{answer, common, covered, plist, status};
+use crate::{answer, common, plist, status};
 
 /// A check of the machine `mac` that asks nothing outside the test's folders.
 pub(in crate::check) fn args_at(store: PathBuf, home: PathBuf, system_root: PathBuf) -> Args {
@@ -704,7 +704,7 @@ impl Closed {
     fn watched(&self, at: i64) -> crate::contract::v1::WatchedPlaces {
         let st = status::state(&self.conn, &self.dir, &self.sys, at).unwrap();
         let s = st.summary.as_ref().unwrap();
-        covered::watched_message(&st, s, s.watched.as_ref().unwrap(), at)
+        status::watched_message(&st, s, s.watched.as_ref().unwrap(), at)
     }
 
     /// The live `has_content` of a system path.

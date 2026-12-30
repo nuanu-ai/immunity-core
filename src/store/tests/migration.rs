@@ -1017,10 +1017,10 @@ fn journal_lookups_by_entry_and_run_do_not_scan_unrelated_history() {
         };
         let by_run = || {
             steps::counted(|| {
-                let result = crate::status::catalogue(&connect()).unwrap();
+                let result = crate::threats::catalogue(&connect()).unwrap();
                 assert!(matches!(
                     result,
-                    Some(crate::status::Catalogue::Read { new: 1, .. })
+                    Some(crate::threats::Catalogue::Read { new: 1, .. })
                 ));
             })
             .1

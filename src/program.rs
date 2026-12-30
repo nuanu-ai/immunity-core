@@ -195,7 +195,7 @@ pub fn program_cmd(args: &ProgramArgs) -> ExitCode {
 /// The kind of the reading made by rule for what no reader of this version finds programs in.
 const OTHER_MANAGERS_KIND: &str = "software of package managers this version does not look for";
 /// Its reason: the standing limit, in the words of what this version cannot judge.
-const OTHER_MANAGERS_LIMIT: &str = crate::status::OTHER_MANAGERS;
+const OTHER_MANAGERS_LIMIT: &str = covered::limits::OTHER_MANAGERS;
 
 /// The programs a question names, the path it asked about, as ids name paths, when it was one,
 /// and why that path is not judged on its own, when it is not.

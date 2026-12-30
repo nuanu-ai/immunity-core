@@ -7,10 +7,10 @@
 //! same data told for a person.
 
 use crate::contract::v1;
-use crate::status::{self, Catalogue, Problems};
+use crate::threats::Catalogue;
 use crate::{autorun, findings, guarded, integrity, observed, servers, store, watched};
 use rusqlite::{Connection, params};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) use crate::store::lacks_of;
 pub use crate::store::{Latest, latest_coverage, this_machine};
@@ -19,13 +19,13 @@ use items::{
     event_level_items, failed_items, not_understood_items, server_items, threat_data_items,
     tool_items,
 };
-mod limits;
+pub mod limits;
 pub use limits::{
     ACCOUNTS_NOT_READ, CLOSED_FILES_NOT_READ, GO_BEYOND_GO_MOD, LIMITS, MANAGERS_ELSEWHERE,
     NOT_COMPARED, PERSISTENCE_NOT_READ, RUN_IN_TURN_NOT_READ,
 };
 mod watched_kinds;
-pub use watched_kinds::{kinds_read_by, watched_message};
+pub use watched_kinds::{kinds_read_by, watched_readings};
 
 /// What is watched on this Mac, in words a person knows: the kind of thing as the store
 /// counts it, the words, and whether the watcher sees it within seconds. What runs by itself
@@ -1588,6 +1588,127 @@ pub fn stamped_run(prefix: &str) -> (i64, String) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     (d.as_secs() as i64, run_id_of(prefix, d))
+}
+
+/// The classes in the order the problems are listed: worst first.
+pub const CLASSES: [&str; 4] = ["failed", "no_reader", "not_given", "read_nothing"];
+
+/// Readings of one class, reader, kind and reason.
+pub struct Group {
+    pub class: &'static str,
+    pub reader: String,
+    pub kind: String,
+    pub reason: Option<String>,
+    pub scopes: Vec<String>,
+}
+
+/// A machine whose latest sweep visit failed or did not complete.
+pub struct Unreached {
+    pub scope: String,
+    /// When its visits began to fail: the first of the failed ones since the last that
+    /// completed.
+    pub since: i64,
+    pub reason: Option<String>,
+}
+
+/// The incomplete readings of the latest readings, grouped, and the machines that could not
+/// be reached. What failed on a machine that could not be reached is implied by it and left
+/// out of the groups.
+pub struct Problems {
+    pub groups: Vec<Group>,
+    pub unreached: Vec<Unreached>,
+    /// Readings by class, over the readings in the groups.
+    pub classes: BTreeMap<&'static str, usize>,
+    /// Readings full without a note.
+    pub full: usize,
+    /// Readings that failed on a machine that could not be reached.
+    pub implied: usize,
+    /// Readings by completeness, all of them.
+    pub partial: usize,
+    pub none: usize,
+    pub readings: usize,
+}
+
+pub fn problems(conn: &Connection, latest: &[Latest]) -> rusqlite::Result<Problems> {
+    let mut unreached = Vec::new();
+    for r in latest
+        .iter()
+        .filter(|r| r.reader == servers::READER && r.kind == servers::VISIT)
+        .filter(|r| r.completeness != "full")
+    {
+        let since: i64 = conn.query_row(
+            "SELECT MIN(observed_at) FROM coverage
+             WHERE reader = ?1 AND kind = ?2 AND scope = ?3 AND completeness != 'full'
+               AND id > COALESCE((SELECT MAX(id) FROM coverage
+                                  WHERE reader = ?1 AND kind = ?2 AND scope = ?3
+                                    AND completeness = 'full'), 0)",
+            params![servers::READER, servers::VISIT, r.scope],
+            |row| row.get(0),
+        )?;
+        unreached.push(Unreached {
+            scope: r.scope.clone(),
+            since,
+            reason: r.reason.clone(),
+        });
+    }
+    unreached.sort_by(|a, b| (a.since, &a.scope).cmp(&(b.since, &b.scope)));
+    let away: HashSet<&str> = unreached.iter().map(|u| u.scope.as_str()).collect();
+    let mut p = Problems {
+        groups: Vec::new(),
+        classes: CLASSES.iter().map(|c| (*c, 0)).collect(),
+        full: 0,
+        implied: 0,
+        partial: latest
+            .iter()
+            .filter(|r| r.completeness == "partial")
+            .count(),
+        none: latest.iter().filter(|r| r.completeness == "none").count(),
+        readings: latest.len(),
+        unreached: Vec::new(),
+    };
+    let mut index: HashMap<(&str, &str, &str, Option<&str>), usize> = HashMap::new();
+    for r in latest {
+        let Some(class) =
+            crate::known::class(&r.completeness, r.reason.as_deref(), r.cause.as_deref())
+        else {
+            p.full += 1;
+            continue;
+        };
+        if class == "failed" && r.reader == servers::READER && away.contains(r.scope.as_str()) {
+            p.implied += 1;
+            continue;
+        }
+        *p.classes.entry(class).or_default() += 1;
+        let key = (
+            class,
+            r.reader.as_str(),
+            r.kind.as_str(),
+            r.reason.as_deref(),
+        );
+        let i = *index.entry(key).or_insert_with(|| {
+            p.groups.push(Group {
+                class,
+                reader: r.reader.clone(),
+                kind: r.kind.clone(),
+                reason: r.reason.clone(),
+                scopes: Vec::new(),
+            });
+            p.groups.len() - 1
+        });
+        p.groups[i].scopes.push(r.scope.clone());
+    }
+    let rank = |c: &str| CLASSES.iter().position(|x| *x == c);
+    p.groups.sort_by(|a, b| {
+        (rank(a.class), b.scopes.len(), &a.reader, &a.kind, &a.reason).cmp(&(
+            rank(b.class),
+            a.scopes.len(),
+            &b.reader,
+            &b.kind,
+            &b.reason,
+        ))
+    });
+    p.unreached = unreached;
+    Ok(p)
 }
 
 #[cfg(test)]

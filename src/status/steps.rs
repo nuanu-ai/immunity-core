@@ -224,7 +224,7 @@ pub(super) fn finished_run_sections(
         components: n(t.components),
     });
     match &s.watched {
-        Some(w) => out.watched = Some(covered::watched_message(st, s, w, now)),
+        Some(w) => out.watched = Some(watched_message(st, s, w, now)),
         None => absent("watched", "watched places have never been read"),
     }
     let compared = &s.vulnerabilities.catalogue_compared;

@@ -1,8 +1,52 @@
 //! The limits of this version: the causes of what is not covered that hold on every Mac, one
-//! for each sentence of `status::CANNOT_JUDGE`.
+//! for each sentence of `CANNOT_JUDGE`.
 
 use super::{Cause, NOTHING};
-use crate::{status, store};
+use crate::store;
+
+/// What this build cannot answer at all, in its own words. One sentence a line: the builder
+/// who closes a gap deletes its line, and nothing else changes.
+pub const CANNOT_JUDGE: &[&str] = &[
+    // Places of persistence left out of the watched places (`watched.rs`): readable by root
+    // only or without a permission dialog, rewritten at every logout, or not a file.
+    PERSISTENCE_UNREAD,
+    // The sudo policy is closed to every account but root: watched by its attributes alone
+    // (`watched::Content::Attributes`).
+    CLOSED_FILES_UNREAD,
+    // A watched file that starts by itself is read; what it runs in turn is not (`autorun.rs`).
+    RUN_IN_TURN_UNREAD,
+    // Lockfiles of crates.io, npm, PyPI and Go are matched (`vulnerabilities`); the rest is planned in
+    // docs/threats.md.
+    "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm, PyPI and Go yet",
+    // What `go.mod` does not say of a Go project (`lockfiles::gomod`, `osv`).
+    GO_MOD_ONLY,
+    // Homebrew and npm are read; other package managers are named only when looked for, and
+    // every tool is looked for at its installers' default places only (`managers`, `tools`).
+    OTHER_MANAGERS,
+    // The local accounts are read (`accounts`); what is not is said here.
+    ACCOUNTS_UNREAD,
+    CERTIFICATES_UNREAD,
+    SHARING_UNREAD,
+    PROXIES_UNREAD,
+];
+/// What this version cannot judge of the proxies of this Mac.
+pub const PROXIES_UNREAD: &str = "a proxy a program sets for itself is not read, only those in the network settings; one set and turned off again between two checks is not seen; and whether this Mac uses the network service a proxy is set on is not judged";
+/// What this version cannot judge of remote access to this Mac.
+pub const SHARING_UNREAD: &str = "sharing settings other than Remote Login, Screen Sharing, Remote Management and Remote Apple Events, such as File Sharing, are not read; a switch turned on and off again between two checks is not seen; and what a profile that manages this Mac sets is not seen";
+pub const CERTIFICATES_UNREAD: &str = "Apple's own list of trusted certificates and the certificates themselves are not read: a certificate replaced by another of the same name and settings is not seen, a setting made and removed between two checks is not seen, and an update of macOS that changes how the settings are printed reads as a change";
+/// What this version cannot judge of a Go project.
+pub const GO_MOD_ONLY: &str = "a Go project is compared by what its go.mod lists: Go's own version is not read, so a vulnerability of Go itself, its standard library or its toolchain, is not judged; a project with no go line or one below 1.17, or with a go.work in it or in a folder above it, is read in part; its vendor folder is not checked against its go.mod; and a record that names a package in place of its module is matched only through another record of the same vulnerability that names the module";
+/// What this version cannot judge of the accounts of this Mac.
+pub const ACCOUNTS_UNREAD: &str = "an account whose name begins with an underscore, as the accounts macOS makes for its own services are named, is not told as new or gone; network and mobile accounts are not read; an account hidden by a number under 500 or by the login window's own list is not told as hidden; an account made and removed between two checks is not seen; and the guest account turned on by a profile that manages this Mac is not seen";
+/// What this version cannot judge of software installed on this Mac, whatever the table of
+/// package managers holds.
+pub const OTHER_MANAGERS: &str = "software installed by a package manager other than Homebrew and npm is not checked, and Homebrew or Tailscale installed outside the places their installers use by default is not found";
+/// What this version cannot read of a watched file only root can open, as the sudo policy is.
+pub const CLOSED_FILES_UNREAD: &str = "what a watched file that only root can open says is not read: it is watched by its size, mode, owner, group and modification time, which a program running as root can put back; on every Mac that is /etc/sudoers, and files the sudo policy includes from beyond /etc/sudoers.d cannot be known";
+/// What a watched file that starts by itself runs in turn, which this version does not read.
+pub const RUN_IN_TURN_UNREAD: &str = "what a file that starts by itself runs in turn is not read: a script that a Git hook, a file the terminal runs at start or a startup item calls or sources can change with no finding, except the scripts Husky keeps, which are read";
+/// The places of persistence this version does not read, by name.
+pub const PERSISTENCE_UNREAD: &str = "these places of persistence are not read: login and logout hooks in root's preferences, in ByHost preferences and in Managed Preferences, a PAM policy a device management profile installs, the authorization database, login items and background items, root's crontab, other accounts' crontabs, jobs scheduled with the at command, launchd jobs with no file on disk, and the applications reopened at login";
 
 pub const MANAGERS_ELSEWHERE: Cause = Cause {
     id: "package-managers-elsewhere-not-found",
@@ -145,20 +189,20 @@ pub const RUN_IN_TURN_NOT_READ: Cause = Cause {
     advice: "Nothing to do. This is a limit of this version.",
 };
 
-/// Each sentence of `status::CANNOT_JUDGE`, told for a person, one for one: the builder who
+/// Each sentence of `CANNOT_JUDGE`, told for a person, one for one: the builder who
 /// closes a gap deletes the sentence and its line here, and the item goes with them.
 pub const LIMITS: [(&str, &Cause); 10] = [
-    (crate::status::PERSISTENCE_UNREAD, &PERSISTENCE_NOT_READ),
-    (status::CLOSED_FILES_UNREAD, &CLOSED_FILES_NOT_READ),
-    (status::RUN_IN_TURN_UNREAD, &RUN_IN_TURN_NOT_READ),
+    (PERSISTENCE_UNREAD, &PERSISTENCE_NOT_READ),
+    (CLOSED_FILES_UNREAD, &CLOSED_FILES_NOT_READ),
+    (RUN_IN_TURN_UNREAD, &RUN_IN_TURN_NOT_READ),
     (
         "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm, PyPI and Go yet",
         &NOT_COMPARED,
     ),
-    (status::GO_MOD_ONLY, &GO_BEYOND_GO_MOD),
-    (status::OTHER_MANAGERS, &MANAGERS_ELSEWHERE),
-    (status::ACCOUNTS_UNREAD, &ACCOUNTS_NOT_READ),
-    (status::CERTIFICATES_UNREAD, &CERTIFICATES_NOT_READ),
-    (status::SHARING_UNREAD, &SHARING_NOT_READ),
-    (status::PROXIES_UNREAD, &PROXIES_NOT_READ),
+    (GO_MOD_ONLY, &GO_BEYOND_GO_MOD),
+    (OTHER_MANAGERS, &MANAGERS_ELSEWHERE),
+    (ACCOUNTS_UNREAD, &ACCOUNTS_NOT_READ),
+    (CERTIFICATES_UNREAD, &CERTIFICATES_NOT_READ),
+    (SHARING_UNREAD, &SHARING_NOT_READ),
+    (PROXIES_UNREAD, &PROXIES_NOT_READ),
 ];

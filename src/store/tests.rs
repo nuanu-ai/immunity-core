@@ -796,7 +796,7 @@ fn every_answer_the_store_gives_about_coverage_is_the_same_after_folding() {
         let c = &k.conn;
         let readings = crate::store::latest_coverage(c).unwrap();
         let read = scopes_read(&readings, crate::servers::READER);
-        let problems = crate::status::problems(c, &readings).unwrap();
+        let problems = crate::covered::problems(c, &readings).unwrap();
         // What each run listed read, and whether it was the first to.
         let groups = machine_groups(c).unwrap();
         let runs: Vec<_> = listed_runs(c)
