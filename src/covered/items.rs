@@ -253,8 +253,8 @@ pub(super) fn tool_items(conn: &Connection, latest: &[Latest]) -> rusqlite::Resu
     Ok(out)
 }
 
-/// The watched places not read because their path leads into a folder macOS protects, each by its
-/// name with why, but those read here before, which are among `lost`.
+/// The watched files and folders not read because their path leads into a folder macOS protects,
+/// each by its name with why, but those read here before, which are among `lost`.
 pub(super) fn guarded_places_item(
     conn: &Connection,
     latest: &[Latest],
@@ -265,27 +265,37 @@ pub(super) fn guarded_places_item(
     let mut places: BTreeMap<String, Option<&str>> = BTreeMap::new();
     let mut of = Vec::new();
     for r in (latest.iter()).filter(|r| r.reader == watched::READER && r.kind != guarded::KIND) {
-        let unread = r.unread(conn)?;
-        // The reading's reason names all it did not read, so it is a place's own only alone.
-        let why = match unread.len() {
-            1 => r.reason.as_deref(),
-            _ => Some("it leads into a folder macOS asks permission for"),
-        };
-        for u in unread.iter().filter(|u| u.how == guarded::HOW) {
-            // The content of a file is a reading of its own, scoped to the file.
-            let id = match (&u.path, this) {
-                (Some(path), Some(this)) => format!("file:{this}/{path}"),
-                _ => r.scope.clone(),
-            };
-            if !lost.iter().any(|l| l.id == id) {
-                places.insert(id, why);
-                of.push(r);
+        let mut found = Vec::new();
+        if r.kind == watched::CONTENT {
+            // The content of a file, not given and no file another account closed.
+            if r.cause.as_deref() == Some(store::Cause::NotGiven.literal())
+                && !crate::closed::of_another(r.reason.as_deref())
+            {
+                found.push((r.scope.clone(), r.reason.as_deref()));
             }
+        } else if let Some(this) = this {
+            let unread = r.unread(conn)?;
+            // The reading's reason names all it did not read, so it is a place's own only alone.
+            let why = match unread.len() {
+                1 => r.reason.as_deref(),
+                _ => Some("it leads into a folder macOS asks permission for"),
+            };
+            let guarded = unread.iter().filter(|u| u.how == guarded::HOW);
+            let paths = guarded.filter_map(|u| u.path.as_deref());
+            found.extend(paths.map(|path| (format!("file:{this}/{path}"), why)));
         }
+        found.retain(|(id, _)| !lost.iter().any(|l| l.id == *id));
+        if !found.is_empty() {
+            of.push(r);
+            places.extend(found);
+        }
+    }
+    if places.is_empty() {
+        return Ok(None);
     }
     let kinds = (of.iter()).map(|r| (r.reader.as_str(), r.kind.as_str(), r.scope.as_str()));
     let kinds = kinds_read_by(conn, kinds, this)?;
-    Ok((!places.is_empty()).then(|| Uncovered {
+    Ok(Some(Uncovered {
         since: of.iter().map(|r| r.at).max(),
         examples: (places.iter())
             .map(|(id, why)| with_reason(place(id), *why))

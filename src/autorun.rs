@@ -1498,7 +1498,10 @@ fn look(p: &Point, path: &Path, shown: &str, out: &mut Looked, homes: &[&Path], 
     // There, read or not.
     let path = match crate::guarded::followed(path, homes) {
         Ok(path) => path,
-        Err(g) => return out.look.there_not_into(shown, g, home),
+        Err(g) => {
+            out.look.links.extend(link.map(|to| (shown.clone(), to)));
+            return out.look.there_not_into(shown, g, home);
+        }
     };
     let mut found: Vec<(Unit, Content)> = Vec::new();
     if let Folders(ident) = p.part {

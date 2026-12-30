@@ -561,19 +561,20 @@ pub const GUARDED: Cause = Cause {
     advice: "Nothing to do for now. What these folders hold was not judged on this Mac. Including them from the app comes in a later version.",
 };
 
-/// Watched places whose path leads into a folder macOS protects, each by its name. One read here
-/// before is a fault (`fault.rs`) and is told there alone.
+/// Watched files and folders kept in a folder macOS protects, by a link or by the path itself,
+/// each by its name. Whether one is there is not known. One read here before is a fault
+/// (`fault.rs`) and is told there alone.
 pub const PLACES_GUARDED: Cause = Cause {
     id: "watched-places-in-protected-folders",
     who: NOTHING,
     class: store::Cause::NotGiven,
     scope: "this_mac",
-    kind: "watched files and folders kept in folders macOS protects",
+    kind: "watched paths that lead into folders macOS protects",
     title: [
-        "{n} watched file or folder is kept in a folder macOS protects and is not read.",
-        "{n} watched files and folders are kept in folders macOS protects and are not read.",
+        "{n} watched path leads into a folder macOS protects and is not checked.",
+        "{n} watched paths lead into folders macOS protects and are not checked.",
     ],
-    meaning: "macOS asks for your permission before a program may look inside such a folder, and this version does not ask, so a change to what is kept there goes unseen. Where they are is listed with them.",
+    meaning: "macOS asks for your permission before a program may look inside such a folder, and this version does not ask, so whether anything is there is not known, and a change to it goes unseen. They are listed by name.",
     meaning_none: None,
     advice: "Nothing to do. If you want one of them read, keep it outside the folders macOS protects.",
 };
@@ -1173,14 +1174,16 @@ pub(crate) fn not_covered_at_with(
         out.extend(event_level_items(l));
     }
     out.extend(tool_items(conn, latest)?);
-    out.extend(guarded_places_item(conn, latest, lost_items, this, place)?);
+    let places = guarded_places_item(conn, latest, lost_items, this, place)?;
+    // The folders of the watched files that item names are told by it.
+    let told = |r: &&Latest| places.is_some() && r.reader == watched::READER;
 
     // Folders macOS protects, whichever reader did not look into them, and what each reader
     // looks at, in the order of `GUARDED_WHAT`.
     let mut folders = BTreeSet::new();
     let mut what = BTreeSet::new();
     let mut at = None;
-    for r in latest.iter().filter(|r| r.kind == guarded::KIND) {
+    for r in (latest.iter()).filter(|r| r.kind == guarded::KIND && !told(r)) {
         let named = not_looked_into(conn, r)?;
         if !named.is_empty() {
             what.insert(guarded_what(&r.reader));
@@ -1188,6 +1191,7 @@ pub(crate) fn not_covered_at_with(
         folders.extend(named);
         at = at.max(Some(r.at));
     }
+    out.extend(places);
     if !folders.is_empty() {
         let what: Vec<&'static str> = what.into_iter().map(|i| GUARDED_WHAT[i].1).collect();
         out.push(Uncovered {
