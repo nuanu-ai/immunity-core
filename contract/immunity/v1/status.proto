@@ -683,8 +683,8 @@ message Uncovered {
   optional string value_text = 10;
   // The things it is about, as the Mac names them: the first three, or every one for
   // `read-before-not-read-now`, `package-managers-not-read`, `read-before-not-found`,
-  // `project-autorun`, `home-autorun` and, since 1.79.0, `file-event-kinds-not-seen`. Names alone: what a source said of each is in
-  // `examples`. Whole.
+  // `watched-places-in-protected-folders`, `project-autorun`, `home-autorun` and, since 1.79.0,
+  // `file-event-kinds-not-seen`. Names alone: what a source said of each is in `examples`. Whole.
   repeated string examples_text = 11;
   // Where it holds: on every Mac, a limit of this version that no reading here raised, or on
   // this Mac, raised by something read here.

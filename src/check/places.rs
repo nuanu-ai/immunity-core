@@ -970,11 +970,14 @@ impl<'a> Compared<'a> {
         // The content of a file judged in this reading is judged with it; content read for
         // the first time in a file read before was read for the first time.
         let entry = judged.get(&id).copied();
+        // Of a link whose target is not given, where it leads was read in full: only that may go,
+        // so a turn back to a target held before is told like any other.
+        let link_alone = completeness == "partial";
         let applied = Applied {
             completeness,
             reason,
             gap: &gap,
-            compared: completeness,
+            compared: if link_alone { "full" } else { completeness },
             places: false,
         };
         let own_daemon = self.own_collector.contains(&id);
@@ -985,7 +988,7 @@ impl<'a> Compared<'a> {
                 .iter()
                 .map(|s| (watched::BASIS, s))
                 .collect::<Vec<_>>(),
-            &|_| true,
+            &|fact| !link_alone || fact.predicate == "links_to",
             &mut |ev| {
                 Ok(match (ev.kind, entry) {
                     ("added", Some(v)) => v,

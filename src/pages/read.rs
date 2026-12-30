@@ -349,8 +349,9 @@ const READ_TITLE: &str = "What is read";
 /// of three: the faults of the status that name its kind (`Uncovered.watched_kinds`), linked to
 /// "Could not be read", and only they are drawn as faults; else how it was read, "read in full"
 /// and "none here" only where the status says its kind was read in full and fresh
-/// (`WatchedKind.coverage` and `fresh`, `IntegrityReading`), and "not checked yet" with no
-/// reading of it; else a plain count. A limit is never a row's fault: it is told once, at the end.
+/// (`WatchedKind.coverage` and `fresh`, `IntegrityReading`) and no place of it lies in a folder macOS
+/// protects (`covered::PLACES_GUARDED`), and "not checked yet" with no reading of it; else a plain
+/// count. A limit is never a row's fault: it is told once, at the end.
 fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
     // Whether a thing not covered is a fault or a limit is the status's word.
     let faults: Vec<&v1::Uncovered> = r.not_covered.iter().filter(|u| u.fault).collect();
@@ -402,6 +403,14 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
             }
             _ => {
                 let (read, last) = how_read(r, count, n, check, (walked, in_found));
+                // The one limit a row follows: a file another account closed is on many a Mac.
+                let limited = (r.not_covered.iter())
+                    .filter(|u| u.id == covered::PLACES_GUARDED.id)
+                    .any(|u| u.watched_kinds.iter().any(|k| k == key));
+                let read = match limited && last.is_some() {
+                    true => Standing::part("not read in full".to_string()),
+                    false => read,
+                };
                 (read, Vec::new(), last)
             }
         };
@@ -1112,6 +1121,32 @@ mod tests {
             ..Default::default()
         }];
         assert!(!drawn(&r, profile));
+    }
+
+    /// No false calm: a kind with a place in a folder macOS protects is never said to be read in
+    /// full or folded among those, and is not drawn as a fault.
+    #[test]
+    fn a_kind_with_a_place_in_a_folder_macos_protects_is_not_read_in_full_and_no_fault() {
+        let now = 1_800_000_000;
+        for count in [0, 2] {
+            let mut r = all_read(now);
+            let things = &mut r.this_mac.as_mut().unwrap().watched;
+            (things.iter_mut().find(|t| t.what == "shell startup files"))
+                .unwrap()
+                .count = count;
+            let profile = |r: &v1::Status| {
+                let rows = rows(r, &Links::summary(), now);
+                let row = rows.iter().find(|w| w.kind == "Shell startup files");
+                row.map(|w| (w.level(), w.none_here())).unwrap()
+            };
+            assert_eq!(profile(&r), (Level::Whole, count == 0));
+            r.not_covered = vec![v1::Uncovered {
+                id: covered::PLACES_GUARDED.id.to_string(),
+                watched_kinds: vec![crate::watched::PROFILE.to_string()],
+                ..Default::default()
+            }];
+            assert_eq!(profile(&r), (Level::Short, false));
+        }
     }
 
     /// A folded line carries its time: its kinds' last read, as their rows' column says it, once

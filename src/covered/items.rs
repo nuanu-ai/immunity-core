@@ -253,6 +253,48 @@ pub(super) fn tool_items(conn: &Connection, latest: &[Latest]) -> rusqlite::Resu
     Ok(out)
 }
 
+/// The watched places not read because their path leads into a folder macOS protects, each by its
+/// name with why, but those read here before, which are among `lost`.
+pub(super) fn guarded_places_item(
+    conn: &Connection,
+    latest: &[Latest],
+    lost: &[crate::fault::Lost],
+    this: Option<&str>,
+    place: impl Fn(&str) -> String,
+) -> rusqlite::Result<Option<Uncovered>> {
+    let mut places: BTreeMap<String, Option<&str>> = BTreeMap::new();
+    let mut of = Vec::new();
+    for r in (latest.iter()).filter(|r| r.reader == watched::READER && r.kind != guarded::KIND) {
+        let unread = r.unread(conn)?;
+        // The reading's reason names all it did not read, so it is a place's own only alone.
+        let why = match unread.len() {
+            1 => r.reason.as_deref(),
+            _ => Some("it leads into a folder macOS asks permission for"),
+        };
+        for u in unread.iter().filter(|u| u.how == guarded::HOW) {
+            // The content of a file is a reading of its own, scoped to the file.
+            let id = match (&u.path, this) {
+                (Some(path), Some(this)) => format!("file:{this}/{path}"),
+                _ => r.scope.clone(),
+            };
+            if !lost.iter().any(|l| l.id == id) {
+                places.insert(id, why);
+                of.push(r);
+            }
+        }
+    }
+    let kinds = (of.iter()).map(|r| (r.reader.as_str(), r.kind.as_str(), r.scope.as_str()));
+    let kinds = kinds_read_by(conn, kinds, this)?;
+    Ok((!places.is_empty()).then(|| Uncovered {
+        since: of.iter().map(|r| r.at).max(),
+        examples: (places.iter())
+            .map(|(id, why)| with_reason(place(id), *why))
+            .collect(),
+        kinds,
+        ..Uncovered::new(&PLACES_GUARDED, places.len())
+    }))
+}
+
 /// What was found here and this version does not read (`lacks`, or as `lacks_of` gives it): files
 /// it does not understand, package managers, and what runs by itself (`autorun_items`).
 pub(super) fn not_understood_items(

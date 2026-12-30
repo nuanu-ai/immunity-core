@@ -9562,3 +9562,149 @@ fn a_full_check_of_a_mac_with_nothing_to_watch_and_no_checkout_reads_every_kind_
         }
     }
 }
+
+/// Makes the link at `at` lead to `target`, in place of the link there.
+fn turn(at: &Path, target: &Path) {
+    let _ = std::fs::remove_file(at);
+    link(target.to_str().unwrap(), at);
+}
+
+#[test]
+fn each_turn_of_a_watched_link_inside_a_folder_macos_protects_is_told_as_one_outside_it_is() {
+    // A false calm on a place of persistence: a turn back to a target the store had held once
+    // was no difference while what is behind the link is not read.
+    for (tag, folder) in [("turn-guarded", "Documents"), ("turn-outside", "elsewhere")] {
+        let e = Estate::new(tag);
+        let (a, b) = (
+            e.home().join(folder).join("a"),
+            e.home().join(folder).join("b"),
+        );
+        put(&a, "invented\n");
+        put(&b, "invented\n");
+        let links = [e.home().join(".zshrc"), e.agent("linked")];
+        links.iter().for_each(|link| turn(link, &a));
+        e.run();
+        assert!(e.rules().is_empty(), "{tag}: {:?}", e.rules());
+        for (from, to) in [(&a, &b), (&b, &a), (&a, &b)] {
+            links.iter().for_each(|link| turn(link, to));
+            e.run();
+            let mut rules = e.rules();
+            rules.sort();
+            assert_eq!(
+                rules,
+                ["watched.autostart", "watched.shell-profile"],
+                "{tag}"
+            );
+            let turned = format!("links_to|{}|{}", from.display(), to.display());
+            for rule in rules {
+                assert_eq!(e.rests_on(&rule), [turned.as_str()], "{tag}: {rule}");
+            }
+            e.seen();
+        }
+    }
+}
+
+/// The item of `not_covered` that names the watched places in folders macOS protects, as each
+/// place with why.
+fn places_in_protected_folders(status: &serde_json::Value) -> Vec<(String, String)> {
+    let items = status["not_covered"].as_array().unwrap();
+    let Some(u) = (items.iter()).find(|u| u["id"] == "watched-places-in-protected-folders") else {
+        return Vec::new();
+    };
+    assert_eq!(
+        (&u["fault"], &u["class"], &u["scope"]),
+        (&false.into(), &"not_given".into(), &"this_mac".into())
+    );
+    let named = u["examples"].as_array().unwrap();
+    assert_eq!(u["count"], named.len());
+    let said = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+    (named.iter())
+        .map(|x| (said(&x["name_text"]), said(&x["reason_text"])))
+        .collect()
+}
+
+#[test]
+fn a_watched_place_that_leads_into_a_folder_macos_protects_is_a_limit_by_its_name_and_moves_no_headline()
+ {
+    let stands = |e: &Estate| {
+        let s = e.status();
+        let conditions: Vec<_> = (s["conditions"].as_array().unwrap().iter())
+            .map(|c| (c["reason"].clone(), c["not_covered_id"].clone()))
+            .collect();
+        let headline = (s["headline"].clone(), s["headline_because"].clone());
+        (headline, conditions, s["this_mac"]["state"].clone())
+    };
+    let without = Estate::new("guarded-none");
+    without.run();
+    assert!(places_in_protected_folders(&without.status()).is_empty());
+    let e = Estate::new("guarded-places");
+    let docs = e.home().join("Documents");
+    put(&docs.join("ssh/config"), "Host web\n");
+    put(&docs.join("zshrc"), "invented\n");
+    put(&docs.join("settings.json"), "{}\n");
+    turn(&e.home().join(".zshrc"), &docs.join("zshrc"));
+    turn(&e.home().join(".ssh"), &docs.join("ssh"));
+    turn(
+        &e.home().join(".claude/settings.json"),
+        &docs.join("settings.json"),
+    );
+    e.run();
+    assert_eq!(stands(&e), stands(&without));
+    let named = |e: &Estate| -> Vec<String> {
+        let places = places_in_protected_folders(&e.status());
+        // A place's reason is its own, and names no other place.
+        for (name, why) in &places {
+            let others = places.iter().filter(|(other, _)| other != name);
+            assert!(!why.is_empty() && others.clone().all(|(o, _)| !why.contains(&o[2..])));
+        }
+        places.into_iter().map(|(name, _)| name).collect()
+    };
+    assert_eq!(
+        named(&e),
+        [
+            "~/.claude/settings.json",
+            "~/.ssh/authorized_keys",
+            "~/.ssh/config",
+            "~/.ssh/rc",
+            "~/.zshrc",
+        ]
+    );
+    // Startup items, which this version tells as a fault of the programs they run too: a link
+    // inside their folder, and a folder of them that is one.
+    let e = Estate::new("guarded-items");
+    turn(&e.agent("linked"), &e.home().join("Documents/linked.plist"));
+    put(&e.home().join("Documents/daemons/item.plist"), "invented\n");
+    turn(
+        &e.system().join("Library/LaunchDaemons"),
+        &e.home().join("Documents/daemons"),
+    );
+    e.run();
+    assert_eq!(
+        named(&e),
+        [
+            "/Library/LaunchDaemons",
+            "~/Library/LaunchAgents/org.example.linked.plist",
+        ]
+    );
+}
+
+#[test]
+fn a_place_read_before_it_led_into_a_folder_macos_protects_is_told_once_as_the_fault_it_is() {
+    let e = Estate::new("guarded-later");
+    let (profile, moved) = (e.home().join(".zshrc"), e.home().join("Documents/zshrc"));
+    put(&profile, "invented\n");
+    e.run();
+    put(&moved, "invented\n");
+    turn(&profile, &moved);
+    e.run();
+    // What was known of its content stays, though where it leads is replaced at each turn.
+    let held = "SELECT predicate FROM assertion WHERE layer = 'live' AND predicate = 'has_content'
+                  AND subject = 'file:machine:mac/.zshrc'";
+    assert_eq!(e.rows(held), ["has_content"]);
+    let status = e.status();
+    let fault = (status["not_covered"].as_array().unwrap().iter())
+        .find(|u| u["id"] == "read-before-not-read-now")
+        .unwrap();
+    assert_eq!(fault["examples_text"], serde_json::json!(["~/.zshrc"]));
+    assert!(places_in_protected_folders(&status).is_empty());
+}

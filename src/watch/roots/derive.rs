@@ -504,9 +504,7 @@ fn resolve_child_into(
     let child = real_parent.join(name);
     match std::fs::symlink_metadata(&child) {
         Ok(m) if m.file_type().is_symlink() => {
-            let Ok(own) = symlink_target_known(&child, pass.homes, &mut pass.links) else {
-                return;
-            };
+            let own = symlink_target_known(&child, pass.homes, &mut pass.links);
             out.push((
                 child,
                 Watched {
@@ -750,9 +748,7 @@ fn resolve_folder_child(
             );
         }
         Ok(m) if m.file_type().is_symlink() => {
-            let Ok(own) = symlink_target_known(&child, pass.homes, &mut pass.links) else {
-                return;
-            };
+            let own = symlink_target_known(&child, pass.homes, &mut pass.links);
             let sig = Signature::from_meta(&m, pass.settled);
             let listing = Listing::only(sig);
             emit_existing_entry(
@@ -796,9 +792,7 @@ fn resolve_file_child(
 ) {
     match meta {
         Ok(m) if m.file_type().is_symlink() => {
-            let Ok(own) = symlink_target_known(&child, pass.homes, &mut pass.links) else {
-                return;
-            };
+            let own = symlink_target_known(&child, pass.homes, &mut pass.links);
             let sig = Signature::from_meta(&m, pass.settled);
             emit_existing_entry(
                 existing_folder,
@@ -876,10 +870,7 @@ fn resolve_place_readings(path: &Path, folder: bool, readings: &Readings, pass: 
         }
     };
     let own = if res.missing.is_empty() {
-        let Ok(own) = symlink_target(&res.path, pass.homes, &mut pass.links) else {
-            return;
-        };
-        own
+        symlink_target(&res.path, pass.homes, &mut pass.links)
     } else {
         None
     };
@@ -926,8 +917,7 @@ fn add_dir_links_readings(dir: &Path, listing: &Listing, readings: &Readings, pa
     for (name, signature) in &listing.entries {
         crate::progress::mark(crate::progress::Place::Entry);
         if signature.is(libc::S_IFLNK)
-            && let Ok(Some(target)) =
-                symlink_target_known(&dir.join(name), pass.homes, &mut pass.links)
+            && let Some(target) = symlink_target_known(&dir.join(name), pass.homes, &mut pass.links)
         {
             emit_target_readings(target, false, readings.clone(), pass);
         }
@@ -974,30 +964,22 @@ fn emit_target_readings(target: PathBuf, place_folder: bool, readings: Readings,
 }
 
 /// If `link` is already known by `lstat` to be a symbolic link, resolves its target without
-/// entering a guarded folder and adds the link with where it led to `links`.
-fn symlink_target_known(
-    link: &Path,
-    homes: &[&Path],
-    links: &mut Vec<Link>,
-) -> Result<Option<PathBuf>, ()> {
+/// entering a guarded folder and adds the link with where it led to `links`. `None` when it leads
+/// nowhere or into a guarded folder: then the link alone is watched.
+fn symlink_target_known(link: &Path, homes: &[&Path], links: &mut Vec<Link>) -> Option<PathBuf> {
     let led = match guarded::real(link, homes) {
-        guarded::Real::At(target) => Ok(Some(target)),
-        guarded::Real::Guarded(_) => Err(()),
-        guarded::Real::Failed(_) => Ok(None),
+        guarded::Real::At(target) => Some(target),
+        guarded::Real::Guarded(_) | guarded::Real::Failed(_) => None,
     };
-    links.push((link.to_path_buf(), led.clone().ok().flatten()));
+    links.push((link.to_path_buf(), led.clone()));
     led
 }
 
 /// If `link` is a symbolic link, resolves its target without entering a guarded folder, and
-/// adds the link with where it led to `links`. `Err(())` means it leads into a guarded folder.
-fn symlink_target(
-    link: &Path,
-    homes: &[&Path],
-    links: &mut Vec<Link>,
-) -> Result<Option<PathBuf>, ()> {
+/// adds the link with where it led to `links` (`symlink_target_known`).
+fn symlink_target(link: &Path, homes: &[&Path], links: &mut Vec<Link>) -> Option<PathBuf> {
     if !std::fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Ok(None);
+        return None;
     }
     symlink_target_known(link, homes, links)
 }
@@ -1145,10 +1127,7 @@ mod tests {
             return Ok(());
         };
         let own = if res.missing.is_empty() {
-            let Ok(own) = symlink_target(&res.path, homes, links) else {
-                return Ok(());
-            };
-            own
+            symlink_target(&res.path, homes, links)
         } else {
             None
         };
@@ -1219,7 +1198,7 @@ mod tests {
     ) {
         for (name, signature) in &listing.entries {
             if signature.is(libc::S_IFLNK)
-                && let Ok(Some(target)) = symlink_target(&dir.join(name), homes, links)
+                && let Some(target) = symlink_target(&dir.join(name), homes, links)
                 && let Some(item) = entry_for_target(target, Arc::clone(reading), settled)
             {
                 emit(item);
@@ -1840,7 +1819,7 @@ mod tests {
         assert_derived_equal(&actual_unguarded, &expected_unguarded);
     }
     #[test]
-    fn a_watched_place_that_is_a_link_into_a_guarded_folder_is_not_entered_or_watched() {
+    fn of_a_watched_place_that_is_a_link_into_a_guarded_folder_the_link_alone_is_watched() {
         let dir = crate::common::Scratch::new("watch-roots-link-guarded");
         let (home, sys) = (dir.join("invented-home"), dir.join("sys"));
         let documents = home.join("Documents");
@@ -1878,9 +1857,9 @@ mod tests {
             .map(|(place, _)| place)
             .chain(derived.table.subtrees.keys())
             .collect();
-        assert!(watched.contains(&&real(&home.join(".zprofile"))));
-        for place in [&real(&agents), &real(&zshrc), &outside] {
-            assert!(!watched.contains(&place), "watched: {}", place.display());
+        for place in [&home.join(".zprofile"), &agents, &zshrc] {
+            assert!(watched.contains(&&real(place)), "{}", place.display());
         }
+        assert!(!watched.contains(&&outside), "Documents was listed");
     }
 }

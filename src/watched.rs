@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
-use crate::store::{Cause, Gap, Lack};
+use crate::store::{Cause, Gap, Lack, NotRead};
 
 /// A reading of the watched places as `immunity run` writes its coverage: its scope and kind.
 pub type Reading = (String, String);
@@ -923,6 +923,11 @@ pub fn content_coverage(content: &Content, linked: bool) -> (&'static str, Optio
     };
     let mut gap = match cause {
         Cause::Failed => Gap::failed(errno),
+        // Not given, and no file another account closed: it leads into a guarded folder.
+        Cause::NotGiven if !crate::closed::of_another(Some(why)) => Gap {
+            not_read: vec![NotRead::said(None, cause, guarded::HOW)],
+            ..Gap::of(cause)
+        },
         _ => Gap::of(cause),
     };
     if cause == Cause::NotGiven && linked {

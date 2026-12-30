@@ -5659,8 +5659,8 @@ pub struct Uncovered {
     pub value_text: ::core::option::Option<::prost::alloc::string::String>,
     /// The things it is about, as the Mac names them: the first three, or every one for
     /// `read-before-not-read-now`, `package-managers-not-read`, `read-before-not-found`,
-    /// `project-autorun`, `home-autorun` and, since 1.79.0, `file-event-kinds-not-seen`. Names alone: what a source said of each is in
-    /// `examples`. Whole.
+    /// `watched-places-in-protected-folders`, `project-autorun`, `home-autorun` and, since 1.79.0,
+    /// `file-event-kinds-not-seen`. Names alone: what a source said of each is in `examples`. Whole.
     #[prost(string, repeated, tag = "11")]
     pub examples_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// Where it holds: on every Mac, a limit of this version that no reading here raised, or on

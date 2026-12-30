@@ -16,8 +16,8 @@ pub(crate) use crate::store::lacks_of;
 pub use crate::store::{Latest, latest_coverage, this_machine};
 mod items;
 use items::{
-    event_level_items, failed_items, not_understood_items, server_items, threat_data_items,
-    tool_items,
+    event_level_items, failed_items, guarded_places_item, not_understood_items, server_items,
+    threat_data_items, tool_items,
 };
 pub mod limits;
 pub use limits::{
@@ -561,6 +561,23 @@ pub const GUARDED: Cause = Cause {
     advice: "Nothing to do for now. What these folders hold was not judged on this Mac. Including them from the app comes in a later version.",
 };
 
+/// Watched places whose path leads into a folder macOS protects, each by its name. One read here
+/// before is a fault (`fault.rs`) and is told there alone.
+pub const PLACES_GUARDED: Cause = Cause {
+    id: "watched-places-in-protected-folders",
+    who: NOTHING,
+    class: store::Cause::NotGiven,
+    scope: "this_mac",
+    kind: "watched files and folders kept in folders macOS protects",
+    title: [
+        "{n} watched file or folder is kept in a folder macOS protects and is not read.",
+        "{n} watched files and folders are kept in folders macOS protects and are not read.",
+    ],
+    meaning: "macOS asks for your permission before a program may look inside such a folder, and this version does not ask, so a change to what is kept there goes unseen. Where they are is listed with them.",
+    meaning_none: None,
+    advice: "Nothing to do. If you want one of them read, keep it outside the folders macOS protects.",
+};
+
 pub const NOT_UNDERSTOOD: Cause = Cause {
     id: "not-understood",
     who: NOTHING,
@@ -844,7 +861,7 @@ pub const NOT_CHECKED_ON_MACOS: Cause = Cause {
 };
 
 /// Every cause, in the order items are listed: what the owner can fix first.
-pub const CAUSES: [&Cause; 37] = [
+pub const CAUSES: [&Cause; 38] = [
     &SERVERS_NOT_CHECKED,
     &SERVERS_NOT_OPENED,
     &crate::fault::NO_LONGER_READ,
@@ -861,6 +878,7 @@ pub const CAUSES: [&Cause; 37] = [
     &TAILNET_OFF,
     &TAILNET_NEEDS_YOU,
     &TOOL_LOST,
+    &PLACES_GUARDED,
     &GUARDED,
     &NOT_UNDERSTOOD,
     &OTHER_MANAGERS,
@@ -1155,6 +1173,7 @@ pub(crate) fn not_covered_at_with(
         out.extend(event_level_items(l));
     }
     out.extend(tool_items(conn, latest)?);
+    out.extend(guarded_places_item(conn, latest, lost_items, this, place)?);
 
     // Folders macOS protects, whichever reader did not look into them, and what each reader
     // looks at, in the order of `GUARDED_WHAT`.
@@ -1537,14 +1556,15 @@ fn plain_lack(what: &str, name: Option<&str>) -> String {
 /// The most examples given with one item.
 pub const EXAMPLES: usize = 3;
 /// The causes whose examples are each given, however many: the package managers not read, which
-/// a person needs by name to know what is left out, the places a lost tool was looked for, and
-/// the ways and places not read, which are counted by way and named by each of a way's names,
-/// so a first three would leave a way out unsaid; and the kinds of file event not recorded, each of
-/// which leaves its rules not watching.
-const EVERY_EXAMPLE: [&str; 6] = [
+/// a person needs by name to know what is left out, the places a lost tool was looked for, the
+/// watched places in folders macOS protects, and the ways and places not read, which are counted by
+/// way and named by each of a way's names, so a first three would leave a way out unsaid; and the
+/// kinds of file event not recorded, each of which leaves its rules not watching.
+const EVERY_EXAMPLE: [&str; 7] = [
     crate::fault::NO_LONGER_READ.id,
     OTHER_MANAGERS.id,
     TOOL_LOST.id,
+    PLACES_GUARDED.id,
     PROJECT_AUTORUN.id,
     HOME_AUTORUN.id,
     FILE_KINDS_NOT_COLLECTED.id,
