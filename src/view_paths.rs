@@ -4,6 +4,11 @@
 /// The folder next to the summary page that holds the pages of details.
 pub const DETAILS: &str = "view";
 
+/// The page of every published rule this build ships, by file name in that folder.
+pub const RULES: &str = "rules";
+/// The heading of the page of threat data, which the tile leading to it is named by.
+pub(crate) const THREAT_DATA_TITLE: &str = "Threat data";
+
 /// The anchor of the summary's section for what this version does not read here.
 pub const NOT_READ_HERE: &str = "not-read-here";
 

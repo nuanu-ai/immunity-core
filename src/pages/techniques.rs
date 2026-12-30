@@ -37,10 +37,11 @@
 //! each with the first sentence of MITRE's description of it. Text from that file and from rules
 //! is printed through `secrets::Name`.
 
-use super::findings_table::{happened, is_open};
+use super::findings_table::happened;
 use crate::contract::v1;
 use crate::escaped::esc;
 use crate::figures::counted;
+use crate::finding_text::is_open;
 use crate::happens::{self, Drawn, drawn, off_words, watched};
 use crate::secrets::Name;
 use crate::view::{Answers, Out};

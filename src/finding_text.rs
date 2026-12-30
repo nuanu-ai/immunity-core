@@ -19,11 +19,10 @@
 use crate::contract::v1;
 use crate::figures::{count, unstopped};
 use crate::finding_evidence::{self as blocks, Block, Part, Row, Tone};
-use crate::overview::level;
 use crate::screen::{self, BOLD, CYAN, DIM, GREEN, PLAIN, RED, Screen, Style};
 use crate::secrets::{Name, Said};
-use crate::text::words;
-use crate::{escaped, findings, store, view};
+use crate::text::{self, level, words};
+use crate::{escaped, findings, store};
 
 /// The labels beside the core's words and the person's answer: "Your answer" is the widest.
 const LABEL: usize = 11;
@@ -67,6 +66,11 @@ pub(crate) fn state(value: i32) -> v1::FindingState {
         Ok(v1::FindingState::Unspecified) | Err(_) => v1::FindingState::Open,
         Ok(s) => s,
     }
+}
+
+/// Whether a finding in this state is open, as `state` reads it. One predicate for every page.
+pub(crate) fn is_open(state: i32) -> bool {
+    self::state(state) == v1::FindingState::Open
 }
 
 /// The state a finding's reference gives (`state`); open without a reference.
@@ -525,7 +529,7 @@ fn verdict_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
 
 /// Who gave an answer, as a person reads it.
 pub(crate) fn given_by(via: i32) -> &'static str {
-    view::given_by(match v1::Via::try_from(via) {
+    text::given_by(match v1::Via::try_from(via) {
         Ok(v1::Via::App) => store::Via::App,
         Ok(v1::Via::Agent) => store::Via::Agent,
         Ok(v1::Via::Command) => store::Via::Command,

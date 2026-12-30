@@ -186,7 +186,7 @@ pub fn draw(
             "<p class=\"first\"><strong>Events: {}.</strong> {} No rule is watching now.</p>\n<p class=\"first\"><a href=\"{DETAILS}/{}.html\">Published rules, each with what it looks for</a></p>\n{SCRIPT_TAG}\n</section>",
             esc(state),
             esc(&notes),
-            crate::pages::RULES,
+            crate::view_paths::RULES,
         )?;
         return Ok(());
     };
@@ -560,7 +560,7 @@ pub(crate) fn finding_of<'a>(found: &'a v1::Findings, name: &str) -> Option<(&'a
         .filter(|(_, r)| r.rule.as_deref() == Some(name));
     let mut answered = None;
     for (l, r) in of {
-        if crate::pages::findings_table::is_open(r.state) {
+        if crate::finding_text::is_open(r.state) {
             return Some((r.id.as_str(), true));
         }
         let at = l.answer.as_ref().filter(|a| a.in_force).map(|a| a.given_at);
@@ -628,7 +628,7 @@ fn matched(out: &mut String, rules: &[Drawn], found: &v1::Findings) -> Out {
         out,
         "<p class=\"all\">{}<a href=\"{DETAILS}/{}.html\">Published rules, each with what it looks for</a></p>\n</div>",
         shown_said(&rows),
-        crate::pages::RULES,
+        crate::view_paths::RULES,
     )?;
     Ok(())
 }

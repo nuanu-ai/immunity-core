@@ -382,7 +382,7 @@ fn summary_line(
         write!(out, " <span class=\"badge {class}\">{state}</span>")?;
     }
     let open = (k.findings.iter())
-        .filter(|f| super::findings_table::is_open(f.state))
+        .filter(|f| crate::finding_text::is_open(f.state))
         .count();
     if open > 0 {
         write!(
@@ -512,7 +512,7 @@ fn on_it<'f>(out: &mut String, k: &v1::Known, facts: &dyn Fn(&str, &str) -> &'f 
         )?;
         thead(out, &["Name", "Ecosystem", "Version", "Built from"]);
         for id in packages {
-            let (ecosystem, name) = crate::view::component_name(id);
+            let (ecosystem, name) = crate::unit::component_name(id);
             writeln!(
                 out,
                 "<tr><td>{}</td><td class=\"nowrap\">{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td></tr>",

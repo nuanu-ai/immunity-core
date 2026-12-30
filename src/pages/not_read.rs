@@ -418,7 +418,7 @@ mod tests {
             ..crate::headline::tests::calm()
         };
         let this_mac = |r: &v1::Status| {
-            let pages = view::pages(r, &view::Answers::none(), now).unwrap();
+            let pages = crate::pages::pages(r, &view::Answers::none(), now).unwrap();
             let name = format!(
                 "{}/{}.html",
                 crate::view_paths::DETAILS,

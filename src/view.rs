@@ -80,88 +80,6 @@ impl Answers<'_> {
     }
 }
 
-/// Every page the view writes, as its path relative to the store's folder and its HTML: the
-/// summary first, then the pages its links lead a person to (`pages.rs`). Each is drawn from what
-/// the commands answer (`Answers`, and the result `immunity status --json` gives), so the two say
-/// the same.
-pub fn pages(
-    result: &crate::contract::v1::Status,
-    answers: &Answers,
-    now: i64,
-) -> Result<Vec<(String, String)>, Box<dyn Error>> {
-    // This Mac's page lists every watched file on it, so it asks as `immunity machine <this Mac>
-    // --files-anywhere` does.
-    let this = (result.this_mac.as_ref()).and_then(|m| m.id_text.as_deref());
-    let machine = match this {
-        Some(id) => (answers.machine)(id, true)?,
-        None => None,
-    };
-    let empty_vulnerabilities = crate::contract::v1::Vulnerabilities::default();
-    let vulnerabilities = answers
-        .vulnerabilities
-        .as_ref()
-        .unwrap_or(&empty_vulnerabilities);
-    let detail = |name: &str| format!("{}/{name}.html", view_paths::DETAILS);
-    let mut pages = vec![
-        (
-            SUMMARY.to_string(),
-            crate::pages::summary(result, answers, now)?,
-        ),
-        (
-            detail(crate::pages::THIS_MAC),
-            crate::pages::this_mac::page(result, machine.as_ref(), now),
-        ),
-        (
-            detail(crate::pages::BEYOND),
-            crate::pages::beyond::page(result, &answers.statements, &answers.machine, now)?,
-        ),
-        (detail(crate::pages::TECHNICAL), crate::pages::technical()),
-        (
-            detail(crate::pages::VULNERABILITIES),
-            crate::pages::vulnerabilities::page(vulnerabilities, result, now),
-        ),
-        (
-            detail(crate::pages::THREAT_DATA),
-            crate::pages::vulnerabilities::threat_data(result, now),
-        ),
-        (
-            detail(crate::pages::RULES),
-            crate::pages::rules::page(&answers.rules, result, now),
-        ),
-        (
-            detail(crate::pages::COVERAGE),
-            crate::pages::coverage::page(result, now),
-        ),
-    ];
-    for (anchor, title) in view_paths::SECTIONS {
-        pages.push((
-            view_paths::section_file(anchor),
-            section_page(anchor, title),
-        ));
-    }
-    Ok(pages)
-}
-
-/// The pages that show what the event level counts, as `pages` makes them: the summary and the
-/// page of rules. When only `events::basis` moved since the pages were made, these alone are
-/// written again.
-pub fn event_pages(
-    result: &crate::contract::v1::Status,
-    answers: &Answers,
-    now: i64,
-) -> Result<Vec<(String, String)>, Box<dyn Error>> {
-    Ok(vec![
-        (
-            SUMMARY.to_string(),
-            crate::pages::summary(result, answers, now)?,
-        ),
-        (
-            format!("{}/{}.html", view_paths::DETAILS, crate::pages::RULES),
-            crate::pages::rules::page(&answers.rules, result, now),
-        ),
-    ])
-}
-
 /// Takes away the pages the view's previous full write wrote and this one did not, such as a
 /// page an earlier build wrote and this one does not: each name the previous manifest
 /// (`previous`, the bytes of `MADE` before this write) lists under `"pages"` that is not one of
@@ -194,18 +112,6 @@ fn of_a_page(name: &str) -> bool {
     .is_some_and(|file| file.ends_with(".html") && !file.contains('/'))
 }
 
-/// A page that only sends the browser on to the summary at one section, with a plain link
-/// for a browser that does not follow the refresh. No script.
-fn section_page(anchor: &str, title: &str) -> String {
-    let target = format!("../{SUMMARY}#{}", esc(anchor));
-    format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta http-equiv=\"refresh\" content=\"0; url={target}\">\n<title>{title}</title>\n\
-         </head>\n<body>\n<p><a href=\"{target}\">{title}</a></p>\n</body>\n</html>\n",
-        title = esc(title)
-    )
-}
-
 pub const FOOT: &str = "</main>\n</body>\n</html>\n";
 
 pub fn head(title: &str) -> String {
@@ -213,16 +119,6 @@ pub fn head(title: &str) -> String {
         "<title>What the store holds</title>",
         &format!("<title>{}</title>", esc(title)),
     )
-}
-
-/// Who gave an answer, as the owner reads it after the answer.
-pub fn given_by(via: crate::store::Via) -> &'static str {
-    match via {
-        crate::store::Via::App => "in the app",
-        crate::store::Via::Agent => "through your agent",
-        crate::store::Via::Command => "from the command line",
-        crate::store::Via::Unknown => "how it came is not recorded",
-    }
 }
 
 /// A time as the person's pages show it: in the Mac's time zone, the time alone on the day of
@@ -239,32 +135,6 @@ pub fn when(secs: i64, now: i64) -> String {
         crate::figures::iso(secs),
         crate::figures::utc(secs)
     )
-}
-
-/// Place, ecosystem and name from `component:<place>/<ecosystem>/<name>`. The place is
-/// an entity id and may hold slashes; a scoped npm name (`@scope/name`) holds one too, and
-/// a Homebrew name from a tap other than core, `<user>/<tap>/<name>`, holds two.
-fn split_component(id: &str) -> Option<(&str, &str, &str)> {
-    let rest = id.strip_prefix("component:")?;
-    let (head, name) = rest.rsplit_once('/')?;
-    let (place, ecosystem) = head.rsplit_once('/')?;
-    let whole = |place: &'_ str, ecosystem: &'_ str| &rest[place.len() + ecosystem.len() + 2..];
-    if ecosystem.starts_with('@') {
-        let (place, ecosystem) = place.rsplit_once('/')?;
-        return Some((place, ecosystem, whole(place, ecosystem)));
-    }
-    if let Some((tapped, _user)) = place.rsplit_once('/')
-        && let Some((place, ecosystem)) = tapped.rsplit_once('/')
-        && matches!(ecosystem, "brew" | "brew-cask")
-    {
-        return Some((place, ecosystem, whole(place, ecosystem)));
-    }
-    Some((place, ecosystem, name))
-}
-
-/// Ecosystem and name of a component, or no ecosystem and the whole id for anything else.
-pub fn component_name(id: &str) -> (&str, &str) {
-    split_component(id).map_or(("", id), |(_, ecosystem, name)| (ecosystem, name))
 }
 
 /// The time as the pages show it (`when`) and how many whole days ago it was, or that it is
@@ -1126,7 +996,7 @@ mod tests {
             }),
             ..super::Answers::none()
         };
-        let pages = super::pages(&m, &answers, now).unwrap();
+        let pages = crate::pages::pages(&m, &answers, now).unwrap();
         let page = |name: &str| {
             pages
                 .iter()
@@ -1244,8 +1114,8 @@ mod tests {
         let now = 1_900_000_000;
         let status = crate::contract::v1::Status::default();
         let answers = super::Answers::none();
-        let full = super::pages(&status, &answers, now).unwrap();
-        let refreshed = super::event_pages(&status, &answers, now).unwrap();
+        let full = crate::pages::pages(&status, &answers, now).unwrap();
+        let refreshed = crate::pages::event_pages(&status, &answers, now).unwrap();
         let names: Vec<&str> = refreshed.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(
             names,
@@ -1254,7 +1124,7 @@ mod tests {
                 &format!(
                     "{}/{}.html",
                     crate::view_paths::DETAILS,
-                    crate::pages::RULES
+                    crate::view_paths::RULES
                 )
             ]
         );

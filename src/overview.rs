@@ -25,7 +25,7 @@ use crate::figures::{count, unstopped, utc};
 use crate::findings::SHORT_MAX;
 use crate::screen::{self, BOLD, CYAN, Cell, Column, Cut, DIM, PLAIN, RED, Screen, Style, YELLOW};
 use crate::secrets::{Name, Said};
-use crate::text::{grouped, words};
+use crate::text::{grouped, level, words};
 
 /// At most this many findings are listed in the text of `immunity findings`; the total is always
 /// given.
@@ -60,16 +60,6 @@ pub(crate) fn rank(severity: Option<i32>) -> u8 {
         Some(v1::Level::Low) => 2,
         Some(v1::Level::Informational) => 1,
         _ => 6,
-    }
-}
-
-/// A level as a person reads it, and its style: critical red, high yellow, the others plain.
-pub(crate) fn level(severity: Option<i32>) -> (String, Style) {
-    match severity.map(|s| (s, v1::Level::try_from(s))) {
-        None => ("not known".to_string(), PLAIN),
-        Some((_, Ok(v1::Level::Critical))) => ("critical".to_string(), RED),
-        Some((_, Ok(v1::Level::High))) => ("high".to_string(), YELLOW),
-        Some((s, _)) => (words::<v1::Level>(s), PLAIN),
     }
 }
 
@@ -2096,7 +2086,7 @@ fn state_of(l: &v1::ListedFinding) -> i32 {
 }
 
 fn is_open(l: &v1::ListedFinding) -> bool {
-    crate::pages::findings_table::is_open(state_of(l))
+    crate::finding_text::is_open(state_of(l))
 }
 
 fn is_urgent(l: &v1::ListedFinding) -> bool {
