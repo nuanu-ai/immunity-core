@@ -183,7 +183,7 @@ In the place of lines let go or not taken the filter writes `{"schema_version":1
 
 The filter also writes a line when a writer opens the pipe and when it goes, and at the start of a run with a writer there: `{"schema_version":1,"event":{"connections":{"at":1759536000,"attached":true}}}`, where `at` is the Unix time that writer came. It takes its place among the connections, so it too waits for a line of `eslogger`. Of several with no connection between them only the latest is written.
 
-A writer that went is an interruption: it counts as a loss of a size not known, and this Mac is watched in part until the next full check. After that check connections are simply not collected. A Mac that never had a writer counts nothing. `event_level.connections` says whether connections are collected: the event level is `running`, and the latest such line of this run of the collector says a writer is there. Until then no rule about connections counts as watching, and no answer rests on there having been none.
+A writer that went is an interruption: it counts as a loss of a size not known, and this Mac is watched in part until the next full check. After that check connections are simply not collected. A Mac that never had a writer counts nothing. `event_level.connections` says whether connections are collected: the event level is `running`, and the latest such line of this run of the collector says a writer is there. Until then no rule about connections counts as watching, each is named with that reason (`not_watching` for those evaluated in full, `in_part_not_watching` for those in part), no step of a sequence with a connection is evaluated, on a program start either, and no answer rests on there having been none.
 
 Each connection is joined to the program start in the log with its `pid` and `pid_version`, which gives the process, its arguments, account, signer and parent. Of a connection that matched no rule only its count is kept, and one more for each rule that could not judge it, in the total of its reason: `connection_not_known` where the rule reads something of the connection that is not known, `signer_not_known` where it reads whether the process is signed or trusted. `immunity history` lists the connections of a process tree, matched or not.
 
@@ -272,13 +272,13 @@ Immunity Core compiles three published Sigma rule sets and its own rules into th
 | Set | Source and licence | Shipped | Full | In part | Not taken | Events and levels |
 |---|---|---:|---:|---:|---:|---|
 | SigmaHQ (`rules/sigma/`) | `SigmaHQ/sigma` `7e5653f`, DRL 1.1 | 75 | 74 | 1 | 0 | 70 process, 5 file (13 high, 41 medium, 14 low, 7 informational) |
-| Elastic detection (`rules/elastic/`) | `elastic/detection-rules` `ac02ecf`, one rule from `032ac5e` (`rules/elastic/kept.tsv`), Elastic 2.0 (from EQL and KQL) | 100 of 196 | 83 | 17 | 96 | 80 process, 13 file, 7 sequences (1 critical, 30 high, 60 medium, 9 low) |
-| Elastic behaviour (`rules/elastic-behaviour/`) | `elastic/protections-artifacts` `d9ef7f6`, Elastic 2.0 (from EQL) | 115 of 278 | 103 | 12 | 163 | 89 process, 6 file, 20 sequences (no level; kill actions ignored) |
+| Elastic detection (`rules/elastic/`) | `elastic/detection-rules` `ac02ecf`, one rule from `032ac5e` (`rules/elastic/kept.tsv`), Elastic 2.0 (from EQL and KQL) | 110 of 196 | 91 | 19 | 86 | 80 process, 13 file, 2 connection, 15 sequences (1 critical, 32 high, 68 medium, 9 low) |
+| Elastic behaviour (`rules/elastic-behaviour/`) | `elastic/protections-artifacts` `d9ef7f6`, Elastic 2.0 (from EQL) | 130 of 278 | 113 | 17 | 148 | 89 process, 6 file, 35 sequences (no level; kill actions ignored) |
 | Immunity Core's own (`rules/immunity/`) | This repository | 3 | 3 | 0 | 0 | 3 file (high) |
 
-With every kind collected, 263 rules evaluate in full, 30 in part, and 259 are not taken (`rules/elastic/not-taken.tsv`, `rules/elastic-behaviour/not-taken.tsv`). Run `immunity rules --all` or `immunity rules --json` for every rule ID, title, status, and reason.
+With every kind collected, connections included, 281 rules evaluate in full, 37 in part, and 234 are not taken (`rules/elastic/not-taken.tsv`, `rules/elastic-behaviour/not-taken.tsv`). Run `immunity rules --all` or `immunity rules --json` for every rule ID, title, status, and reason.
 
-Rules are named `sigma:<id>`, `elastic:<id>`, `elastic-behaviour:<id>`, or `immunity:<id>`. Ten titles overlap across sets among evaluated rules (14 across all listed); matches count in each set and listings name the set. Process rules run on `exec`; file rules run on their declared `kinds` (`create` and `rename` for SigmaHQ; a rule of Immunity Core's own may name one in its `service`, see [rules.md](rules.md#where-it-goes)). A literal prefilter skips rules that cannot match.
+Rules are named `sigma:<id>`, `elastic:<id>`, `elastic-behaviour:<id>`, or `immunity:<id>`. Eleven titles overlap across sets among evaluated rules (14 across all listed); matches count in each set and listings name the set. Process rules run on `exec`; file rules run on their declared `kinds` (`create` and `rename` for SigmaHQ; a rule of Immunity Core's own may name one in its `service`, see [rules.md](rules.md#where-it-goes)). A literal prefilter skips rules that cannot match.
 
 SigmaHQ rules receive four fields, with `/private/etc`, `/private/tmp`, and `/private/var` also offered without `/private`:
 
@@ -321,7 +321,7 @@ A rule about a [connection](#connections) receives these, and of the table above
 | `destination.ip`, `destination.address`, `destination.port` | The side it was opened to: this Mac's for one that came in |
 | `destination.domain` | The name of the other side of one that went out. A rule that reads it by value is evaluated in part, and one that asks whether it is there is not evaluated |
 
-Why 25 rules evaluate in part: 1 SigmaHQ rule reads Windows-only `OriginalFileName` in an OR branch; 12 Elastic detection and 12 Elastic behaviour rules omit branches for fields left out of the translation (`process.Ext.effective_parent.*`, `process.pe.original_file_name`, `file.Ext.header_bytes`, and `process.parent.code_signature.*` in a sequence's step), events no rule is asked about here (file modify/open/overwrite, `fork`), wildcard backslashes, EQL regexes, or `descendant of` (4 of them sequences).
+Why 37 rules evaluate in part: 1 SigmaHQ rule reads Windows-only `OriginalFileName` in an OR branch; 18 Elastic detection and 14 Elastic behaviour rules omit branches for fields left out of the translation (`process.Ext.effective_parent.*`, `process.pe.original_file_name`, `file.Ext.header_bytes`, `dns.question.name`, and `process.parent.code_signature.*` in a sequence's step), events no rule is asked about here (file modify/open/overwrite, `fork`), wildcard backslashes, EQL regexes, or `descendant of` (7 of them sequences); 4 more, all sequences, read only the name of a connection's other side, which a connection may come without.
 
 What a match does:
 
@@ -343,33 +343,34 @@ The "As it happens" section of `immunity view` shows watching rules, weekly matc
 
 ### When a field is not known
 
-Parent executables are unknown when not found; parent arguments are known only when the parent's `own_start` line is in the log and re-read on demand (21 shipped rules read them: 13 Elastic detection, 8 behaviour, two via sequence steps).
+Parent executables are unknown when not found; parent arguments are known only when the parent's `own_start` line is in the log and re-read on demand (24 shipped rules read them: 14 Elastic detection, 10 behaviour, five via sequence steps).
 
 A missing parent line leaves the parent's signer unknown for the same reason as its arguments (`parent_not_known`). A line from a collector that did not keep `signature` leaves its signer unknown (`signer_not_known`). On a line that keeps it, a missing team or signing ID is absent.
 
 Rules reading unknown fields evaluate under three-valued Kleene logic (matching Elasticsearch for missing fields): match only if true for every value, no match only if false for every value, and `not_judged` otherwise. Immunity Core keeps `sigma-rust` unchanged by building a lower-bound rule (pruning branches with unknown fields) and an upper-bound rule (dropping unknown-field constraints), swapped under `not`.
 
-`process.Ext.effective_parent.executable` and `.name` use macOS's responsible process as a one-sided stand-in: the lower rule reads it while the upper rule treats it as unknown, so an excluded or missing stand-in yields `not_judged` instead of "no match". Shipped rules read effective parent only in exclusions (9 detection, 25 behaviour, 4 of them sequences).
+`process.Ext.effective_parent.executable` and `.name` use macOS's responsible process as a one-sided stand-in: the lower rule reads it while the upper rule treats it as unknown, so an excluded or missing stand-in yields `not_judged` instead of "no match". Shipped rules read effective parent only in exclusions (10 detection, 27 behaviour, 7 of them sequences).
 
-`process.code_signature.trusted` and `process.parent.code_signature.trusted` use Elastic's verified signing chain, which `eslogger` does not give. It is taken only from the kernel's flags, true only for Apple's platform code, and not known for a team's signature, so a rule that reads it and is not settled by the rest yields `not_judged` for such a process, on a start or a file event. `exists` and `trusted` are both not known on a line that keeps `signature` without flags. 14 shipped rules read them for the process itself: 6 Elastic detection rules and 8 behaviour rules. 29 read the parent's signer, none of them a sequence: 11 Elastic detection rules and 18 behaviour rules. The sequence matcher holds no step that is not judged, so a step is given neither: a sequence a step of which reads the process's own signer is not taken (`signer_not_judged` in the detail of `rules/elastic-behaviour/not-taken.tsv`), and for a step the parent's signer stays a field the log does not give (`needs_fields`), which leaves the sequence in part where the step has another way to match and not taken where it has none.
+`process.code_signature.trusted` and `process.parent.code_signature.trusted` use Elastic's verified signing chain, which `eslogger` does not give. It is taken only from the kernel's flags, true only for Apple's platform code, and not known for a team's signature, so a rule that reads it and is not settled by the rest yields `not_judged` for such a process, on a start or a file event. `exists` and `trusted` are both not known on a line that keeps `signature` without flags. 15 shipped rules read them for the process itself: 7 Elastic detection rules, one of them over connections, and 8 behaviour rules. 29 read the parent's signer, none of them a sequence: 11 Elastic detection rules and 18 behaviour rules. The sequence matcher holds no step that is not judged, so a step is given neither, on a start or a connection: a sequence a step of which reads the process's own signer is not taken (`signer_not_judged` in the detail of `rules/elastic-behaviour/not-taken.tsv`), and for a step the parent's signer stays a field the log does not give (`needs_fields`), which leaves the sequence in part where the step has another way to match and not taken where it has none.
 
 Unjudged events raise no finding and never count as matches. Each rule that could not judge an event adds one to the store's total of its reason: `parent_not_known`, `effective_parent_not_known`, `signer_not_known` or `connection_not_known`. The totals only grow, and `immunity matches` gives what was added after the caller's place. Which event it was is not kept; `immunity rules --over-log` counts them by rule over the log still there. See `contract/immunity/v1/matches.proto` (`NotJudgedCount`, `NotJudgedReason`) and `contract/immunity/v1/rules.proto` (`reads_parent_args`, `reads_effective_parent`).
 
 ### Sequences
 
-A sequence rule matches ordered events for one key within `maxspan` (`first A, then B`), following Elasticsearch's EQL `sequence`. 27 ship (7 Elastic detection, 20 behaviour; 23 full, 4 in part) as multi-document YAML under Sigma correlation 2.1.0 (`temporal_ordered`).
+A sequence rule matches ordered events for one key within `maxspan` (`first A, then B`), following Elasticsearch's EQL `sequence`. 50 ship (15 Elastic detection, 35 behaviour; 39 full, 11 in part), 23 of them with a step over a connection, as multi-document YAML under Sigma correlation 2.1.0 (`temporal_ordered`).
 
 - Keys: a process is its pid and start time, in place of Elastic's `process.entity_id`. A key the event does not have never joins, a parent that is not known is refused as a key, and nothing joins across a restart of the collector or a boot.
 - Order: events are ordered by their place in the log. The span is compared on timestamps cut to milliseconds, `maxspan` included.
+- A step over a connection whose process is not known, or that reads a name the connection came without, is not judged. That opens the same uncertainty as a loss, below.
 - After a loss: for the longest `maxspan` and one second after any loss, unreadable line, restart or start of the log, a sequence may have missed a step. The events read in that time are counted in `evaluated.sequence_shadowed`, and sequence rules are quiet only when it is `0`.
 
-A completed sequence is one match, at its last event, with its earlier steps. A sequence stops watching when a step needs a kind of file event this collector does not record or a field group that is not arriving. See `contract/immunity/v1/matches.proto` (`Step`) and `contract/immunity/v1/findings.proto` (`PublishedRuleMatched`, `Occurrence`).
+A completed sequence is one match, at its last event, with its earlier steps. A sequence, evaluated in full or in part, stops watching when a step needs a kind of file event this collector does not record, connections nobody gives, or a field group that is not arriving. See `contract/immunity/v1/matches.proto` (`Step`) and `contract/immunity/v1/findings.proto` (`PublishedRuleMatched`, `Occurrence`).
 
 ## What published rules need that the level does not give
 
 Main gaps across SigmaHQ (`7e5653f`), Elastic detection (`ac02ecf`), and Elastic behaviour (`d9ef7f6`) for macOS:
 
-- Network connections, unless another program writes them ([Connections](#connections)).
+- Network connections, unless another program writes them ([Connections](#connections)); DNS lookups; whether a connection has no name, apart from its name not being known; and which process is the parent of a connection's process, as a sequence key.
 - Matchable `process.entity_id` (`(pid, start_time)` is used only for sequence keys).
 - Certificate trust for a team's signature (`code_signature.trusted`; `eslogger` gives signing IDs and `CS_*` flags, not chain trust).
 - Unrecorded events: library loads, and files modified, opened, closed, or deleted.
@@ -377,26 +378,26 @@ Main gaps across SigmaHQ (`7e5653f`), Elastic detection (`ac02ecf`), and Elastic
 
 Upstream Elastic rules not taken (`rules/elastic/not-taken.tsv`, `rules/elastic-behaviour/not-taken.tsv`, `immunity rules --json`):
 
-| Reason | Elastic detection (96) | Elastic behaviour (163) |
+| Reason | Elastic detection (86) | Elastic behaviour (148) |
 |---|---:|---:|
-| `sequence` | 23 | 89 |
-| `needs_events` | 20 | 41 |
-| `needs_fields` | 2 | 19 |
+| `sequence` | 15 | 74 |
+| `needs_events` | 16 | 41 |
+| `needs_fields` | 3 | 19 |
 | `not_eql` (ES\|QL, or KQL of the type `new_terms` or `threshold`) | 39 | 0 |
 | `backslash_in_wildcard` | 5 | 0 |
 | `never_true` | 0 | 4 |
-| `unsupported` (EQL function, type mismatch, `descendant of`, a KQL value read otherwise, `kql_departs`, a KQL negation of a field that may be absent, `kql_absent`) | 3 | 4 |
+| `unsupported` (EQL function, type mismatch, `descendant of`, a KQL value read otherwise, `kql_departs`, a KQL negation of a field that may be absent, `kql_absent`, asking whether a connection has a name, `absence_not_told`) | 4 | 4 |
 | `regex` | 2 | 4 |
 | `spans_kinds` | 2 | 1 |
 | `function` | 0 | 1 |
 
-The 2 `needs_fields` detection rules list `process.Ext.effective_parent.executable` outside exclusions (1) and `process.env_vars` (1).
+The 3 `needs_fields` detection rules list `process.Ext.effective_parent.executable` outside exclusions (1), `process.env_vars` (1) and `process.code_signature.subject_name` (1).
 
-Assumptions the 215 translated Elastic rules rely on beyond verified translation:
+Assumptions the 240 translated Elastic rules rely on beyond verified translation:
 
 - Elastic Defend's macOS formatting for `process.name`, `process.command_line`, `process.parent.*`, and `user.name` is undocumented; Immunity Core derives them as in [The rules](#the-rules).
 - Rules omitting `event.action == "exec"` (12 detection, 18 behaviour) are asked about `exec` alone, not `fork`; 5 of the 6 behaviour file rules see only the kinds the log holds, not files modified or opened.
-- Negated nullable fields (36 detection rules and 3 sequences; 38 behaviour rules and 8 sequences) require presence, matching Elasticsearch's null semantics.
+- Negated nullable fields (36 detection rules and 5 sequences; 38 behaviour rules and 13 sequences) require presence, matching Elasticsearch's null semantics.
 - `effective_parent` exclusions use macOS's responsible process as a one-sided stand-in.
 - Behaviour rules carry no severity and their process-kill actions are ignored.
 

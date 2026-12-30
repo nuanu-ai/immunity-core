@@ -669,8 +669,14 @@ fn a_collector_recording_only_program_starts_shows_how_many_file_rules_do_not_wa
             rules: Some(v1::RulesNow {
                 watching: Some(true),
                 watching_rules: Some(42),
-                file_rules: 15,
                 file_events_collected: Some(file_events_collected),
+                not_watching: vec![
+                    v1::NotWatching {
+                        reason: v1::NotWatchingReason::FileEventsNotCollected as i32,
+                        ..Default::default()
+                    };
+                    15
+                ],
                 ..Default::default()
             }),
             ..Default::default()

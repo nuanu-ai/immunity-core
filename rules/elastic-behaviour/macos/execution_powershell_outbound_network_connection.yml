@@ -1,0 +1,38 @@
+title: "Powershell Outbound Network Connection, step 1"
+id: "e974d12a-783c-5a50-9131-a9c7a84b4cfb"
+status: "test"
+description: "Step 1 of the sequence Powershell Outbound Network Connection."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_powershell_outbound_network_connection.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["pwsh"]}
+  condition: "s1"
+elastic: {"rule_id": "e974d12a-783c-5a50-9131-a9c7a84b4cfb", "query_sha256": "0e9c47681d39c88cf26cc64e956638a186feb7390cc59cef38968997f3c97589", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Powershell Outbound Network Connection, step 2"
+id: "5e0c420d-b56e-529e-b280-9b6f311c004b"
+status: "test"
+description: "Step 2 of the sequence Powershell Outbound Network Connection."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_powershell_outbound_network_connection.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"event.action|cased": ["connection_attempted"]}
+  s2: {"destination.ip|cidr": ["240.0.0.0/4", "233.252.0.0/24", "224.0.0.0/4", "198.19.0.0/16", "192.18.0.0/15", "192.0.0.0/24", "10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.2.0/24", "192.31.196.0/24", "192.52.193.0/24", "192.168.0.0/16", "192.88.99.0/24", "100.64.0.0/10", "192.175.48.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "::1", "FE80::/10", "FF00::/8"]}
+  condition: "(s1 and not s2)"
+elastic: {"rule_id": "5e0c420d-b56e-529e-b280-9b6f311c004b", "query_sha256": "1de50160bb3ec6d97ba117094edb4b54c1b467b932174d52a784ba8563d6e6c3", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Powershell Outbound Network Connection"
+id: "53aa049c-72d1-4ddf-b089-a86059642a35"
+status: "test"
+description: "Detects when Powershell (pwsh) on macOS makes an outbound network connection attempt. Powershell usage on macOS is\nextremely rare but usage of Powershell to connect out to the internet is almost always indicative of malicious behavior."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_powershell_outbound_network_connection.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.001"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["e974d12a-783c-5a50-9131-a9c7a84b4cfb", "5e0c420d-b56e-529e-b280-9b6f311c004b"]
+  group-by: ["process.entity_id"]
+  timespan: "30s"
+elastic: {"rule_id": "53aa049c-72d1-4ddf-b089-a86059642a35", "severity": null, "risk_score": null, "query_sha256": "fc903df94dd676a67d7f5c54b94ec85638d9cb8ad44d03a290f9d810e722067b", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 30000, "in_part_missing_fields": [], "version": "1.0.12", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

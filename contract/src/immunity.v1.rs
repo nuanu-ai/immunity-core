@@ -5192,8 +5192,13 @@ pub struct RulesNow {
     pub connection_rules: u64,
     #[prost(uint64, optional, tag = "18")]
     pub watching_connection_rules: ::core::option::Option<u64>,
+    /// The rules evaluated in part, counted in `in_part`, that this Mac does not give what they read
+    /// while the level runs and is read, each with why: nothing they look for is judged. Since 1.92.0.
+    #[prost(message, repeated, tag = "19")]
+    pub in_part_not_watching: ::prost::alloc::vec::Vec<NotWatching>,
 }
-/// A rule evaluated in full that does not watch while the level runs.
+/// A rule evaluated in full that does not watch while the level runs. In `in_part_not_watching`, one
+/// evaluated in part, for the same reasons.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

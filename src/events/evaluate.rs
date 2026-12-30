@@ -1,11 +1,11 @@
 //! One file of the log read line by line: each line judged, its parent placed and its number
 //! counted, and the walk that builds the memory of processes.
 
-use super::CONNECTIONS_ENDED;
 use super::arrivals::Arrivals;
 use super::level::KindCollected;
 use super::reader::{Batch, FileAt};
 use super::records::{LineAt, line_hash};
+use super::{CONNECTIONS_ENDED, CONNECTIONS_GIVEN};
 use crate::event_log::decode::{Line, filled_file, filled_start, line, second_of};
 use crate::event_log::files::{
     At, Ended, HEAD, Joined, LogFile, Next, head_of, join_line, next_line, walk_file,
@@ -109,6 +109,7 @@ impl Into<'_> {
             root: self.root,
             window,
             from: window.and_then(|w| Some(crate::sequences::facts(line).time? - w)),
+            connected: self.connected.collected,
         };
         self.parents.place(p.files, p.k, from, &mut walk)
     }
@@ -156,6 +157,16 @@ impl Into<'_> {
     fn unread_line(&mut self) {
         if let Some(w) = self.window {
             self.seq.unreadable(w);
+        }
+    }
+
+    /// A connection was read. With no line before it that told of its writer, the one by which it
+    /// came has left the log, and the starts read since were not asked for a sequence with a step
+    /// over a connection.
+    fn writer_seen(&mut self) {
+        if !self.connected.collected && self.connected.why.is_none() {
+            self.connected.collected = true;
+            self.unread_line();
         }
     }
 
@@ -209,6 +220,11 @@ impl Into<'_> {
     }
 }
 
+/// What an event says beside `KEEPS`: that a writer gives connections where it stands, or not.
+fn given(connected: bool) -> Keeps {
+    if connected { CONNECTIONS_GIVEN } else { 0 }
+}
+
 /// Reads the parent's arguments and signer from the same line.
 /// Only the arguments can be kept in a finding's evidence, cut.
 fn load_parent_args(root: &Path, s: &mut ProcessStart) -> std::io::Result<()> {
@@ -241,6 +257,10 @@ pub(crate) struct Walk<'a> {
     pub(crate) window: Option<i64>,
     /// The time from which the steps of a line are asked; `None` for every line.
     pub(super) from: Option<i64>,
+    /// Whether a writer gives connections at the line walked. It begins as it is at the place walked
+    /// to, and a line that says one came or went sets it. Before the first such line it may have been
+    /// otherwise, which that line's shadow covers.
+    pub(super) connected: bool,
 }
 
 impl<'a> Walk<'a> {
@@ -253,6 +273,7 @@ impl<'a> Walk<'a> {
             root: Path::new("/"),
             window: None,
             from: None,
+            connected: false,
         }
     }
 
@@ -268,6 +289,7 @@ impl<'a> Walk<'a> {
             root,
             window: rules.window(),
             from: None,
+            connected: false,
         }
     }
 
@@ -318,6 +340,7 @@ impl<'a> Walk<'a> {
                 let resolved = table.start(offset, bytes, seq, &start);
                 start.parent_seen = Some(Box::new(resolved.parent));
                 start.responsible_program = responsible(&start, resolved.responsible);
+                start.kept |= given(self.connected);
                 let root = self.root;
                 let steps = rules
                     .judge_steps_start(&mut start, |s| load_parent_args(root, s))?
@@ -341,15 +364,17 @@ impl<'a> Walk<'a> {
                 if e.connection.is_some() && rules.asks(Kind::Connection, true) {
                     (table.join(self.root, &mut e)).map_err(std::io::Error::other)?;
                 }
+                e.kept |= given(self.connected);
                 let steps = rules.judge_steps(&*e).steps;
                 state.steps(w, rules, &steps, Subject::File(&e), None, &mut place);
             }
-            Ok(
-                Line::File { event: None, .. }
-                | Line::Started { .. }
-                | Line::Attached(None)
-                | Line::Unreadable,
-            ) => state.unreadable(w),
+            Ok(Line::File { event: None, .. } | Line::Started { .. } | Line::Unreadable) => {
+                state.unreadable(w)
+            }
+            Ok(Line::Attached(since)) => {
+                self.connected = since.is_some();
+                state.unreadable(w)
+            }
             _ => {}
         }
         Ok(())
@@ -384,6 +409,7 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
             into.batch.parents.count(resolved.parent.found);
             start.parent_seen = Some(Box::new(resolved.parent));
             start.responsible_program = responsible(&start, resolved.responsible);
+            start.kept |= given(into.connected.collected);
             let root = into.root;
             let judged = into
                 .rules
@@ -427,16 +453,17 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
                 Some(mut e) => {
                     t.files += 1;
                     // A connection's line keeps nothing of `KEEPS`: its process comes of a start.
-                    match e.connection {
+                    if e.connection.is_some() {
+                        into.writer_seen();
                         // Its process is looked for only where a rule may ask of it.
-                        Some(_) if !into.rules.asks(Kind::Connection, false) => {}
-                        Some(_) => (into.parents.join(into.root, &mut e))
-                            .map_err(|e| Stop::Io(std::io::Error::other(e)))?,
-                        None => {
-                            let kind = Kind::File;
-                            into.keeps(kind, e.kept, filled_file(&e), &e.timestamp);
+                        if into.rules.asks(Kind::Connection, false) {
+                            (into.parents.join(into.root, &mut e))
+                                .map_err(|e| Stop::Io(std::io::Error::other(e)))?;
                         }
+                    } else {
+                        into.keeps(Kind::File, e.kept, filled_file(&e), &e.timestamp);
                     }
+                    e.kept |= given(into.connected.collected);
                     let judged = into.rules.judge(&*e);
                     into.add(judged, Subject::File(&e), begins, bytes, None)
                 }
@@ -476,8 +503,10 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
             // What passes from when a writer went is not seen, also when another came at once.
             if since.is_none() || into.connected.collected {
                 into.batch.file_tally.unknown_gaps += 1;
-                into.unread_line();
             }
+            // Before one came no step of a sequence over connections was asked, so as at the start
+            // of the log, one that began then may be missed.
+            into.unread_line();
             *into.connected = KindCollected {
                 collected: since.is_some(),
                 why: Some(since.map_or(CONNECTIONS_ENDED.to_string(), |t| t.to_string())),

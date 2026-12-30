@@ -5998,6 +5998,17 @@ const FILE_SEQUENCES: [&str; 4] = [
     "e5fc1285-d312-4b45-9e6b-e6c037276c17",
     "d2017990-b448-4617-8d4a-55aa45abe354",
 ];
+/// The rules evaluated in part that need file events, by id, sequences among them: the first four
+/// read files created and no other kind.
+const FILE_RULES_IN_PART: [&str; 7] = [
+    "8d439fa0-a386-4dc8-a5ce-daa669a80fc5",
+    "a2d4508e-e9c2-41f6-9466-0c3aed8cc2c9",
+    "ad058e28-8504-4bfe-9b91-22d24d903ede",
+    "c0136397-f82a-45e5-9b9f-a3651d77e21a",
+    "1955e925-6679-4535-9c1b-28ebf369f35f",
+    "d22a85c6-d2ad-4cc4-bf7b-54787473669a",
+    "fdb0e7ed-4210-4b71-be47-d0b0d9458fa7",
+];
 /// What the level says it cannot see while the collector here does not record file events.
 const FILES_NOT_SEEN: &str =
     "files created and renamed: the collector installed here does not record them";
@@ -6488,19 +6499,27 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
         );
         let not_watching = rules["not_watching"].as_array().unwrap();
         // Beside the rules for files, only the rules that read a parent, which this earlier
-        // collector's line does not let the core find.
-        let mut named: Vec<&str> = not_watching
-            .iter()
-            .filter(|n| n["reason"] != "collector_does_not_keep")
-            .inspect(|n| assert_eq!(n["reason"], "file_events_not_collected"))
-            .map(|n| n["rule"]["id_text"].as_str().unwrap())
-            .collect();
-        named.sort();
+        // collector's line does not let the core find, and those about connections.
+        let for_files = |named: &Value| -> Vec<String> {
+            let mut named: Vec<String> = (named.as_array().unwrap().iter())
+                .filter(|n| n["reason"] != "collector_does_not_keep")
+                .filter(|n| n["reason"] != "connections_not_collected")
+                .inspect(|n| assert_eq!(n["reason"], "file_events_not_collected"))
+                .map(|n| n["rule"]["id_text"].as_str().unwrap().to_string())
+                .collect();
+            named.sort();
+            named
+        };
         let mut all = [FILE_RULES.as_slice(), FILE_SEQUENCES.as_slice()].concat();
         all.extend(OWN_FILE_RULES);
         all.retain(|id| !watch.contains(id));
         all.sort();
-        assert_eq!(named, all);
+        assert_eq!(for_files(&rules["not_watching"]), all);
+        // `watch` is given where the record names files created: those in part of them judge too.
+        let judged = if watch.is_empty() { 0 } else { 4 };
+        let mut in_part = FILE_RULES_IN_PART[judged..].to_vec();
+        in_part.sort();
+        assert_eq!(for_files(&rules["in_part_not_watching"]), in_part);
         // A rule of a set that states no level is named with none.
         let crontab = not_watching
             .iter()
@@ -6583,7 +6602,8 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
         &[],
     );
 
-    // Installed again: every rule checked in full watches and nothing is named as not; the
+    // Installed again: every rule checked in full watches and none is named as not, but for the
+    // 25 about connections, 7 of them in part, which nothing gives here; the
     // hour the old collector wrote is still read, and the numbering of file events, new, is no
     // loss. The collector installed writes the next hour's lines as it does now, keeping who
     // each process is, which the rules that read a parent wait for.
@@ -6595,13 +6615,20 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
     dir.run_apart();
     let r = dir.watched(Dir::status);
     let rules = &r["rules"];
+    let unwatched = ["not_watching", "in_part_not_watching"].map(|key| {
+        let named = rules[key].as_array().unwrap();
+        let why = |n: &Value| n["reason"] == "connections_not_collected";
+        assert!(named.iter().all(why), "{rules:#}");
+        named.len()
+    });
     assert_eq!(
         (
             &rules["watching_rules"],
             &rules["file_events_collected"],
-            &rules["not_watching"]
+            unwatched,
+            &rules["in_part"]
         ),
-        (&json!(263), &json!(true), &json!([])),
+        (&json!(263), &json!(true), [18, 7], &json!(37)),
         "{rules:#}"
     );
     let l = &r["event_level"];

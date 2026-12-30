@@ -2,7 +2,8 @@
 //! says the rules do now (`RulesNow`): every rule checked in full or in part, by place, then by
 //! level, the most severe first. Whether a rule watches is the status's word, never decided
 //! here: a rule watches only while the event level runs and the status does not name it among
-//! those that do not (`not_watching`); a rule checked in part is never counted as watching. Every
+//! those that do not (`not_watching`, `in_part_not_watching`); a rule checked in part is never
+//! counted as watching. Every
 //! text of a rule is its own, printed through `secrets::Name` and `secrets::Said`.
 
 use super::{RULES_TITLE, top};
@@ -116,7 +117,7 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
                 w(format!("<h3>{}</h3>\n", esc(&capital(words))));
                 heading = Some(this);
             }
-            w(article(s, (this, said), &r, on && full, &m.file_events));
+            w(article(s, (this, said), &r, (on, full), m));
         }
         w("</section>\n".to_string());
     }
@@ -161,10 +162,11 @@ fn names(list: &[String]) -> String {
 
 /// What a rule checked in part goes without, an item for each alternative left out
 /// (`ShippedRule.never_matches`): a detail of the rule, said with its other details.
-fn without(s: &v1::ShippedRule, file_events: &str) -> String {
-    let given_by = match s.events.as_deref() == Some(file_events) {
-        true => "a file event",
-        false => "a program start",
+fn without(s: &v1::ShippedRule, m: &v1::Rules) -> String {
+    let given_by = match s.events.as_deref() {
+        Some(e) if e == m.file_events => "a file event",
+        Some(e) if e == m.connections => "a connection",
+        _ => "a program start",
     };
     s.never_matches
         .iter()
@@ -188,14 +190,13 @@ fn without(s: &v1::ShippedRule, file_events: &str) -> String {
 
 /// One rule: its title, set and level, as `level` gives it; how many times it matched in the last
 /// day or why it does not watch; and its details, which a rule that could not be read has not.
-/// `watches` is that the level runs and the rule is among those checked in full; `file_events` is
-/// the word `Rules.file_events` names a rule of file events by.
+/// `on` is that the level runs and is read, `full` that the rule is among those checked in full.
 fn article(
     s: &v1::ShippedRule,
     (this, said): (&str, &str),
     r: &v1::RulesNow,
-    watches: bool,
-    file_events: &str,
+    (on, full): (bool, bool),
+    m: &v1::Rules,
 ) -> String {
     let mut out = String::new();
     let mut w = |s: String| out.push_str(&s);
@@ -210,7 +211,7 @@ fn article(
     ));
     // Whether the status names it among the rules that do not watch while the level runs, with why.
     let missing = rule.and_then(|x| {
-        (r.not_watching.iter()).find(|n| n.rule.as_ref().is_some_and(|y| y.name == x.name))
+        crate::text::unwatched(r).find(|n| n.rule.as_ref().is_some_and(|y| y.name == x.name))
     });
     // How many times it matched in the last day; and, only of a rule that watches now,
     // that it did not match.
@@ -220,10 +221,10 @@ fn article(
             "<p class=\"meta\">Matched {} in the last day.</p>\n",
             crate::sigma::times(matched as i64)
         ));
-    } else if watches && rule.is_some() && missing.is_none() {
+    } else if on && full && rule.is_some() && missing.is_none() {
         w("<p class=\"meta\">No match in the last day.</p>\n".to_string());
     }
-    if let Some(n) = missing.filter(|_| watches) {
+    if let Some(n) = missing.filter(|_| on) {
         w(format!(
             "<p class=\"missing\">{}</p>\n",
             crate::text::not_watching(n.reason, r.file_events_collected == Some(true))
@@ -251,7 +252,7 @@ fn article(
     if let Some(a) = &rule.author_text {
         w(format!("<li>Author: {}</li>\n", Name::given(a).html()));
     }
-    w(without(s, file_events));
+    w(without(s, m));
     // Its status and its file are its set's words, through the printer.
     w(format!(
         "<li>Published as {}, in <span class=\"mono\">{}</span></li>\n</ul>\n</details>\n</article>\n",
@@ -310,8 +311,8 @@ mod tests {
         // "No match in the last day" is calm: it is said only of a rule the status counts as
         // watching. A rule checked in full that reads what no line has given a value for has
         // judged nothing, and says so instead, with which, as the status names it: the collector
-        // does not keep it, keeps it and never filled it, or no line was read yet. A rule checked
-        // in part is never counted as watching, so it says neither.
+        // does not keep it, keeps it and never filled it, or no line was read yet. So do the two
+        // checked in part; given what they read they say neither, never counted as watching.
         use crate::events::{Arrival, Arrivals, Files, Level, RUNNING, Series, Tally};
         use crate::sigma::{ELASTIC, Rules};
         let rule = |id: &str, title: &str, detection: &str, left_out: &str| -> &'static str {
@@ -419,46 +420,51 @@ mod tests {
             )
         };
         let page = |l: &Level| drawn(&rules, l);
-        let said = "Not watching on this Mac: it reads what the collector installed here does not keep. Installing the event level again adds it.";
-        let earlier = page(&level(sig(Arrival::NotKept)));
-        assert_eq!(earlier.matches(said).count(), 1, "{earlier}");
-        assert!(!earlier.contains("No match in the last day"), "{earlier}");
-        let empty = page(&level(sig(Arrival::Kept(None))));
+        // The rules whose article says why they do not watch, in the page's order, each saying the
+        // reason the status gives.
+        let titles = [
+            "Invented in full",
+            "Invented in part",
+            "Invented also about files opened",
+        ];
+        let unwatched = |rules: &Rules, l: &Level, titles: &[&'static str]| {
+            let r = crate::status::rules_now_of(rules, Some(l), true);
+            let reasons: Vec<i32> = crate::text::unwatched(&r).map(|n| n.reason).collect();
+            let page = drawn(rules, l);
+            let carry: Vec<&str> = (page.split("<article ").skip(1))
+                .filter(|a| a.contains("<p class=\"missing\">"))
+                .map(|a| *titles.iter().find(|t| a.contains(**t)).unwrap())
+                .collect();
+            for reason in &reasons {
+                let why = crate::text::not_watching(*reason, l.files.collected);
+                assert_eq!(page.matches(why).count(), reasons.len(), "{page}");
+            }
+            (carry, reasons)
+        };
+        use v1::NotWatchingReason as Why;
+        for (arrival, why) in [
+            (Arrival::NotKept, Why::CollectorDoesNotKeep),
+            (Arrival::Kept(None), Why::KeptNeverFilled),
+            (Arrival::NoLonger(1), Why::NoLongerArriving),
+            (Arrival::Unknown, Why::NotYetKnown),
+        ] {
+            let l = level(sig(arrival));
+            let (carry, reasons) = unwatched(&rules, &l, &titles);
+            assert_eq!(
+                (&carry[..], &reasons[..]),
+                (&titles[..], &[why as i32; 3][..])
+            );
+            assert!(!page(&l).contains("No match in the last day"));
+            // The count at the top counts none of them among the rules watching.
+            let r = crate::status::rules_now_of(&rules, Some(&l), true);
+            assert_eq!(crate::text::watching_by_kind(&r), [0; 3]);
+            assert_eq!(crate::text::in_part_here(&r), 0);
+        }
         assert_eq!(
-            empty
-                .matches("Not watching on this Mac: it reads what the collector keeps and no line has given a value for yet.")
-                .count(),
-            1,
-            "{empty}"
-        );
-        assert!(!empty.contains("No match in the last day"), "{empty}");
-        let stopped = page(&level(sig(Arrival::NoLonger(1))));
-        assert_eq!(
-            stopped
-                .matches("Not watching on this Mac: it reads what the collector keeps, and the latest lines give no value for it.")
-                .count(),
-            1,
-            "{stopped}"
-        );
-        assert!(!stopped.contains("No match in the last day"), "{stopped}");
-        let unknown = page(&level(sig(Arrival::Unknown)));
-        assert_eq!(
-            unknown
-                .matches("so whether the collector keeps it is not yet known")
-                .count(),
-            1,
-            "{unknown}"
-        );
-        assert!(!unknown.contains("No match in the last day"), "{unknown}");
-        // The count at the top counts neither among the rules watching file events.
-        let r = crate::status::rules_now_of(&rules, Some(&level(sig(Arrival::NotKept))), true);
-        let said_now = crate::text::rules_said("", &r);
-        assert!(
-            said_now.contains("0 every program start and 0 every file event"),
-            "{said_now}"
+            unwatched(&rules, &level(sig(on)), &titles),
+            (vec![], vec![])
         );
         let now = page(&level(sig(on)));
-        assert!(!now.contains(said), "{now}");
         assert_eq!(now.matches("No match in the last day.").count(), 1, "{now}");
         // How many events the watching rules read in the last day is said once, above them.
         let read = "In the last day the rules read 7 program starts and 2 file events.";
@@ -486,27 +492,22 @@ mod tests {
             "{now}"
         );
         // One reason at a time: while file events are not collected, that is the one said.
-        let no_files = page(&level_as(RUNNING, false, sig(Arrival::NotKept)));
-        assert!(!no_files.contains(said), "{no_files}");
-        assert!(
-            no_files.contains(
-                "<p class=\"missing\">Not watching on this Mac: the collector installed here records program starts only. Installing the event level again adds files created and renamed.</p>"
-            ),
-            "{no_files}"
-        );
+        let no_files = level_as(RUNNING, false, sig(Arrival::NotKept));
+        let (carry, reasons) = unwatched(&rules, &no_files, &titles);
+        assert_eq!(carry, titles);
+        assert_eq!(reasons, [Why::FileEventsNotCollected as i32; 3]);
         // With no collector running there is no earlier collector to name, though nothing
         // is known to arrive; and nothing watches, so no rule says it did not match.
         let off = page(&level_as("not_installed", false, Arrivals::default()));
-        assert!(!off.contains("Not watching on this Mac: it reads"), "{off}");
+        assert!(!off.contains("<p class=\"missing\">"), "{off}");
         assert!(!off.contains("No match in the last day"), "{off}");
         assert!(!off.contains("In the last day the rules read"), "{off}");
         // The same for a rule about program starts, which no change of file events covers.
         let starts = crate::sigma::testing::process_kept();
-        let page = |l: &Level| drawn(&starts, l);
-        let earlier = page(&level(script(Arrival::NotKept)));
-        assert_eq!(earlier.matches(said).count(), 1, "{earlier}");
-        let off = page(&level_as("not_installed", false, Arrivals::default()));
-        assert!(!off.contains(said), "{off}");
+        let (_, reasons) = unwatched(&starts, &level(script(Arrival::NotKept)), &[""]);
+        assert_eq!(reasons, [Why::CollectorDoesNotKeep as i32]);
+        let off = level_as("not_installed", false, Arrivals::default());
+        assert_eq!(unwatched(&starts, &off, &[""]), (vec![], vec![]));
     }
 
     #[test]

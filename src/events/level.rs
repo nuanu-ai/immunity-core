@@ -213,9 +213,9 @@ impl Level {
     }
 }
 
-/// Which events the level records now, and so which rules evaluated in full watch: those for
-/// program starts while it runs, those for file events while it runs and its collector
-/// records them, and of those only the ones that read nothing which does not arrive. The one
+/// Which events the level records now, and so which rules are given what they read: those for
+/// program starts while it runs, those for file events and connections while every kind they need
+/// is collected, and of those only the ones that read nothing which does not arrive. The one
 /// predicate of a rule watching now: the status counts and names by it
 /// (`status::rules_now`), and the pages draw what the status names.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -238,11 +238,15 @@ impl Watching {
         }
     }
 
-    /// Whether this rule watches now: evaluated in full, about events the level records, and
-    /// reading nothing that does not arrive.
+    /// Whether this rule watches now: evaluated in full, and given what it reads.
     pub fn watches(self, l: &crate::sigma::Loaded) -> bool {
-        l.placement == crate::sigma::Placement::Evaluated
-            && !l.silenced_by(self.missing)
+        l.placement == crate::sigma::Placement::Evaluated && self.gives(l)
+    }
+
+    /// Whether a rule, evaluated in full or in part, is about events the level records and reads
+    /// nothing that does not arrive.
+    pub fn gives(self, l: &crate::sigma::Loaded) -> bool {
+        !l.silenced_by(self.missing)
             && match l.kind {
                 Some(crate::sigma::Kind::Process) => self.starts,
                 Some(crate::sigma::Kind::File | crate::sigma::Kind::Connection) => {

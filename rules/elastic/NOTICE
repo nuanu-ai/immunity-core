@@ -1,14 +1,14 @@
 Detection rules for macOS from Elastic's rule set, https://github.com/elastic/detection-rules,
 at commit ac02ecf0d4129ee9aacb4d547982ae06c8d5435a of 23 December 2026, translated into Sigma.
 
-Of the 196 rules there that apply to macOS, 100 are here as Sigma files, at the path their
+Of the 196 rules there that apply to macOS, 110 are here as Sigma files, at the path their
 upstream rule has under that repository's `rules/` folder (`macos/` or `cross-platform/`),
-with `.yml` for `.toml`: 93 rules of one event and 7 sequences. Each file is a mechanical translation of the upstream rule it names,
+with `.yml` for `.toml`: 95 rules of one event and 15 sequences. Each file is a mechanical translation of the upstream rule it names,
 and is not the upstream file. Its `references` link to the upstream file at that commit (of
 a rule kept from an earlier commit, at that earlier one), and its `elastic` block gives the upstream rule's `rule_id`, severity and risk score, the sha256 of
 its query, the kinds of event it is evaluated over, what the translation left out of it, and
 the fields it negates that may be absent. A rule written in EQL is read with Elastic's `eql`
-library, and one written in KQL, of the type `query`, with Elastic's KQL library; 97 of the
+library, and one written in KQL, of the type `query`, with Elastic's KQL library; 107 of the
 files come from EQL and 3 from KQL. The translator is kept outside this
 repository. Its case-folded field keys use the core’s current prefix, `immunity.folded.`; only
 that prefix was substituted after translation. `SHA256SUMS` holds the sha256 of each shipped file,
@@ -20,19 +20,22 @@ A sequence file holds one Sigma rule for each of its steps, with its own `elasti
 the keys its step is joined by (`step_keys`), and last a Sigma correlation of type
 `temporal_ordered` over those steps, with the upstream rule's `rule_id`, severity, risk score
 and the sha256 of its query in its `elastic` block, its `maxspan` in milliseconds, and what each
-step lacks, named by step. The 7 have 13 steps; their longest `maxspan` is 60 seconds. One,
-Suspicious File Creation via Pkg Install Script, is evaluated in part: an alternative of its
-step 2 reads `file.Ext.header_bytes`, which the log does not give, and never matches.
+step lacks, named by step. The 15 have 29 steps; their longest `maxspan` is 60 seconds. Two leave out an alternative of
+their step 2, which never matches: Suspicious File Creation via Pkg Install Script reads
+`file.Ext.header_bytes`, and Network Connection to OAST Domain via Script Interpreter
+`dns.question.name`, which the log does not give. That one and Suspicious Curl to Google App
+Script Endpoint also read the name of a connection's other side, which a connection may come
+without; such a step is then not judged, and the program counts both rules as evaluated in part.
 
 Each translation was checked against a reference that follows Elasticsearch's documented
-meaning of the upstream query, on 71,416 invented events evaluated by `sigma-rust` 0.7.0, the
+meaning of the upstream query, on 72,475 invented events evaluated by `sigma-rust` 0.7.0, the
 evaluator this program uses, over events built as this program builds them. They disagreed on
-none. The rule kept from an earlier commit was checked the same way at that commit. For a rule written in KQL, the reference is the KQL library's own evaluator. The 7 sequences were checked against a reference that follows Elasticsearch's documented
+none. The rule kept from an earlier commit was checked the same way at that commit. For a rule written in KQL, the reference is the KQL library's own evaluator. The 15 sequences were checked against a reference that follows Elasticsearch's documented
 matching of a sequence (the newest partial match of a step for each key, `maxspan` from the
-first event, a partial match used once), on 98 invented streams of events run through this
+first event, a partial match used once), on 210 invented streams of events run through this
 program's own matcher. They agreed on every stream.
 
-The 36 rules, and the steps of 3 sequences, whose `null_sensitive` list is not empty negate a field that an event may lack:
+The 36 rules, and the steps of 5 sequences, whose `null_sensitive` list is not empty negate a field that an event may lack:
 `process.args`, `process.parent.executable`, `process.parent.name`, `process.parent.args`,
 `process.parent.command_line`, `process.working_directory`, `user.id`,
 `process.Ext.effective_parent.executable`, `process.code_signature.signing_id`,
@@ -48,7 +51,7 @@ Kept from an earlier commit:
 - Potential Reverse Shell Activity via Terminal (`a1a0375f-22c2-48c0-81a4-7c2d11cc6856`), as at 032ac5ecb0b4035a12b03dd25164e2fbcfae9fad:
   its publisher rewrote it in ES|QL, which the core does not evaluate.
 
-`not-taken.tsv` lists the other 96 rules, each with its upstream path, rule id, name,
+`not-taken.tsv` lists the other 86 rules, each with its upstream path, rule id, name,
 severity, the reason it was not taken and the translation's detail: `sequence` (a sequence a step
 of which cannot be evaluated here, with what stops each such step in the detail), `not_eql` (it is written in ES|QL, or in KQL as a rule of the type `new_terms` or
 `threshold`), `needs_events` (it is about events
@@ -59,7 +62,8 @@ regular expression in EQL's syntax, which is not translated), `spans_kinds` (it 
 starts and file events at once) and `unsupported` (a rule written in KQL: one whose value
 the KQL library's converter takes otherwise than its evaluator does, `kql_departs` in the detail, or
 one that negates a field the log does not always give and can match without it, where the
-translation would ask for the field, `kql_absent`).
+translation would ask for the field, `kql_absent`; or one that asks whether a connection has a
+name, `absence_not_told`, since the log does not tell a name not known from none).
 
 The files are compiled into the program and evaluated by it. Nothing fetches rules at run
 time.

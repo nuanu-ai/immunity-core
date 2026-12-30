@@ -1,0 +1,41 @@
+title: "Suspicious Automator Workflows Execution, step 1"
+id: "96513564-ac39-5b41-a289-321d25274a2c"
+status: "test"
+description: "Step 1 of the sequence Suspicious Automator Workflows Execution."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/execution_script_via_automator_workflows.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["Automator"]}
+  condition: "s1"
+elastic: {"rule_id": "96513564-ac39-5b41-a289-321d25274a2c", "query_sha256": "6a11cc95f0e916037b279eb905f8dd2867e2cc43a50366ca457996d9a2f9095b", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["host.id", "process.entity_id"]}
+---
+title: "Suspicious Automator Workflows Execution, step 2"
+id: "10512554-421a-5e3f-a216-43dbe7b22671"
+status: "test"
+description: "Step 2 of the sequence Suspicious Automator Workflows Execution."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/execution_script_via_automator_workflows.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s0: {"event.type|exists": true}
+  condition: "s0"
+elastic: {"rule_id": "10512554-421a-5e3f-a216-43dbe7b22671", "query_sha256": "6636c2dcea13d76b6c8297944acf8322861b1effe754a2d9d79c12832e192eec", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["host.id", "process.entity_id"]}
+---
+title: "Suspicious Automator Workflows Execution"
+id: "5d9f8cfc-0d03-443e-a167-2b0597ce0965"
+status: "test"
+description: "Identifies the execution of the Automator Workflows process followed by a network connection from it's XPC service.\nAdversaries may drop a custom workflow template that hosts malicious JavaScript for Automation (JXA) code as an\nalternative to using osascript."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/execution_script_via_automator_workflows.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2020-12-23"
+modified: "2026-12-11"
+tags: ["attack.t1059.007"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["96513564-ac39-5b41-a289-321d25274a2c", "10512554-421a-5e3f-a216-43dbe7b22671"]
+  group-by: ["host.id", "process.entity_id"]
+  timespan: "15s"
+level: "medium"
+elastic: {"rule_id": "5d9f8cfc-0d03-443e-a167-2b0597ce0965", "severity": "medium", "risk_score": 47, "query_sha256": "e4c6134991c7c257799b8df32865eee0b9b5a1b1fde1bd169d67584b5b82dbdb", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 15000, "in_part_missing_fields": []}

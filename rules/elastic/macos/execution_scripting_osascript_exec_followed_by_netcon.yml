@@ -1,0 +1,42 @@
+title: "Apple Script Execution followed by Network Connection, step 1"
+id: "defd2041-8839-5a7b-aa21-07d844036fa4"
+status: "test"
+description: "Step 1 of the sequence Apple Script Execution followed by Network Connection."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/execution_scripting_osascript_exec_followed_by_netcon.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["osascript"]}
+  condition: "s1"
+elastic: {"rule_id": "defd2041-8839-5a7b-aa21-07d844036fa4", "query_sha256": "ce93776f4a80ebed48fd4ef3b499ecccdf2605e415103c4f9a0e419a482a675f", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["host.id", "process.entity_id"]}
+---
+title: "Apple Script Execution followed by Network Connection, step 2"
+id: "94c5c8e6-3ff0-5ba1-87a4-e5266d62ef14"
+status: "test"
+description: "Step 2 of the sequence Apple Script Execution followed by Network Connection."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/execution_scripting_osascript_exec_followed_by_netcon.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"process.name|cased": ["osascript"]}
+  s2: {"destination.ip|cidr": ["240.0.0.0/4", "233.252.0.0/24", "224.0.0.0/4", "198.19.0.0/16", "192.18.0.0/15", "192.0.0.0/24", "10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.2.0/24", "192.31.196.0/24", "192.52.193.0/24", "192.168.0.0/16", "192.88.99.0/24", "100.64.0.0/10", "192.175.48.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "::1", "FE80::/10", "FF00::/8"]}
+  condition: "(s1 and not s2)"
+elastic: {"rule_id": "94c5c8e6-3ff0-5ba1-87a4-e5266d62ef14", "query_sha256": "70111d5fc2f4dc34aa5490a72f2f8eb4e5572c460d63270491eed157afd3b259", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["host.id", "process.entity_id"]}
+---
+title: "Apple Script Execution followed by Network Connection"
+id: "47f76567-d58a-4fed-b32b-21f571e28910"
+status: "test"
+description: "Detects execution via the Apple script interpreter (osascript) followed by a network connection from the same process\nwithin a short time period. Adversaries may use malicious scripts for execution and command and control."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/execution_scripting_osascript_exec_followed_by_netcon.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2020-12-07"
+modified: "2026-12-11"
+tags: ["attack.t1059.002", "attack.t1071", "attack.t1105"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["defd2041-8839-5a7b-aa21-07d844036fa4", "94c5c8e6-3ff0-5ba1-87a4-e5266d62ef14"]
+  group-by: ["host.id", "process.entity_id"]
+  timespan: "30s"
+level: "medium"
+elastic: {"rule_id": "47f76567-d58a-4fed-b32b-21f571e28910", "severity": "medium", "risk_score": 47, "query_sha256": "43c6337e23ba1da5d6e627b1eb74726e3290b9fbec2b71078e894b2548290eea", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 30000, "in_part_missing_fields": []}

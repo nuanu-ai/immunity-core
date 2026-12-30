@@ -1,5 +1,5 @@
 {
-  "answered_at": 1798573916,
+  "answered_at": 1798624504,
   "answered_outside_app": {
     "items": [],
     "total": 0
@@ -69,7 +69,7 @@
       "recovery": null,
       "said_text": "crates.io: cannot read /Users/example/absent: No such file or directory (os error 2); PyPI: cannot read /Users/example/absent: No such file or directory (os error 2); Go: cannot read /Users/example/absent: No such file or directory (os error 2)",
       "since_at": null,
-      "words": "The list of known vulnerabilities could not be updated since 2026-12-29 19:51 UTC"
+      "words": "The list of known vulnerabilities could not be updated since 2026-12-30 09:55 UTC"
     }
   ],
   "coverage": {
@@ -616,7 +616,7 @@
         0,
         2
       ],
-      "ends_at": 1798573916,
+      "ends_at": 1798624504,
       "step_seconds": 3600
     },
     "events_by_minute": {
@@ -682,7 +682,7 @@
         0,
         2
       ],
-      "ends_at": 1798573916,
+      "ends_at": 1798624504,
       "step_seconds": 60
     },
     "file_events": {
@@ -790,7 +790,7 @@
         0,
         2
       ],
-      "ends_at": 1798573916,
+      "ends_at": 1798624504,
       "step_seconds": 3600
     },
     "program_starts_by_minute": {
@@ -856,15 +856,15 @@
         0,
         2
       ],
-      "ends_at": 1798573916,
+      "ends_at": 1798624504,
       "step_seconds": 60
     },
-    "read_at": 1798573916,
+    "read_at": 1798624504,
     "reason_text": null,
     "said_by": null,
     "said_text": null,
-    "sensor_delay_at": 1798573916,
-    "sensor_delay_seconds": 7501914,
+    "sensor_delay_at": 1798624504,
+    "sensor_delay_seconds": 7552502,
     "silent_after_seconds": 180,
     "state": "running",
     "unknown_losses": {
@@ -875,14 +875,14 @@
       "last_day": 0,
       "since_check": 0
     },
-    "written_at": 1798573916
+    "written_at": 1798624504
   },
   "format": 1,
   "headline": "needs_a_look",
   "headline_because": [],
   "history": {
     "reset": null,
-    "since": 1798573915
+    "since": 1798624503
   },
   "integrity": {
     "application_code_folders": 0,
@@ -927,9 +927,9 @@
   "journal_seq": 461,
   "last_finished_run": {
     "check": {
-      "finished_at": 1798573916,
-      "id": "1798573916-693847000",
-      "started_at": 1798573916,
+      "finished_at": 1798624504,
+      "id": "1798624504-239474000",
+      "started_at": 1798624504,
       "stopped_in": null,
       "stopped_in_since": null
     },
@@ -952,9 +952,9 @@
     ]
   },
   "last_run": {
-    "finished_at": 1798573916,
-    "id": "1798573916-693847000",
-    "started_at": 1798573916,
+    "finished_at": 1798624504,
+    "id": "1798624504-239474000",
+    "started_at": 1798624504,
     "stopped_in": null,
     "stopped_in_since": null
   },
@@ -982,19 +982,19 @@
           "finding": {
             "about_text": "file:machine:mac/.zshrc",
             "confidence": "low",
-            "id": "f7742751e50",
+            "id": "fb1088b2a11",
             "rule": "watched.shell-profile",
             "severity": "medium",
             "state": "open",
             "urgent": false
           },
-          "first_seen_at": 1798573916,
+          "first_seen_at": 1798624504,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "shell profile",
           "kind_title": "Shell startup file",
-          "last_seen_at": 1798573916,
+          "last_seen_at": 1798624504,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -1030,21 +1030,21 @@
           "answer": null,
           "change": "first_read",
           "finding": {
-            "about_text": "check:machine:mac/1798573916-693847000",
+            "about_text": "check:machine:mac/1798624504-239474000",
             "confidence": "low",
-            "id": "fbf5a25380f",
+            "id": "ff0fca934d3",
             "rule": "watched.first-read",
             "severity": "informational",
             "state": "open",
             "urgent": false
           },
-          "first_seen_at": 1798573916,
+          "first_seen_at": 1798624504,
           "folder_text": null,
           "group": null,
           "judged_harmless": false,
           "kind": "places read for the first time",
           "kind_title": "Read for the first time",
-          "last_seen_at": 1798573916,
+          "last_seen_at": 1798624504,
           "no_longer_found": null,
           "no_longer_found_at": null,
           "package_text": null,
@@ -1102,7 +1102,7 @@
       "kind": "servers that could not be opened",
       "meaning": "A server that refuses or does not answer cannot be checked; the reason is listed with each one.",
       "scope": "servers",
-      "since_at": 1798573916,
+      "since_at": 1798624504,
       "title": "4 servers could not be opened at the last server check.",
       "value_text": null,
       "who": "you"
@@ -1136,7 +1136,7 @@
       "kind": "files their permissions keep closed",
       "meaning": "Their permissions do not let this program open them, so a change in them goes unseen. Where they are and the reason are listed with them.",
       "scope": "this_mac",
-      "since_at": 1798573916,
+      "since_at": 1798624504,
       "title": "4 files could not be opened because of their permissions.",
       "value_text": null,
       "watched_kinds": [
@@ -1165,7 +1165,7 @@
       "kind": "things that could not be read",
       "meaning": "Changes in them go unseen until they can be read again. Where they are and the reason are listed with them.",
       "scope": "this_mac",
-      "since_at": 1798573916,
+      "since_at": 1798624504,
       "title": "1 thing could not be read at the last check.",
       "value_text": null,
       "watched_kinds": [
@@ -1185,7 +1185,7 @@
       "kind": "ways a project runs code by itself that are not read",
       "meaning": "None of the others is present in the projects that were looked at. Not every project was looked at, so the projects not looked at may hold some. Why: only the given folder was walked.",
       "scope": "projects",
-      "since_at": 1798573916,
+      "since_at": 1798624504,
       "title": "This version reads 21 of the 60 known ways a project can make code run by itself.",
       "value_text": null,
       "watched_kinds": [],
@@ -1203,7 +1203,7 @@
       "kind": "places in the home folder where a tool's settings run code by itself that are not read",
       "meaning": "None of the others is present on this Mac now.",
       "scope": "this_mac",
-      "since_at": 1798573916,
+      "since_at": 1798624504,
       "title": "This version reads 10 of the 13 known places where a developer tool's own settings can make code run by itself.",
       "value_text": null,
       "watched_kinds": [],
@@ -1239,8 +1239,8 @@
       "kind": "list of known vulnerabilities not current",
       "meaning": "Why: crates.io: the download failed; what failed is listed with this; npm: its newest record changed 2025-09-12 01:13 UTC, more than 7 days before this check; PyPI: the download failed; what failed is listed with this; Go: the download failed; what failed is listed with this. It is downloaded again at every check. Until it is, a vulnerability published after that date is not known here. The download uses a proxy only when the environment names one; it does not read the macOS proxy settings.",
       "scope": "threats",
-      "since_at": 1798573916,
-      "title": "The list of known vulnerabilities could not be updated since 2026-12-29 19:51 UTC.",
+      "since_at": 1798624504,
+      "title": "The list of known vulnerabilities could not be updated since 2026-12-30 09:55 UTC.",
       "value_text": "crates.io: cannot read /Users/example/absent: No such file or directory (os error 2); PyPI: cannot read /Users/example/absent: No such file or directory (os error 2); Go: cannot read /Users/example/absent: No such file or directory (os error 2)",
       "watched_kinds": [],
       "who": "nothing"
@@ -1463,11 +1463,540 @@
     }
   ],
   "rules": {
-    "connection_rules": 0,
-    "evaluated": 263,
+    "connection_rules": 18,
+    "evaluated": 281,
     "file_events_collected": true,
     "file_rules": 27,
-    "in_part": 30,
+    "in_part": 37,
+    "in_part_not_watching": [
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "cross-platform/command_and_control_network_connection_to_oast_domain.yml",
+          "id_text": "54214c47-be7c-4f6b-8ef2-78832f9f8f42",
+          "level": "high",
+          "name": "elastic:54214c47-be7c-4f6b-8ef2-78832f9f8f42",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 2,
+          "techniques_text": [
+            "T1059",
+            "T1102",
+            "T1195.001",
+            "T1567"
+          ],
+          "title_text": "Network Connection to OAST Domain via Script Interpreter"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "macos/persistence_suspicious_file_creation_via_pkg_install_script.yml",
+          "id_text": "1955e925-6679-4535-9c1b-28ebf369f35f",
+          "level": "high",
+          "name": "elastic:1955e925-6679-4535-9c1b-28ebf369f35f",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.004",
+            "T1546.016"
+          ],
+          "title_text": "Suspicious File Creation via Pkg Install Script"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "cross-platform/command_and_control_kubectl_networking_modification.yml",
+          "id_text": "877cc04a-3320-411d-bbe9-53266fa5e107",
+          "level": "medium",
+          "name": "elastic:877cc04a-3320-411d-bbe9-53266fa5e107",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 0,
+          "techniques_text": [
+            "T1090",
+            "T1572"
+          ],
+          "title_text": "Kubectl Network Configuration Modification"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "cross-platform/execution_prompt_injection_coercing_shell_execution.yml",
+          "id_text": "30cb6dea-ce4d-4685-bd6c-9ff5b1904781",
+          "level": "medium",
+          "name": "elastic:30cb6dea-ce4d-4685-bd6c-9ff5b1904781",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 0,
+          "techniques_text": [
+            "T1059.001",
+            "T1059.002",
+            "T1059.003",
+            "T1059.004",
+            "T1059.005",
+            "T1059.006",
+            "T1059.007"
+          ],
+          "title_text": "Potential Prompt Injection Coercing Shell Execution"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "macos/command_and_control_suspicious_curl_to_google_app_script.yml",
+          "id_text": "6b82a0ce-10ac-4cb7-8a66-0ba4d24540cf",
+          "level": "medium",
+          "name": "elastic:6b82a0ce-10ac-4cb7-8a66-0ba4d24540cf",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 2,
+          "techniques_text": [
+            "T1071.001",
+            "T1102.002",
+            "T1105"
+          ],
+          "title_text": "Suspicious Curl to Google App Script Endpoint"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity",
+          "signature"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": "clivoa",
+          "file": "macos/execution_homebrew_cask_suspicious_hook_child_process.yml",
+          "id_text": "5e07cb07-acdb-49e5-958c-53841e79a1ae",
+          "level": "medium",
+          "name": "elastic:5e07cb07-acdb-49e5-958c-53841e79a1ae",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 0,
+          "techniques_text": [
+            "T1059",
+            "T1195.002"
+          ],
+          "title_text": "Suspicious Child Process of Homebrew's Bundled Ruby Interpreter"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "macos/privilege_escalation_applescript_with_admin_privs.yml",
+          "id_text": "827f8d8f-4117-4ae4-b551-f56d54b9da6b",
+          "level": "medium",
+          "name": "elastic:827f8d8f-4117-4ae4-b551-f56d54b9da6b",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 0,
+          "techniques_text": [
+            "T1059.002",
+            "T1078",
+            "T1548.004"
+          ],
+          "title_text": "Apple Scripting Execution with Administrator Privileges"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "cross-platform/privilege_escalation_setuid_setgid_bit_set_via_chmod.yml",
+          "id_text": "8a1b0278-0f9a-487d-96bd-d4833298e87a",
+          "level": "low",
+          "name": "elastic:8a1b0278-0f9a-487d-96bd-d4833298e87a",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 0,
+          "techniques_text": [
+            "T1548.001"
+          ],
+          "title_text": "SUID/SGID Bit Set"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "macos/command_and_control_ssh_reverse_or_dynamic_tunnel.yml",
+          "id_text": "85339249-73ac-485a-aaa3-218cca00c1df",
+          "level": "low",
+          "name": "elastic:85339249-73ac-485a-aaa3-218cca00c1df",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 0,
+          "techniques_text": [
+            "T1090",
+            "T1572"
+          ],
+          "title_text": "SSH Reverse or Dynamic Tunnel on macOS"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "macos/discovery_users_domain_built_in_commands.yml",
+          "id_text": "6e9b351e-a531-4bdc-b73e-7034d6eed7ff",
+          "level": "low",
+          "name": "elastic:6e9b351e-a531-4bdc-b73e-7034d6eed7ff",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 0,
+          "techniques_text": [
+            "T1069.001",
+            "T1069.002",
+            "T1087.001",
+            "T1087.002"
+          ],
+          "title_text": "Enumeration of Users or Groups via Built-in Commands"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/command_and_control_curl_to_telegram_api.yml",
+          "id_text": "479a2a9e-caba-43ea-b28b-88b1b242edd2",
+          "level": "not_stated",
+          "name": "elastic-behaviour:479a2a9e-caba-43ea-b28b-88b1b242edd2",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1071.001"
+          ],
+          "title_text": "Curl to Telegram API"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/command_and_control_egress_network_connection_from_node.js_descendant.yml",
+          "id_text": "adf59538-f71f-45e2-a3ae-af95b31c41df",
+          "level": "not_stated",
+          "name": "elastic-behaviour:adf59538-f71f-45e2-a3ae-af95b31c41df",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.004",
+            "T1071.001"
+          ],
+          "title_text": "Egress Network Connection from Node.js Descendant"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": null,
+          "file": "macos/command_and_control_potential_payload_download_via_applescript_applet.yml",
+          "id_text": "52ad2198-1a7b-4492-b578-6ffa110f9b09",
+          "level": "not_stated",
+          "name": "elastic-behaviour:52ad2198-1a7b-4492-b578-6ffa110f9b09",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 0,
+          "techniques_text": [
+            "T1105",
+            "T1553.001"
+          ],
+          "title_text": "Potential Payload Download via AppleScript Applet"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/command_and_control_suspicious_network_connection_to_gmail_via_nodejs.yml",
+          "id_text": "d8135e78-d8fa-4ce0-93fe-73c2af058dbd",
+          "level": "not_stated",
+          "name": "elastic-behaviour:d8135e78-d8fa-4ce0-93fe-73c2af058dbd",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.007",
+            "T1071.003"
+          ],
+          "title_text": "Suspicious Network Connection to Gmail via Nodejs"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": null,
+          "file": "macos/command_and_control_suspicious_vscode_extension_child_process.yml",
+          "id_text": "9718bd56-a611-4c1e-a934-5145d5377656",
+          "level": "not_stated",
+          "name": "elastic-behaviour:9718bd56-a611-4c1e-a934-5145d5377656",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 0,
+          "techniques_text": [
+            "T1105"
+          ],
+          "title_text": "Suspicious VSCode Extension Child Process"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": null,
+          "file": "macos/execution_hidden_folder_or_file_access_in_tmp_via_python.yml",
+          "id_text": "7f165456-b724-4a83-b006-002c902ccee7",
+          "level": "not_stated",
+          "name": "elastic-behaviour:7f165456-b724-4a83-b006-002c902ccee7",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 0,
+          "techniques_text": [
+            "T1059.004",
+            "T1059.006"
+          ],
+          "title_text": "Hidden Folder or File Access in Tmp via Python"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": null,
+          "file": "macos/execution_initial_access_discovery_via_applet_executable.yml",
+          "id_text": "d169079a-3495-40ce-9fde-387852b201de",
+          "level": "not_stated",
+          "name": "elastic-behaviour:d169079a-3495-40ce-9fde-387852b201de",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 0,
+          "techniques_text": [
+            "T1033",
+            "T1059.004"
+          ],
+          "title_text": "Initial Access Discovery via Applet Executable"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": null,
+          "file": "macos/execution_suspicious_installer_remote_plugin_service_child_process.yml",
+          "id_text": "a67b556a-daa0-46c6-ba11-d03336442337",
+          "level": "not_stated",
+          "name": "elastic-behaviour:a67b556a-daa0-46c6-ba11-d03336442337",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 0,
+          "techniques_text": [
+            "T1559.003"
+          ],
+          "title_text": "Suspicious Installer Remote Plugin Service Child Process"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": null,
+          "file": "macos/execution_suspicious_powershell_child_process.yml",
+          "id_text": "72f9191c-f099-4349-8c73-794b4ee8c4ea",
+          "level": "not_stated",
+          "name": "elastic-behaviour:72f9191c-f099-4349-8c73-794b4ee8c4ea",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 0,
+          "techniques_text": [
+            "T1059.001"
+          ],
+          "title_text": "Suspicious Powershell Child Process"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/execution_suspicious_remote_javascript_evaluation_via_nodejs.yml",
+          "id_text": "57bb41f8-091f-42d5-9eaf-588dfa32d7e3",
+          "level": "not_stated",
+          "name": "elastic-behaviour:57bb41f8-091f-42d5-9eaf-588dfa32d7e3",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.007"
+          ],
+          "title_text": "Suspicious Remote Javascript Evaluation via Nodejs"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": null,
+          "file": "macos/execution_user_discovery_command_execution_from_volume_mount.yml",
+          "id_text": "a9b01a60-0d26-4b53-b043-1e995ba5c6d1",
+          "level": "not_stated",
+          "name": "elastic-behaviour:a9b01a60-0d26-4b53-b043-1e995ba5c6d1",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1033",
+            "T1059.004",
+            "T1082"
+          ],
+          "title_text": "User Discovery Command Execution from Volume Mount"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/exfiltration_potential_data_exfiltration_via_curl.yml",
+          "id_text": "192ec591-1d00-4c16-a717-8a7481038d23",
+          "level": "not_stated",
+          "name": "elastic-behaviour:192ec591-1d00-4c16-a717-8a7481038d23",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1048"
+          ],
+          "title_text": "Potential Data Exfiltration via Curl"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": null,
+          "file": "macos/initial_access_bun_runtime_dropped_and_executed_via_node.js.yml",
+          "id_text": "8d439fa0-a386-4dc8-a5ce-daa669a80fc5",
+          "level": "not_stated",
+          "name": "elastic-behaviour:8d439fa0-a386-4dc8-a5ce-daa669a80fc5",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.007",
+            "T1105",
+            "T1195.002"
+          ],
+          "title_text": "Bun Runtime Dropped and Executed via Node.js"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": null,
+          "file": "macos/initial_access_shell_or_suspicious_process_spawned_by_ray_worker.yml",
+          "id_text": "ef2c037d-2fc9-4fdd-820b-9153533e50de",
+          "level": "not_stated",
+          "name": "elastic-behaviour:ef2c037d-2fc9-4fdd-820b-9153533e50de",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 0,
+          "techniques_text": [
+            "T1033",
+            "T1059.001",
+            "T1059.003",
+            "T1059.004",
+            "T1059.006",
+            "T1082",
+            "T1105",
+            "T1190"
+          ],
+          "title_text": "Shell or Suspicious Process Spawned by Ray Worker"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity",
+          "signature"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": null,
+          "file": "macos/initial_access_suspicious_execution_via_script_editor.yml",
+          "id_text": "8713c19e-6167-494b-9dc9-9ad74bc9b0d7",
+          "level": "not_stated",
+          "name": "elastic-behaviour:8713c19e-6167-494b-9dc9-9ad74bc9b0d7",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 0,
+          "techniques_text": [
+            "T1059.002",
+            "T1204.001",
+            "T1553",
+            "T1566.002"
+          ],
+          "title_text": "Suspicious Execution via Script Editor"
+        }
+      }
+    ],
     "judged": "all",
     "judged_note": null,
     "matched_last_day": [
@@ -1492,8 +2021,8 @@
     ],
     "matched_last_day_total": 1,
     "matches_last_day": 2,
-    "not_evaluated": 259,
-    "not_taken": 259,
+    "not_evaluated": 234,
+    "not_taken": 234,
     "not_watching": [
       {
         "not_arriving": [
@@ -1558,6 +2087,28 @@
             "T1095"
           ],
           "title_text": "Potential Reverse Shell Activity via Terminal"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "cross-platform/execution_suspicious_java_netcon_childproc.yml",
+          "id_text": "c3f5e1d8-910e-43b4-8d44-d748e498ca86",
+          "level": "high",
+          "name": "elastic:c3f5e1d8-910e-43b4-8d44-d748e498ca86",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.004",
+            "T1059.006",
+            "T1059.007",
+            "T1190",
+            "T1203"
+          ],
+          "title_text": "Potential Java Service Exploitation via Suspicious Child Process"
         }
       },
       {
@@ -2123,6 +2674,27 @@
         }
       },
       {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "cross-platform/defense_evasion_genai_process_encoding_prior_to_network_activity.yml",
+          "id_text": "c3d4e5f6-a7b8-9012-cdef-123456789abc",
+          "level": "medium",
+          "name": "elastic:c3d4e5f6-a7b8-9012-cdef-123456789abc",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 2,
+          "techniques_text": [
+            "T1027",
+            "T1030",
+            "T1560.001",
+            "T1560.002"
+          ],
+          "title_text": "GenAI Process Performing Encoding/Chunking Prior to Network Activity"
+        }
+      },
+      {
         "not_arriving": [
           "identity"
         ],
@@ -2238,6 +2810,63 @@
             "T1218.011"
           ],
           "title_text": "Execution via OpenClaw Agent"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "cross-platform/initial_access_ollama_api_external_access.yml",
+          "id_text": "d8f2a1b3-c4e5-6789-abcd-ef0123456789",
+          "level": "medium",
+          "name": "elastic:d8f2a1b3-c4e5-6789-abcd-ef0123456789",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 0,
+          "techniques_text": [
+            "T1133",
+            "T1190"
+          ],
+          "title_text": "Ollama API Accessed from External Network"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "macos/command_and_control_dns_over_https_via_unsigned_or_untrusted_binary.yml",
+          "id_text": "3eb9dd9c-6f0a-45cc-b95c-701218b8c413",
+          "level": "medium",
+          "name": "elastic:3eb9dd9c-6f0a-45cc-b95c-701218b8c413",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 0,
+          "techniques_text": [
+            "T1071.004",
+            "T1572"
+          ],
+          "title_text": "DNS over HTTPS via Unsigned or Untrusted Binary"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "macos/command_and_control_perl_outbound_network_connection.yml",
+          "id_text": "aba3bc11-e02f-4a03-8889-d86ea1a44f76",
+          "level": "medium",
+          "name": "elastic:aba3bc11-e02f-4a03-8889-d86ea1a44f76",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.006",
+            "T1071.001"
+          ],
+          "title_text": "Perl Outbound Network Connection"
         }
       },
       {
@@ -2409,6 +3038,67 @@
             "T1203"
           ],
           "title_text": "Suspicious Browser Child Process"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "macos/execution_installer_package_spawned_network_event.yml",
+          "id_text": "99239e7d-b0d4-46e3-8609-acafcf99f68c",
+          "level": "medium",
+          "name": "elastic:99239e7d-b0d4-46e3-8609-acafcf99f68c",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.002",
+            "T1059.004",
+            "T1059.006",
+            "T1059.007",
+            "T1071.001",
+            "T1105"
+          ],
+          "title_text": "Suspicious Installer Package Spawns Network Event"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "macos/execution_script_via_automator_workflows.yml",
+          "id_text": "5d9f8cfc-0d03-443e-a167-2b0597ce0965",
+          "level": "medium",
+          "name": "elastic:5d9f8cfc-0d03-443e-a167-2b0597ce0965",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.007"
+          ],
+          "title_text": "Suspicious Automator Workflows Execution"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": "Elastic",
+          "file": "macos/execution_scripting_osascript_exec_followed_by_netcon.yml",
+          "id_text": "47f76567-d58a-4fed-b32b-21f571e28910",
+          "level": "medium",
+          "name": "elastic:47f76567-d58a-4fed-b32b-21f571e28910",
+          "set": "Elastic's detection rules",
+          "source": "elastic",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.002",
+            "T1071",
+            "T1105"
+          ],
+          "title_text": "Apple Script Execution followed by Network Connection"
         }
       },
       {
@@ -2854,6 +3544,25 @@
         }
       },
       {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/command_and_control_osascript_download_cradle_spawned.yml",
+          "id_text": "c8e816ab-360f-4608-aebf-a056437c7df0",
+          "level": "not_stated",
+          "name": "elastic-behaviour:c8e816ab-360f-4608-aebf-a056437c7df0",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1008",
+            "T1059.007"
+          ],
+          "title_text": "OsaScript Download Cradle Spawned"
+        }
+      },
+      {
         "not_arriving": [
           "identity"
         ],
@@ -2869,6 +3578,61 @@
           "steps": 0,
           "techniques_text": [],
           "title_text": "Potential XCSSET Malware Infection"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/command_and_control_python_outbound_network_connection_over_ftp.yml",
+          "id_text": "deb1c9c8-2227-4dd4-a198-4adb3216b40f",
+          "level": "not_stated",
+          "name": "elastic-behaviour:deb1c9c8-2227-4dd4-a198-4adb3216b40f",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1105"
+          ],
+          "title_text": "Python Outbound Network Connection over FTP"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/command_and_control_url_as_argument_to_python_script_and_immediate_network_connection.yml",
+          "id_text": "d230b7d8-b5cf-4d94-ba4c-4635f8c0497c",
+          "level": "not_stated",
+          "name": "elastic-behaviour:d230b7d8-b5cf-4d94-ba4c-4635f8c0497c",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1071.001",
+            "T1105"
+          ],
+          "title_text": "URL as argument to Python Script and Immediate Network Connection"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/credential_access_bun_script_attempted_to_access_imds_metadata.yml",
+          "id_text": "04a04478-10b8-4b3f-a4e1-fe0c49c0f65b",
+          "level": "not_stated",
+          "name": "elastic-behaviour:04a04478-10b8-4b3f-a4e1-fe0c49c0f65b",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1552.005"
+          ],
+          "title_text": "Bun Script Attempted to Access IMDS Metadata"
         }
       },
       {
@@ -3653,6 +4417,24 @@
         }
       },
       {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/execution_initial_access_via_audio_unit_plug_in.yml",
+          "id_text": "5faec4a7-c62b-492e-83db-dc7b8eec0878",
+          "level": "not_stated",
+          "name": "elastic-behaviour:5faec4a7-c62b-492e-83db-dc7b8eec0878",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.004"
+          ],
+          "title_text": "Initial Access via Audio Unit Plug-in"
+        }
+      },
+      {
         "not_arriving": [
           "identity"
         ],
@@ -3733,6 +4515,25 @@
         }
       },
       {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/execution_potential_python_reverse_shell.yml",
+          "id_text": "01898b20-1504-49d1-98b2-777e32c207be",
+          "level": "not_stated",
+          "name": "elastic-behaviour:01898b20-1504-49d1-98b2-777e32c207be",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1059",
+            "T1071"
+          ],
+          "title_text": "Potential Python Reverse Shell"
+        }
+      },
+      {
         "not_arriving": [
           "identity"
         ],
@@ -3774,6 +4575,24 @@
         }
       },
       {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/execution_powershell_outbound_network_connection.yml",
+          "id_text": "53aa049c-72d1-4ddf-b089-a86059642a35",
+          "level": "not_stated",
+          "name": "elastic-behaviour:53aa049c-72d1-4ddf-b089-a86059642a35",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.001"
+          ],
+          "title_text": "Powershell Outbound Network Connection"
+        }
+      },
+      {
         "not_arriving": [
           "identity"
         ],
@@ -3812,6 +4631,24 @@
             "T1059.004"
           ],
           "title_text": "Shell Script Execution from abnormal Volume Mount Path"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/execution_suspicious_automator_workflows_execution.yml",
+          "id_text": "e390d36d-c739-43ee-9e3d-5a76fa853bd5",
+          "level": "not_stated",
+          "name": "elastic-behaviour:e390d36d-c739-43ee-9e3d-5a76fa853bd5",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.007"
+          ],
+          "title_text": "Suspicious Automator Workflows Execution"
         }
       },
       {
@@ -3919,6 +4756,24 @@
         }
       },
       {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/execution_suspicious_interactive_shell_execution.yml",
+          "id_text": "71c3d317-7c92-4bd7-bbb1-b6ff62f94ebe",
+          "level": "not_stated",
+          "name": "elastic-behaviour:71c3d317-7c92-4bd7-bbb1-b6ff62f94ebe",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1059.004"
+          ],
+          "title_text": "Suspicious Interactive Shell Execution"
+        }
+      },
+      {
         "not_arriving": [
           "identity"
         ],
@@ -3999,6 +4854,24 @@
             "T1559.003"
           ],
           "title_text": "Suspicious XPC Service Child Process"
+        }
+      },
+      {
+        "not_arriving": [],
+        "reason": "connections_not_collected",
+        "rule": {
+          "author_text": null,
+          "file": "macos/execution_tclsh_execution_followed_by_immediate_network_connection.yml",
+          "id_text": "ac1eaed8-2aee-48d7-9824-2be1f00eda0e",
+          "level": "not_stated",
+          "name": "elastic-behaviour:ac1eaed8-2aee-48d7-9824-2be1f00eda0e",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "steps": 2,
+          "techniques_text": [
+            "T1059"
+          ],
+          "title_text": "Tclsh Execution followed by immediate Network Connection"
         }
       },
       {
@@ -4250,7 +5123,7 @@
         }
       }
     ],
-    "shipped": 293,
+    "shipped": 318,
     "watching": true,
     "watching_connection_rules": 0,
     "watching_file_rules": 19,
@@ -4291,9 +5164,9 @@
       }
     ]
   },
-  "store_id": "68d2a7c500763e9df04f1739c7f11446",
+  "store_id": "7da32b9fd43ab7ce2a03f5757bf8c3cc",
   "this_mac": {
-    "checked_at": 1798573916,
+    "checked_at": 1798624504,
     "fresh": true,
     "fresh_for_seconds": 7200,
     "id_text": "machine:mac",
@@ -4412,7 +5285,7 @@
     ]
   },
   "threats": {
-    "checked_at": 1798573916,
+    "checked_at": 1798624504,
     "compared_ecosystems": [],
     "entries": null,
     "first_reading": null,
@@ -4460,7 +5333,7 @@
         "ecosystem": "npm",
         "matched": true,
         "not_current_why": "its newest record changed 2025-09-12 01:13 UTC, more than 7 days before this check",
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "source": "osv-npm",
         "used_here": true
       },
@@ -4517,7 +5390,7 @@
       {
         "asked_this_run": true,
         "changed_at": null,
-        "checked_at": 1798573916,
+        "checked_at": 1798624504,
         "ecosystem": "crates.io",
         "first_reading": null,
         "malicious_records": null,
@@ -4532,14 +5405,14 @@
       },
       {
         "asked_this_run": true,
-        "changed_at": 1798573915,
-        "checked_at": 1798573916,
+        "changed_at": 1798624503,
+        "checked_at": 1798624504,
         "ecosystem": "npm",
         "first_reading": null,
         "malicious_records": 1,
         "matched": true,
         "outcome": "unchanged",
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "reason_text": null,
         "records": 1,
         "since_last_reading": null,
@@ -4549,7 +5422,7 @@
       {
         "asked_this_run": true,
         "changed_at": null,
-        "checked_at": 1798573916,
+        "checked_at": 1798624504,
         "ecosystem": "PyPI",
         "first_reading": null,
         "malicious_records": null,
@@ -4565,7 +5438,7 @@
       {
         "asked_this_run": true,
         "changed_at": null,
-        "checked_at": 1798573916,
+        "checked_at": 1798624504,
         "ecosystem": "Go",
         "first_reading": null,
         "malicious_records": null,
@@ -4584,11 +5457,11 @@
   "watched": {
     "changes": [
       {
-        "at": 1798573916,
+        "at": 1798624504,
         "change": "changed",
         "kind": "shell profile",
         "path_text": ".zshrc",
-        "run_id": "1798573916-693847000"
+        "run_id": "1798624504-239474000"
       }
     ],
     "changes_total": 1,
@@ -4605,7 +5478,7 @@
         "kind": "autostart item",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4622,7 +5495,7 @@
         "kind": "login or logout hook",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4639,7 +5512,7 @@
         "kind": "shell profile",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4656,7 +5529,7 @@
         "kind": "ssh access file",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4673,7 +5546,7 @@
         "kind": "authentication module",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4690,7 +5563,7 @@
         "kind": "sudo policy file",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4707,7 +5580,7 @@
         "kind": "remote access setting",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4724,7 +5597,7 @@
         "kind": "proxy setting",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4741,7 +5614,7 @@
         "kind": "cron table",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4758,7 +5631,7 @@
         "kind": "git hook",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4775,7 +5648,7 @@
         "kind": "program a startup item runs",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 0,
           "none": 0,
@@ -4792,7 +5665,7 @@
         "kind": "task run when the project folder is opened",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4809,7 +5682,7 @@
         "kind": "setting or command an editor runs in a project",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 3,
           "none": 0,
@@ -4826,7 +5699,7 @@
         "kind": "program or tool a project tells a coding agent to run",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 9,
           "none": 0,
@@ -4843,7 +5716,7 @@
         "kind": "tool a coding agent may use in a project without asking",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4860,7 +5733,7 @@
         "kind": "script run when a project's packages are installed",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 2,
           "none": 0,
@@ -4877,7 +5750,7 @@
         "kind": "file in a project that git runs code from",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 4,
           "none": 0,
@@ -4894,7 +5767,7 @@
         "kind": "program or tool a coding agent is set to run",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 8,
           "none": 0,
@@ -4911,7 +5784,7 @@
         "kind": "file in the home folder that git runs code from",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,
@@ -4928,7 +5801,7 @@
         "kind": "editor extension",
         "presence_only": 0,
         "presence_only_note": null,
-        "read_at": 1798573916,
+        "read_at": 1798624504,
         "readings": {
           "full": 1,
           "none": 0,

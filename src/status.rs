@@ -1420,13 +1420,13 @@ pub(crate) fn rules_now_of(
     let (judged, note) = judged_now(running, watching);
     // Whether a rule watches now is one predicate (`events::Watching`); the pages read it here.
     let now = crate::events::Watching::of(watching);
-    // While the level runs and is read, a rule evaluated in full that does not watch is named, with why:
+    // While the level runs and is read, a rule not given what it reads is named, with why:
     // its events are not collected, or what it reads does not arrive because the collector
     // does not keep it, keeps it and never filled it, or no line that would carry it was read.
     let unwatched = |l: &crate::sigma::Loaded| -> Option<(&'static str, Vec<&'static str>)> {
         let level = watching?;
         let not_collected = l.file_kinds & !now.files;
-        if now.watches(l) {
+        if now.gives(l) {
             None
         } else if not_collected & crate::events::CONNECTION != 0 {
             Some(("connections_not_collected", Vec::new()))
@@ -1450,15 +1450,16 @@ pub(crate) fn rules_now_of(
     let watching_connection_rules = watching_of(Kind::Connection);
     let watching_rules =
         watching_of(Kind::Process) + watching_file_rules + watching_connection_rules;
-    let not_watching = evaluated
-        .iter()
-        .filter_map(|l| Some((l, l.meta.as_ref()?, unwatched(l)?)))
-        .map(|(l, m, (reason, not_arriving))| v1::NotWatching {
-            rule: Some(crate::sigma::rule(l.file, m)),
-            reason: value_of::<v1::NotWatchingReason>(reason),
-            not_arriving: not_arriving.into_iter().map(str::to_string).collect(),
-        })
-        .collect();
+    let named = |of: &[&crate::sigma::Loaded]| -> Vec<v1::NotWatching> {
+        (of.iter())
+            .filter_map(|l| Some((l, l.meta.as_ref()?, unwatched(l)?)))
+            .map(|(l, m, (reason, not_arriving))| v1::NotWatching {
+                rule: Some(crate::sigma::rule(l.file, m)),
+                reason: value_of::<v1::NotWatchingReason>(reason),
+                not_arriving: not_arriving.into_iter().map(str::to_string).collect(),
+            })
+            .collect()
+    };
     let empty = BTreeMap::new();
     let day = level.map_or(&empty, |l| &l.matches_last_day);
     let mut matched: Vec<(&String, &i64)> = day.iter().collect();
@@ -1477,7 +1478,8 @@ pub(crate) fn rules_now_of(
         file_events_collected: running.map(|_| files),
         connection_rules: n(rules.evaluated(Kind::Connection)),
         watching_connection_rules: level.map(|_| n(watching_connection_rules)),
-        not_watching,
+        not_watching: named(&evaluated),
+        in_part_not_watching: named(&in_part),
         judged: judged as i32,
         judged_note: note.map(str::to_string),
         // Absent before any reading of the event level: nothing was counted.

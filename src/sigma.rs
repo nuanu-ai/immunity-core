@@ -128,6 +128,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "cross-platform/command_and_control_devtunnel_host_execution.yml",
     "cross-platform/command_and_control_google_drive_malicious_file_download.yml",
     "cross-platform/command_and_control_kubectl_networking_modification.yml",
+    "cross-platform/command_and_control_network_connection_to_oast_domain.yml",
     "cross-platform/command_and_control_tunnel_qemu.yml",
     "cross-platform/command_and_control_tunneling_via_tailscaled.yml",
     "cross-platform/credential_access_cookies_chromium_browsers_debugging.yml",
@@ -142,6 +143,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "cross-platform/defense_evasion_encoding_rot13_python_script.yml",
     "cross-platform/defense_evasion_genai_cli_unsafe_permission_bypass.yml",
     "cross-platform/defense_evasion_genai_process_compiling_executables.yml",
+    "cross-platform/defense_evasion_genai_process_encoding_prior_to_network_activity.yml",
     "cross-platform/defense_evasion_potential_kubectl_impersonation.yml",
     "cross-platform/defense_evasion_potential_kubectl_masquerading.yml",
     "cross-platform/defense_evasion_processes_with_trailing_spaces.yml",
@@ -157,17 +159,22 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "cross-platform/execution_prompt_injection_coercing_shell_execution.yml",
     "cross-platform/execution_register_github_actions_runner.yml",
     "cross-platform/execution_revershell_via_shell_cmd.yml",
+    "cross-platform/execution_suspicious_java_netcon_childproc.yml",
     "cross-platform/execution_suspicious_process_execution_by_zoom.yml",
     "cross-platform/initial_access_execution_susp_react_serv_child.yml",
     "cross-platform/initial_access_java_hotspot_error_log_creation.yml",
+    "cross-platform/initial_access_ollama_api_external_access.yml",
     "cross-platform/initial_access_papercut_java_class_file.yml",
     "cross-platform/privilege_escalation_echo_nopasswd_sudoers.yml",
     "cross-platform/privilege_escalation_setuid_setgid_bit_set_via_chmod.yml",
     "cross-platform/privilege_escalation_sudoers_file_mod.yml",
     "cross-platform/privilege_escalation_trap_execution.yml",
     "macos/collection_pbpaste_execution_via_unusual_parent.yml",
+    "macos/command_and_control_dns_over_https_via_unsigned_or_untrusted_binary.yml",
     "macos/command_and_control_etherhiding_c2_via_blockchain_rpc_request.yml",
+    "macos/command_and_control_perl_outbound_network_connection.yml",
     "macos/command_and_control_ssh_reverse_or_dynamic_tunnel.yml",
+    "macos/command_and_control_suspicious_curl_to_google_app_script.yml",
     "macos/command_and_control_tor_process_execution.yml",
     "macos/credential_access_credentials_keychains.yml",
     "macos/credential_access_dumping_hashes_bi_cmds.yml",
@@ -195,6 +202,9 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/execution_defense_evasion_electron_app_childproc_node_js.yml",
     "macos/execution_homebrew_cask_suspicious_hook_child_process.yml",
     "macos/execution_initial_access_suspicious_browser_childproc.yml",
+    "macos/execution_installer_package_spawned_network_event.yml",
+    "macos/execution_script_via_automator_workflows.yml",
+    "macos/execution_scripting_osascript_exec_followed_by_netcon.yml",
     "macos/execution_shell_execution_via_apple_scripting.yml",
     "macos/initial_access_suspicious_mac_ms_office_child_process.yml",
     "macos/lateral_movement_credential_access_kerberos_bifrostconsole.yml",
@@ -239,13 +249,20 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/command_and_control_curl_execution_via_automator_application.yml",
     "macos/command_and_control_curl_execution_via_env_binary.yml",
     "macos/command_and_control_curl_local_file_read_or_write_via_osascript.yml",
+    "macos/command_and_control_curl_to_telegram_api.yml",
+    "macos/command_and_control_egress_network_connection_from_node.js_descendant.yml",
     "macos/command_and_control_malicious_homebrew_initial_access.yml",
+    "macos/command_and_control_osascript_download_cradle_spawned.yml",
     "macos/command_and_control_potential_payload_download_via_applescript_applet.yml",
     "macos/command_and_control_potential_xcsset_malware_infection.yml",
+    "macos/command_and_control_python_outbound_network_connection_over_ftp.yml",
     "macos/command_and_control_shlayer_malware_infection.yml",
     "macos/command_and_control_suspicious_curl_to_oast_domain.yml",
     "macos/command_and_control_suspicious_curl_user_agent.yml",
+    "macos/command_and_control_suspicious_network_connection_to_gmail_via_nodejs.yml",
     "macos/command_and_control_suspicious_vscode_extension_child_process.yml",
+    "macos/command_and_control_url_as_argument_to_python_script_and_immediate_network_connection.yml",
+    "macos/credential_access_bun_script_attempted_to_access_imds_metadata.yml",
     "macos/credential_access_crypto_wallet_file_access_via_commandline.yml",
     "macos/credential_access_dumping_account_hashes_via_built_in_commands.yml",
     "macos/credential_access_keychain_credential_files_collected_via_archive_utility.yml",
@@ -302,34 +319,42 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/execution_execution_via_electron_child_process_node.js_module.yml",
     "macos/execution_hidden_folder_or_file_access_in_tmp_via_python.yml",
     "macos/execution_initial_access_discovery_via_applet_executable.yml",
+    "macos/execution_initial_access_via_audio_unit_plug_in.yml",
     "macos/execution_macos_interactive_shell_spawned_via_hidden_process.yml",
     "macos/execution_nodejs_javascript_execution_via_osascript.yml",
     "macos/execution_osascript_execution_via_piped_applescript.yml",
     "macos/execution_payload_piped_to_script_interpreter.yml",
     "macos/execution_potential_decoy_document_via_open.yml",
+    "macos/execution_potential_python_reverse_shell.yml",
     "macos/execution_potential_reverse_shell_activity_via_terminal.yml",
     "macos/execution_powershell_encoded_command.yml",
+    "macos/execution_powershell_outbound_network_connection.yml",
     "macos/execution_shell_command_curl_execution_via_osascript.yml",
     "macos/execution_shell_script_execution_from_abnormal_volume_mount_path.yml",
     "macos/execution_suspicious_apple_script_execution.yml",
     "macos/execution_suspicious_audio_unit_plug_in_file_access.yml",
+    "macos/execution_suspicious_automator_workflows_execution.yml",
     "macos/execution_suspicious_child_process_of_expect.yml",
     "macos/execution_suspicious_curl_execution_via_automator_workflow.yml",
     "macos/execution_suspicious_dscl_auth_validation.yml",
     "macos/execution_suspicious_electron_command_execution.yml",
     "macos/execution_suspicious_elevated_command_execution.yml",
     "macos/execution_suspicious_installer_remote_plugin_service_child_process.yml",
+    "macos/execution_suspicious_interactive_shell_execution.yml",
     "macos/execution_suspicious_powershell_child_process.yml",
     "macos/execution_suspicious_python_package_child_process_execution.yml",
+    "macos/execution_suspicious_remote_javascript_evaluation_via_nodejs.yml",
     "macos/execution_suspicious_terminal_child_process_execution.yml",
     "macos/execution_suspicious_unsigned_application_execution_via_shell.yml",
     "macos/execution_suspicious_xpc_service_child_process.yml",
+    "macos/execution_tclsh_execution_followed_by_immediate_network_connection.yml",
     "macos/execution_temporary_binary_execution_via_osascript.yml",
     "macos/execution_unsigned_or_untrusted_application_launch_via_xpc.yml",
     "macos/execution_untrusted_or_unsigned_binary_execution_via_osascript.yml",
     "macos/execution_user_discovery_command_execution_from_volume_mount.yml",
     "macos/execution_volume_muted_via_osascript.yml",
     "macos/execution_vscode_extension_install_via_uri_handler.yml",
+    "macos/exfiltration_potential_data_exfiltration_via_curl.yml",
     "macos/exfiltration_user_keychain_exfiltration_via_curl.yml",
     "macos/initial_access_bun_runtime_dropped_and_executed_via_node.js.yml",
     "macos/initial_access_potential_execution_via_vs_code_tasks.yml",
@@ -2649,7 +2674,7 @@ fn sequence(
             );
         }
     };
-    let steps: Vec<Loaded> = steps.into_iter().map(|(_, _, s)| s).collect();
+    let mut steps: Vec<Loaded> = steps.into_iter().map(|(_, _, s)| s).collect();
     let mut open = unknown::Open::default();
     open.reads = steps.iter().fold(0, |r, s| r | s.open.reads);
     let mut needs_fields: BTreeSet<String> =
@@ -2673,6 +2698,11 @@ fn sequence(
         sequence: Some(Box::new(seq)),
         ..Loaded::bare(file, source, n)
     };
+    if loaded.file_kinds & crate::events::CONNECTION != 0 {
+        for s in &mut steps {
+            s.needs |= crate::events::CONNECTIONS_GIVEN;
+        }
+    }
     (loaded, steps)
 }
 
@@ -3611,12 +3641,13 @@ mod tests {
         })
     }
 
-    /// A start as the reader gives one a collector that keeps who each process is wrote, whose
-    /// image before the `exec` is its parent's program: the parent found as the image at fork,
+    /// A start as the reader gives one a collector that keeps who each process is wrote, with a
+    /// writer of connections there, whose image before the `exec` is its parent's program: the
+    /// parent found as the image at fork,
     /// its arguments not known; not found when the start names no such image.
     pub(super) fn parented(mut s: ProcessStart) -> ProcessStart {
         use crate::parents::{Cause, Found, Parent};
-        s.kept = crate::events::ALL_KEPT;
+        s.kept = crate::events::ALL_KEPT | crate::events::CONNECTIONS_GIVEN;
         let found = match s.parent_executable {
             Some(_) => Found::ImageAtFork,
             None => Found::Nothing,
@@ -3802,7 +3833,7 @@ mod tests {
         );
         // The shipped categories below pin the evaluated counts independently of the
         // reported totals. In-part placements must also remain visible.
-        assert_eq!(s.in_part.len(), 30);
+        assert_eq!(s.in_part.len(), 37);
         let ids = |key: &str, source: &str, events: &str| -> Vec<String> {
             let list = match key {
                 "evaluated" => &s.evaluated,
@@ -3829,6 +3860,11 @@ mod tests {
             ids("evaluated", "elastic-behaviour", FILE_CATEGORY).len(),
             8
         );
+        // Those over connections, sequences with a step over one among them.
+        assert_eq!(ids("evaluated", "elastic", CONNECTION_CATEGORY).len(), 8);
+        assert_eq!(ids("in_part", "elastic", CONNECTION_CATEGORY).len(), 2);
+        let behaviour = |key| ids(key, "elastic-behaviour", CONNECTION_CATEGORY).len();
+        assert_eq!((behaviour("evaluated"), behaviour("in_part")), (10, 5));
         assert_eq!(
             // Three more over file events: Immunity Core's own.
             (rules.evaluated(Kind::Process), rules.evaluated(Kind::File)),
@@ -3990,14 +4026,34 @@ mod tests {
                         .into_iter()
                         .find(|k| *k == kind)
                         .unwrap(),
-                    path: text("path").unwrap(),
+                    // A connection has no path, and no program when it joined no start.
+                    path: text("path").unwrap_or_default(),
                     source: text("source"),
-                    executable: text("executable").unwrap(),
+                    executable: text("executable").unwrap_or_default(),
+                    instigator: crate::events::Identity {
+                        user_id: number("user_id"),
+                        ..Default::default()
+                    },
+                    connection: (kind == "connection").then(|| {
+                        let mut c = e.clone();
+                        for k in ["pid", "pid_version"] {
+                            c[k] = json!(number(k).unwrap_or_default());
+                        }
+                        let mut c: crate::event_log::types::Connection =
+                            serde_json::from_value(c).unwrap();
+                        c.parent = text("parent_executable");
+                        c.start = text("executable").map(|_| crate::parents::LinePlace {
+                            file: "invented".into(),
+                            inode: 1,
+                            offset: 0,
+                        });
+                        Box::new(c)
+                    }),
                     signing_id: text("signing_id"),
                     team_id: text("team_id"),
                     platform_binary: e["platform_binary"].as_bool(),
                     codesigning_flags: number("codesigning_flags"),
-                    kept: crate::events::ALL_KEPT,
+                    kept: crate::events::ALL_KEPT | crate::events::CONNECTIONS_GIVEN,
                     ..FileEvent::default()
                 }),
             }
@@ -4015,9 +4071,9 @@ mod tests {
         let starts = samples_match_as_the_reference_said(
             &ELASTIC,
             include_str!("../tests/elastic/samples.jsonl"),
-            93,
+            95,
         );
-        assert_eq!(starts, (621, 15, 264));
+        assert_eq!(starts, (621, 15, 278));
     }
 
     #[test]
@@ -4037,13 +4093,13 @@ mod tests {
     fn elastic_s_sequences_complete_on_the_samples_exactly_as_the_model_said() {
         // Each sequence's translation was checked against Elasticsearch's meaning on invented
         // streams (`rules/elastic/NOTICE`); `tests/elastic/sequences.jsonl` keeps, for each of
-        // the 7, an event each step matches and one it does not, the stream that fires it and
+        // the 15, an event each step matches and one it does not, the stream that fires it and
         // the near miss of its last step, as the collector's filter writes the lines.
         let held = sequences_complete_as_the_model_said(
             &ELASTIC,
             include_str!("../tests/elastic/sequences.jsonl"),
         );
-        assert_eq!(held, (7, 13));
+        assert_eq!(held, (15, 29));
     }
 
     #[test]
@@ -4052,7 +4108,7 @@ mod tests {
             &ELASTIC_BEHAVIOUR,
             include_str!("../tests/elastic-behaviour/sequences.jsonl"),
         );
-        assert_eq!(held, (20, 41));
+        assert_eq!(held, (35, 71));
     }
 
     /// Every sample of a step is answered by that step as the reference said, judged as the
@@ -4141,7 +4197,10 @@ mod tests {
         )
         .unwrap();
         let mut at = BTreeMap::new();
-        let mut text = String::new();
+        // With a writer of connections there: without one no sequence over them is asked.
+        let mut text =
+            "{\"schema_version\":1,\"event\":{\"connections\":{\"at\":1,\"attached\":true}}}\n"
+                .to_string();
         for (i, l) in lines.iter().enumerate() {
             at.insert(text.len() as u64, i);
             text.push_str(l);
@@ -4218,6 +4277,8 @@ mod tests {
         let signer = names(&|l| l.open.reads & unknown::SIGNER != 0 && l.sequence.is_none());
         // And those that read whether the parent is signed or trusted, or its ids.
         let parent_signer = names(&|l| l.open.reads & unknown::PARENT_SIGNER != 0);
+        // The rules over a connection, of which each reads something that may be not known.
+        let connections = names(&|l| l.kind == Some(Kind::Connection) && l.sequence.is_none());
         // What a judgement must say of the rules, by what it knows of the parent's arguments:
         // `open_by_signer` is what it may leave not judged by the signer, and `said` what it must.
         let agrees = |s: &ProcessStart,
@@ -4328,7 +4389,7 @@ mod tests {
                             sample["event"]
                         ));
                     }
-                    Kind::File
+                    Subject::File(f).kind()
                 }
             };
             for l in (rules.rules.iter()).filter(|l| l.kind == Some(kind) && l.sequence.is_none()) {
@@ -4344,8 +4405,10 @@ mod tests {
         }
         assert!(differ.is_empty(), "{}", differ.join("\n"));
         // Every rule that reads the signer is held to a sample the reference left not judged by
-        // it, and the reference left no other rule so but one that reads the parent's signer.
-        assert_eq!(&left_open - &(&parent_signer - &signer), signer);
+        // it, and every rule over connections to one, and the reference left no other rule so but
+        // one that reads the parent's signer.
+        let must = &signer | &connections;
+        assert_eq!(&left_open - &(&parent_signer - &must), must);
         // Every translated rule over one event is held to a sample it must match and one of its
         // kind it must not; a sequence, to its own (`sequences_complete_as_the_model_said`).
         let all: BTreeSet<String> = rules

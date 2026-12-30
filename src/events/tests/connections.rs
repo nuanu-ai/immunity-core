@@ -10,8 +10,9 @@ use super::sequences::{
 use super::*;
 use crate::contract::v1;
 use crate::sequences::tests::{at, invented, rule_file, start};
-use crate::sigma::{Branch, ELASTIC, Placement, Reason};
+use crate::sigma::{Branch, ELASTIC, Loaded, Placement, Reason, Rules};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 const NOW: i64 = 1_791_090_000;
 
@@ -135,6 +136,126 @@ fn no_rule_about_connections_watches_before_a_writer_came_once_it_went_or_in_a_n
     logged(&root, &[(file(1, 1), again)]);
     assert!(!looked(&conn));
     check(&mut conn, None, "a new run of the collector");
+}
+
+#[test]
+fn every_shipped_rule_about_connections_is_named_as_not_watching_until_they_are_collected() {
+    let rules = Rules::shipped();
+    let (dir, root, mut conn) = store("conn-shipped");
+    let ids = |of: &dyn Fn(&Loaded) -> bool| -> BTreeSet<String> {
+        (rules.rules.iter())
+            .filter(|l| l.file_kinds & CONNECTION != 0 && of(l))
+            .map(|l| l.meta.as_ref().unwrap().name.clone())
+            .collect()
+    };
+    let about = ids(&|_| true);
+    let part = ids(&|l| matches!(l.placement, Placement::InPart(_)));
+    assert_eq!((about.len(), part.len()), (25, 7));
+    // Those of one event are among them, and the sequences with a step over a connection.
+    assert_eq!(ids(&|l| l.sequence.is_none()).len(), 2);
+    let full = ids(&|l| l.placement == Placement::Evaluated);
+    let built = rules.groups().1.len();
+    // The rules `immunity status` and `immunity rules` name as not watching for want of
+    // connections, those evaluated in full and those in part, how many the texts count in part
+    // here, and those `immunity matches` names.
+    let told = |conn: &Connection| {
+        let level = now(conn);
+        let named = |r: v1::RulesNow| {
+            // The build's own count, whatever this Mac gives, as a client of 1.91.0 reads it.
+            assert_eq!(r.in_part, built as u64);
+            let here = crate::text::in_part_here(&r);
+            let names = |of: Vec<v1::NotWatching>| -> BTreeSet<String> {
+                let why = v1::NotWatchingReason::ConnectionsNotCollected as i32;
+                let of = of.into_iter().filter(|n| n.reason == why);
+                of.map(|n| n.rule.unwrap().name).collect()
+            };
+            (names(r.not_watching), names(r.in_part_not_watching), here)
+        };
+        let status = named(crate::status::rules_now_of(rules, Some(&level), true));
+        let listed = crate::rules_answer::rules_answer(Some(&level), true, None, true, NOW);
+        // What the build evaluates is the same, whatever this Mac gives.
+        assert_eq!(listed.in_part.len(), built);
+        assert_eq!(listed.totals.unwrap().in_part, built as u64);
+        assert_eq!(named(listed.now.unwrap()), status);
+        let why = v1::UnevaluatedReason::NotCollected as i32;
+        let answer = ask(rules, &dir.join("store.db"), &root, None);
+        let matches: BTreeSet<String> = (answer.unevaluated.into_iter())
+            .filter(|u| u.reason == why)
+            .filter_map(|u| u.name)
+            .filter(|name| about.contains(name))
+            .collect();
+        (status, matches)
+    };
+    program(&root, 1);
+    // A line of each kind that tells what the collector keeps.
+    connected(
+        &root,
+        &[crate::sequences::tests::created(
+            1, 1_500, "a.txt", 902, 1_000,
+        )],
+    );
+    whole(&mut conn, &root, rules);
+    let ((old, new, in_part), matches) = told(&conn);
+    assert_eq!((&old, &new, &matches), (&full, &part, &about));
+    connected(&root, &[attached(Some(NOW - 9))]);
+    whole(&mut conn, &root, rules);
+    let none = BTreeSet::new();
+    let given = in_part + part.len() as u64;
+    assert_eq!(told(&conn), ((none.clone(), none.clone(), given), none));
+}
+
+#[test]
+fn a_start_a_step_of_a_sequence_over_connections_cannot_judge_costs_nothing_until_they_are_given() {
+    // Its last step is a shell's start by a program the log does not give here.
+    let id = "c3f5e1d8-910e-43b4-8d44-d748e498ca86";
+    let of = |(_, text): &&(&str, &str)| text.contains(&format!("\"rule_id\": \"{id}\""));
+    let shipped = ELASTIC.files.iter().find(of).unwrap().1;
+    let rules = invented(&[shipped.to_string()]);
+    let (_dir, root, mut conn) = store("conn-idle");
+    let shell = |seq, ms| {
+        // The parent's version is above the fork's: it ran another program since.
+        let line = (start(seq, ms, &["-c"], "k").line())
+            .replace("/usr/local/bin/run", "/bin/sh")
+            .replace("\"pidversion\":9401", "\"pidversion\":90000");
+        logged(&root, &[(file(0, 0), line)]);
+    };
+    // Past the shadow at the start of the log.
+    program(&root, 1);
+    whole(&mut conn, &root, rules);
+    let at_start = shadowed(&conn);
+    shell(2, 60_000);
+    shell(3, 61_000);
+    whole(&mut conn, &root, rules);
+    assert_eq!(shadowed(&conn), at_start);
+    assert_eq!(not_judged_by(&root, rules), [].into());
+    connected(&root, &[attached(Some(NOW - 9))]);
+    shell(4, 62_000);
+    shell(5, 180_000);
+    shell(6, 181_000);
+    whole(&mut conn, &root, rules);
+    // 4 in the shadow of the writer's coming, and 6 in that of the step of 5 not judged.
+    assert_eq!(shadowed(&conn), at_start + 2);
+    assert_eq!(not_judged_by(&root, rules).into_values().sum::<u64>(), 3);
+}
+
+#[test]
+fn a_log_that_lost_the_line_by_which_the_writer_came_is_judged_from_its_first_connection_on() {
+    let steps = ["x", "c:198.51.100.7"];
+    let rules = invented(&[rule_file("beacon", &steps, &["process.entity_id"], "9s")]);
+    let (_dir, root, mut conn) = store("conn-trimmed");
+    let begins = connected(
+        &root,
+        &[
+            connection(7, 1_000, 9, json!({})),
+            start(1, 60_000, &["x"], "k").line(),
+            connection(8, 61_000, 1, json!({})),
+        ],
+    );
+    whole(&mut conn, &root, rules);
+    let steps = format!("{}:{}", file(0, 0), begins[1]);
+    let one = row(&file(0, 0), begins[2], "elastic:beacon", &steps);
+    assert_eq!(recorded(&conn), [one]);
+    assert!(told(&conn).collected);
 }
 
 #[test]
@@ -557,6 +678,7 @@ fn a_connection_a_moment_before_the_step_before_it_completes_nothing_and_leaves_
         "9s",
     )]);
     let (_dir, root, mut conn) = store("conn-back");
+    connected(&root, &[attached(Some(1))]);
     let begins = connected(
         &root,
         &[
@@ -580,6 +702,7 @@ fn a_reader_begun_anew_finds_the_step_of_a_connection_no_start_stands_near() {
         "9s",
     )]);
     let (_dir, root, mut conn) = store("conn-anew");
+    connected(&root, &[attached(Some(1))]);
     let begins = connected(
         &root,
         &[
@@ -607,6 +730,7 @@ fn a_step_of_a_sequence_is_joined_to_the_connection_its_process_made_and_a_loss_
         "9s",
     )]);
     let (_dir, root, mut conn) = store("conn-sequence");
+    connected(&root, &[attached(Some(1))]);
     let begins = connected(
         &root,
         &[
@@ -713,6 +837,7 @@ fn connections_read_in_pieces_give_the_rows_and_the_counts_of_one_reading() {
                 [first].into_iter().chain((n % 5 != 0).then_some(mine))
             })
             .collect();
+        connected(root, &[attached(Some(1))]);
         connected(root, &lines);
     };
     let (_one, root, mut conn) = store("conn-one");

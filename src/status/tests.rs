@@ -1036,14 +1036,14 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
     earlier.stored = (RUNNING.to_string(), now);
     earlier.files.collected = true;
     earlier.files.kinds = std::array::from_fn(|i| KindCollected {
-        collected: i < 2,
+        collected: i < 2 || i == crate::events::CONNECTION_AT,
         why: (i >= 2).then(|| crate::events::KIND_NOT_COLLECTED.to_string()),
     });
     let r_earlier = rules_now_of(Rules::shipped(), Some(&earlier), true);
     assert!(r_earlier.not_watching.len() > 1);
     assert_eq!(
         crate::text::file_rules_not_collected(&r_earlier),
-        r_earlier.not_watching.len() as u64
+        crate::text::unwatched(&r_earlier).count() as u64
     );
     assert!(r_earlier.watching_file_rules < r.watching_file_rules);
 

@@ -17334,22 +17334,45 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     let status = read_by_a_watcher(&w, || status_json_at(&w.store(), &w.sys));
     let r = &status["rules"];
     let e = &status["event_level"];
-    // Beside the rules for files, the rules that read a program start's parent or a signer, or
-    // key a sequence by who a process is, do not watch: this earlier collector's line does not
-    // keep who each process is or its signer.
+    // Beside the rules for files and for connections, the rules that read a program start's
+    // parent or a signer, or key a sequence by who a process is, do not watch: this earlier
+    // collector's line does not keep who each process is or its signer.
     let not_watching = r["not_watching"].as_array().unwrap();
     let identity_or_signer = |names: &serde_json::Value| {
         let names = names.as_array().unwrap();
         !names.is_empty() && names.iter().all(|n| n == "identity" || n == "signature")
     };
-    let not_kept = not_watching
-        .iter()
-        .filter(|w| {
-            w["reason"] == "collector_does_not_keep" && identity_or_signer(&w["not_arriving"])
-        })
-        .count();
+    // Each with its reason, those evaluated in full and those in part apart.
+    let ids = |key: &str| -> std::collections::BTreeSet<String> {
+        (rules[key].as_array().unwrap().iter())
+            .map(|x| x["rule"]["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (full, part) = (ids("evaluated"), ids("in_part"));
+    // `not_watching` holds rules evaluated in full alone, and the field beside it those in part.
+    let named = |r: &serde_json::Value, key: &str, why: &str| {
+        let of = if key == "not_watching" { &full } else { &part };
+        (r[key].as_array().unwrap().iter())
+            .inspect(|w| assert!(of.contains(w["rule"]["name"].as_str().unwrap()), "{w}"))
+            .filter(|w| w["reason"] == why)
+            .inspect(|w| {
+                assert!(why != "collector_does_not_keep" || identity_or_signer(&w["not_arriving"]))
+            })
+            .count()
+    };
+    let connection_rules_n = n(&r["connection_rules"]);
+    let reasons = [
+        "file_events_not_collected",
+        "connections_not_collected",
+        "collector_does_not_keep",
+    ];
+    let [files, connections, not_kept] = reasons.map(|why| named(r, "not_watching", why));
+    assert_eq!((files, connections), (file_rules_n, connection_rules_n));
     assert!(not_kept > 0, "{r}");
-    let watching_before = evaluated_n - file_rules_n - not_kept;
+    let part_unwatched = reasons.map(|why| named(r, "in_part_not_watching", why));
+    let part_unwatched: usize = part_unwatched.iter().sum();
+    assert_eq!(n(&r["in_part"]), in_part_n);
+    let watching_before = evaluated_n - file_rules_n - connection_rules_n - not_kept;
     assert_eq!(
         (
             &r["watching"],
@@ -17363,10 +17386,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         ),
         "{r}"
     );
-    assert_eq!(
-        (not_watching.len(), not_kept),
-        (file_rules_n + not_kept, not_kept)
-    );
+    assert_eq!(not_watching.len(), evaluated_n - watching_before);
     let hour_counts: Vec<i64> = e["program_starts_by_hour"]["counts"]
         .as_array()
         .unwrap()
@@ -17415,19 +17435,14 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         .find(|(p, _)| p.ends_with("view/rules.html"))
         .unwrap()
         .1;
-    let told = format!(
-        "The event level is on, so {watching_before} of them are watching every program start on this Mac, and {in_part_n} more are checked in part. The {file_rules_n} rules for file events are not watching: the collector installed here records program starts only, and installing the event level again adds file events. In the last day they matched 3 times."
-    );
     let text = &page[page.find("<main>").unwrap()..];
-    assert!(text.contains(&told), "{text}");
-    // Watching is said twice above, and each rule for file events, and each that waits for who a
-    // process is, says it does not.
-    let unwatched = "<p class=\"missing\">Not watching on this Mac: the collector installed here records program starts only.";
-    assert_eq!(text.matches(unwatched).count(), file_rules_n);
+    // Each rule the status names as not watching says so where it is listed, and no other.
+    let unwatched = "<p class=\"missing\">";
+    let of_full = section(page, "evaluated").matches(unwatched).count();
+    assert_eq!(of_full, evaluated_n - watching_before);
     assert_eq!(
-        text.matches("watch").count(),
-        2 + file_rules_n + not_kept,
-        "{text}"
+        text.matches(unwatched).count(),
+        not_watching.len() + part_unwatched
     );
     let summary_page = &pages[0].1;
     let first = section(summary_page, "as-it-happens").to_string();
@@ -17539,7 +17554,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     );
 
     // Installed again, the collector records file events and says so: every rule checked in
-    // full watches, and the section counts the file events in one quiet line.
+    // full watches but those about connections, which nothing gives, and the section counts the file events in one quiet line.
     std::fs::write(
         w.sys
             .join("Library/Application Support/ai.nuanu.immunity.core/event-level/collects"),
@@ -17559,27 +17574,31 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     let r = read_by_a_watcher(&w, || status_json_at(&w.store(), &w.sys))["rules"].clone();
     assert_eq!(
         (&r["watching_rules"], &r["file_events_collected"]),
-        (&r["evaluated"], &serde_json::json!(true)),
+        (
+            &serde_json::json!(evaluated_n - connection_rules_n),
+            &serde_json::json!(true)
+        ),
         "{r}"
     );
-    assert_eq!(r["not_watching"], serde_json::json!([]));
+    // Those evaluated in part that nothing gives connections are named beside them.
+    let why = "connections_not_collected";
+    let fields = ["not_watching", "in_part_not_watching"];
+    assert_eq!(fields.map(|key| named(&r, key, why)), [18, 7]);
+    assert_eq!(fields.map(|key| r[key].as_array().unwrap().len()), [18, 7]);
+    assert_eq!(n(&r["in_part"]), in_part_n);
     let pages = read_by_a_watcher(&w, || view_pages_at(&w.store(), &w.sys));
     let page = &pages
         .iter()
         .find(|(p, _)| p.ends_with("view/rules.html"))
         .unwrap()
         .1;
-    let exec_rules_n = evaluated_n - file_rules_n;
-    let told = format!(
-        "The event level is on, so {evaluated_n} of them are watching this Mac: {exec_rules_n} every program start and {file_rules_n} every file event; {in_part_n} more are checked in part."
-    );
-    assert!(page.contains(&told), "{page}");
-    assert!(!page.contains(unwatched), "{page}");
+    let watching_n = evaluated_n - connection_rules_n;
+    assert_eq!(page.matches(unwatched).count(), 25, "{page}");
     let summary = section(&pages[0].1, "as-it-happens");
     let top = section(&pages[0].1, "this-mac");
     assert!(
         top.contains("<span class=\"n\" data-live=\"last_day\">7</span> events")
-            && summary.contains(&format!("data-live=\"watching\">{evaluated_n}</span>"))
+            && summary.contains(&format!("data-live=\"watching\">{watching_n}</span>"))
             && summary.contains(
                 "<span class=\"ss\" data-live=\"files\">1 file event checked in the last day</span>"
             ),

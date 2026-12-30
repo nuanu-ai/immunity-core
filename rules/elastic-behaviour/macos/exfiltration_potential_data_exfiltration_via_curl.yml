@@ -1,0 +1,48 @@
+title: "Potential Data Exfiltration via Curl, step 1"
+id: "21258a8d-9e50-5e80-9cd9-4c68db6c4578"
+status: "test"
+description: "Step 1 of the sequence Potential Data Exfiltration via Curl."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/exfiltration_potential_data_exfiltration_via_curl.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["curl"]}
+  s2: {"process.args|contains|cased": ["\u0000-F\u0000", "\u0000-T\u0000", "\u0000-d\u0000", "\u0000--data"]}
+  s3: {"process.args|contains": ["\u0000http"]}
+  s4: [{"process.args|contains": ["\u0000b64=@"]}, {"immunity.folded.process.args|re": ["(?s)\\x00@[^\\x00]*\\.zip\\x00", "(?s)\\x00@[^\\x00]*\\.gz\\x00", "(?s)\\x00@[^\\x00]*\\.tgz\\x00", "(?s)\\x00[^\\x00]*=@[^\\x00]*\\.zip\\x00", "(?s)\\x00[^\\x00]*=@[^\\x00]*\\.gz\\x00", "(?s)\\x00[^\\x00]*=@[^\\x00]*\\.tgz\\x00"]}]
+  s5: {"process.parent.name": ["osascript", "python*", "node", "ruby", "bash", "sh", "zsh", "perl"]}
+  s6: {"process.args|contains|cased": ["\u0000Authorization", "\u0000PRIVATE-TOKEN"]}
+  s7: {"process.args|exists": true}
+  s8: {"process.args|contains": ["api/fleet/epm/packages"]}
+  s9: {"process.parent.command_line|cased": ["/bin/bash --init-file /Applications/Visual Studio Code.app/Contents/Resources/app/out/vs/workbench/contrib/terminal/common/scripts/shellIntegration-bash.sh"]}
+  s10: {"process.parent.command_line|exists": true}
+  s11: {"process.Ext.effective_parent.executable|cased": ["/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon", "/Applications/Support.app/Contents/MacOS/Support"]}
+  s12: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(s1 and s2 and s3 and s4 and s5 and (s7 and not s6) and (s7 and not s8) and (s10 and not s9) and (s12 and not s11))"
+elastic: {"rule_id": "21258a8d-9e50-5e80-9cd9-4c68db6c4578", "query_sha256": "7edbc32f06cf5fade7d3370148a21fc8c87730c40b3f9978ac1d60fddd1a8c02", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.parent.code_signature.exists", "needs_fields process.parent.code_signature.trusted"], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable", "process.args", "process.parent.command_line"], "folded_fields": ["process.args"], "step_keys": ["process.entity_id"]}
+---
+title: "Potential Data Exfiltration via Curl, step 2"
+id: "23ee0d93-3142-5410-a007-994b07075424"
+status: "test"
+description: "Step 2 of the sequence Potential Data Exfiltration via Curl."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/exfiltration_potential_data_exfiltration_via_curl.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"destination.domain": ["*.cloud.es.io", "*.elastic-cloud.com"]}
+  condition: "not s1"
+elastic: {"rule_id": "23ee0d93-3142-5410-a007-994b07075424", "query_sha256": "10c5c2dc848c7aa004e98926e84e9979830dbdf953055376b8bc9fef0548311e", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Potential Data Exfiltration via Curl"
+id: "192ec591-1d00-4c16-a717-8a7481038d23"
+status: "test"
+description: "Detects the use of curl to upload an archived file to an internet server. Threat actors often will collect data on a\nsystem and compress it in an archive file before exfiltrating the file back to their C2 server for review. Many threat\nactors have been seen utilizing curl to upload this archive file with the collected data to do this. Use of curl in this\nway while not inherently malicious should be considered highly abnormal and suspicious activity."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/exfiltration_potential_data_exfiltration_via_curl.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1048"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["21258a8d-9e50-5e80-9cd9-4c68db6c4578", "23ee0d93-3142-5410-a007-994b07075424"]
+  group-by: ["process.entity_id"]
+  timespan: "15s"
+elastic: {"rule_id": "192ec591-1d00-4c16-a717-8a7481038d23", "severity": null, "risk_score": null, "query_sha256": "50c7c3f9c4cad633ea7a6cbadfedbbd21b87fcc8fa326a36378b5d0a28d756a3", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 15000, "in_part_missing_fields": ["step 1 needs_fields process.parent.code_signature.exists", "step 1 needs_fields process.parent.code_signature.trusted"], "version": "1.0.43", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

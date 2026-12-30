@@ -1,0 +1,44 @@
+title: "Suspicious Remote Javascript Evaluation via Nodejs, step 1"
+id: "79b43f66-3063-56ce-abb9-f5241dae248a"
+status: "test"
+description: "Step 1 of the sequence Suspicious Remote Javascript Evaluation via Nodejs."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_remote_javascript_evaluation_via_nodejs.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"event.action|cased": ["connection_attempted"]}
+  s2: {"process.name|cased": ["node"]}
+  s3: {"destination.domain|cased": ["registry.npmjs.org", "classic.yarnpkg.com", "platform.claude.com", "api.anthropic.com", "registry.yarnpkg.com", "api.z.ai", "telemetry.nuxt.com", "api.fontshare.com", "fonts.gstatic.com", "fonts.googleapis.com", "yarnpkg.com", "chatgpt.com", "api.business.githubcopilot.com", "generativelanguage.googleapis.com", "api.deepseek.com", "api.mdintegrations.com", "consent.cookiebot.com", "www.googletagmanager.com", "codeload.github.com", "api.stripe.com", "us.i.posthog.com", "api.openai.com", "openrouter.ai", "api.vercel.com", "api.iconify.design"]}
+  s4: {"destination.domain|cased": ["telemetry*.elastic.co", "*litellm*", "bedrock-runtime.*.amazonaws.com"]}
+  condition: "(s1 and s2 and (not s3 and not s4))"
+elastic: {"rule_id": "79b43f66-3063-56ce-abb9-f5241dae248a", "query_sha256": "47a3bd8e582caf4898b64ef82c141fd2d4e4ef59ac2c94db7c6901a1eb282900", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Suspicious Remote Javascript Evaluation via Nodejs, step 2"
+id: "9b80d3a2-345b-5495-9636-97a8a65444d4"
+status: "test"
+description: "Step 2 of the sequence Suspicious Remote Javascript Evaluation via Nodejs."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_remote_javascript_evaluation_via_nodejs.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["node"]}
+  s2: {"process.args|contains|cased": ["\u0000-e\u0000"]}
+  s3: {"process.args_count": 3}
+  s4: {"process.command_line": ["*try*require*postinstall*catch*", "*import*postinstall*catch*", "*try*require*post-install*catch*", "*import*post-install*catch*"]}
+  condition: "(s1 and s2 and s3 and not s4)"
+elastic: {"rule_id": "9b80d3a2-345b-5495-9636-97a8a65444d4", "query_sha256": "9423535e6aa5bc419afd6ee03df29248ccbcf707da8d713c97099e24d0de079f", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Suspicious Remote Javascript Evaluation via Nodejs"
+id: "57bb41f8-091f-42d5-9eaf-588dfa32d7e3"
+status: "test"
+description: "Detects when Node.js makes an outbound network connection followed immediately by the command line evaluation of\nJavaScript. Threat actors will host a remote JavaScript payload that will be fetched and executed via the Node.js\nevaluate flag."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_remote_javascript_evaluation_via_nodejs.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.007"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["79b43f66-3063-56ce-abb9-f5241dae248a", "9b80d3a2-345b-5495-9636-97a8a65444d4"]
+  group-by: ["key_1"]
+  timespan: "20s"
+  aliases: {"key_1": {"79b43f66-3063-56ce-abb9-f5241dae248a": "process.entity_id", "9b80d3a2-345b-5495-9636-97a8a65444d4": "process.parent.entity_id"}}
+elastic: {"rule_id": "57bb41f8-091f-42d5-9eaf-588dfa32d7e3", "severity": null, "risk_score": null, "query_sha256": "0aba39fda98e7b8ae655e78ec65797a9c0140d3a620c42cdee4a42cd938ead71", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 20000, "in_part_missing_fields": [], "version": "1.0.10", "actions_ignored": ["kill_process process.entity_id", "kill_process process.entity_id"]}

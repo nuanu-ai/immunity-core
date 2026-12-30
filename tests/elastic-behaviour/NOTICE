@@ -43,7 +43,7 @@ parent's own start (`signing_id`, `team_id`, `platform_binary`, `codesigning_fla
 none, the parent's signer is not known. `parent_ids_may_be` is the translator's own: the texts the
 reference held the parent's ids to when they were not known. The core does not read it.
 
-`sequences.jsonl` holds what the translator made for the 20 sequences, one object per line. A
+`sequences.jsonl` holds what the translator made for the 35 sequences, one object per line. A
 line with `step` is an event for one step of the sequence `rule`, with `matches` naming the steps
 it matches: for each step one it matches and one it does not. A line with `case` is a stream of
 events for the sequence, as the collector's log would hold them, with `expected` giving the places

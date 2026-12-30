@@ -12,7 +12,7 @@ A finding is what Immunity Core decides a person should look at, listed by [`imm
 
 ## What is watched
 
-Immunity Core watches persistence places, the programs startup items run, installed software for in-place changes, files that make developer tools run code by themselves, project lockfiles against OSV and CISA KEV, this user's running programs and internet connections, user-supplied indicators, and, with the optional collector, program starts and file events against 290 published macOS rules and three of its own (263 evaluated in full, 30 in part). See [readers.md](readers.md) for what each reader inspects, when it runs, what it records, and what it leaves out.
+Immunity Core watches persistence places, the programs startup items run, installed software for in-place changes, files that make developer tools run code by themselves, project lockfiles against OSV and CISA KEV, this user's running programs and internet connections, user-supplied indicators, and, with the optional collector, program starts and file events against 315 published macOS rules and three of its own (263 evaluated in full, 30 in part). See [readers.md](readers.md) for what each reader inspects, when it runs, what it records, and what it leaves out.
 
 ## Commands
 
@@ -104,7 +104,7 @@ In text mode, errors print to standard error with nothing on standard output: `e
 
 ## The contract
 
-Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.91.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
+Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.92.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
 
 Every contract command answers with one message in one of three forms: binary protobuf (`--proto`), one line of Immunity Core's serde JSON (`--json`), or human text rendered from that message alone (neither flag). Programs should always pass `--proto` or `--json`; passing both fails with JSON `Failure`, and `immunity verdict` refuses calls without either.
 
@@ -298,7 +298,7 @@ To remove Immunity Core:
 - Files modified in place, opened, closed, or removed: the collector records `create` and `rename`, plus `deleteextattr`, `gatekeeper_user_override`, `btm_launch_item_add` and `openssh_login` where macOS gives them.
 - What already starts by itself outside the launch folders: an app opened at login or a helper an app registered from its own bundle is told when it is added while the collector records, never listed, and its removal is not told.
 - `exit` events, which the collector does not record, and `fork` events, which it records only to find the parent of a program start: rules that upstream evaluates on `fork` run here on `exec` alone.
-- Partial and excluded published rules: of 290 shipped published rules, 30 evaluate in part (1 SigmaHQ, 17 Elastic detection, 12 Elastic behaviour), while 96 Elastic detection rules and 163 Elastic behaviour rules are not evaluated at all. Run `immunity rules` or see [event-level.md](event-level.md#what-published-rules-need-that-the-level-does-not-give).
+- Partial and excluded published rules: of 315 shipped published rules, 37 evaluate in part (1 SigmaHQ, 19 Elastic detection, 17 Elastic behaviour), while 86 Elastic detection rules and 148 Elastic behaviour rules are not evaluated at all. Run `immunity rules` or see [event-level.md](event-level.md#what-published-rules-need-that-the-level-does-not-give).
 - Program starts and file creators without the collector: command lines at start, parent processes, file creators, and all published rules require the collector.
 - Parent start times and deleted log-file line counts: `eslogger` omits parent start time in `exec`, and `evaluated.gone` in `immunity matches` reports only that lines were lost.
 - Which process modified a watched file in place.

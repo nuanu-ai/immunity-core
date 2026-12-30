@@ -1,0 +1,45 @@
+title: "Suspicious Interactive Shell Execution, step 1"
+id: "0438cf0d-cefd-5d9f-82d8-e521543099f7"
+status: "test"
+description: "Step 1 of the sequence Suspicious Interactive Shell Execution."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_interactive_shell_execution.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"event.action|cased": ["connection_attempted"]}
+  s2: {"process.name": [".*", "osascript", "ruby*", "python*"]}
+  condition: "(s1 and s2)"
+elastic: {"rule_id": "0438cf0d-cefd-5d9f-82d8-e521543099f7", "query_sha256": "823bff3207a4fd8ca74c18f7d503e016a715309d4938be329dab159d4475a846", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Suspicious Interactive Shell Execution, step 2"
+id: "4cf1958a-f414-5ed9-9074-b4e450504236"
+status: "test"
+description: "Step 2 of the sequence Suspicious Interactive Shell Execution."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_interactive_shell_execution.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["bash", "sh", "zsh", "dash", "csh", "tcsh", "ksh", "tclsh", "fish"]}
+  s2: {"process.name|cased": ["tclsh*"]}
+  s3: {"process.args|contains|cased": ["\u0000/bin/bash\u0000", "\u0000/usr/bin/bash\u0000", "\u0000/bin/sh\u0000", "\u0000/usr/bin/sh\u0000", "\u0000/bin/zsh\u0000", "\u0000/usr/bin/zsh\u0000", "\u0000/bin/dash\u0000", "\u0000/usr/bin/dash\u0000", "\u0000/bin/csh\u0000", "\u0000/usr/bin/csh\u0000", "\u0000/bin/tcsh\u0000", "\u0000/usr/bin/tcsh\u0000", "\u0000/bin/ksh\u0000", "\u0000/usr/bin/ksh\u0000", "\u0000/bin/tclsh\u0000", "\u0000/usr/bin/tclsh\u0000", "\u0000/bin/fish\u0000", "\u0000/usr/bin/fish\u0000", "\u0000/usr/local/bin/fish\u0000", "\u0000/opt/homebrew/bin/fish\u0000"]}
+  s4: {"process.args|contains|cased": ["/bin/tclsh"]}
+  s5: {"process.args|contains|cased": ["\u0000-i\u0000"]}
+  s6: {"process.args_count": 2}
+  s7: {"process.parent.name": [".*", "osascript", "ruby*", "python*"]}
+  condition: "((s1 or s2) and (s3 or s4) and s5 and s6 and s7)"
+elastic: {"rule_id": "4cf1958a-f414-5ed9-9074-b4e450504236", "query_sha256": "2997ac37db9cf70c594997b943aa360da674b1ab790d9dfe9f1354e62356b10f", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Suspicious Interactive Shell Execution"
+id: "71c3d317-7c92-4bd7-bbb1-b6ff62f94ebe"
+status: "test"
+description: "Detects the suspicious use of the -i shell option indicating an interactive session via an abnormal parent process.\nThreat actors have been observed using this technique to gain interactive command line access via their payloads in\norder to maintain access and conduct post-exploitation actions on the objective."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_suspicious_interactive_shell_execution.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.004"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["0438cf0d-cefd-5d9f-82d8-e521543099f7", "4cf1958a-f414-5ed9-9074-b4e450504236"]
+  group-by: ["key_1"]
+  timespan: "30s"
+  aliases: {"key_1": {"0438cf0d-cefd-5d9f-82d8-e521543099f7": "process.entity_id", "4cf1958a-f414-5ed9-9074-b4e450504236": "process.parent.entity_id"}}
+elastic: {"rule_id": "71c3d317-7c92-4bd7-bbb1-b6ff62f94ebe", "severity": null, "risk_score": null, "query_sha256": "43aa709ce5675c05f190826c6d8b325de2f31c450ac566e2a7203e9caf3da869", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 30000, "in_part_missing_fields": [], "version": "1.0.10", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

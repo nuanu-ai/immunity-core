@@ -320,6 +320,9 @@ message RulesNow {
   // `watching_rules`. The second is absent before any reading of the event level. Since 1.80.0.
   uint64 connection_rules = 17;
   optional uint64 watching_connection_rules = 18;
+  // The rules evaluated in part, counted in `in_part`, that this Mac does not give what they read
+  // while the level runs and is read, each with why: nothing they look for is judged. Since 1.92.0.
+  repeated NotWatching in_part_not_watching = 19;
 }
 
 // How much of the last day the rules judged. `UNSPECIFIED`, or a value the reader does not know,
@@ -334,7 +337,8 @@ enum Judged {
   JUDGED_NONE = 3;
 }
 
-// A rule evaluated in full that does not watch while the level runs.
+// A rule evaluated in full that does not watch while the level runs. In `in_part_not_watching`, one
+// evaluated in part, for the same reasons.
 message NotWatching {
   Rule rule = 1;
   NotWatchingReason reason = 2;
