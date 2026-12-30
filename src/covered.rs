@@ -1174,16 +1174,14 @@ pub(crate) fn not_covered_at_with(
         out.extend(event_level_items(l));
     }
     out.extend(tool_items(conn, latest)?);
-    let places = guarded_places_item(conn, latest, lost_items, this, place)?;
-    // The folders of the watched files that item names are told by it.
-    let told = |r: &&Latest| places.is_some() && r.reader == watched::READER;
+    let left = tell_guarded_places(&mut out, conn, latest, lost_items, this, place)?;
 
     // Folders macOS protects, whichever reader did not look into them, and what each reader
     // looks at, in the order of `GUARDED_WHAT`.
     let mut folders = BTreeSet::new();
     let mut what = BTreeSet::new();
     let mut at = None;
-    for r in (latest.iter()).filter(|r| r.kind == guarded::KIND && !told(r)) {
+    for r in left {
         let named = not_looked_into(conn, r)?;
         if !named.is_empty() {
             what.insert(guarded_what(&r.reader));
@@ -1191,7 +1189,6 @@ pub(crate) fn not_covered_at_with(
         folders.extend(named);
         at = at.max(Some(r.at));
     }
-    out.extend(places);
     if !folders.is_empty() {
         let what: Vec<&'static str> = what.into_iter().map(|i| GUARDED_WHAT[i].1).collect();
         out.push(Uncovered {
@@ -1245,6 +1242,25 @@ pub(crate) fn not_covered_at_with(
         ..Uncovered::new(cause, 1)
     }));
     Ok(out)
+}
+
+/// Adds to `out` the item of the watched paths that lead into folders macOS protects, and gives
+/// the readings of such folders left to tell: the folders of the watched files that item names
+/// are told by it.
+fn tell_guarded_places<'a>(
+    out: &mut Vec<Uncovered>,
+    conn: &Connection,
+    latest: &'a [Latest],
+    lost: &[crate::fault::Lost],
+    this: Option<&str>,
+    place: impl Fn(&str) -> String,
+) -> rusqlite::Result<Vec<&'a Latest>> {
+    let places = guarded_places_item(conn, latest, lost, this, place)?;
+    let told = |r: &&Latest| places.is_some() && r.reader == watched::READER;
+    let left = (latest.iter()).filter(|r| r.kind == guarded::KIND && !told(r));
+    let left = left.collect();
+    out.extend(places);
+    Ok(left)
 }
 
 /// The item of `NOT_CHECKED_ON_MACOS` on this version, whenever `cannot_judge` names its
