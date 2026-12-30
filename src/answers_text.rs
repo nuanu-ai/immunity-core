@@ -27,12 +27,11 @@ use crate::contract::v1;
 use crate::covered::Found;
 use crate::escaped;
 use crate::figures::count;
-use crate::overview::{level, rank, short_title, urgent_cell};
-use crate::pages::findings_table::is_open;
+use crate::finding_text::is_open;
+use crate::overview::{rank, short_title, urgent_cell};
 use crate::screen::{self, BOLD, Cell, Column, Cut, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW};
 use crate::secrets::{self, Name};
-use crate::text::{grouped, names};
-use crate::view;
+use crate::text::{grouped, level, names};
 use std::collections::BTreeMap;
 
 /// At most this many rules are listed in the findings of an answer; the rest are counted.
@@ -150,7 +149,7 @@ fn name_of(id: &str) -> String {
         return rest.to_string();
     }
     if id.starts_with("component:") {
-        return view::component_name(id).1.to_string();
+        return crate::unit::component_name(id).1.to_string();
     }
     if let Some((_, rel)) = crate::unit::place_of(id) {
         return path_shown(rel);

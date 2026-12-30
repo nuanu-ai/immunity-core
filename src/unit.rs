@@ -1,5 +1,5 @@
 //! What a reading names a thing it read or did not read by: a path, or one selected part of it;
-//! it also reads the place out of an id.
+//! it also reads the place, or a package's name, out of an id.
 
 use std::path::Path;
 
@@ -82,6 +82,32 @@ pub fn place_of(id: &str) -> Option<(&str, &str)> {
         .iter()
         .find_map(|p| id.strip_prefix(p))
         .and_then(|rest| rest.split_once('/'))
+}
+
+/// Place, ecosystem and name from `component:<place>/<ecosystem>/<name>`. The place is
+/// an entity id and may hold slashes; a scoped npm name (`@scope/name`) holds one too, and
+/// a Homebrew name from a tap other than core, `<user>/<tap>/<name>`, holds two.
+fn split_component(id: &str) -> Option<(&str, &str, &str)> {
+    let rest = id.strip_prefix("component:")?;
+    let (head, name) = rest.rsplit_once('/')?;
+    let (place, ecosystem) = head.rsplit_once('/')?;
+    let whole = |place: &'_ str, ecosystem: &'_ str| &rest[place.len() + ecosystem.len() + 2..];
+    if ecosystem.starts_with('@') {
+        let (place, ecosystem) = place.rsplit_once('/')?;
+        return Some((place, ecosystem, whole(place, ecosystem)));
+    }
+    if let Some((tapped, _user)) = place.rsplit_once('/')
+        && let Some((place, ecosystem)) = tapped.rsplit_once('/')
+        && matches!(ecosystem, "brew" | "brew-cask")
+    {
+        return Some((place, ecosystem, whole(place, ecosystem)));
+    }
+    Some((place, ecosystem, name))
+}
+
+/// Ecosystem and name of a component, or no ecosystem and the whole id for anything else.
+pub fn component_name(id: &str) -> (&str, &str) {
+    split_component(id).map_or(("", id), |(_, ecosystem, name)| (ecosystem, name))
 }
 
 #[cfg(test)]

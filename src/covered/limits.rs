@@ -5,7 +5,7 @@ use super::{Cause, NOTHING};
 use crate::store;
 
 /// What this build cannot answer at all, in its own words. One sentence a line: the builder
-/// who closes a gap deletes its line, and nothing else changes.
+/// who closes a gap deletes its line, and the line of the same sentence in `LIMITS`.
 pub const CANNOT_JUDGE: &[&str] = &[
     // Places of persistence left out of the watched places (`watched.rs`): readable by root
     // only or without a permission dialog, rewritten at every logout, or not a file.
@@ -17,7 +17,7 @@ pub const CANNOT_JUDGE: &[&str] = &[
     RUN_IN_TURN_UNREAD,
     // Lockfiles of crates.io, npm, PyPI and Go are matched (`vulnerabilities`); the rest is planned in
     // docs/threats.md.
-    "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm, PyPI and Go yet",
+    SOFTWARE_UNMATCHED,
     // What `go.mod` does not say of a Go project (`lockfiles::gomod`, `osv`).
     GO_MOD_ONLY,
     // Homebrew and npm are read; other package managers are named only when looked for, and
@@ -34,6 +34,8 @@ pub const PROXIES_UNREAD: &str = "a proxy a program sets for itself is not read,
 /// What this version cannot judge of remote access to this Mac.
 pub const SHARING_UNREAD: &str = "sharing settings other than Remote Login, Screen Sharing, Remote Management and Remote Apple Events, such as File Sharing, are not read; a switch turned on and off again between two checks is not seen; and what a profile that manages this Mac sets is not seen";
 pub const CERTIFICATES_UNREAD: &str = "Apple's own list of trusted certificates and the certificates themselves are not read: a certificate replaced by another of the same name and settings is not seen, a setting made and removed between two checks is not seen, and an update of macOS that changes how the settings are printed reads as a change";
+/// What this version does not match vulnerabilities against.
+pub const SOFTWARE_UNMATCHED: &str = "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm, PyPI and Go yet";
 /// What this version cannot judge of a Go project.
 pub const GO_MOD_ONLY: &str = "a Go project is compared by what its go.mod lists: Go's own version is not read, so a vulnerability of Go itself, its standard library or its toolchain, is not judged; a project with no go line or one below 1.17, or with a go.work in it or in a folder above it, is read in part; its vendor folder is not checked against its go.mod; and a record that names a package in place of its module is matched only through another record of the same vulnerability that names the module";
 /// What this version cannot judge of the accounts of this Mac.
@@ -195,10 +197,7 @@ pub const LIMITS: [(&str, &Cause); 10] = [
     (PERSISTENCE_UNREAD, &PERSISTENCE_NOT_READ),
     (CLOSED_FILES_UNREAD, &CLOSED_FILES_NOT_READ),
     (RUN_IN_TURN_UNREAD, &RUN_IN_TURN_NOT_READ),
-    (
-        "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm, PyPI and Go yet",
-        &NOT_COMPARED,
-    ),
+    (SOFTWARE_UNMATCHED, &NOT_COMPARED),
     (GO_MOD_ONLY, &GO_BEYOND_GO_MOD),
     (OTHER_MANAGERS, &MANAGERS_ELSEWHERE),
     (ACCOUNTS_UNREAD, &ACCOUNTS_NOT_READ),

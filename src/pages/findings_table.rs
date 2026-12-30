@@ -16,6 +16,7 @@ use crate::contract::v1;
 use crate::escaped::esc;
 use crate::figures::{capital, counted};
 use crate::finding_evidence::{self as blocks, Block, Part, Row, Tone};
+use crate::finding_text::is_open;
 use crate::secrets::{Name, Said};
 use crate::view::{self, Answers};
 use std::collections::HashMap;
@@ -35,12 +36,6 @@ struct Listed<'a> {
     l: &'a v1::ListedFinding,
     r: &'a v1::FindingRef,
     open: bool,
-}
-
-/// Whether a finding in this state is open, as `finding_text::state` reads it. One predicate for
-/// every page.
-pub(crate) fn is_open(state: i32) -> bool {
-    crate::finding_text::state(state) == v1::FindingState::Open
 }
 
 impl<'a> Listed<'a> {
@@ -75,7 +70,7 @@ struct FindingRow<'a> {
 /// the same answer, so what the row's summary says of one finding it says truly of each. The
 /// thing is the folder of a group the core names (`ListedFinding.group`, one rule, machine,
 /// change and folder: a folder of git hooks), or a package by its ecosystem and name, its source
-/// said in the name (`view::component_name`), with the releases the list gives. A finding with
+/// said in the name (`unit::component_name`), with the releases the list gives. A finding with
 /// neither is a row of its own. So is one the responder gave a word on, and one with the
 /// responder's own finding inside its row: the summary says that word, and it would stand
 /// for findings it was not said of. The key decides only what is drawn together: every finding
@@ -109,7 +104,7 @@ impl<'a> FindingRow<'a> {
         let thing = match (&l.group, &l.package_text) {
             (Some(group), _) => Thing::Folder(group),
             (None, Some(_)) => {
-                let (ecosystem, name) = view::component_name(&r.about_text);
+                let (ecosystem, name) = crate::unit::component_name(&r.about_text);
                 Thing::Package(ecosystem, name, &l.releases_text)
             }
             (None, None) => return None,

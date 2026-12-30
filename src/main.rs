@@ -1704,8 +1704,8 @@ fn drawn_pages(
             .transpose()?,
     };
     match current {
-        Current::Events(_) => view::event_pages(result, &answers, now),
-        _ => view::pages(result, &answers, now),
+        Current::Events(_) => pages::event_pages(result, &answers, now),
+        _ => pages::pages(result, &answers, now),
     }
 }
 
@@ -1818,7 +1818,7 @@ fn current_view(
 /// they were made, the latest sample's counts, and what the event level records, which pages
 /// show with their time. What the event level records has a basis of its own,
 /// `events::basis`, kept beside this one in `view::MADE`: when only it moved, the pages that
-/// show it are written again (`view::event_pages`). Cheap: a lookup by key, the latest readings
+/// show it are written again (`pages::event_pages`). Cheap: a lookup by key, the latest readings
 /// and a lock.
 fn view_basis(conn: &rusqlite::Connection, folder: &Path) -> Result<String, Box<dyn Error>> {
     use rusqlite::OptionalExtension;

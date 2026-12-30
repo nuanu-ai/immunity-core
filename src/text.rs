@@ -12,7 +12,7 @@
 
 use crate::contract::v1;
 use crate::figures::count;
-use crate::screen::{Screen, Step};
+use crate::screen::{PLAIN, RED, Screen, Step, Style, YELLOW};
 use crate::secrets::{Name, Said};
 use crate::store;
 pub use crate::usage::shell_word;
@@ -50,6 +50,26 @@ pub(crate) fn words<E: TryFrom<i32> + serde::Serialize>(value: i32) -> String {
 /// `n` with thousands grouped.
 pub(crate) fn grouped(n: u64) -> String {
     count(n, "", "").trim_end().to_string()
+}
+
+/// A level as a person reads it, and its style: critical red, high yellow, the others plain.
+pub(crate) fn level(severity: Option<i32>) -> (String, Style) {
+    match severity.map(|s| (s, v1::Level::try_from(s))) {
+        None => ("not known".to_string(), PLAIN),
+        Some((_, Ok(v1::Level::Critical))) => ("critical".to_string(), RED),
+        Some((_, Ok(v1::Level::High))) => ("high".to_string(), YELLOW),
+        Some((s, _)) => (words::<v1::Level>(s), PLAIN),
+    }
+}
+
+/// Who gave an answer, as the owner reads it after the answer.
+pub fn given_by(via: store::Via) -> &'static str {
+    match via {
+        store::Via::App => "in the app",
+        store::Via::Agent => "through your agent",
+        store::Via::Command => "from the command line",
+        store::Via::Unknown => "how it came is not recorded",
+    }
 }
 
 /// When an event happened, in seconds since the epoch, where the log says.

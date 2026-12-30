@@ -1172,7 +1172,7 @@ mod tests {
             watched_kinds: vec![crate::watched::PROFILE.to_string()],
             ..Default::default()
         }];
-        let pages = view::pages(&r, &view::Answers::none(), now).unwrap();
+        let pages = crate::pages::pages(&r, &view::Answers::none(), now).unwrap();
         let page = |name: &str| &pages.iter().find(|(n, _)| n == name).unwrap().1;
         let lines = |html: &str, id: &str| -> Vec<String> {
             (section_of(html, id).lines())
@@ -1497,7 +1497,7 @@ mod tests {
     fn without_the_script_every_section_under_the_findings_is_there_and_every_disclosure_opens() {
         let now = 1_800_000_000;
         let r = real_size(now);
-        let pages = view::pages(&r, &view::Answers::none(), now).unwrap();
+        let pages = crate::pages::pages(&r, &view::Answers::none(), now).unwrap();
         let summary = &pages.iter().find(|(n, _)| n == view::SUMMARY).unwrap().1;
         let page = summary.replace(crate::happens::SCRIPT_TAG, "");
         for id in ["watched-here", NOT_READ, crate::not_read_here::ANCHOR] {

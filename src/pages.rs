@@ -34,7 +34,7 @@ use crate::escaped::esc;
 use crate::figures::counted;
 use crate::secrets::{Name, Said};
 use crate::view::{self, FOOT, Out};
-use crate::view_paths::DETAILS;
+use crate::view_paths::{self, DETAILS, RULES, THREAT_DATA_TITLE};
 // The band is read by the tests of the status's text, which say the same faults.
 #[cfg(test)]
 pub(crate) use masthead::{Band, band};
@@ -52,12 +52,8 @@ pub const THIS_MAC_TITLE: &str = "What is watched on this Mac";
 pub const BEYOND: &str = "beyond";
 /// Every source of threat data, with the list of vulnerabilities used in attacks.
 pub const THREAT_DATA: &str = "threats";
-/// Every published rule this build ships.
-pub const RULES: &str = "rules";
-/// The heading of that page and of the summary's section about it.
+/// The heading of the page of published rules (`RULES`) and of the summary's section about it.
 const RULES_TITLE: &str = "Published rules";
-/// The heading of that page, which the tile leading to it is named by.
-pub(crate) const THREAT_DATA_TITLE: &str = "Threat data";
 pub const TECHNICAL: &str = "technical";
 pub const VULNERABILITIES: &str = "vulnerabilities";
 /// What was read and how completely, from the coverage summary of the status.
@@ -91,6 +87,88 @@ fn said(whole: &str) -> String {
 /// `1,234`.
 fn grouped(n: i64) -> String {
     counted(n, "", "").trim_end().to_string()
+}
+
+/// Every page the view writes, as its path relative to the store's folder and its HTML: the
+/// summary first, then the pages its links lead a person to (`pages.rs`). Each is drawn from what
+/// the commands answer (`Answers`, and the result `immunity status --json` gives), so the two say
+/// the same.
+pub fn pages(
+    result: &crate::contract::v1::Status,
+    answers: &view::Answers,
+    now: i64,
+) -> Result<Vec<(String, String)>, Box<dyn Error>> {
+    // This Mac's page lists every watched file on it, so it asks as `immunity machine <this Mac>
+    // --files-anywhere` does.
+    let this = (result.this_mac.as_ref()).and_then(|m| m.id_text.as_deref());
+    let machine = match this {
+        Some(id) => (answers.machine)(id, true)?,
+        None => None,
+    };
+    let empty_vulnerabilities = crate::contract::v1::Vulnerabilities::default();
+    let vulnerabilities = answers
+        .vulnerabilities
+        .as_ref()
+        .unwrap_or(&empty_vulnerabilities);
+    let detail = |name: &str| format!("{}/{name}.html", view_paths::DETAILS);
+    let mut pages = vec![
+        (view::SUMMARY.to_string(), summary(result, answers, now)?),
+        (
+            detail(THIS_MAC),
+            this_mac::page(result, machine.as_ref(), now),
+        ),
+        (
+            detail(BEYOND),
+            beyond::page(result, &answers.statements, &answers.machine, now)?,
+        ),
+        (detail(TECHNICAL), technical()),
+        (
+            detail(VULNERABILITIES),
+            vulnerabilities::page(vulnerabilities, result, now),
+        ),
+        (
+            detail(THREAT_DATA),
+            vulnerabilities::threat_data(result, now),
+        ),
+        (detail(RULES), rules::page(&answers.rules, result, now)),
+        (detail(COVERAGE), coverage::page(result, now)),
+    ];
+    for (anchor, title) in view_paths::SECTIONS {
+        pages.push((
+            view_paths::section_file(anchor),
+            section_page(anchor, title),
+        ));
+    }
+    Ok(pages)
+}
+
+/// The pages that show what the event level counts, as `pages` makes them: the summary and the
+/// page of rules. When only `events::basis` moved since the pages were made, these alone are
+/// written again.
+pub fn event_pages(
+    result: &crate::contract::v1::Status,
+    answers: &view::Answers,
+    now: i64,
+) -> Result<Vec<(String, String)>, Box<dyn Error>> {
+    Ok(vec![
+        (view::SUMMARY.to_string(), summary(result, answers, now)?),
+        (
+            format!("{}/{}.html", view_paths::DETAILS, RULES),
+            rules::page(&answers.rules, result, now),
+        ),
+    ])
+}
+
+/// A page that only sends the browser on to the summary at one section, with a plain link
+/// for a browser that does not follow the refresh. No script.
+fn section_page(anchor: &str, title: &str) -> String {
+    let target = format!("../{}#{}", view::SUMMARY, esc(anchor));
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta http-equiv=\"refresh\" content=\"0; url={target}\">\n<title>{title}</title>\n\
+         </head>\n<body>\n<p><a href=\"{target}\">{title}</a></p>\n</body>\n</html>\n",
+        title = esc(title)
+    )
 }
 
 /// The summary page, a report read from the top: the state in the panel's words, with one line
@@ -1014,7 +1092,7 @@ mod tests {
             for u in &mut r.not_covered {
                 u.fault = (u.class == v1::Cause::Failed as i32) != flip;
             }
-            let pages = view::pages(&r, &view::Answers::none(), now).unwrap();
+            let pages = pages(&r, &view::Answers::none(), now).unwrap();
             let page = |name: &str| &pages.iter().find(|(n, _)| n == name).unwrap().1;
             let summary = page(view::SUMMARY);
             let limits = section_of(summary, crate::not_read_here::ANCHOR);
@@ -1086,7 +1164,7 @@ mod tests {
     fn without_the_script_the_page_shows_the_state_the_chart_of_the_day_and_every_section() {
         let now = 1_800_000_000;
         let r = real_size(now);
-        let pages = view::pages(&r, &view::Answers::none(), now).unwrap();
+        let pages = pages(&r, &view::Answers::none(), now).unwrap();
         let summary = &pages.iter().find(|(n, _)| n == view::SUMMARY).unwrap().1;
         assert_eq!(summary.matches("<script").count(), 1, "{summary}");
         let page = summary.replace(crate::happens::SCRIPT_TAG, "");
@@ -1131,7 +1209,7 @@ mod tests {
             ..Default::default()
         });
         let r = crate::headline::headed(r);
-        let pages = view::pages(&r, &view::Answers::none(), now).unwrap();
+        let pages = pages(&r, &view::Answers::none(), now).unwrap();
         let page = &pages.iter().find(|(n, _)| n == view::SUMMARY).unwrap().1;
         let Band { faults, unread, .. } = band(&r);
         let unread = unread.expect("the real size has faults that are readings");

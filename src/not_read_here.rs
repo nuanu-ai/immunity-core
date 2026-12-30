@@ -20,7 +20,7 @@ const GROUPS: [(&str, &str); 4] = [
     ("On this Mac", "this_mac"),
     ("In your projects", "projects"),
     ("Beyond this Mac", "servers"),
-    (crate::pages::THREAT_DATA_TITLE, "threats"),
+    (crate::view_paths::THREAT_DATA_TITLE, "threats"),
 ];
 
 /// The section, when the status holds a limit: its title with how many, then one line for each
