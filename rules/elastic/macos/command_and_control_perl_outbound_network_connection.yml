@@ -1,0 +1,44 @@
+title: "Perl Outbound Network Connection, step 1"
+id: "3d20b16a-d44c-58d9-b6ad-b3ff28417077"
+status: "test"
+description: "Step 1 of the sequence Perl Outbound Network Connection."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/command_and_control_perl_outbound_network_connection.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["perl"]}
+  s2: {"process.args|contains|cased": ["\u0000/usr/bin/xpath\u0000"]}
+  s3: {"process.args|exists": true}
+  condition: "(s1 and (s3 and not s2))"
+elastic: {"rule_id": "3d20b16a-d44c-58d9-b6ad-b3ff28417077", "query_sha256": "69cc0301fef1b835f01ddc45f1657c47ce3cb0c7403f38435c090f2bfb015019", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.args"], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Perl Outbound Network Connection, step 2"
+id: "1ce0eae9-1d6e-534b-97b7-1559a06a501e"
+status: "test"
+description: "Step 2 of the sequence Perl Outbound Network Connection."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/command_and_control_perl_outbound_network_connection.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"process.name|cased": ["perl"]}
+  s2: {"destination.ip|cidr": ["10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "192.88.99.0/24", "224.0.0.0/4", "240.0.0.0/4", "::1", "FE80::/10", "FF00::/8"]}
+  condition: "(s1 and not s2)"
+elastic: {"rule_id": "1ce0eae9-1d6e-534b-97b7-1559a06a501e", "query_sha256": "68c64f677eb1a3435c0331be0ea53eb730b78d91d91e9603dcf6b497859ce1d8", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Perl Outbound Network Connection"
+id: "aba3bc11-e02f-4a03-8889-d86ea1a44f76"
+status: "test"
+description: "Detects when Perl makes an outbound network connection to a non-private IP address. Perl is a scripting \nlanguage that comes pre-installed on macOS and offers extensive capabilities for adversaries. Its use for \nnetwork connections on macOS systems is uncommon and potentially suspicious."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/command_and_control_perl_outbound_network_connection.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-01-30"
+modified: "2026-09-18"
+tags: ["attack.t1059.006", "attack.t1071.001"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["3d20b16a-d44c-58d9-b6ad-b3ff28417077", "1ce0eae9-1d6e-534b-97b7-1559a06a501e"]
+  group-by: ["process.entity_id"]
+  timespan: "30s"
+level: "medium"
+elastic: {"rule_id": "aba3bc11-e02f-4a03-8889-d86ea1a44f76", "severity": "medium", "risk_score": 47, "query_sha256": "6730f906221f5d09cb024bb14efc9b83ec3af8d30001d90c0dabc943878e26dd", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 30000, "in_part_missing_fields": []}

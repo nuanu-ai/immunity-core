@@ -680,7 +680,11 @@ fn watching_said(r: &v1::RulesNow) -> (String, Style) {
             if r.file_events_collected != Some(true) {
                 s.push_str(&format!(
                     "; {} not watching, since the collector here records program starts only",
-                    count(r.file_rules, "rule for files is", "rules for files are")
+                    count(
+                        crate::text::file_rules_not_collected(r),
+                        "rule for files is",
+                        "rules for files are"
+                    )
                 ));
             } else {
                 let missing_files = crate::text::file_rules_not_collected(r);
@@ -1010,7 +1014,7 @@ fn every_rule(m: &v1::Rules, screen: &Screen) -> Vec<String> {
             let (state, mut state_style, mut why) = state_said(r, part);
             // What this Mac gives is said beside what the build can evaluate.
             let reason = (r.rule.as_ref()).and_then(|rule| idle.get(rule.name.as_str()));
-            if let (Part::Full, Some(reason)) = (part, reason) {
+            if let Some(reason) = reason {
                 let not =
                     crate::text::not_watching(*reason, now.file_events_collected == Some(true));
                 state_style = YELLOW;

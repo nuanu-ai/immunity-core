@@ -1,0 +1,42 @@
+title: "Network Connection to OAST Domain via Script Interpreter, step 1"
+id: "16bb5eeb-8358-5816-88b7-20944b121c64"
+status: "test"
+description: "Step 1 of the sequence Network Connection to OAST Domain via Script Interpreter."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/command_and_control_network_connection_to_oast_domain.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["node", "node.exe", "bun", "bun.exe", "osascript", "powershell.exe"]}
+  s2: {"process.name": ["python*", "ruby*", "perl*"]}
+  condition: "(s1 or s2)"
+elastic: {"rule_id": "16bb5eeb-8358-5816-88b7-20944b121c64", "query_sha256": "40194f5f948b20e6fce59b6a2412d6d4483f2c6cc6760d4d81792ad4dbb7c4f3", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["start"], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Network Connection to OAST Domain via Script Interpreter, step 2"
+id: "bede6bdf-11ec-5ed7-865e-043304f11f66"
+status: "test"
+description: "Step 2 of the sequence Network Connection to OAST Domain via Script Interpreter."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/command_and_control_network_connection_to_oast_domain.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"destination.domain|cased": ["*.oast*"]}
+  condition: "s1"
+elastic: {"rule_id": "bede6bdf-11ec-5ed7-865e-043304f11f66", "query_sha256": "6ffd6ce5356f228fc7a4c920285a2aba96aa4528dd6b49573f3181c12d470667", "kinds": ["connection"], "in_part_missing_fields": ["needs_fields dns.question.name"], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Network Connection to OAST Domain via Script Interpreter"
+id: "54214c47-be7c-4f6b-8ef2-78832f9f8f42"
+status: "test"
+description: "Detects when a package service such as npm, gems, or a script interpreter makes an outbound network connection \nto an OAST (Out-of-band Application Security Testing) domain. Threat actors have been using OAST domains to \nexfiltrate sensitive data from compromised systems via malicious packages."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/command_and_control_network_connection_to_oast_domain.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-01-30"
+modified: "2026-11-03"
+tags: ["attack.t1059", "attack.t1102", "attack.t1195.001", "attack.t1567"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["16bb5eeb-8358-5816-88b7-20944b121c64", "bede6bdf-11ec-5ed7-865e-043304f11f66"]
+  group-by: ["process.entity_id"]
+  timespan: "60s"
+level: "high"
+elastic: {"rule_id": "54214c47-be7c-4f6b-8ef2-78832f9f8f42", "severity": "high", "risk_score": 73, "query_sha256": "844df8e06dc75b289d09395adc914e74f5a2afde22ed6407c62da2b955a8b507", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 60000, "in_part_missing_fields": ["step 2 needs_fields dns.question.name"]}

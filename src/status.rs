@@ -1420,13 +1420,13 @@ pub(crate) fn rules_now_of(
     let (judged, note) = judged_now(running, watching);
     // Whether a rule watches now is one predicate (`events::Watching`); the pages read it here.
     let now = crate::events::Watching::of(watching);
-    // While the level runs and is read, a rule evaluated in full that does not watch is named, with why:
+    // While the level runs and is read, a rule not given what it reads is named, with why:
     // its events are not collected, or what it reads does not arrive because the collector
     // does not keep it, keeps it and never filled it, or no line that would carry it was read.
     let unwatched = |l: &crate::sigma::Loaded| -> Option<(&'static str, Vec<&'static str>)> {
         let level = watching?;
         let not_collected = l.file_kinds & !now.files;
-        if now.watches(l) {
+        if now.gives(l) {
             None
         } else if not_collected & crate::events::CONNECTION != 0 {
             Some(("connections_not_collected", Vec::new()))
@@ -1450,8 +1450,11 @@ pub(crate) fn rules_now_of(
     let watching_connection_rules = watching_of(Kind::Connection);
     let watching_rules =
         watching_of(Kind::Process) + watching_file_rules + watching_connection_rules;
+    // One evaluated in part that is not given what it reads judges nothing, so it is not counted.
+    let in_part_here = in_part.iter().filter(|l| unwatched(l).is_none()).count();
     let not_watching = evaluated
         .iter()
+        .chain(&in_part)
         .filter_map(|l| Some((l, l.meta.as_ref()?, unwatched(l)?)))
         .map(|(l, m, (reason, not_arriving))| v1::NotWatching {
             rule: Some(crate::sigma::rule(l.file, m)),
@@ -1467,7 +1470,7 @@ pub(crate) fn rules_now_of(
         shipped: n(rules.rules.iter().filter(|l| !l.not_taken()).count()),
         not_taken: n(rules.rules.iter().filter(|l| l.not_taken()).count()),
         evaluated: n(evaluated.len()),
-        in_part: n(in_part.len()),
+        in_part: n(in_part_here),
         not_evaluated: n(not_evaluated.len()),
         // Before any reading of the event level, what the rules do now is not known.
         watching: level.map(|_| watching.is_some()),

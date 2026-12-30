@@ -285,6 +285,8 @@ message RulesNow {
   uint64 shipped = 1;
   uint64 not_taken = 2;
   uint64 evaluated = 3;
+  // The rules evaluated in part, without those `not_watching` names: until 1.91.1 they were counted
+  // here too. `Rules.totals` counts every rule this build evaluates in part.
   uint64 in_part = 4;
   uint64 not_evaluated = 5;
   // What the rules do now rests on the event level's latest reading. Before any reading of it,
@@ -303,7 +305,8 @@ message RulesNow {
   // Whether the collector installed here is established to record files created and renamed.
   // Absent too while the level does not run.
   optional bool file_events_collected = 10;
-  // The rules evaluated in full that do not watch while the level runs and is read, each with why.
+  // The rules, evaluated in full or in part, that this Mac does not give what they read while the
+  // level runs and is read, each with why. Until 1.91.1 only those evaluated in full.
   repeated NotWatching not_watching = 11;
   // How much of the last day the watching rules judged.
   Judged judged = 12;
@@ -334,7 +337,8 @@ enum Judged {
   JUDGED_NONE = 3;
 }
 
-// A rule evaluated in full that does not watch while the level runs.
+// A rule, evaluated in full or in part, that this Mac does not give what it reads while the level
+// runs. Nothing it looks for is judged.
 message NotWatching {
   Rule rule = 1;
   NotWatchingReason reason = 2;
@@ -342,11 +346,12 @@ message NotWatching {
   repeated string not_arriving = 3;
 }
 
-// Why a rule evaluated in full does not watch. `UNSPECIFIED`, or a value the reader does not
-// know, is read as a rule that does not watch for a reason it cannot judge.
+// Why a rule evaluated in full or in part does not watch. `UNSPECIFIED`, or a value the reader does
+// not know, is read as a rule that does not watch for a reason it cannot judge.
 enum NotWatchingReason {
   NOT_WATCHING_REASON_UNSPECIFIED = 0;
-  // A rule for file events, and the collector installed here does not record them.
+  // A rule for file events, or a sequence with a step over one, and the collector installed here
+  // does not record them.
   NOT_WATCHING_REASON_FILE_EVENTS_NOT_COLLECTED = 1;
   // It reads what the lines the collector writes do not carry: an earlier collector.
   NOT_WATCHING_REASON_COLLECTOR_DOES_NOT_KEEP = 2;
@@ -356,7 +361,8 @@ enum NotWatchingReason {
   NOT_WATCHING_REASON_NOT_YET_KNOWN = 4;
   // Lines gave what it reads values and then stopped: the collector no longer fills it.
   NOT_WATCHING_REASON_NO_LONGER_ARRIVING = 5;
-  // A rule for connections, and they are not collected as events (`Connections`). Since 1.80.0.
+  // A rule for connections, or a sequence with a step over one, and they are not collected as
+  // events (`Connections`). Since 1.80.0.
   NOT_WATCHING_REASON_CONNECTIONS_NOT_COLLECTED = 6;
 }
 

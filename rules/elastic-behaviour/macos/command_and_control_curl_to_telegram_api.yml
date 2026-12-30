@@ -1,0 +1,42 @@
+title: "Curl to Telegram API, step 1"
+id: "1cb5b8eb-8318-56d0-91f8-5a30fb19e707"
+status: "test"
+description: "Step 1 of the sequence Curl to Telegram API."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_curl_to_telegram_api.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["curl", "nscurl"]}
+  s2: {"process.parent.name|cased": ["Telegram"]}
+  s3: {"process.parent.name|exists": true}
+  s4: {"process.Ext.effective_parent.name|cased": ["Telegram"]}
+  s5: {"process.Ext.effective_parent.name|exists": true}
+  condition: "(s1 and ((s3 and not s2) and (s5 and not s4)))"
+elastic: {"rule_id": "1cb5b8eb-8318-56d0-91f8-5a30fb19e707", "query_sha256": "cee71f47c0046f407472098be089a16b4ca139bcfc28b0ad5f2c8bff530a0c8e", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.name", "process.parent.name"], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Curl to Telegram API, step 2"
+id: "5b128224-e1b8-5d06-a4fe-2dc5c79e8d32"
+status: "test"
+description: "Step 2 of the sequence Curl to Telegram API."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_curl_to_telegram_api.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"process.name|cased": ["curl", "nscurl"]}
+  s2: {"destination.domain|cased": ["api.telegram.org", "api.telegram.org.", "t.me", "t.me."]}
+  condition: "(s1 and s2)"
+elastic: {"rule_id": "5b128224-e1b8-5d06-a4fe-2dc5c79e8d32", "query_sha256": "4449b7517604b65f14562ec1da52c2c07efe648cf766d6f759969e4f177b1a06", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Curl to Telegram API"
+id: "479a2a9e-caba-43ea-b28b-88b1b242edd2"
+status: "test"
+description: "Detects when curl is used to access a Telegram API or web endpoint. Several malware samples have been observed utilizing\nTelegram as a C2, payload delivery, and domain rotation channel, including via t.me bot URLs."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_curl_to_telegram_api.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1071.001"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["1cb5b8eb-8318-56d0-91f8-5a30fb19e707", "5b128224-e1b8-5d06-a4fe-2dc5c79e8d32"]
+  group-by: ["process.entity_id"]
+  timespan: "15s"
+elastic: {"rule_id": "479a2a9e-caba-43ea-b28b-88b1b242edd2", "severity": null, "risk_score": null, "query_sha256": "6fa5ef86111cc2d68c31929e0581751598558d0d1c151c32b896bc7f02331317", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 15000, "in_part_missing_fields": [], "version": "1.0.6", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

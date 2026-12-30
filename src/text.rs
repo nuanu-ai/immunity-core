@@ -63,7 +63,7 @@ pub(crate) fn happened_at(e: &v1::Event) -> Option<i64> {
     }
 }
 
-/// Why a rule checked in full does not watch on this Mac, as the status names it.
+/// Why a rule this Mac does not give what it reads does not watch, as the status names it.
 /// `files_collected` is whether the collector installed here records files created and renamed:
 /// when it does, a `FileEventsNotCollected` rule needs a kind of file event not recorded here
 /// (such as `deleteextattr` or `btm_launch_item_add`), never files created and renamed.
@@ -95,8 +95,8 @@ pub(crate) fn not_watching(reason: i32, files_collected: bool) -> &'static str {
     }
 }
 
-/// How many rules evaluated in full are not watching because a kind of file event they look for
-/// is not recorded on this Mac.
+/// How many rules, evaluated in full or in part, are not watching because a kind of file event
+/// they look for is not recorded on this Mac.
 pub(crate) fn file_rules_not_collected(r: &v1::RulesNow) -> u64 {
     r.not_watching
         .iter()
@@ -162,7 +162,7 @@ pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
             "{head} The event level is on, so {} of them are watching every program start on this Mac, and {} more are checked in part. The {} rules for file events are not watching: the collector installed here records program starts only, and installing the event level again adds file events.{connections} In the last day they matched {matched}.",
             watching_rules.saturating_sub(connection_rules),
             r.in_part,
-            r.file_rules
+            file_rules_not_collected(r)
         )
     };
     if let Some(note) = &r.judged_note {

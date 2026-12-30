@@ -1,0 +1,41 @@
+title: "OsaScript Download Cradle Spawned, step 1"
+id: "79283de7-ebb2-5727-9591-c0e6f4c5cb09"
+status: "test"
+description: "Step 1 of the sequence OsaScript Download Cradle Spawned."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_osascript_download_cradle_spawned.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["osascript"]}
+  s2: {"process.args|contains|cased": ["\u0000-l\u0000"]}
+  s3: {"process.args|contains": ["\u0000JavaScript\u0000"]}
+  s4: {"process.args|contains|cased": ["\u0000-e\u0000"]}
+  s5: {"process.parent.name|cased": ["osascript"]}
+  condition: "(s1 and s2 and s3 and s4 and s5)"
+elastic: {"rule_id": "79283de7-ebb2-5727-9591-c0e6f4c5cb09", "query_sha256": "c00f2fea873e223f8f9df6820d8a6a117db8e8c333f75f2b2a766b9eaa64e90c", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "OsaScript Download Cradle Spawned, step 2"
+id: "f9f7b9c3-fc41-5c37-8399-ed4a200abef0"
+status: "test"
+description: "Step 2 of the sequence OsaScript Download Cradle Spawned."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_osascript_download_cradle_spawned.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"process.name|cased": ["osascript"]}
+  condition: "s1"
+elastic: {"rule_id": "f9f7b9c3-fc41-5c37-8399-ed4a200abef0", "query_sha256": "541974a89c1d836d6aa94f6e1ea389ddb3917902d15da63b896d270085beb669", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "OsaScript Download Cradle Spawned"
+id: "c8e816ab-360f-4608-aebf-a056437c7df0"
+status: "test"
+description: "Detects when a new OsaScript download cradle is spawned as a backgrounded process to launch a new callback. The Apfell\nagent payload utilizes this method in order to spawn additional payload callbacks."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_osascript_download_cradle_spawned.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1008", "attack.t1059.007"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["79283de7-ebb2-5727-9591-c0e6f4c5cb09", "f9f7b9c3-fc41-5c37-8399-ed4a200abef0"]
+  group-by: ["process.entity_id"]
+  timespan: "15s"
+elastic: {"rule_id": "c8e816ab-360f-4608-aebf-a056437c7df0", "severity": null, "risk_score": null, "query_sha256": "b44ad59d6e5a218e32d6ae0e4192bf883f887f5cb5d84abe4cd9ff75690dce24", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 15000, "in_part_missing_fields": [], "version": "1.0.10", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

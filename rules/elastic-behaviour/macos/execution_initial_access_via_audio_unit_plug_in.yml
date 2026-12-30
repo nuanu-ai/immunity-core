@@ -1,0 +1,41 @@
+title: "Initial Access via Audio Unit Plug-in, step 1"
+id: "f056d85a-307a-55d3-87c7-4a35ca1d76ce"
+status: "test"
+description: "Step 1 of the sequence Initial Access via Audio Unit Plug-in."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_initial_access_via_audio_unit_plug_in.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["auvaltool", "auval"]}
+  s2: {"process.args|contains|cased": ["\u0000-a\u0000", "\u0000-v\u0000"]}
+  s3: {"process.parent.executable|cased": ["/Applications/Logic Pro X.app/Contents/MacOS/Logic Pro X", "/Applications/Logic Pro.app/Contents/MacOS/Logic Pro", "/sbin/launchd"]}
+  s4: {"process.parent.executable|exists": true}
+  condition: "(s1 and s2 and (s4 and not s3))"
+elastic: {"rule_id": "f056d85a-307a-55d3-87c7-4a35ca1d76ce", "query_sha256": "c138dd03b9e1f728043d473862892d64b85f173c5e2f72f1fecc7229367a9e75", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.parent.executable"], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Initial Access via Audio Unit Plug-in, step 2"
+id: "06273eb6-f3ff-5018-9193-5eccc6e5b18b"
+status: "test"
+description: "Step 2 of the sequence Initial Access via Audio Unit Plug-in."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_initial_access_via_audio_unit_plug_in.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"event.action|cased": ["connection_attempted"]}
+  s2: {"destination.ip|cidr": ["240.0.0.0/4", "233.252.0.0/24", "224.0.0.0/4", "198.19.0.0/16", "192.18.0.0/15", "192.0.0.0/24", "10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.2.0/24", "192.31.196.0/24", "192.52.193.0/24", "192.168.0.0/16", "192.88.99.0/24", "100.64.0.0/10", "192.175.48.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "::1", "FE80::/10", "FF00::/8"]}
+  condition: "(s1 and not s2)"
+elastic: {"rule_id": "06273eb6-f3ff-5018-9193-5eccc6e5b18b", "query_sha256": "1de50160bb3ec6d97ba117094edb4b54c1b467b932174d52a784ba8563d6e6c3", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Initial Access via Audio Unit Plug-in"
+id: "5faec4a7-c62b-492e-83db-dc7b8eec0878"
+status: "test"
+description: "Detects when an audio plug-in is manually loaded by the auval or auvaltool process followed by an immediate outbound\nnetwork connection. Applications such as GarageBand 10, Logic Pro X, Audacity, etc., use audio unit plug-ins to create\nsound effects and virtual instruments. Software developers and sound engineers can create either audio components or\nvirtual studio technology (VST) plug-ins. Threat actors can also create audio components or plug-ins and load them to\nexecute unsigned code via the native auval or auvaltool binaries."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_initial_access_via_audio_unit_plug_in.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.004"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["f056d85a-307a-55d3-87c7-4a35ca1d76ce", "06273eb6-f3ff-5018-9193-5eccc6e5b18b"]
+  group-by: ["process.entity_id"]
+  timespan: "60s"
+elastic: {"rule_id": "5faec4a7-c62b-492e-83db-dc7b8eec0878", "severity": null, "risk_score": null, "query_sha256": "6d0e835b75806a19ba0fafedf3d481364c2eab59459baad7d759ff4dfab72cf6", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 60000, "in_part_missing_fields": [], "version": "1.0.11", "actions_ignored": ["kill_process process.entity_id"]}

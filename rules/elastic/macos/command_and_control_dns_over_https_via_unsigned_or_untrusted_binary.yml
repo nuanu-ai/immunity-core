@@ -1,0 +1,22 @@
+title: "DNS over HTTPS via Unsigned or Untrusted Binary"
+id: "3eb9dd9c-6f0a-45cc-b95c-701218b8c413"
+status: "test"
+description: "Identifies connection attempts from unsigned or untrusted macOS processes executed from commonly abused staging or\nuser-writable directories to known public DNS resolver IPv4 addresses over port 443. Adversaries may use DNS over HTTPS\n(DoH) to bypass the system resolver and obscure DNS queries associated with command-and-control. Because the rule\nevaluates connection-attempt metadata rather than application-layer traffic, an alert may represent a blocked or\nunsuccessful connection and does not by itself confirm DoH activity."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/command_and_control_dns_over_https_via_unsigned_or_untrusted_binary.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-10-29"
+modified: "2026-10-29"
+tags: ["attack.t1071.004", "attack.t1572"]
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"event.action|cased": ["connection_attempted"]}
+  s2: {"destination.port": 443}
+  s3: {"destination.ip|cidr": ["1.1.1.1/32", "1.0.0.1/32", "1.1.1.2/32", "1.0.0.2/32", "1.1.1.3/32", "1.0.0.3/32", "8.8.8.8/32", "8.8.4.4/32", "9.9.9.9/32", "149.112.112.112/32", "9.9.9.10/32", "149.112.112.10/32", "9.9.9.11/32", "149.112.112.11/32", "208.67.222.222/32", "208.67.220.220/32", "94.140.14.14/32", "94.140.15.15/32"]}
+  s4: {"process.code_signature.trusted": false}
+  s5: {"process.code_signature.exists": false}
+  s6: {"process.executable|cased": ["/tmp/*", "/private/tmp/*", "/private/var/tmp/*", "/var/tmp/*", "/Users/Shared/*", "/Users/*/Downloads/*", "/private/var/folders/*", "/var/folders/*", "/Volumes/*", "/Users/*/Library/Application Support/*"]}
+  condition: "(s1 and s2 and s3 and (s4 or s5) and s6)"
+level: "medium"
+elastic: {"rule_id": "3eb9dd9c-6f0a-45cc-b95c-701218b8c413", "severity": "medium", "risk_score": 47, "query_sha256": "36bcf93c004cf33fce75610e949f3e65a24e04af145f996a1c159e1281240533", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}
+falsepositives: ["Unsigned developer tools in ~/Library/Application Support that implement DNS-over-HTTPS themselves.", "Ad-hoc signed utilities launched from Downloads, /tmp, or a mounted volume that use a public DoH resolver."]

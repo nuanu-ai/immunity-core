@@ -1813,6 +1813,7 @@ fn the_state_built_again_after_a_file_left_is_the_state_of_the_log_as_it_is() {
             root: &root,
             window,
             from,
+            connected: false,
         };
         (table.place(&files, k, end.len(), &mut walk)).unwrap();
     };
@@ -1910,6 +1911,7 @@ fn a_start_s_cost_grows_by_less_than_a_third_and_the_walk_over_the_window_takes_
         window: with.window(),
         // A reader placed after the last line: every line walked is in the window before it.
         from: Some(0),
+        connected: false,
     };
     let begun = std::time::Instant::now();
     let mut table = crate::parents::Table::default();

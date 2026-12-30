@@ -1,0 +1,45 @@
+title: "Suspicious Installer Package Spawns Network Event, step 1"
+id: "b7ddae42-058e-5c59-a933-2fddb9c4bf1c"
+status: "test"
+description: "Step 1 of the sequence Suspicious Installer Package Spawns Network Event."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/execution_installer_package_spawned_network_event.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.name": ["installer", "package_script_service"]}
+  s2: {"process.name|cased": ["bash", "sh", "zsh"]}
+  s3: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s4: {"process.name": ["python*", "osascript", "tclsh*", "curl", "nscurl"]}
+  condition: "(s1 and ((s2 and s3) or s4))"
+elastic: {"rule_id": "b7ddae42-058e-5c59-a933-2fddb9c4bf1c", "query_sha256": "c0055da33ecd27774c7d8ec67c8368e6ab1c96096716d20798bd081c501c7986", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["host.id", "process.entity_id"]}
+---
+title: "Suspicious Installer Package Spawns Network Event, step 2"
+id: "6140ad9d-21b1-5d74-9c69-76507ca540e1"
+status: "test"
+description: "Step 2 of the sequence Suspicious Installer Package Spawns Network Event."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/execution_installer_package_spawned_network_event.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s0: {"event.type|exists": true}
+  condition: "s0"
+elastic: {"rule_id": "6140ad9d-21b1-5d74-9c69-76507ca540e1", "query_sha256": "953773f97d98111865c63c8636a7df91c461cedff4401447f6c8c68adbde182c", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["host.id", "process.entity_id"]}
+---
+title: "Suspicious Installer Package Spawns Network Event"
+id: "99239e7d-b0d4-46e3-8609-acafcf99f68c"
+status: "test"
+description: "Detects the execution of a MacOS installer package with an abnormal child process (e.g bash) followed immediately by a\nnetwork connection via a suspicious process (e.g curl). Threat actors will build and distribute malicious MacOS\ninstaller packages, which have a .pkg extension, many times imitating valid software in order to persuade and infect\ntheir victims often using the package files (e.g pre/post install scripts etc.) to download additional tools or\nmalicious software. If this rule fires it should indicate the installation of a malicious or suspicious package."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/macos/execution_installer_package_spawned_network_event.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2021-02-23"
+modified: "2026-09-18"
+tags: ["attack.t1059.002", "attack.t1059.004", "attack.t1059.006", "attack.t1059.007", "attack.t1071.001", "attack.t1105"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["b7ddae42-058e-5c59-a933-2fddb9c4bf1c", "6140ad9d-21b1-5d74-9c69-76507ca540e1"]
+  group-by: ["host.id", "process.entity_id"]
+  timespan: "15s"
+level: "medium"
+elastic: {"rule_id": "99239e7d-b0d4-46e3-8609-acafcf99f68c", "severity": "medium", "risk_score": 47, "query_sha256": "3b52377020abc4e7ea3e2a917d4f92793b73266fc98171bcff008ce26d7ec131", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 15000, "in_part_missing_fields": []}
+falsepositives: ["    Custom organization-specific macOS packages that use .pkg files to run cURL could trigger this rule. If known\n    behavior is causing false positives, it can be excluded from the rule.\n    "]

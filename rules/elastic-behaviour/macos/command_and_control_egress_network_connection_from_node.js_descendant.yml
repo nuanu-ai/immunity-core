@@ -1,0 +1,82 @@
+title: "Egress Network Connection from Node.js Descendant, step 1"
+id: "25c1d94c-46a3-5863-87ba-c3ce94bff153"
+status: "test"
+description: "Step 1 of the sequence Egress Network Connection from Node.js Descendant."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_egress_network_connection_from_node.js_descendant.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["node"]}
+  s2: {"process.parent.name|cased": ["node"]}
+  s3: {"process.parent.command_line|cased": ["*post-install*", "*preinstall*"]}
+  s4: {"process.parent.args|contains|cased": ["/npm\u0000"]}
+  s5: {"process.parent.args|contains|cased": ["\u0000install\u0000", "\u0000update\u0000"]}
+  s6: {"process.name|cased": ["sh"]}
+  s7: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s8: {"process.args|exists": true}
+  s9: {"process.args|contains|cased": ["\u0000node\u0000"]}
+  s10: {"process.args|contains|cased": ["\u0000rebuild\u0000", "\u0000build\u0000", "\u0000compile\u0000", "\u0000copyfiles"]}
+  s11: {"process.command_line|cased": ["sh -c :; (node ./preinstall.js > /dev/null 2>&1 || true)", "sh -c  node -e \"try{require('./_postinstall')}catch(e){}\" || exit 0"]}
+  s12: {"process.name|cased": ["nohup", "setsid", "nc", "ncat", "netcat", "netcat.openbsd", "netcat.traditional", "nc.openbsd", "nc.traditional", "socat", "telnet", "busybox", "mkfifo", "xterm"]}
+  s13: {"process.executable|cased": ["/tmp/*", "/var/tmp/*", "/dev/shm/*", "./*", "/run/*", "/var/run/*", "/boot/*", "/sys/*", "/lost+found/*", "/proc/*", "/var/mail/*", "/var/www/*"]}
+  s14: {"process.name|cased": ["curl"]}
+  s15: {"process.args|contains|cased": ["http"]}
+  s16: {"process.args|contains|cased": ["\u0000-o\u0000", "\u0000--output\u0000"]}
+  s17: {"process.args|contains|cased": ["\u0000/tmp/", "\u0000/var/tmp/", "\u0000/dev/shm/", "\u0000/private/tmp/"]}
+  s18: {"process.name|cased": ["wget"]}
+  s19: {"process.args|contains|cased": ["\u0000-O\u0000", "\u0000--output-document\u0000"]}
+  s20: {"process.name": ["python*"]}
+  s21: {"process.args|contains": ["\u0000-c\u0000"]}
+  s22: {"immunity.folded.process.args|re": ["(?s)\\x00[^\\x00]*import[^\\x00]*pty[^\\x00]*spawn[^\\x00]*\\x00", "(?s)\\x00[^\\x00]*import[^\\x00]*subprocess[^\\x00]*call[^\\x00]*\\x00"]}
+  s23: {"process.name": ["perl*"]}
+  s24: {"process.args|contains": ["\u0000-e\u0000"]}
+  s25: {"process.args|contains": ["socket"]}
+  s26: {"process.args|contains": ["exec", "system"]}
+  s27: {"process.name": ["ruby*"]}
+  s28: {"process.args|contains": ["\u0000-e\u0000", "\u0000-rsocket\u0000"]}
+  s29: {"process.args|contains": ["TCPSocket.new", "TCPSocket.open"]}
+  s30: {"process.name": ["lua*"]}
+  s31: {"process.args|contains": ["socket.tcp"]}
+  s32: {"process.args|contains": ["io.popen", "os.execute"]}
+  s33: {"process.name": ["php*"]}
+  s34: {"process.args|contains": ["\u0000-r\u0000"]}
+  s35: {"process.args|contains": ["fsockopen"]}
+  s36: {"immunity.folded.process.args|re": ["(?s)\\x00[^\\x00]*/bin/[^\\x00]*sh[^\\x00]*\\x00"]}
+  s37: {"process.name": ["awk", "gawk", "mawk", "nawk"]}
+  s38: {"process.args|contains": ["/inet/tcp/"]}
+  s39: {"process.name|cased": ["rvim", "vim", "vimdiff", "rview", "view"]}
+  s40: {"process.executable|cased": ["/usr/bin/terraform", "/opt/homebrew/Cellar/git/*/libexec/git-core/git-remote-http", "/usr/local/aws-cli/aws", "/usr/bin/env", "/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git-remote-http", "/usr/lib/git-core/git-remote-https", "/usr/bin/ssh", "/home/linuxbrew/.linuxbrew/opt/git/libexec/git-core/git-remote-https", "/usr/lib/git-core/git-remote-https", "/usr/bin/git-remote-https", "/usr/bin/ssh", "/var/lib/docker/*/git-remote-https", "/usr/libexec/git-core/git", "/home/linuxbrew/.linuxbrew/*", "/usr/lib/git-core/git"]}
+  s41: {"process.parent.executable|cased": ["/opt/homebrew/Library/Homebrew/vendor/portable-ruby/*/bin/ruby", "/usr/local/Homebrew/Library/Homebrew/vendor/portable-ruby/*/bin/ruby", "/usr/bin/git"]}
+  s42: {"process.parent.executable|exists": true}
+  condition: "(not s1 and ((s2 and s3) or (s2 and s4 and s5)) and ((not s6 or (s8 and not s7) or (s8 and not s9)) and (s8 and not s10) and not s11) and (s12 or s13 or (s14 and s15 and s16 and s17) or (s18 and s15 and s19 and s17) or (s20 and s21 and s22) or (s23 and s24 and s25 and s26) or (s27 and s28 and s29) or (s30 and s24 and s31 and s32) or (s33 and s34 and s35 and s36) or (s37 and s38) or (s39 and s7 and s25)) and (not s40 and (s42 and not s41)))"
+elastic: {"rule_id": "25c1d94c-46a3-5863-87ba-c3ce94bff153", "query_sha256": "32045506af75cbd46301533ee2fa1bcc104e505378fd5bcf826c73bf3e5377f5", "kinds": ["start"], "in_part_missing_fields": ["descendant_of descendant of [...]"], "also_asks_events": [], "null_sensitive": ["process.args", "process.parent.executable"], "folded_fields": ["process.args"], "step_keys": ["process.entity_id"]}
+---
+title: "Egress Network Connection from Node.js Descendant, step 2"
+id: "c7d6fbd3-d0d8-5083-b6c3-59343f23e470"
+status: "test"
+description: "Step 2 of the sequence Egress Network Connection from Node.js Descendant."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_egress_network_connection_from_node.js_descendant.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"event.action|cased": ["connection_attempted"]}
+  s2: {"process.name|cased": ["nohup", "setsid", "nc", "ncat", "netcat", "netcat.openbsd", "netcat.traditional", "nc.openbsd", "nc.traditional", "socat", "telnet", "busybox", "mkfifo", "xterm", "curl", "wget", "python*", "perl*", "ruby*", "lua*", "php*", "awk", "gawk", "mawk", "nawk", "rvim", "vim", "vimdiff", "rview", "view"]}
+  s3: {"process.executable|cased": ["/tmp/*", "/var/tmp/*", "/dev/shm/*", "./*", "/run/*", "/var/run/*", "/boot/*", "/sys/*", "/lost+found/*", "/proc/*", "/var/mail/*", "/var/www/*"]}
+  s4: {"destination.ip|cased": ["0.0.0.0"]}
+  s5: {"destination.ip|cidr": ["10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.0.0/29", "192.0.0.8/32", "192.0.0.9/32", "192.0.0.10/32", "192.0.0.170/32", "192.0.0.171/32", "192.0.2.0/24", "192.31.196.0/24", "192.52.193.0/24", "192.168.0.0/16", "192.88.99.0/24", "224.0.0.0/4", "100.64.0.0/10", "192.175.48.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "::1", "FE80::/10", "FF00::/8"]}
+  condition: "(s1 and (s2 or s3) and (not s4 and not s5))"
+elastic: {"rule_id": "c7d6fbd3-d0d8-5083-b6c3-59343f23e470", "query_sha256": "3ba42587647427b9cb37f95dd38719ae8880532581ecf2301f804b60d79b7e0c", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Egress Network Connection from Node.js Descendant"
+id: "adf59538-f71f-45e2-a3ae-af95b31c41df"
+status: "test"
+description: "This rule detects when a network connection is established via a descendant of a Node.js process. Attackers may use\nNode.js to run scripts that create network connections for various malicious purposes, such as downloading and executing\npayloads, establishing persistence, or exfiltrating data."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_egress_network_connection_from_node.js_descendant.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.004", "attack.t1071.001"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["25c1d94c-46a3-5863-87ba-c3ce94bff153", "c7d6fbd3-d0d8-5083-b6c3-59343f23e470"]
+  group-by: ["process.entity_id"]
+  timespan: "60s"
+elastic: {"rule_id": "adf59538-f71f-45e2-a3ae-af95b31c41df", "severity": null, "risk_score": null, "query_sha256": "a5821c0b9b082fb1701e86c070fef4c2d15d3e9290a8c0c3ccfb918259690773", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 60000, "in_part_missing_fields": ["step 1 descendant_of descendant of [...]"], "version": "1.0.8", "actions_ignored": ["kill_process process.entity_id", "kill_process process.entity_id", "kill_process process.parent.entity_id", "kill_process process.parent.entity_id"]}

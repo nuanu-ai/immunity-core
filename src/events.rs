@@ -215,6 +215,10 @@ pub const KEEPS: [(&str, &str); 3] = [
 ];
 #[cfg(test)]
 pub const ALL_KEPT: Keeps = IDENTITY | SCRIPT | SIGNATURE;
+/// Beside `KEEPS`, and none of them: an event read while a writer gives connections
+/// (`evaluate`). The steps of a sequence with a step over a connection need it, so none of them is
+/// asked where that step can never come.
+pub(crate) const CONNECTIONS_GIVEN: Keeps = 1 << KEEPS.len();
 /// Why a rule that reads one of `KEEPS` does not watch, by what the lines say of it
 /// (`Arrival`), in the program's words.
 pub const NOT_KEPT: &str = "the lines the collector installed here writes do not carry it: it is an earlier collector, and installing the event level again adds it";
@@ -703,10 +707,11 @@ mod tests {
                 .map(|i| 1 << i)
                 .filter(|k| rule.needs & k != 0)
             {
-                let kind = rule
-                    .kind
-                    .expect("a rule that needs a kept field has a kind");
-                assert!(filled_on_every_line(kind, keep), "{}", rule.file);
+                // Of a sequence, on the lines of one of its steps' kinds: a connection's own
+                // line keeps no group, and what it gives of its process is that start's.
+                let kinds = rule.kinds(Rules::shipped());
+                let filled = kinds.iter().any(|k| filled_on_every_line(*k, keep));
+                assert!(filled, "{}", rule.file);
             }
         }
     }

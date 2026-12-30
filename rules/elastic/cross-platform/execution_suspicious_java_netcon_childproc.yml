@@ -1,0 +1,48 @@
+title: "Potential Java Service Exploitation via Suspicious Child Process, step 1"
+id: "e75356e3-2242-551d-9e11-2a4613ace75c"
+status: "test"
+description: "Step 1 of the sequence Potential Java Service Exploitation via Suspicious Child Process."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/execution_suspicious_java_netcon_childproc.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"event.action|cased": ["connection_accepted"]}
+  s2: {"network.direction|cased": ["ingress"]}
+  s3: {"process.name": ["java"]}
+  s4: {"destination.port|lt": 49152}
+  s5: {"source.port|gte": 32768}
+  condition: "(s1 and s2 and s3 and s4 and s5)"
+elastic: {"rule_id": "e75356e3-2242-551d-9e11-2a4613ace75c", "query_sha256": "50ec879eebf06facb6e99ec11ee180541c23512aa8e3b0ef9d5506d227fd15b8", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["host.id", "process.pid"]}
+---
+title: "Potential Java Service Exploitation via Suspicious Child Process, step 2"
+id: "da4d8892-3a6f-5510-851e-559110b0f4bb"
+status: "test"
+description: "Step 2 of the sequence Potential Java Service Exploitation via Suspicious Child Process."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/execution_suspicious_java_netcon_childproc.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.name": ["java"]}
+  s2: {"process.name": ["sh", "bash", "dash", "ksh", "tcsh", "zsh", "ash", "mksh", "busybox", "curl", "wget", "perl*", "python*", "ruby*", "php*", "lua*", "socat", "socat2", "nc", "ncat", "netcat", "netcat.openbsd", "netcat.traditional", "nc.openbsd", "nc.traditional", "nohup", "setsid", "disown", "hostname", "whoami", "id"]}
+  s3: {"process.command_line": ["bash -c ulimit -u", "bash /opt/flutter/bin/flutter*", "bash -c echo $$", "/bin/bash /opt/python3/bin/jira*", "/bin/sh -c env LC_ALL=C /usr/sbin/lpc status*"]}
+  condition: "(s1 and s2 and not s3)"
+elastic: {"rule_id": "da4d8892-3a6f-5510-851e-559110b0f4bb", "query_sha256": "1982b81d043b757531cbdcc3fa28af46d4232798c06f4cfdab7ab2d55f5c9999", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["host.id", "process.parent.pid"]}
+---
+title: "Potential Java Service Exploitation via Suspicious Child Process"
+id: "c3f5e1d8-910e-43b4-8d44-d748e498ca86"
+status: "test"
+description: "Identifies a Java process that accepts an inbound network connection and then spawns a suspicious child process. This\nmay indicate exploitation of a Java service that runs attacker-controlled code, such as one that deserializes untrusted\nobjects."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/execution_suspicious_java_netcon_childproc.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2021-12-10"
+modified: "2026-12-08"
+tags: ["attack.t1059.004", "attack.t1059.006", "attack.t1059.007", "attack.t1190", "attack.t1203"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["e75356e3-2242-551d-9e11-2a4613ace75c", "da4d8892-3a6f-5510-851e-559110b0f4bb"]
+  group-by: ["host.id", "key_2"]
+  timespan: "5s"
+  aliases: {"key_2": {"e75356e3-2242-551d-9e11-2a4613ace75c": "process.pid", "da4d8892-3a6f-5510-851e-559110b0f4bb": "process.parent.pid"}}
+level: "high"
+elastic: {"rule_id": "c3f5e1d8-910e-43b4-8d44-d748e498ca86", "severity": "high", "risk_score": 73, "query_sha256": "8b6c3e6947183ed9dc338a238cdeaae1fbf145908d91c8a896f8f3a92ed86b08", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 5000, "in_part_missing_fields": []}

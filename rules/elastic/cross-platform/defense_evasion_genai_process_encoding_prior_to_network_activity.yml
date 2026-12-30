@@ -1,0 +1,55 @@
+title: "GenAI Process Performing Encoding/Chunking Prior to Network Activity, step 1"
+id: "c4980e54-b0a0-57e9-be1d-533bf5038efb"
+status: "test"
+description: "Step 1 of the sequence GenAI Process Performing Encoding/Chunking Prior to Network Activity."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/defense_evasion_genai_process_encoding_prior_to_network_activity.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["base64", "gzip", "tar", "zip", "split", "7z", "7za", "7zr"]}
+  s2: {"process.name|cased": ["powershell.exe", "pwsh.exe"]}
+  s3: {"process.command_line": ["*Compress-Archive*", "*[Convert]::ToBase64String*"]}
+  s4: {"process.name": ["python*"]}
+  s5: {"process.command_line": ["*base64*", "*gzip*", "*zlib*", "*tarfile*", "*zipfile*"]}
+  s6: {"process.name|cased": ["node.exe", "node"]}
+  s7: {"process.command_line": ["*Buffer.from*", "*zlib*", "*gzip*"]}
+  s8: {"process.command_line": ["*mcp*start*", "*mcp-server*", "*npm exec*mcp*"]}
+  s9: {"process.parent.name|cased": ["ollama.exe", "ollama", "Ollama", "textgen.exe", "textgen", "text-generation-webui.exe", "oobabooga.exe", "lmstudio.exe", "lmstudio", "LM Studio", "claude.exe", "claude", "Claude", "cursor.exe", "cursor", "Cursor", "Cursor Helper", "Cursor Helper (Plugin)", "copilot.exe", "copilot", "Copilot", "codex.exe", "codex", "Jan", "jan.exe", "jan", "Jan Helper", "gpt4all.exe", "gpt4all", "GPT4All", "gemini-cli.exe", "gemini-cli", "genaiscript.exe", "genaiscript", "grok.exe", "grok", "qwen.exe", "qwen", "koboldcpp.exe", "koboldcpp", "KoboldCpp", "llama-server", "llama-cli"]}
+  s10: {"process.parent.name|cased": ["node.exe", "node", "deno.exe", "deno"]}
+  s11: {"process.parent.command_line": ["*ollama*", "*mcp-server*", "*@modelcontextprotocol*", "*langchain*", "*autogpt*", "*babyagi*", "*agentgpt*", "*crewai*", "*semantic-kernel*", "*llama-index*", "*haystack*", "*openai*", "*anthropic*", "*cohere*", "*mistral*"]}
+  s12: {"process.parent.name": ["python*"]}
+  s13: {"process.parent.command_line": ["*ollama*", "*mcp-server*", "*langchain*", "*autogpt*", "*babyagi*", "*agentgpt*", "*crewai*", "*semantic-kernel*", "*llama-index*", "*haystack*", "*openai*", "*anthropic*", "*cohere*", "*mistral*"]}
+  condition: "((s1 or (s2 and s3) or (s4 and s5) or (s6 and s7 and not s8)) and (s9 or (s10 and s11) or (s12 and s13)))"
+elastic: {"rule_id": "c4980e54-b0a0-57e9-be1d-533bf5038efb", "query_sha256": "0de61b529ecac7f605f10925f55f600fe18ebfaaf24fd8f0fb43d70828530b3a", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "GenAI Process Performing Encoding/Chunking Prior to Network Activity, step 2"
+id: "95f690cd-d79c-5cf6-9ff7-8f4aff64542b"
+status: "test"
+description: "Step 2 of the sequence GenAI Process Performing Encoding/Chunking Prior to Network Activity."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/defense_evasion_genai_process_encoding_prior_to_network_activity.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"event.action|cased": ["connection_attempted"]}
+  s2: {"destination.ip|exists": true}
+  s3: {"destination.ip|cidr": ["10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.0.0/29", "192.0.0.8/32", "192.0.0.9/32", "192.0.0.10/32", "192.0.0.170/32", "192.0.0.171/32", "192.0.2.0/24", "192.31.196.0/24", "192.52.193.0/24", "192.168.0.0/16", "192.88.99.0/24", "224.0.0.0/4", "100.64.0.0/10", "192.175.48.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "::1", "FE80::/10", "FF00::/8"]}
+  condition: "(s1 and s2 and not s3)"
+elastic: {"rule_id": "95f690cd-d79c-5cf6-9ff7-8f4aff64542b", "query_sha256": "5a80a2587d6585bb47362fdb41d6ff59dae1491f6d3e0a4a37f2a439ceb03764", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "GenAI Process Performing Encoding/Chunking Prior to Network Activity"
+id: "c3d4e5f6-a7b8-9012-cdef-123456789abc"
+status: "test"
+description: "Detects when GenAI processes perform encoding or chunking (base64, gzip, tar, zip) followed by outbound network\nactivity. This sequence indicates data preparation for exfiltration. Attackers encode or compress sensitive data before\ntransmission to obfuscate contents and evade detection. Legitimate GenAI workflows rarely encode data before network\ncommunications."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/defense_evasion_genai_process_encoding_prior_to_network_activity.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2025-12-04"
+modified: "2026-09-25"
+tags: ["attack.t1027", "attack.t1030", "attack.t1560.001", "attack.t1560.002"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["c4980e54-b0a0-57e9-be1d-533bf5038efb", "95f690cd-d79c-5cf6-9ff7-8f4aff64542b"]
+  group-by: ["process.entity_id", "process.entity_id"]
+  timespan: "30s"
+level: "medium"
+elastic: {"rule_id": "c3d4e5f6-a7b8-9012-cdef-123456789abc", "severity": "medium", "risk_score": 47, "query_sha256": "5508728b140472e7974bc5061bc31305b1519bcd51ad5ecfee33eaa4afbd6fd0", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 30000, "in_part_missing_fields": []}

@@ -2034,8 +2034,9 @@ fn no_collector_and_no_log_is_an_answer_that_says_so_and_names_the_rules_that_ju
         .iter()
         .filter(|u| u["reason"] == "not_collected")
         .collect();
-    // 27 rules over file events and 7 sequences with a step over them.
-    assert_eq!(not_collected.len(), 34, "{m:#}");
+    // 27 rules over file events and 7 sequences with a step over them, and 2 rules over
+    // connections and 23 sequences with a step over them.
+    assert_eq!(not_collected.len(), 34 + 25, "{m:#}");
     assert!(not_collected.iter().all(|u| {
         let d = u["detail_text"].as_str().unwrap_or("");
         d == "the event level is not installed" || d.ends_with(": the event level is not installed")
@@ -2399,7 +2400,7 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
         .collect();
     // The rules for file events and the sequences with a step over them, and the rules that read
     // a program start's parent or key a sequence by who a process is, which only a collector
-    // that keeps who each process is lets the core find.
+    // that keeps who each process is lets the core find; and the 25 about connections.
     let by_detail = |detail: &str| {
         not_collected
             .iter()
@@ -2431,12 +2432,13 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
                 "the lines the collector installed here writes do not carry it: it is an earlier collector, and installing the event level again adds it"
             ),
         ),
-        (34 + 139, 12, 16, 2, 1, 1, 2, 139),
+        (34 + 25 + 139, 12, 16, 2, 1, 1, 2, 139),
         "{not_collected:#?}"
     );
     // Installed as today, the rules for file events judge, and only the rules in part, the
     // upstream rules a translated set did not take and, while the lines read are an earlier
     // collector's, the rules that read a parent or key a sequence by who a process is are named,
+    // and those about connections, which nothing gives,
     // each with its reason.
     dir.install();
     let m = dir.matches(&[]);
@@ -2451,15 +2453,15 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
             ("backslash_in_wildcard", 5),
             ("function", 1),
             ("in_part", 12),
-            ("needs_events", 20 + 41),
-            ("needs_fields", 2 + 19),
+            ("needs_events", 16 + 41),
+            ("needs_fields", 3 + 19),
             ("never_true", 4),
-            ("not_collected", 149),
+            ("not_collected", 149 + 25),
             ("not_eql", 39),
             ("regex", 2 + 4),
-            ("sequence", 23 + 89),
+            ("sequence", 15 + 74),
             ("spans_kinds", 2 + 1),
-            ("unsupported", 3 + 4),
+            ("unsupported", 4 + 4),
         ]
         .into(),
     );

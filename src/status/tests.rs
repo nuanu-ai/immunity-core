@@ -1036,7 +1036,7 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
     earlier.stored = (RUNNING.to_string(), now);
     earlier.files.collected = true;
     earlier.files.kinds = std::array::from_fn(|i| KindCollected {
-        collected: i < 2,
+        collected: i < 2 || i == crate::events::CONNECTION_AT,
         why: (i >= 2).then(|| crate::events::KIND_NOT_COLLECTED.to_string()),
     });
     let r_earlier = rules_now_of(Rules::shipped(), Some(&earlier), true);

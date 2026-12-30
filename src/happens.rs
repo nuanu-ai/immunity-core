@@ -380,7 +380,7 @@ fn watching(out: &mut String, r: &v1::RulesNow, l: &v1::EventLevel) -> Out {
         // Named on the rules page and in the status; here, how many and why, quietly.
         notes.push(format!(
             "{} for file events do not watch: the collector here records program starts only",
-            r.file_rules
+            crate::text::file_rules_not_collected(r)
         ));
     }
     if let Some(note) = r.judged_note.as_deref() {

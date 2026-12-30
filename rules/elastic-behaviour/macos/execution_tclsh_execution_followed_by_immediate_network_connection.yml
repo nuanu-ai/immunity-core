@@ -1,0 +1,39 @@
+title: "Tclsh Execution followed by immediate Network Connection, step 1"
+id: "e2350cee-9be8-5b31-b4da-c4f6f4b2455b"
+status: "test"
+description: "Step 1 of the sequence Tclsh Execution followed by immediate Network Connection."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_tclsh_execution_followed_by_immediate_network_connection.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["tclsh*"]}
+  s2: {"process.parent.executable|cased": ["/usr/bin/sudo"]}
+  s3: {"process.parent.executable|exists": true}
+  condition: "(s1 and (s3 and not s2))"
+elastic: {"rule_id": "e2350cee-9be8-5b31-b4da-c4f6f4b2455b", "query_sha256": "ed5b53278bd7ab264ea0cce4d31441a4b19be11c61fbb02fd39cb2a2fc350b4b", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.parent.executable"], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Tclsh Execution followed by immediate Network Connection, step 2"
+id: "1e0bcbc7-26ac-57cc-bd5e-37d787bb79f0"
+status: "test"
+description: "Step 2 of the sequence Tclsh Execution followed by immediate Network Connection."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_tclsh_execution_followed_by_immediate_network_connection.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"process.name": ["tclsh*"]}
+  condition: "s1"
+elastic: {"rule_id": "1e0bcbc7-26ac-57cc-bd5e-37d787bb79f0", "query_sha256": "7c06b67b2df0d92ca3e3b807af50a77603e6e6ac2cf6abdccdac282b6b6eb751", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Tclsh Execution followed by immediate Network Connection"
+id: "ac1eaed8-2aee-48d7-9824-2be1f00eda0e"
+status: "test"
+description: "Detects the execution of the tclsh binary followed by an immediate network connection by tclsh linked by the\nprocess.entity_id value. Tclsh is a shell-like application that reads Tcl commands from its standard input or from a\nfile and evaluates them. Tcl is a high-level programming language. It is still a default installation as of macOS 12\nMonterey, making it an ideal candidate for payload execution."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_tclsh_execution_followed_by_immediate_network_connection.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["e2350cee-9be8-5b31-b4da-c4f6f4b2455b", "1e0bcbc7-26ac-57cc-bd5e-37d787bb79f0"]
+  group-by: ["process.entity_id"]
+  timespan: "15s"
+elastic: {"rule_id": "ac1eaed8-2aee-48d7-9824-2be1f00eda0e", "severity": null, "risk_score": null, "query_sha256": "9236611e9aaafe9af1ac3555c8fbfc8b3aa35476eb49c6f465cee8cb470d3248", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 15000, "in_part_missing_fields": [], "version": "1.0.22", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

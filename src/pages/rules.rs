@@ -2,7 +2,8 @@
 //! says the rules do now (`RulesNow`): every rule checked in full or in part, by place, then by
 //! level, the most severe first. Whether a rule watches is the status's word, never decided
 //! here: a rule watches only while the event level runs and the status does not name it among
-//! those that do not (`not_watching`); a rule checked in part is never counted as watching. Every
+//! those that do not (`not_watching`), which may be of either place; a rule checked in part is
+//! never counted as watching. Every
 //! text of a rule is its own, printed through `secrets::Name` and `secrets::Said`.
 
 use super::{RULES_TITLE, top};
@@ -46,7 +47,7 @@ fn level(rule: Option<&v1::Rule>) -> (&'static str, &'static str) {
 /// by level, the most severe first, as `immunity rules` orders them. Each with its title, its
 /// level, what it looks for in its authors' words, its ATT&CK techniques and its authors, how
 /// many times it matched in the last day, and, where it does not watch or is not checked in full,
-/// why. The counts at the top are the status's.
+/// why. The counts at the top are of what the page lists.
 pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
     let r = status.rules.clone().unwrap_or_default();
     let from: Vec<String> = m
@@ -77,7 +78,9 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
         "<p>{}</p>\n<div class=\"scale\">\n",
         esc(&crate::text::rules_said(&shipped.sources_said(), &r))
     ));
-    for ((anchor, title, _), n) in PLACED.iter().zip([r.evaluated, r.in_part]) {
+    // How many each section below holds, whatever this Mac gives them.
+    let built = m.totals.unwrap_or_default();
+    for ((anchor, title, _), n) in PLACED.iter().zip([built.evaluated, built.in_part]) {
         w(format!(
             "<p><span class=\"num\">{n}</span> <a href=\"#{anchor}\">{}</a></p>\n",
             esc(title)
@@ -116,7 +119,7 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
                 w(format!("<h3>{}</h3>\n", esc(&capital(words))));
                 heading = Some(this);
             }
-            w(article(s, (this, said), &r, on && full, &m.file_events));
+            w(article(s, (this, said), &r, (on, full), m));
         }
         w("</section>\n".to_string());
     }
@@ -161,10 +164,11 @@ fn names(list: &[String]) -> String {
 
 /// What a rule checked in part goes without, an item for each alternative left out
 /// (`ShippedRule.never_matches`): a detail of the rule, said with its other details.
-fn without(s: &v1::ShippedRule, file_events: &str) -> String {
-    let given_by = match s.events.as_deref() == Some(file_events) {
-        true => "a file event",
-        false => "a program start",
+fn without(s: &v1::ShippedRule, m: &v1::Rules) -> String {
+    let given_by = match s.events.as_deref() {
+        Some(e) if e == m.file_events => "a file event",
+        Some(e) if e == m.connections => "a connection",
+        _ => "a program start",
     };
     s.never_matches
         .iter()
@@ -188,14 +192,13 @@ fn without(s: &v1::ShippedRule, file_events: &str) -> String {
 
 /// One rule: its title, set and level, as `level` gives it; how many times it matched in the last
 /// day or why it does not watch; and its details, which a rule that could not be read has not.
-/// `watches` is that the level runs and the rule is among those checked in full; `file_events` is
-/// the word `Rules.file_events` names a rule of file events by.
+/// `on` is that the level runs and is read, `full` that the rule is among those checked in full.
 fn article(
     s: &v1::ShippedRule,
     (this, said): (&str, &str),
     r: &v1::RulesNow,
-    watches: bool,
-    file_events: &str,
+    (on, full): (bool, bool),
+    m: &v1::Rules,
 ) -> String {
     let mut out = String::new();
     let mut w = |s: String| out.push_str(&s);
@@ -220,10 +223,10 @@ fn article(
             "<p class=\"meta\">Matched {} in the last day.</p>\n",
             crate::sigma::times(matched as i64)
         ));
-    } else if watches && rule.is_some() && missing.is_none() {
+    } else if on && full && rule.is_some() && missing.is_none() {
         w("<p class=\"meta\">No match in the last day.</p>\n".to_string());
     }
-    if let Some(n) = missing.filter(|_| watches) {
+    if let Some(n) = missing.filter(|_| on) {
         w(format!(
             "<p class=\"missing\">{}</p>\n",
             crate::text::not_watching(n.reason, r.file_events_collected == Some(true))
@@ -251,7 +254,7 @@ fn article(
     if let Some(a) = &rule.author_text {
         w(format!("<li>Author: {}</li>\n", Name::given(a).html()));
     }
-    w(without(s, file_events));
+    w(without(s, m));
     // Its status and its file are its set's words, through the printer.
     w(format!(
         "<li>Published as {}, in <span class=\"mono\">{}</span></li>\n</ul>\n</details>\n</article>\n",
@@ -310,8 +313,8 @@ mod tests {
         // "No match in the last day" is calm: it is said only of a rule the status counts as
         // watching. A rule checked in full that reads what no line has given a value for has
         // judged nothing, and says so instead, with which, as the status names it: the collector
-        // does not keep it, keeps it and never filled it, or no line was read yet. A rule checked
-        // in part is never counted as watching, so it says neither.
+        // does not keep it, keeps it and never filled it, or no line was read yet. So do the two
+        // checked in part; given what they read they say neither, never counted as watching.
         use crate::events::{Arrival, Arrivals, Files, Level, RUNNING, Series, Tally};
         use crate::sigma::{ELASTIC, Rules};
         let rule = |id: &str, title: &str, detection: &str, left_out: &str| -> &'static str {
@@ -421,14 +424,14 @@ mod tests {
         let page = |l: &Level| drawn(&rules, l);
         let said = "Not watching on this Mac: it reads what the collector installed here does not keep. Installing the event level again adds it.";
         let earlier = page(&level(sig(Arrival::NotKept)));
-        assert_eq!(earlier.matches(said).count(), 1, "{earlier}");
+        assert_eq!(earlier.matches(said).count(), 3, "{earlier}");
         assert!(!earlier.contains("No match in the last day"), "{earlier}");
         let empty = page(&level(sig(Arrival::Kept(None))));
         assert_eq!(
             empty
                 .matches("Not watching on this Mac: it reads what the collector keeps and no line has given a value for yet.")
                 .count(),
-            1,
+            3,
             "{empty}"
         );
         assert!(!empty.contains("No match in the last day"), "{empty}");
@@ -437,7 +440,7 @@ mod tests {
             stopped
                 .matches("Not watching on this Mac: it reads what the collector keeps, and the latest lines give no value for it.")
                 .count(),
-            1,
+            3,
             "{stopped}"
         );
         assert!(!stopped.contains("No match in the last day"), "{stopped}");
@@ -446,7 +449,7 @@ mod tests {
             unknown
                 .matches("so whether the collector keeps it is not yet known")
                 .count(),
-            1,
+            3,
             "{unknown}"
         );
         assert!(!unknown.contains("No match in the last day"), "{unknown}");

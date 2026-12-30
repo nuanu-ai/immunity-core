@@ -1,0 +1,39 @@
+title: "Potential Python Reverse Shell, step 1"
+id: "6fef4b23-67ab-53e4-b60f-9cf6c2a8a194"
+status: "test"
+description: "Step 1 of the sequence Potential Python Reverse Shell."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_potential_python_reverse_shell.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["python*"]}
+  s2: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s3: {"process.command_line": ["*import*pty.spawn*", "*import*subprocess.call*"]}
+  condition: "(s1 and s2 and s3)"
+elastic: {"rule_id": "6fef4b23-67ab-53e4-b60f-9cf6c2a8a194", "query_sha256": "cd0ba813344fc055d95e7385a49f76e7376729fe0d2760d3bd3a33e65648d804", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Potential Python Reverse Shell, step 2"
+id: "0e453478-d330-5dcd-ba25-01572ab16d5e"
+status: "test"
+description: "Step 2 of the sequence Potential Python Reverse Shell."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_potential_python_reverse_shell.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"destination.ip|cidr": ["240.0.0.0/4", "233.252.0.0/24", "224.0.0.0/4", "198.19.0.0/16", "192.18.0.0/15", "192.0.0.0/24", "10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.2.0/24", "192.31.196.0/24", "192.52.193.0/24", "192.168.0.0/16", "192.88.99.0/24", "100.64.0.0/10", "192.175.48.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "::1", "FE80::/10", "FF00::/8"]}
+  condition: "not s1"
+elastic: {"rule_id": "0e453478-d330-5dcd-ba25-01572ab16d5e", "query_sha256": "e493de075563306ee562ad22f39650de73c23016efc34ddf592cc63f98492d36", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Potential Python Reverse Shell"
+id: "01898b20-1504-49d1-98b2-777e32c207be"
+status: "test"
+description: "Detects when Python is executed with the -c (command) option containing suspicious Python code followed immediately\nafter by a Python outbound network event. This activity could indicate and attempt to establish initial access or\ndownload an additional payload or tool from C2."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/execution_potential_python_reverse_shell.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059", "attack.t1071"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["6fef4b23-67ab-53e4-b60f-9cf6c2a8a194", "0e453478-d330-5dcd-ba25-01572ab16d5e"]
+  group-by: ["process.entity_id"]
+  timespan: "30s"
+elastic: {"rule_id": "01898b20-1504-49d1-98b2-777e32c207be", "severity": null, "risk_score": null, "query_sha256": "8a6f04865ce1546947fe0a7d064150af28e32372e87c2302be8b4aece5cf6712", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 30000, "in_part_missing_fields": [], "version": "1.0.7", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

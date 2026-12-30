@@ -1,0 +1,21 @@
+title: "Ollama API Accessed from External Network"
+id: "d8f2a1b3-c4e5-6789-abcd-ef0123456789"
+status: "test"
+description: "Detects when the Ollama LLM server accepts connections from external IP addresses. Ollama lacks built-in authentication,\nso exposed instances allow unauthenticated model theft, prompt injection, and resource hijacking."
+references: ["https://github.com/elastic/detection-rules/blob/ac02ecf0d4129ee9aacb4d547982ae06c8d5435a/rules/cross-platform/initial_access_ollama_api_external_access.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-01-09"
+modified: "2026-09-25"
+tags: ["attack.t1133", "attack.t1190"]
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"event.action|cased": ["connection_accepted"]}
+  s2: {"process.name|cased": ["ollama", "ollama.exe"]}
+  s3: {"destination.port": 11434}
+  s4: {"source.ip|exists": true}
+  s5: {"source.ip|cased": ["0.0.0.0"]}
+  s6: {"source.ip|cidr": ["10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "::1", "fe80::/10", "fc00::/7", "ff00::/8"]}
+  condition: "(s1 and s2 and s3 and s4 and not s5 and not s6)"
+level: "medium"
+elastic: {"rule_id": "d8f2a1b3-c4e5-6789-abcd-ef0123456789", "severity": "medium", "risk_score": 47, "query_sha256": "2a7f983d202aae3e244444cf96478f1b5ff129c43146d4dccf40fd0d5acbcb44", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}

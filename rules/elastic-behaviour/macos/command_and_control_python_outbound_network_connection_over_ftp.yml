@@ -1,0 +1,38 @@
+title: "Python Outbound Network Connection over FTP, step 1"
+id: "d3253ba0-3b06-5fd0-9ba2-42d0e90ddf21"
+status: "test"
+description: "Step 1 of the sequence Python Outbound Network Connection over FTP."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_python_outbound_network_connection_over_ftp.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["python*"]}
+  condition: "s1"
+elastic: {"rule_id": "d3253ba0-3b06-5fd0-9ba2-42d0e90ddf21", "query_sha256": "70ef33485b13fa8d6cef8c2a991c7c1f464beadb50f06d10b10b960b034411ba", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Python Outbound Network Connection over FTP, step 2"
+id: "2cde3539-d430-5e82-81e4-15b4c16d122d"
+status: "test"
+description: "Step 2 of the sequence Python Outbound Network Connection over FTP."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_python_outbound_network_connection_over_ftp.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "network_connection"}
+detection:
+  s1: {"destination.port": 21}
+  s2: {"destination.ip|cidr": ["240.0.0.0/4", "233.252.0.0/24", "224.0.0.0/4", "198.19.0.0/16", "192.18.0.0/15", "192.0.0.0/24", "10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.2.0/24", "192.31.196.0/24", "192.52.193.0/24", "192.168.0.0/16", "192.88.99.0/24", "100.64.0.0/10", "192.175.48.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "::1", "FE80::/10", "FF00::/8"]}
+  condition: "(s1 and not s2)"
+elastic: {"rule_id": "2cde3539-d430-5e82-81e4-15b4c16d122d", "query_sha256": "8c8d7ba1646981c17aa1601b5af79293aac195eb23c4f6d4d132e4c5a2f26725", "kinds": ["connection"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Python Outbound Network Connection over FTP"
+id: "deb1c9c8-2227-4dd4-a198-4adb3216b40f"
+status: "test"
+description: "Detects when Python executes and immediately makes an outbound network connection over FTP."
+references: ["https://github.com/elastic/protections-artifacts/blob/d9ef7f6763e0ce52015f7b8ec398fd4e31697000/behavior/rules/macos/command_and_control_python_outbound_network_connection_over_ftp.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1105"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["d3253ba0-3b06-5fd0-9ba2-42d0e90ddf21", "2cde3539-d430-5e82-81e4-15b4c16d122d"]
+  group-by: ["process.entity_id"]
+  timespan: "60s"
+elastic: {"rule_id": "deb1c9c8-2227-4dd4-a198-4adb3216b40f", "severity": null, "risk_score": null, "query_sha256": "1ff20b6b0d7927f54a716147e8acbdf6629f9cac58c89d84f23aea7414a7d1fe", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 60000, "in_part_missing_fields": [], "version": "1.0.3", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

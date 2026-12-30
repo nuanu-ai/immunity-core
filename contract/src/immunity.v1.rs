@@ -5138,6 +5138,8 @@ pub struct RulesNow {
     pub not_taken: u64,
     #[prost(uint64, tag = "3")]
     pub evaluated: u64,
+    /// The rules evaluated in part, without those `not_watching` names: until 1.91.1 they were counted
+    /// here too. `Rules.totals` counts every rule this build evaluates in part.
     #[prost(uint64, tag = "4")]
     pub in_part: u64,
     #[prost(uint64, tag = "5")]
@@ -5163,7 +5165,8 @@ pub struct RulesNow {
     /// Absent too while the level does not run.
     #[prost(bool, optional, tag = "10")]
     pub file_events_collected: ::core::option::Option<bool>,
-    /// The rules evaluated in full that do not watch while the level runs and is read, each with why.
+    /// The rules, evaluated in full or in part, that this Mac does not give what they read while the
+    /// level runs and is read, each with why. Until 1.91.1 only those evaluated in full.
     #[prost(message, repeated, tag = "11")]
     pub not_watching: ::prost::alloc::vec::Vec<NotWatching>,
     /// How much of the last day the watching rules judged.
@@ -5193,7 +5196,8 @@ pub struct RulesNow {
     #[prost(uint64, optional, tag = "18")]
     pub watching_connection_rules: ::core::option::Option<u64>,
 }
-/// A rule evaluated in full that does not watch while the level runs.
+/// A rule, evaluated in full or in part, that this Mac does not give what it reads while the level
+/// runs. Nothing it looks for is judged.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -6774,15 +6778,16 @@ impl Judged {
         }
     }
 }
-/// Why a rule evaluated in full does not watch. `UNSPECIFIED`, or a value the reader does not
-/// know, is read as a rule that does not watch for a reason it cannot judge.
+/// Why a rule evaluated in full or in part does not watch. `UNSPECIFIED`, or a value the reader does
+/// not know, is read as a rule that does not watch for a reason it cannot judge.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum NotWatchingReason {
     #[serde(rename = "unspecified")]
     Unspecified = 0,
-    /// A rule for file events, and the collector installed here does not record them.
+    /// A rule for file events, or a sequence with a step over one, and the collector installed here
+    /// does not record them.
     #[serde(rename = "file_events_not_collected")]
     FileEventsNotCollected = 1,
     /// It reads what the lines the collector writes do not carry: an earlier collector.
@@ -6797,7 +6802,8 @@ pub enum NotWatchingReason {
     /// Lines gave what it reads values and then stopped: the collector no longer fills it.
     #[serde(rename = "no_longer_arriving")]
     NoLongerArriving = 5,
-    /// A rule for connections, and they are not collected as events (`Connections`). Since 1.80.0.
+    /// A rule for connections, or a sequence with a step over one, and they are not collected as
+    /// events (`Connections`). Since 1.80.0.
     #[serde(rename = "connections_not_collected")]
     ConnectionsNotCollected = 6,
 }
