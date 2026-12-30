@@ -17349,9 +17349,12 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
             .collect()
     };
     let (full, part) = (ids("evaluated"), ids("in_part"));
-    let named = |r: &serde_json::Value, of: &std::collections::BTreeSet<String>, why: &str| {
-        (r["not_watching"].as_array().unwrap().iter())
-            .filter(|w| w["reason"] == why && of.contains(w["rule"]["name"].as_str().unwrap()))
+    // `not_watching` holds rules evaluated in full alone, and the field beside it those in part.
+    let named = |r: &serde_json::Value, key: &str, why: &str| {
+        let of = if key == "not_watching" { &full } else { &part };
+        (r[key].as_array().unwrap().iter())
+            .inspect(|w| assert!(of.contains(w["rule"]["name"].as_str().unwrap()), "{w}"))
+            .filter(|w| w["reason"] == why)
             .inspect(|w| {
                 assert!(why != "collector_does_not_keep" || identity_or_signer(&w["not_arriving"]))
             })
@@ -17363,11 +17366,12 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         "connections_not_collected",
         "collector_does_not_keep",
     ];
-    let [files, connections, not_kept] = reasons.map(|why| named(r, &full, why));
+    let [files, connections, not_kept] = reasons.map(|why| named(r, "not_watching", why));
     assert_eq!((files, connections), (file_rules_n, connection_rules_n));
     assert!(not_kept > 0, "{r}");
-    let part_unwatched: usize = reasons.map(|why| named(r, &part, why)).iter().sum();
-    assert_eq!(n(&r["in_part"]), in_part_n - part_unwatched);
+    let part_unwatched = reasons.map(|why| named(r, "in_part_not_watching", why));
+    let part_unwatched: usize = part_unwatched.iter().sum();
+    assert_eq!(n(&r["in_part"]), in_part_n);
     let watching_before = evaluated_n - file_rules_n - connection_rules_n - not_kept;
     assert_eq!(
         (
@@ -17382,10 +17386,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         ),
         "{r}"
     );
-    assert_eq!(
-        not_watching.len(),
-        evaluated_n - watching_before + part_unwatched
-    );
+    assert_eq!(not_watching.len(), evaluated_n - watching_before);
     let hour_counts: Vec<i64> = e["program_starts_by_hour"]["counts"]
         .as_array()
         .unwrap()
@@ -17439,7 +17440,10 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     let unwatched = "<p class=\"missing\">";
     let of_full = section(page, "evaluated").matches(unwatched).count();
     assert_eq!(of_full, evaluated_n - watching_before);
-    assert_eq!(text.matches(unwatched).count(), not_watching.len());
+    assert_eq!(
+        text.matches(unwatched).count(),
+        not_watching.len() + part_unwatched
+    );
     let summary_page = &pages[0].1;
     let first = section(summary_page, "as-it-happens").to_string();
     let top = section(summary_page, "this-mac").to_string();
@@ -17578,9 +17582,10 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     );
     // Those evaluated in part that nothing gives connections are named beside them.
     let why = "connections_not_collected";
-    assert_eq!((named(&r, &full, why), named(&r, &part, why)), (18, 7));
-    assert_eq!(r["not_watching"].as_array().unwrap().len(), 25);
-    assert_eq!(n(&r["in_part"]), in_part_n - 7);
+    let fields = ["not_watching", "in_part_not_watching"];
+    assert_eq!(fields.map(|key| named(&r, key, why)), [18, 7]);
+    assert_eq!(fields.map(|key| r[key].as_array().unwrap().len()), [18, 7]);
+    assert_eq!(n(&r["in_part"]), in_part_n);
     let pages = read_by_a_watcher(&w, || view_pages_at(&w.store(), &w.sys));
     let page = &pages
         .iter()

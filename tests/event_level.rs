@@ -6500,22 +6500,26 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
         let not_watching = rules["not_watching"].as_array().unwrap();
         // Beside the rules for files, only the rules that read a parent, which this earlier
         // collector's line does not let the core find, and those about connections.
-        let mut named: Vec<&str> = not_watching
-            .iter()
-            .filter(|n| n["reason"] != "collector_does_not_keep")
-            .filter(|n| n["reason"] != "connections_not_collected")
-            .inspect(|n| assert_eq!(n["reason"], "file_events_not_collected"))
-            .map(|n| n["rule"]["id_text"].as_str().unwrap())
-            .collect();
-        named.sort();
+        let for_files = |named: &Value| -> Vec<String> {
+            let mut named: Vec<String> = (named.as_array().unwrap().iter())
+                .filter(|n| n["reason"] != "collector_does_not_keep")
+                .filter(|n| n["reason"] != "connections_not_collected")
+                .inspect(|n| assert_eq!(n["reason"], "file_events_not_collected"))
+                .map(|n| n["rule"]["id_text"].as_str().unwrap().to_string())
+                .collect();
+            named.sort();
+            named
+        };
         let mut all = [FILE_RULES.as_slice(), FILE_SEQUENCES.as_slice()].concat();
         all.extend(OWN_FILE_RULES);
-        // `watch` is given where the record names files created: those of them in part judge too.
-        let judged = if watch.is_empty() { 0 } else { 4 };
-        all.extend(&FILE_RULES_IN_PART[judged..]);
         all.retain(|id| !watch.contains(id));
         all.sort();
-        assert_eq!(named, all);
+        assert_eq!(for_files(&rules["not_watching"]), all);
+        // `watch` is given where the record names files created: those in part of them judge too.
+        let judged = if watch.is_empty() { 0 } else { 4 };
+        let mut in_part = FILE_RULES_IN_PART[judged..].to_vec();
+        in_part.sort();
+        assert_eq!(for_files(&rules["in_part_not_watching"]), in_part);
         // A rule of a set that states no level is named with none.
         let crontab = not_watching
             .iter()
@@ -6611,17 +6615,20 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
     dir.run_apart();
     let r = dir.watched(Dir::status);
     let rules = &r["rules"];
-    let not_watching = rules["not_watching"].as_array().unwrap();
-    let why = |n: &Value| n["reason"] == "connections_not_collected";
-    assert!(not_watching.iter().all(why), "{rules:#}");
+    let unwatched = ["not_watching", "in_part_not_watching"].map(|key| {
+        let named = rules[key].as_array().unwrap();
+        let why = |n: &Value| n["reason"] == "connections_not_collected";
+        assert!(named.iter().all(why), "{rules:#}");
+        named.len()
+    });
     assert_eq!(
         (
             &rules["watching_rules"],
             &rules["file_events_collected"],
-            not_watching.len(),
+            unwatched,
             &rules["in_part"]
         ),
-        (&json!(263), &json!(true), 25, &json!(37 - 7)),
+        (&json!(263), &json!(true), [18, 7], &json!(37)),
         "{rules:#}"
     );
     let l = &r["event_level"];

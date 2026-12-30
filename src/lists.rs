@@ -675,7 +675,7 @@ fn watching_said(r: &v1::RulesNow) -> (String, Style) {
                 count(n, "rule watches", "rules watch"),
                 grouped(starts),
                 grouped(files),
-                grouped(r.in_part)
+                grouped(crate::text::in_part_here(r))
             );
             if r.file_events_collected != Some(true) {
                 s.push_str(&format!(
@@ -998,7 +998,7 @@ fn every_rule(m: &v1::Rules, screen: &Screen) -> Vec<String> {
         .flat_map(|(_, list)| list.iter().filter_map(|r| r.rule.as_ref()))
         .collect();
     let now = m.now.clone().unwrap_or_default();
-    let idle: std::collections::BTreeMap<&str, i32> = (now.not_watching.iter())
+    let idle: std::collections::BTreeMap<&str, i32> = crate::text::unwatched(&now)
         .filter_map(|n| Some((n.rule.as_ref()?.name.as_str(), n.reason)))
         .collect();
     let rows: Vec<Vec<Cell>> = parts

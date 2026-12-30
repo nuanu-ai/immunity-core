@@ -1043,7 +1043,7 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
     assert!(r_earlier.not_watching.len() > 1);
     assert_eq!(
         crate::text::file_rules_not_collected(&r_earlier),
-        r_earlier.not_watching.len() as u64
+        crate::text::unwatched(&r_earlier).count() as u64
     );
     assert!(r_earlier.watching_file_rules < r.watching_file_rules);
 

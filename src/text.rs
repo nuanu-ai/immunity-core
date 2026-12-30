@@ -95,11 +95,21 @@ pub(crate) fn not_watching(reason: i32, files_collected: bool) -> &'static str {
     }
 }
 
+/// The rules, evaluated in full or in part, that this Mac does not give what they read.
+pub(crate) fn unwatched(r: &v1::RulesNow) -> impl Iterator<Item = &v1::NotWatching> {
+    r.not_watching.iter().chain(&r.in_part_not_watching)
+}
+
+/// How many rules are evaluated in part on this Mac: one not given what it reads judges nothing.
+pub(crate) fn in_part_here(r: &v1::RulesNow) -> u64 {
+    r.in_part
+        .saturating_sub(r.in_part_not_watching.len() as u64)
+}
+
 /// How many rules, evaluated in full or in part, are not watching because a kind of file event
 /// they look for is not recorded on this Mac.
 pub(crate) fn file_rules_not_collected(r: &v1::RulesNow) -> u64 {
-    r.not_watching
-        .iter()
+    unwatched(r)
         .filter(|n| n.reason == v1::NotWatchingReason::FileEventsNotCollected as i32)
         .count() as u64
 }
@@ -155,13 +165,16 @@ pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
         };
         format!(
             "{head} The event level is on, so {} of them are watching this Mac: {} every program start and {} every file event; {} more are checked in part.{connections}{not_recorded} In the last day they matched {matched}.",
-            watching_rules, start_rules, watching_file_rules, r.in_part
+            watching_rules,
+            start_rules,
+            watching_file_rules,
+            in_part_here(r)
         )
     } else {
         format!(
             "{head} The event level is on, so {} of them are watching every program start on this Mac, and {} more are checked in part. The {} rules for file events are not watching: the collector installed here records program starts only, and installing the event level again adds file events.{connections} In the last day they matched {matched}.",
             watching_rules.saturating_sub(connection_rules),
-            r.in_part,
+            in_part_here(r),
             file_rules_not_collected(r)
         )
     };

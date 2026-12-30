@@ -153,15 +153,23 @@ fn every_shipped_rule_about_connections_is_named_as_not_watching_until_they_are_
     assert_eq!((about.len(), part.len()), (25, 7));
     // Those of one event are among them, and the sequences with a step over a connection.
     assert_eq!(ids(&|l| l.sequence.is_none()).len(), 2);
+    let full = ids(&|l| l.placement == Placement::Evaluated);
     let built = rules.groups().1.len();
     // The rules `immunity status` and `immunity rules` name as not watching for want of
-    // connections, how many they count in part, and those `immunity matches` names.
+    // connections, those evaluated in full and those in part, how many the texts count in part
+    // here, and those `immunity matches` names.
     let told = |conn: &Connection| {
         let level = now(conn);
-        let named = |r: v1::RulesNow| -> (BTreeSet<String>, u64) {
-            let why = v1::NotWatchingReason::ConnectionsNotCollected as i32;
-            let of = (r.not_watching.into_iter()).filter(|n| n.reason == why);
-            (of.map(|n| n.rule.unwrap().name).collect(), r.in_part)
+        let named = |r: v1::RulesNow| {
+            // The build's own count, whatever this Mac gives, as a client of 1.91.0 reads it.
+            assert_eq!(r.in_part, built as u64);
+            let here = crate::text::in_part_here(&r);
+            let names = |of: Vec<v1::NotWatching>| -> BTreeSet<String> {
+                let why = v1::NotWatchingReason::ConnectionsNotCollected as i32;
+                let of = of.into_iter().filter(|n| n.reason == why);
+                of.map(|n| n.rule.unwrap().name).collect()
+            };
+            (names(r.not_watching), names(r.in_part_not_watching), here)
         };
         let status = named(crate::status::rules_now_of(rules, Some(&level), true));
         let listed = crate::rules_answer::rules_answer(Some(&level), true, None, true, NOW);
@@ -176,7 +184,7 @@ fn every_shipped_rule_about_connections_is_named_as_not_watching_until_they_are_
             .filter_map(|u| u.name)
             .filter(|name| about.contains(name))
             .collect();
-        (status.0, status.1, matches)
+        (status, matches)
     };
     program(&root, 1);
     // A line of each kind that tells what the collector keeps.
@@ -187,13 +195,13 @@ fn every_shipped_rule_about_connections_is_named_as_not_watching_until_they_are_
         )],
     );
     whole(&mut conn, &root, rules);
-    let (named, in_part, matches) = told(&conn);
-    assert_eq!((&named, &matches), (&about, &about));
+    let ((old, new, in_part), matches) = told(&conn);
+    assert_eq!((&old, &new, &matches), (&full, &part, &about));
     connected(&root, &[attached(Some(NOW - 9))]);
     whole(&mut conn, &root, rules);
     let none = BTreeSet::new();
     let given = in_part + part.len() as u64;
-    assert_eq!(told(&conn), (none.clone(), given, none));
+    assert_eq!(told(&conn), ((none.clone(), none.clone(), given), none));
 }
 
 #[test]

@@ -3117,6 +3117,7 @@ fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_i
     entries.extend(array(&m["unevaluated"]));
     entries.extend(array(&status["rules"]["matched_last_day"]));
     entries.extend(array(&status["rules"]["not_watching"]));
+    entries.extend(array(&status["rules"]["in_part_not_watching"]));
     entries.extend(array(&over["matched"]));
     for d in array(&rules["drill"]) {
         entries.extend(array(&d["matches"]));

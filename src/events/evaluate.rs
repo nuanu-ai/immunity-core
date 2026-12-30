@@ -453,18 +453,15 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
                 Some(mut e) => {
                     t.files += 1;
                     // A connection's line keeps nothing of `KEEPS`: its process comes of a start.
-                    match e.connection {
+                    if e.connection.is_some() {
+                        into.writer_seen();
                         // Its process is looked for only where a rule may ask of it.
-                        Some(_) if !into.rules.asks(Kind::Connection, false) => into.writer_seen(),
-                        Some(_) => {
-                            into.writer_seen();
+                        if into.rules.asks(Kind::Connection, false) {
                             (into.parents.join(into.root, &mut e))
-                                .map_err(|e| Stop::Io(std::io::Error::other(e)))?
+                                .map_err(|e| Stop::Io(std::io::Error::other(e)))?;
                         }
-                        None => {
-                            let kind = Kind::File;
-                            into.keeps(kind, e.kept, filled_file(&e), &e.timestamp);
-                        }
+                    } else {
+                        into.keeps(Kind::File, e.kept, filled_file(&e), &e.timestamp);
                     }
                     e.kept |= given(into.connected.collected);
                     let judged = into.rules.judge(&*e);

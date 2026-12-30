@@ -1450,18 +1450,16 @@ pub(crate) fn rules_now_of(
     let watching_connection_rules = watching_of(Kind::Connection);
     let watching_rules =
         watching_of(Kind::Process) + watching_file_rules + watching_connection_rules;
-    // One evaluated in part that is not given what it reads judges nothing, so it is not counted.
-    let in_part_here = in_part.iter().filter(|l| unwatched(l).is_none()).count();
-    let not_watching = evaluated
-        .iter()
-        .chain(&in_part)
-        .filter_map(|l| Some((l, l.meta.as_ref()?, unwatched(l)?)))
-        .map(|(l, m, (reason, not_arriving))| v1::NotWatching {
-            rule: Some(crate::sigma::rule(l.file, m)),
-            reason: value_of::<v1::NotWatchingReason>(reason),
-            not_arriving: not_arriving.into_iter().map(str::to_string).collect(),
-        })
-        .collect();
+    let named = |of: &[&crate::sigma::Loaded]| -> Vec<v1::NotWatching> {
+        (of.iter())
+            .filter_map(|l| Some((l, l.meta.as_ref()?, unwatched(l)?)))
+            .map(|(l, m, (reason, not_arriving))| v1::NotWatching {
+                rule: Some(crate::sigma::rule(l.file, m)),
+                reason: value_of::<v1::NotWatchingReason>(reason),
+                not_arriving: not_arriving.into_iter().map(str::to_string).collect(),
+            })
+            .collect()
+    };
     let empty = BTreeMap::new();
     let day = level.map_or(&empty, |l| &l.matches_last_day);
     let mut matched: Vec<(&String, &i64)> = day.iter().collect();
@@ -1470,7 +1468,7 @@ pub(crate) fn rules_now_of(
         shipped: n(rules.rules.iter().filter(|l| !l.not_taken()).count()),
         not_taken: n(rules.rules.iter().filter(|l| l.not_taken()).count()),
         evaluated: n(evaluated.len()),
-        in_part: n(in_part_here),
+        in_part: n(in_part.len()),
         not_evaluated: n(not_evaluated.len()),
         // Before any reading of the event level, what the rules do now is not known.
         watching: level.map(|_| watching.is_some()),
@@ -1480,7 +1478,8 @@ pub(crate) fn rules_now_of(
         file_events_collected: running.map(|_| files),
         connection_rules: n(rules.evaluated(Kind::Connection)),
         watching_connection_rules: level.map(|_| n(watching_connection_rules)),
-        not_watching,
+        not_watching: named(&evaluated),
+        in_part_not_watching: named(&in_part),
         judged: judged as i32,
         judged_note: note.map(str::to_string),
         // Absent before any reading of the event level: nothing was counted.
